@@ -47,7 +47,6 @@
   },
   "common": {
     "service": "الخدمة",
-    "actions": "الإجراءات",
     "start": "تشغيل",
     "restart": "إعادة تشغيل",
     "stop": "إيقاف",
@@ -496,7 +495,6 @@
     "searchTerm": "عبارة البحث",
     "searchRegistry": "بحث في السجل",
     "stars": "النجوم",
-    "action": "إجراء",
     "pull": "سحب",
     "noImagesStoredAccount": "لا توجد صور محفوظة لهذا الحساب",
     "tags": "الوسوم",

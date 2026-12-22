@@ -6,7 +6,7 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
@@ -647,61 +647,64 @@ export function DbServicePanel({
       sortValue: row => row.modifiedAt,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const backupActions: readonly RowAction<DbServiceBackupRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={locked}
-            onClick={() =>
-              setConfirmState({
-                title: translate(locale, 'xwhmSoftware.dbServicePanel.restoreBackup'),
-                reversible: false,
-                description: translate(locale, 'xwhmSoftware.dbServicePanel.backupReplacesCurrentDatabaseContents'),
-                targetLabel: row.name,
-                destructive: true,
-                confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.restore'),
-                onConfirm: () =>
-                  runAction(
-                    () => apiPost(`${base}/restore`, { name: row.name }),
-                    translate(locale, 'xwhmSoftware.dbServicePanel.backupRestored'),
-                  ),
-              })
-            }
-          >
-            {translate(locale, 'xwhmSoftware.dbServicePanel.restore')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={locked}
-            onClick={() =>
-              setConfirmState({
-                title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteBackup'),
-                reversible: false,
-                description: translate(locale, 'xwhmSoftware.dbServicePanel.backupFileDeletedCannotUndone'),
-                targetLabel: row.name,
-                destructive: true,
-                confirmLabel: translate(locale, 'common.delete'),
-                onConfirm: () =>
-                  runAction(
-                    () => apiPost(`${base}/backup-delete`, { name: row.name }),
-                    translate(locale, 'xwhmSoftware.dbServicePanel.backupDeleted'),
-                  ),
-              })
-            }
-          >
-            <Trash2 className="size-4" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'restore',
+      action: row => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={locked}
+          onClick={() =>
+            setConfirmState({
+              title: translate(locale, 'xwhmSoftware.dbServicePanel.restoreBackup'),
+              reversible: false,
+              description: translate(locale, 'xwhmSoftware.dbServicePanel.backupReplacesCurrentDatabaseContents'),
+              targetLabel: row.name,
+              destructive: true,
+              confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.restore'),
+              onConfirm: () =>
+                runAction(
+                  () => apiPost(`${base}/restore`, { name: row.name }),
+                  translate(locale, 'xwhmSoftware.dbServicePanel.backupRestored'),
+                ),
+            })
+          }
+        >
+          {translate(locale, 'xwhmSoftware.dbServicePanel.restore')}
+        </Button>
       ),
     },
-  ], [base, busy, installed, locale, runAction])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={locked}
+          onClick={() =>
+            setConfirmState({
+              title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteBackup'),
+              reversible: false,
+              description: translate(locale, 'xwhmSoftware.dbServicePanel.backupFileDeletedCannotUndone'),
+              targetLabel: row.name,
+              destructive: true,
+              confirmLabel: translate(locale, 'common.delete'),
+              onConfirm: () =>
+                runAction(
+                  () => apiPost(`${base}/backup-delete`, { name: row.name }),
+                  translate(locale, 'xwhmSoftware.dbServicePanel.backupDeleted'),
+                ),
+            })
+          }
+        >
+          <Trash2 className="size-4" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const mongoDbColumns = useMemo<DataTableColumn<MongoDbRow>[]>(() => [
     {
@@ -725,52 +728,55 @@ export function DbServicePanel({
       cell: row => (row.users?.length ? <Tech>{row.users.join(', ')}</Tech> : <span className="text-muted">—</span>),
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const mongoDbActions: readonly RowAction<MongoDbRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={locked}
-            onClick={() =>
-              void runAction(
-                () => apiPost(`${base}/backup`, { database: row.name }),
-                translate(locale, 'xwhmSoftware.dbServicePanel.backupCreated'),
-              )
-            }
-          >
-            {translate(locale, 'xwhmSoftware.dbServicePanel.backUp')}
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={locked}
-            onClick={() =>
-              setConfirmState({
-                title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteMongodbDatabase'),
-                reversible: false,
-                description: translate(locale, 'xwhmSoftware.dbServicePanel.databaseDataUsersDeletedCannot'),
-                targetLabel: row.name,
-                destructive: true,
-                confirmLabel: translate(locale, 'common.delete'),
-                onConfirm: () =>
-                  runAction(
-                    () => apiPost(`${base}/database-delete`, { names: [row.name] }),
-                    translate(locale, 'xwhmSoftware.dbServicePanel.databaseDeleted'),
-                  ),
-              })
-            }
-          >
-            {translate(locale, 'common.delete')}
-          </Button>
-        </div>
+      id: 'backup',
+      action: row => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={locked}
+          onClick={() =>
+            void runAction(
+              () => apiPost(`${base}/backup`, { database: row.name }),
+              translate(locale, 'xwhmSoftware.dbServicePanel.backupCreated'),
+            )
+          }
+        >
+          {translate(locale, 'xwhmSoftware.dbServicePanel.backUp')}
+        </Button>
       ),
     },
-  ], [base, busy, installed, locale, runAction])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={locked}
+          onClick={() =>
+            setConfirmState({
+              title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteMongodbDatabase'),
+              reversible: false,
+              description: translate(locale, 'xwhmSoftware.dbServicePanel.databaseDataUsersDeletedCannot'),
+              targetLabel: row.name,
+              destructive: true,
+              confirmLabel: translate(locale, 'common.delete'),
+              onConfirm: () =>
+                runAction(
+                  () => apiPost(`${base}/database-delete`, { names: [row.name] }),
+                  translate(locale, 'xwhmSoftware.dbServicePanel.databaseDeleted'),
+                ),
+            })
+          }
+        >
+          {translate(locale, 'common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const redisKeyColumns = useMemo<DataTableColumn<RedisKeyRow>[]>(() => [
     {
@@ -801,38 +807,37 @@ export function DbServicePanel({
         </Bdi>
       ),
     },
+  ], [locale])
+
+  const redisKeyActions: readonly RowAction<RedisKeyRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row =>
-        row.key ? (
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={locked}
-            onClick={() =>
-              setConfirmState({
-                title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteKey'),
-                reversible: false,
-                description: translate(locale, 'xwhmSoftware.dbServicePanel.keyValueDeletedCannotUndone'),
-                targetLabel: row.key ?? '',
-                destructive: true,
-                confirmLabel: translate(locale, 'common.delete'),
-                onConfirm: () =>
-                  runAction(async () => {
-                    await apiPost(`${base}/key-delete`, { db: Number(redisDb), key: row.key })
-                    await fetchRedisKeys('0')
-                  }, translate(locale, 'xwhmSoftware.dbServicePanel.keyDeleted'), false),
-              })
-            }
-          >
-            {translate(locale, 'common.delete')}
-          </Button>
-        ) : null,
+      id: 'delete',
+      action: row => row.key && (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={locked}
+          onClick={() =>
+            setConfirmState({
+              title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteKey'),
+              reversible: false,
+              description: translate(locale, 'xwhmSoftware.dbServicePanel.keyValueDeletedCannotUndone'),
+              targetLabel: row.key ?? '',
+              destructive: true,
+              confirmLabel: translate(locale, 'common.delete'),
+              onConfirm: () =>
+                runAction(async () => {
+                  await apiPost(`${base}/key-delete`, { db: Number(redisDb), key: row.key })
+                  await fetchRedisKeys('0')
+                }, translate(locale, 'xwhmSoftware.dbServicePanel.keyDeleted'), false),
+            })
+          }
+        >
+          {translate(locale, 'common.delete')}
+        </Button>
+      ),
     },
-  ], [base, busy, locale, redisDb, runAction])
+  ]
 
   if (loading && !data) {
     return (
@@ -1363,6 +1368,7 @@ export function DbServicePanel({
           <DataTable
             rows={redisKeys}
             columns={redisKeyColumns}
+            rowActions={redisKeyActions}
             getRowId={(r, ) => r.key ?? `bin-${r.type}-${r.length ?? 0}`}
             searchable={false}
             emptyTitle={translate(locale, 'xwhmSoftware.dbServicePanel.noKeysLoaded')}
@@ -1438,6 +1444,7 @@ export function DbServicePanel({
           <DataTable
             rows={mongoDbRows}
             columns={mongoDbColumns}
+            rowActions={mongoDbActions}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
             emptyTitle={translate(locale, 'xwhmSoftware.dbServicePanel.noDatabasesYet')}
@@ -1481,6 +1488,7 @@ export function DbServicePanel({
         <DataTable
           rows={data?.backups ?? []}
           columns={backupColumns}
+          rowActions={backupActions}
           getRowId={r => r.name}
           getRowLabel={r => r.name}
           emptyTitle={translate(locale, 'xwhmSoftware.dbServicePanel.noBackupsYet')}

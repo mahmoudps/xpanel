@@ -5,7 +5,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -1039,113 +1039,119 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
           />
         ),
     },
+  ], [locale, profiles])
+
+  const isActive = (row: DbProfileRow) => profiles?.active === row.name
+  const isLocal = (row: DbProfileRow) => row.name === profiles?.localProfile
+
+  const profileActions: readonly RowAction<DbProfileRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => {
-        const isActive = profiles?.active === row.name
-        const isLocal = row.name === profiles?.localProfile
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            {!isLocal && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true)
-                  setError(null)
-                  try {
-                    await apiPost<DbProfilesPayload>(
-                      `/api/server/db-profiles/${encodeURIComponent(row.name)}/validate`,
-                      {},
-                    )
-                    await reload()
-                    pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileValidated'), tone: 'ok' })
-                  } catch (err) {
-                    setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.validate')))
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-              >
-                {translate(locale, 'xwhmSoftware.dbAdmin.validate')}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy || isActive}
-              onClick={() =>
-                void runChange(async () => {
-                  const activate = async (name: string) => {
-                    await apiPost<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(name)}/activate`, {})
-                    await reload()
-                  }
-                  const previous = profiles?.active
-                  await activate(row.name)
-                  pushToast({
-                    title: translate(locale, 'xwhmSoftware.dbAdmin.activeProfileUpdated'),
-                    description: translate(locale, 'xwhmSoftware.dbAdmin.newDatabasesCreatedServerExisting'),
-                    tone: 'ok',
-                    onUndo: previous ? () => activate(previous) : undefined,
-                  })
-                })
+      id: 'activate',
+      action: row => (
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || isActive(row)}
+          onClick={() =>
+            void runChange(async () => {
+              const activate = async (name: string) => {
+                await apiPost<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(name)}/activate`, {})
+                await reload()
               }
-            >
-              {translate(locale, 'xwhmSoftware.dbAdmin.activate')}
-            </Button>
-            {!isLocal && (
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || isActive}
-                  onClick={() => {
-                    setEditingProfile(row.name)
-                    setProfName(row.name)
-                    setProfHost(row.host)
-                    setProfPort(String(row.port))
-                    setProfUser(row.user)
-                    setProfDesc(row.description)
-                    setProfPass('')
-                    setProfCa('')
-                  }}
-                >
-                  {translate(locale, 'common.edit')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={busy || isActive}
-                  onClick={() =>
-                    setConfirmAction({
-                      title: translate(locale, 'xwhmSoftware.dbAdmin.deleteProfileName', { name: row.name }),
-                      description: translate(locale, 'xwhmSoftware.dbAdmin.savedAddressPasswordDeletedDatabases'),
-                      targetLabel: row.name,
-                      reversible: false,
-                      destructive: true,
-                      onConfirm: async () => {
-                        await apiDelete<DbProfilesPayload>(
-                          `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
-                        )
-                        await reload()
-                        pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileDeleted'), tone: 'ok' })
-                      },
-                    })
-                  }
-                >
-                  {translate(locale, 'common.delete')}
-                </Button>
-              </>
-            )}
-          </div>
-        )
-      },
+              const previous = profiles?.active
+              await activate(row.name)
+              pushToast({
+                title: translate(locale, 'xwhmSoftware.dbAdmin.activeProfileUpdated'),
+                description: translate(locale, 'xwhmSoftware.dbAdmin.newDatabasesCreatedServerExisting'),
+                tone: 'ok',
+                onUndo: previous ? () => activate(previous) : undefined,
+              })
+            })
+          }
+        >
+          {translate(locale, 'xwhmSoftware.dbAdmin.activate')}
+        </Button>
+      ),
     },
-  ], [busy, locale, profiles, pushToast, reload, runChange])
+    {
+      id: 'validate',
+      action: row => !isLocal(row) && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              await apiPost<DbProfilesPayload>(
+                `/api/server/db-profiles/${encodeURIComponent(row.name)}/validate`,
+                {},
+              )
+              await reload()
+              pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileValidated'), tone: 'ok' })
+            } catch (err) {
+              setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.validate')))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {translate(locale, 'xwhmSoftware.dbAdmin.validate')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: row => !isLocal(row) && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy || isActive(row)}
+          onClick={() => {
+            setEditingProfile(row.name)
+            setProfName(row.name)
+            setProfHost(row.host)
+            setProfPort(String(row.port))
+            setProfUser(row.user)
+            setProfDesc(row.description)
+            setProfPass('')
+            setProfCa('')
+          }}
+        >
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => !isLocal(row) && (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || isActive(row)}
+          onClick={() =>
+            setConfirmAction({
+              title: translate(locale, 'xwhmSoftware.dbAdmin.deleteProfileName', { name: row.name }),
+              description: translate(locale, 'xwhmSoftware.dbAdmin.savedAddressPasswordDeletedDatabases'),
+              targetLabel: row.name,
+              reversible: false,
+              destructive: true,
+              onConfirm: async () => {
+                await apiDelete<DbProfilesPayload>(
+                  `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
+                )
+                await reload()
+                pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileDeleted'), tone: 'ok' })
+              },
+            })
+          }
+        >
+          {translate(locale, 'common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const allProfiles = useMemo<DbProfileRow[]>(() => {
     if (!profiles) return []
@@ -1206,6 +1212,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={allProfiles}
                     columns={profileColumns}
+                    rowActions={profileActions}
                     getRowId={r => r.name}
                     getRowLabel={r => r.name}
                     searchable={false}

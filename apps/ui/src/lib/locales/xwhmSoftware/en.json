@@ -47,7 +47,6 @@
   },
   "common": {
     "service": "Service",
-    "actions": "Actions",
     "start": "Start",
     "restart": "Restart",
     "stop": "Stop",
@@ -496,7 +495,6 @@
     "searchTerm": "Search Term",
     "searchRegistry": "Search Registry",
     "stars": "Stars",
-    "action": "Action",
     "pull": "Pull",
     "noImagesStoredAccount": "No images stored for this account",
     "tags": "Tags",

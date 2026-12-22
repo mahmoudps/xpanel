@@ -17,6 +17,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
@@ -137,18 +138,11 @@ export function PluginsSection() {
       sortValue: row => row.installedAt ?? '',
       cell: row => <Bdi>{row.installedAt ? `${formatDateTime(row.installedAt, locale)} ${row.installedBy ?? ''}` : '-'}</Bdi>,
     },
-    {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="secondary" iconOnly disabled={busy} aria-label={translate(locale, 'xwhmSoftware.pluginsSection.downloadName', { name: row.name })} onClick={() => void download(row.name)}><Download className="size-4" aria-hidden="true" /></Button>
-          <Button size="sm" variant="danger" iconOnly disabled={busy} aria-label={`${t('common.delete')} ${row.name}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>
-        </div>
-      ),
-    },
+  ]
+
+  const rowActions: readonly RowAction<InstalledPlugin>[] = [
+    { id: 'download', action: row => <Button size="sm" variant="secondary" iconOnly disabled={busy} aria-label={translate(locale, 'xwhmSoftware.pluginsSection.downloadName', { name: row.name })} onClick={() => void download(row.name)}><Download className="size-4" aria-hidden="true" /></Button> },
+    { id: 'delete', action: row => <Button size="sm" variant="danger" iconOnly disabled={busy} aria-label={`${t('common.delete')} ${row.name}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button> },
   ]
   const text = (key: 'plugin' | 'id' | 'name' | 'group' | 'uri', label: string, hint?: string, ltr = false) => (
     <Field label={label} hint={hint} required>
@@ -164,6 +158,7 @@ export function PluginsSection() {
       <DataTable
         rows={data.plugins}
         columns={columns}
+        rowActions={rowActions}
         getRowId={row => row.name}
         getRowLabel={row => row.name}
         toolbarExtra={<Button variant="secondary" leadingIcon={<Plus className="size-4" />} onClick={() => setCreating(true)}>{translate(locale, 'xwhmSoftware.pluginsSection.createPlugin')}</Button>}

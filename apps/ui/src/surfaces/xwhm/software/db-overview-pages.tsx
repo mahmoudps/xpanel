@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -1129,40 +1129,42 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       sortValue: row => row.timeSeconds,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const rowActions: readonly RowAction<DbProcessRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row =>
-        row.protected ? (
-          <StatusBadge
-            tone="info"
-            icon={<ShieldAlert className="size-3.5" aria-hidden="true" />}
-            label={row.protectedReason ? translate(locale, 'xwhmSoftware.dbOverview.systemThreadProtected') : translate(locale, 'xwhmSoftware.dbOverview.protected')}
-          />
-        ) : (
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy}
-              onClick={() => setKillTarget({ row, mode: 'query' })}
-            >
-              {translate(locale, 'xwhmSoftware.dbOverview.killQuery')}
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={busy}
-              onClick={() => setKillTarget({ row, mode: 'connection' })}
-            >
-              {translate(locale, 'xwhmSoftware.dbOverview.killConnection')}
-            </Button>
-          </div>
-        ),
+      id: 'query',
+      action: row => row.protected ? (
+        <StatusBadge
+          tone="info"
+          icon={<ShieldAlert className="size-3.5" aria-hidden="true" />}
+          label={row.protectedReason ? translate(locale, 'xwhmSoftware.dbOverview.systemThreadProtected') : translate(locale, 'xwhmSoftware.dbOverview.protected')}
+        />
+      ) : (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => setKillTarget({ row, mode: 'query' })}
+        >
+          {translate(locale, 'xwhmSoftware.dbOverview.killQuery')}
+        </Button>
+      ),
     },
-  ], [busy, locale])
+    {
+      id: 'connection',
+      action: row => !row.protected && (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy}
+          onClick={() => setKillTarget({ row, mode: 'connection' })}
+        >
+          {translate(locale, 'xwhmSoftware.dbOverview.killConnection')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-4">
@@ -1216,6 +1218,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
           <DataTable
             rows={data?.processes ?? []}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => String(r.id)}
             getRowLabel={r => `${r.id} (${r.user})`}
             searchMatcher={(r, q) =>

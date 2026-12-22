@@ -7,7 +7,7 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -241,30 +241,37 @@ export function AddonServicesPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.addonUpdates.bootState'),
       cell: r => (r.boot ? <Tech>{r.boot}</Tech> : <span className="text-muted">—</span>),
     },
+  ], [locale])
+
+  const canControl = (row: AddonServiceRow) =>
+    Boolean(view?.actions.control) && row.load !== null && row.load !== 'not-found' && Boolean(row.revision)
+
+  const rowActions: readonly RowAction<AddonServiceRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        const installed = r.load !== null && r.load !== 'not-found'
-        const canCtrl = Boolean(view?.actions.control) && installed && Boolean(r.revision)
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button size="sm" variant="secondary" leadingIcon={<Play className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'start')}>
-              {translate(locale, 'xwhmSoftware.common.start')}
-            </Button>
-            <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'restart')}>
-              {translate(locale, 'xwhmSoftware.common.restart')}
-            </Button>
-            <Button size="sm" variant="danger" leadingIcon={<Square className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'stop')}>
-              {translate(locale, 'xwhmSoftware.common.stop')}
-            </Button>
-          </div>
-        )
-      },
+      id: 'start',
+      action: r => (
+        <Button size="sm" variant="secondary" leadingIcon={<Play className="size-3.5" />} disabled={busy || !canControl(r)} onClick={() => sendServiceAction(r, 'start')}>
+          {translate(locale, 'xwhmSoftware.common.start')}
+        </Button>
+      ),
     },
-  ], [busy, locale, view?.actions.control])
+    {
+      id: 'restart',
+      action: r => (
+        <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-3.5" />} disabled={busy || !canControl(r)} onClick={() => sendServiceAction(r, 'restart')}>
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
+      ),
+    },
+    {
+      id: 'stop',
+      action: r => (
+        <Button size="sm" variant="danger" leadingIcon={<Square className="size-3.5" />} disabled={busy || !canControl(r)} onClick={() => sendServiceAction(r, 'stop')}>
+          {translate(locale, 'xwhmSoftware.common.stop')}
+        </Button>
+      ),
+    },
+  ]
 
   const submitDropIn = async (mode: 'preview' | 'apply') => {
     if (!configData) return
@@ -334,6 +341,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={view?.services ?? []}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={r => r.id}
                   getRowLabel={r => r.unit}
                   searchable={false}

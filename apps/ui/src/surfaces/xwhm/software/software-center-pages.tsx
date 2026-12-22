@@ -5,7 +5,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -291,50 +291,44 @@ function ComponentTable({
         </Bdi>
       ),
     },
+  ], [locale, pendingId, t])
+
+  const rowActions: readonly RowAction<SoftwareComponentRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        if (r.activeJob) return null
-        if (r.state === 'partial') return (
-          <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
-        )
-        const canInstall = r.state === 'absent'
-        const canRemove = r.state === 'installed'
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            {canInstall && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || !canManage}
-                onClick={() => onAction('install', r.id)}
-              >
-                {translate(locale, 'xwhmSoftware.common.install')}
-              </Button>
-            )}
-            {canRemove && (
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={busy || !canManage}
-                onClick={() => onAction('remove', r.id)}
-              >
-                {translate(locale, 'xwhmSoftware.common.remove')}
-              </Button>
-            )}
-          </div>
-        )
-      },
+      id: 'install',
+      action: r => r.activeJob ? null : r.state === 'partial'
+        ? <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
+        : r.state === 'absent' && (
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || !canManage}
+          onClick={() => onAction('install', r.id)}
+        >
+          {translate(locale, 'xwhmSoftware.common.install')}
+        </Button>
+      ),
     },
-  ], [busy, canManage, locale, onAction, pendingId, t])
+    {
+      id: 'remove',
+      action: r => !r.activeJob && r.state === 'installed' && (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || !canManage}
+          onClick={() => onAction('remove', r.id)}
+        >
+          {translate(locale, 'xwhmSoftware.common.remove')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <DataTable
       rows={rows}
       columns={columns}
+      rowActions={rowActions}
       getRowId={r => r.id}
       getRowLabel={r => r.name}
       searchMatcher={(r, q) =>
@@ -626,12 +620,12 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.common.state'),
       cell: r => <ServiceStateBadge state={r.state === 'failed' ? 'failed' : r.state === 'running' ? 'queued' : 'ready'} locale={locale} />,
     },
+  ], [locale])
+
+  const envActions: readonly RowAction<{ name: string; account: string; version: string; state: string; revision: string }>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button
           size="sm"
           variant="danger"
@@ -642,7 +636,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, pyData?.available, sc.busy])
+  ]
 
   const capState: CapabilityState =
     !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
@@ -785,6 +779,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={pyEnvs}
                     columns={envColumns}
+                    rowActions={envActions}
                     getRowId={r => `${r.account}/${r.name}`}
                     getRowLabel={r => r.name}
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noVirtualEnvironments')}
@@ -1210,39 +1205,45 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.softwareCenter.updated'),
       cell: r => <TimestampCell value={r.updatedAt} locale={locale} />,
     },
+  ], [apps, locale])
+
+  /** The newest release of the copy's application, when the copy has another one. */
+  const newer = (row: SiteInstanceRow) => {
+    const latest = apps.find(app => app.id === row.appId)?.versions[0]
+    return latest === row.version ? undefined : latest
+  }
+
+  const instanceActions: readonly RowAction<SiteInstanceRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        const latest = apps.find(a => a.id === r.appId)?.versions[0]
-        const canUpdate = latest && latest !== r.version
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            {canUpdate && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
-                onClick={() => setConfirmInstance({ row: r, action: 'update', nextVersion: latest })}
-              >
-                {translate(locale, 'xwhmSoftware.softwareCenter.updateV', { v: latest })}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
-              onClick={() => setConfirmInstance({ row: r, action: 'remove' })}
-            >
-              {translate(locale, 'xwhmSoftware.softwareCenter.uninstall')}
-            </Button>
-          </div>
+      id: 'update',
+      action: r => {
+        const latest = newer(r)
+        return latest && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
+            onClick={() => setConfirmInstance({ row: r, action: 'update', nextVersion: latest })}
+          >
+            {translate(locale, 'xwhmSoftware.softwareCenter.updateV', { v: latest })}
+          </Button>
         )
       },
     },
-  ], [apps, busy, locale])
+    {
+      id: 'uninstall',
+      action: r => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
+          onClick={() => setConfirmInstance({ row: r, action: 'remove' })}
+        >
+          {translate(locale, 'xwhmSoftware.softwareCenter.uninstall')}
+        </Button>
+      ),
+    },
+  ]
 
   const releaseOptions = useMemo(
     () =>
@@ -1361,6 +1362,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                   <DataTable
                     rows={instances}
                     columns={instanceColumns}
+                    rowActions={instanceActions}
                     getRowId={r => r.revision}
                     getRowLabel={r => `${r.username} ${r.domain}`}
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noInstalledApplications')}

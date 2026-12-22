@@ -4,7 +4,7 @@ import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
@@ -199,12 +199,11 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
                   </div>
                 ),
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'common.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'inspect',
+                action: r => (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -521,63 +520,72 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: r => <ServiceStateBadge state={r.state} locale={locale} />,
     },
+  ]
+
+  const projectActions: readonly RowAction<AppProjectRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex flex-wrap justify-end gap-1">
-          <Button size="sm" variant="ghost" onClick={() => void handleOpenLogs(r.name)}>
-            {translate(locale, 'xwhmSoftware.common.logs')}
-          </Button>
-          {r.state !== 'running' && r.state !== 'active' ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={startingApp === r.name}
-              disabled={startingApp !== null}
-              onClick={() => {
-                if (!activeAccount) return
-                setStartingApp(r.name)
-                void runAppOp(
-                  { op: 'app.start', expectedRevision: activeAccount.revision, name: r.name },
-                  translate(locale, 'xwhmSoftware.project.startedName', { name: r.name }),
-                ).finally(() => setStartingApp(null))
-              }}
-              leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
-            >
-              {translate(locale, 'xwhmSoftware.common.start')}
-            </Button>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => setPendingAppOp({ name: r.name, op: 'app.restart' })}
-                leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
-              >
-                {translate(locale, 'xwhmSoftware.common.restart')}
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => setPendingAppOp({ name: r.name, op: 'app.stop' })}
-                leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
-              >
-                {translate(locale, 'xwhmSoftware.common.stop')}
-              </Button>
-            </>
-          )}
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => setPendingAppOp({ name: r.name, op: 'app.remove' })}
-            leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
-          >
-            {translate(locale, 'xwhmSoftware.common.remove')}
-          </Button>
-        </div>
+      id: 'logs',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => void handleOpenLogs(r.name)}>
+          {translate(locale, 'xwhmSoftware.common.logs')}
+        </Button>
+      ),
+    },
+    {
+      id: 'restart',
+      action: r => (r.state === 'running' || r.state === 'active') && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setPendingAppOp({ name: r.name, op: 'app.restart' })}
+          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
+      ),
+    },
+    {
+      id: 'power',
+      action: r => r.state !== 'running' && r.state !== 'active' ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={startingApp === r.name}
+          disabled={startingApp !== null}
+          onClick={() => {
+            if (!activeAccount) return
+            setStartingApp(r.name)
+            void runAppOp(
+              { op: 'app.start', expectedRevision: activeAccount.revision, name: r.name },
+              translate(locale, 'xwhmSoftware.project.startedName', { name: r.name }),
+            ).finally(() => setStartingApp(null))
+          }}
+          leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.start')}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => setPendingAppOp({ name: r.name, op: 'app.stop' })}
+          leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.stop')}
+        </Button>
+      ),
+    },
+    {
+      id: 'remove',
+      action: r => (
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => setPendingAppOp({ name: r.name, op: 'app.remove' })}
+          leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.remove')}
+        </Button>
       ),
     },
   ]
@@ -630,6 +638,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
               <DataTable
                 rows={activeAccount.projects ?? []}
                 columns={projectColumns}
+                rowActions={projectActions}
                 getRowId={p => p.name}
                 getRowLabel={p => p.name}
                 toolbarExtra={

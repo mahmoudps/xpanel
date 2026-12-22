@@ -5,7 +5,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
@@ -593,48 +593,46 @@ export function ContainersPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.container.ports'),
       cell: r => (r.ports.length > 0 ? <Tech>{r.ports.join(', ')}</Tech> : <span className="text-muted">—</span>),
     },
+  ]
+
+  const hostActions: readonly RowAction<HostFlatRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex flex-wrap justify-end gap-1">
-          {r.state !== 'running' && (
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={startingHost === r.id}
-              disabled={!hostData?.actions.lifecycle || !r.revision || startingHost !== null}
-              onClick={() => void startHostContainer(r)}
-              leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
-            >
-              {translate(locale, 'xwhmSoftware.common.start')}
-            </Button>
-          )}
-          {r.state === 'running' && (
-            <>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!hostData?.actions.lifecycle || !r.revision}
-                onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
-                leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
-              >
-                {translate(locale, 'xwhmSoftware.common.restart')}
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={!hostData?.actions.lifecycle || !r.revision}
-                onClick={() => setPendingHostOp({ row: r, action: 'stop' })}
-                leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
-              >
-                {translate(locale, 'xwhmSoftware.common.stop')}
-              </Button>
-            </>
-          )}
-        </div>
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!hostData?.actions.lifecycle || !r.revision}
+          onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
+          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
+      ),
+    },
+    {
+      id: 'power',
+      action: r => r.state === 'running' ? (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!hostData?.actions.lifecycle || !r.revision}
+          onClick={() => setPendingHostOp({ row: r, action: 'stop' })}
+          leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.stop')}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={startingHost === r.id}
+          disabled={!hostData?.actions.lifecycle || !r.revision || startingHost !== null}
+          onClick={() => void startHostContainer(r)}
+          leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.start')}
+        </Button>
       ),
     },
   ]
@@ -672,44 +670,62 @@ export function ContainersPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.container.updated'),
       cell: s => <TimestampCell value={s.updatedAt} locale={locale} />,
     },
+  ]
+
+  const stackActions: readonly RowAction<CtrStackRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: s => (
-        <div className="flex flex-wrap justify-end gap-1">
-          <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
-            {translate(locale, 'xwhmSoftware.common.logs')}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
-            {translate(locale, 'common.edit')}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!scopeData?.actions.write}
-            onClick={() => setPendingStackOp({ name: s.name, op: 'stack.restart' })}
-          >
-            {translate(locale, 'xwhmSoftware.common.restart')}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!scopeData?.actions.jobs}
-            onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
-          >
-            {translate(locale, 'xwhmSoftware.container.update')}
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={!scopeData?.actions.write}
-            onClick={() => setPendingStackOp({ name: s.name, op: 'stack.remove' })}
-          >
-            {translate(locale, 'xwhmSoftware.common.remove')}
-          </Button>
-        </div>
+      id: 'logs',
+      action: s => (
+        <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
+          {translate(locale, 'xwhmSoftware.common.logs')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: s => (
+        <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'restart',
+      action: s => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!scopeData?.actions.write}
+          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.restart' })}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
+      ),
+    },
+    {
+      id: 'update',
+      action: s => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!scopeData?.actions.jobs}
+          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
+        >
+          {translate(locale, 'xwhmSoftware.container.update')}
+        </Button>
+      ),
+    },
+    {
+      id: 'remove',
+      action: s => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!scopeData?.actions.write}
+          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.remove' })}
+        >
+          {translate(locale, 'xwhmSoftware.common.remove')}
+        </Button>
       ),
     },
   ]
@@ -805,6 +821,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={hostRows}
                     columns={hostColumns}
+                    rowActions={hostActions}
                     getRowId={r => `${r.engine}:${r.id}`}
                     getRowLabel={r => r.name}
                     searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterContainersImages')}
@@ -864,6 +881,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                       <DataTable
                         rows={scopeData?.stacks ?? []}
                         columns={stackColumns}
+                        rowActions={stackActions}
                         getRowId={s => s.name}
                         getRowLabel={s => s.name}
                         searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterStacks')}
@@ -1655,12 +1673,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             { id: 'name', header: translate(locale, 'xwhmSoftware.container.image'), mobileRole: 'primary', cell: r => <Tech>{r.name}</Tech> },
                             { id: 'desc', header: translate(locale, 'xwhmSoftware.common.description'), cell: r => <span className="text-[13px] text-text-2">{r.description}</span> },
                             { id: 'stars', header: translate(locale, 'xwhmSoftware.container.stars'), align: 'end', numeric: true, cell: r => formatNumber(r.stars, locale) },
+                          ]}
+                          rowActions={[
                             {
                               id: 'pull',
-                              mobileRole: 'actions',
-                              header: translate(locale, 'xwhmSoftware.container.action'),
-                              align: 'end',
-                              cell: r => (
+                              action: r => (
                                 <Button
                                   size="sm"
                                   variant="secondary"
@@ -1703,12 +1720,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                         numeric: true,
                         cell: r => (r.size ? <Tech>{r.size}</Tech> : '—'),
                       },
+                    ]}
+                    rowActions={[
                       {
-                        id: 'actions',
-                        header: translate(locale, 'common.actions'),
-                        align: 'end',
-                        mobileRole: 'actions',
-                        cell: r => (
+                        id: 'remove',
+                        action: r => (
                           <Button
                             size="sm"
                             variant="danger"
@@ -1769,12 +1785,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       { id: 'name', header: translate(locale, 'xwhmSoftware.container.network'), mobileRole: 'primary', cell: n => <Tech>{n.name}</Tech> },
                       { id: 'driver', header: translate(locale, 'xwhmSoftware.container.driver'), cell: n => n.driver ?? '—' },
                       { id: 'subnets', header: translate(locale, 'xwhmSoftware.container.subnets'), cell: n => <Tech>{n.subnets.join(', ') || '—'}</Tech> },
+                    ]}
+                    rowActions={[
                       {
-                        id: 'actions',
-                        mobileRole: 'actions',
-                        header: translate(locale, 'common.actions'),
-                        align: 'end',
-                        cell: n => (
+                        id: 'remove',
+                        action: n => (
                           <Button
                             size="sm"
                             variant="danger"
@@ -1796,12 +1811,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     columns={[
                       { id: 'name', header: translate(locale, 'xwhmSoftware.container.volume'), mobileRole: 'primary', cell: v => <Tech>{v.name}</Tech> },
                       { id: 'driver', header: translate(locale, 'xwhmSoftware.container.driver'), cell: v => <Tech>{v.driver}</Tech> },
+                    ]}
+                    rowActions={[
                       {
-                        id: 'actions',
-                        mobileRole: 'actions',
-                        header: translate(locale, 'common.actions'),
-                        align: 'end',
-                        cell: v => (
+                        id: 'remove',
+                        action: v => (
                           <Button
                             size="sm"
                             variant="danger"
