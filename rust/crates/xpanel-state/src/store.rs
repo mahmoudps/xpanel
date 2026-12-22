@@ -79,6 +79,17 @@ fn conflict(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Conflict, msg)
 }
 
+/// The first names of a refusal, `None` when there is none to name.
+fn named<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let names: Vec<&str> = names.collect();
+    let shown = names.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+    match names.len() {
+        0 => None,
+        n if n > 5 => Some(format!("{shown} (+{})", n - 5)),
+        _ => Some(shown),
+    }
+}
+
 fn already_exists(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Conflict, msg)
 }
@@ -325,7 +336,7 @@ impl StateStore {
     ) -> Result<()> {
         let rel = self
             .account_setting_path(account_id, setting)?
-            .ok_or_else(|| not_found(format!("account {account_id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
         self.write_setting_json(&rel, value, 0o600)
     }
 
@@ -449,7 +460,7 @@ impl StateStore {
     /// The file of the certificate `id`, wherever its owner keeps it.
     pub(crate) fn certificate_file(&self, id: &str) -> Result<String> {
         self.existing_rel(self.holding_rels(|s| paths::certificate(s, id))?)?
-            .ok_or_else(|| not_found(format!("state entry not found: certificate {id}")))
+            .ok_or_else(|| not_found("certificate not found"))
     }
 
     /// `rel` in the folder of a plan's or feature list's owner: root's server scope, or the
@@ -462,7 +473,7 @@ impl StateStore {
             .list_stored_resellers()?
             .into_iter()
             .find(|r| r.id == id)
-            .ok_or_else(|| not_found(format!("reseller {id} not found")))?;
+            .ok_or_else(|| not_found("reseller not found"))?;
         Ok(rel(Scope::Reseller(&reseller.username)))
     }
 
@@ -478,7 +489,7 @@ impl StateStore {
         };
         let acc = self
             .get_account_by_id(id)?
-            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
         Ok(rel(Scope::Account(&acc.username)))
     }
 
@@ -944,7 +955,7 @@ impl StateStore {
     ) -> Result<FeatureList> {
         let mut current = self
             .get_feature_list(id)?
-            .ok_or_else(|| not_found(format!("feature list {id} not found")))?;
+            .ok_or_else(|| not_found("feature list not found"))?;
         if let Some(name) = &patch.name {
             current.name = assert_name(name, "name")?;
         }
@@ -983,14 +994,15 @@ impl StateStore {
     pub fn delete_feature_list(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
         let plans = self.list_plans(None)?;
-        if plans.iter().any(|p| p.feature_list_id == valid_id) {
+        let users = plans.iter().filter(|p| p.feature_list_id == valid_id);
+        if let Some(users) = named(users.map(|p| p.name.as_str())) {
             return Err(conflict(format!(
-                "feature list {valid_id} is referenced by one or more plans"
+                "the feature list is still used by these plans: {users}"
             )));
         }
         let rel = self
             .existing_rel(self.catalog_rels(|s| paths::feature_list(s, &valid_id))?)?
-            .ok_or_else(|| not_found(format!("state entry not found: feature list {valid_id}")))?;
+            .ok_or_else(|| not_found("feature list not found"))?;
         self.run_locked_mutation_value("delete-feature-list", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-feature-list", &rel)
         })?;
@@ -1062,10 +1074,9 @@ impl StateStore {
             .iter()
             .any(|p| p.owner_id == valid.owner_id && p.name.eq_ignore_ascii_case(&valid.name))
         {
-            return Err(already_exists(format!(
-                "plan \"{}\" already exists",
-                valid.name
-            )));
+            return Err(
+                already_exists(format!("plan \"{}\" already exists", valid.name)).on_field("name"),
+            );
         }
         let rel = self.owner_rel(valid.owner_id.as_deref(), |s| paths::plan(s, &valid.id))?;
         let (res, _) = self.run_locked_mutation("create-plan", opts, |lease| {
@@ -1085,7 +1096,7 @@ impl StateStore {
     pub fn update_plan(&self, id: &str, patch: &PlanPatch, opts: &MutationOptions) -> Result<Plan> {
         let mut current = self
             .get_plan(id)?
-            .ok_or_else(|| not_found(format!("plan {id} not found")))?;
+            .ok_or_else(|| not_found("plan not found"))?;
         if let Some(name) = &patch.name {
             current.name = name.clone();
         }
@@ -1189,10 +1200,9 @@ impl StateStore {
                 && p.owner_id == valid.owner_id
                 && p.name.eq_ignore_ascii_case(&valid.name)
         }) {
-            return Err(already_exists(format!(
-                "plan \"{}\" already exists",
-                valid.name
-            )));
+            return Err(
+                already_exists(format!("plan \"{}\" already exists", valid.name)).on_field("name"),
+            );
         }
         let rel = self.owner_rel(valid.owner_id.as_deref(), |s| paths::plan(s, &valid.id))?;
         let (res, _) = self.run_locked_mutation("update-plan", opts, |lease| {
@@ -1212,14 +1222,15 @@ impl StateStore {
     pub fn delete_plan(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
         let accounts = self.list_stored_accounts(None)?;
-        if accounts.iter().any(|a| a.plan_id == valid_id) {
+        let users = accounts.iter().filter(|a| a.plan_id == valid_id);
+        if let Some(users) = named(users.map(|a| a.username.as_str())) {
             return Err(conflict(format!(
-                "plan {valid_id} is assigned to existing accounts"
+                "the plan is still used by these accounts: {users}"
             )));
         }
         let rel = self
             .existing_rel(self.catalog_rels(|s| paths::plan(s, &valid_id))?)?
-            .ok_or_else(|| not_found(format!("state entry not found: plan {valid_id}")))?;
+            .ok_or_else(|| not_found("plan not found"))?;
         self.run_locked_mutation_value("delete-plan", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-plan", &rel)
         })?;
@@ -1293,10 +1304,10 @@ impl StateStore {
             .iter()
             .any(|r| r.id == stored.id || r.username == stored.username)
         {
-            return Err(already_exists(format!(
-                "reseller \"{}\" already exists",
-                stored.username
-            )));
+            return Err(
+                already_exists(format!("reseller \"{}\" already exists", stored.username))
+                    .on_field("username"),
+            );
         }
         let rel = paths::reseller_file(&stored.username);
         let policy = reseller_policy(stored.clone());
@@ -1324,7 +1335,7 @@ impl StateStore {
             .list_stored_resellers()?
             .into_iter()
             .find(|r| r.id == valid_id)
-            .ok_or_else(|| not_found(format!("reseller {valid_id} not found")))?;
+            .ok_or_else(|| not_found("reseller not found"))?;
         let mut current = reseller_policy(raw);
         if let Some(acl) = &patch.acl {
             current.acl = acl.clone();
@@ -1419,7 +1430,7 @@ impl StateStore {
             .list_stored_resellers()?
             .into_iter()
             .find(|r| r.id == valid_id)
-            .ok_or_else(|| not_found(format!("state entry not found: reseller {valid_id}")))?;
+            .ok_or_else(|| not_found("reseller not found"))?;
         // The reseller's folder goes whole: its record, feature lists and preferences.
         let dir = self.path_for(&paths::reseller_dir(&reseller.username))?;
         let mut backup = Vec::new();
@@ -2049,7 +2060,7 @@ impl StateStore {
     ) -> Result<StoredAccount> {
         let mut current = self
             .get_account_by_id(id)?
-            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
         if let Some(email) = &patch.contact_email {
             current.contact_email = email.clone();
         }
@@ -2080,7 +2091,7 @@ impl StateStore {
     ) -> Result<StoredAccount> {
         let mut current = self
             .get_account_by_id(id)?
-            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
         current.database_remote_access = (!entries.is_empty()).then_some(entries);
         let valid = validate_account_file(&current)?;
         let rel = crate::paths::account_file(&valid.username);
@@ -2192,7 +2203,7 @@ impl StateStore {
     ) -> Result<StoredAccount> {
         let mut current = self
             .get_account_by_id(id)?
-            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
         if current.suspend_locked == Some(true) {
             return Err(conflict("account suspension state is locked"));
         }
@@ -2217,7 +2228,7 @@ impl StateStore {
     pub fn unsuspend_account(&self, id: &str, opts: &MutationOptions) -> Result<StoredAccount> {
         let mut current = self
             .get_account_by_id(id)?
-            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
         if current.home_move.is_some() {
             return Err(conflict("another account operation is in progress"));
         }
@@ -2243,7 +2254,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let acc = self
             .get_account_by_id(&valid_id)?
-            .ok_or_else(|| not_found(format!("account {valid_id} not found")))?;
+            .ok_or_else(|| not_found("account not found"))?;
 
         let acc_dir_rel = crate::paths::account_dir(&acc.username);
         let acc_dir = self.path_for(&acc_dir_rel)?;
@@ -2425,7 +2436,7 @@ impl StateStore {
     ) -> Result<Domain> {
         let mut current = self
             .get_domain_by_id(id)?
-            .ok_or_else(|| not_found(format!("domain {id} not found")))?;
+            .ok_or_else(|| not_found("domain not found"))?;
         let acc = self
             .get_account_by_id(&current.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -2504,7 +2515,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let dom = self
             .get_domain_by_id(&valid_id)?
-            .ok_or_else(|| not_found(format!("domain {valid_id} not found")))?;
+            .ok_or_else(|| not_found("domain not found"))?;
         if dom.kind == DomainKind::Primary {
             return Err(conflict("cannot delete an account's primary domain"));
         }
@@ -3019,7 +3030,7 @@ impl StateStore {
     ) -> Result<StoredServiceUser> {
         let mut current = self
             .get_service_user(id)?
-            .ok_or_else(|| not_found(format!("service user {id} not found")))?;
+            .ok_or_else(|| not_found("service user not found"))?;
         let acc = self
             .get_account_by_id(&current.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3068,7 +3079,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let user = self
             .get_service_user(&valid_id)?
-            .ok_or_else(|| not_found(format!("service user {valid_id} not found")))?;
+            .ok_or_else(|| not_found("service user not found"))?;
         let acc = self
             .get_account_by_id(&user.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3237,7 +3248,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let mut db = self
             .get_database(&valid_id)?
-            .ok_or_else(|| not_found(format!("database {valid_id} not found")))?;
+            .ok_or_else(|| not_found("database not found"))?;
         let acc = self
             .get_account_by_id(&db.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3271,7 +3282,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let mut db = self
             .get_database(&valid_id)?
-            .ok_or_else(|| not_found(format!("database {valid_id} not found")))?;
+            .ok_or_else(|| not_found("database not found"))?;
         let acc = self
             .get_account_by_id(&db.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3318,7 +3329,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let db = self
             .get_database(&valid_id)?
-            .ok_or_else(|| not_found(format!("database {valid_id} not found")))?;
+            .ok_or_else(|| not_found("database not found"))?;
         let acc = self
             .get_account_by_id(&db.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3585,7 +3596,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let user = self
             .get_database_user(&valid_id)?
-            .ok_or_else(|| not_found(format!("database user {valid_id} not found")))?;
+            .ok_or_else(|| not_found("database user not found"))?;
         let acc = self
             .get_account_by_id(&user.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3867,7 +3878,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let mut db = self
             .get_postgresql_database(&valid_id)?
-            .ok_or_else(|| not_found(format!("PostgreSQL database {valid_id} not found")))?;
+            .ok_or_else(|| not_found("PostgreSQL database not found"))?;
         let acc = self
             .get_account_by_id(&db.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -3900,7 +3911,7 @@ impl StateStore {
         let valid_id = assert_id(id, "id")?;
         let db = self
             .get_postgresql_database(&valid_id)?
-            .ok_or_else(|| not_found(format!("PostgreSQL database {valid_id} not found")))?;
+            .ok_or_else(|| not_found("PostgreSQL database not found"))?;
         let acc = self
             .get_account_by_id(&db.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
@@ -4081,7 +4092,7 @@ impl StateStore {
         let before = zone.records.len();
         zone.records.retain(|r| r.id != valid_id);
         if zone.records.len() == before {
-            return Err(not_found(format!("DNS record {valid_id} not found")));
+            return Err(not_found("DNS record not found"));
         }
         zone.serial = zone.serial.saturating_add(1);
         self.upsert_zone(&zone, opts)

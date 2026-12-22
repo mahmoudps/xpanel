@@ -132,7 +132,8 @@ removed, a signed-in owner can still revoke a known token with `POST /api/auth/a
 
 The API keeps no version numbers before launch: a change is a clean cutover of the contract, the SDK and the UI
 together. Errors are RFC 9457 problems with a stable `code`, `detail`, `fields` for validation, `stateChanged: false`
-when nothing changed and `unknownOutcome: true` when a change may or may not have happened.
+when nothing changed and `unknownOutcome: true` when a change may or may not have happened. A refusal about one input
+names it in `fields` as `{ "field": "username" }` (`XpanelError::on_field`), and the form shows the message there.
 
 ## 4. TypeScript SDK (`packages/sdk`)
 

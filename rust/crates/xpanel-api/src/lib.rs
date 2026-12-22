@@ -2786,10 +2786,13 @@ impl AppState {
                         p.chars().count() < xpanel_core::authz::ACCOUNT_SELF_PASSWORD_MIN_LENGTH
                     })
                 {
-                    return Err(ApiError::unchanged(
+                    return Err(XpanelError::with_detail(
                         ErrorCode::Validation,
                         "password must be at least 8 characters",
-                    ));
+                        [("stateChanged".to_owned(), json!(false))].into(),
+                    )
+                    .on_field("password")
+                    .into());
                 }
                 if let Some(pw) = pw {
                     let hashed = hash_password_argon2id(pw).await?;
