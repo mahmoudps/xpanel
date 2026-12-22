@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { Card, CardHeader } from '../../../components/Card.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
@@ -53,7 +53,7 @@ export function TeamActivity() {
       mobileRole: 'secondary',
       cell: row => <span><Bdi>{row.caller}</Bdi> ({row.kind === 'owner' ? translate(locale, 'xpanelGeneral.teamActivity.owner') : translate(locale, 'xpanelGeneral.teamActivity.team')})</span>,
     },
-    { id: 'at', header: translate(locale, 'xpanelGeneral.teamActivity.time'), mobileRole: 'secondary', cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
+    { id: 'at', header: translate(locale, 'xpanelGeneral.teamActivity.time'), mobileRole: 'secondary', cell: row => <DateCell>{formatDateTime(row.at, locale)}</DateCell> },
     {
       id: 'outcome',
       header: t('common.status'),
@@ -74,21 +74,23 @@ export function TeamActivity() {
           </div>
         }
       />
-      {error && !data ? (
-        <ErrorState message={extractErrorMessage(error, locale).message} onRetry={() => void reload()} />
-      ) : loading && !data ? (
-        <TableSkeleton rows={5} columns={4} />
-      ) : (
-        <DataTable
-          rows={entries}
-          columns={columns}
-          getRowId={row => row.id}
-          getRowLabel={row => `${row.action} ${row.caller} ${row.target}`}
-          searchable
-          emptyTitle={translate(locale, 'xpanelGeneral.teamActivity.noActivityRecorded')}
-          emptyDescription={translate(locale, 'xpanelGeneral.teamActivity.signinsChangesAccountAppearHere')}
-        />
-      )}
+      <CardBody>
+        {error && !data ? (
+          <ErrorState message={extractErrorMessage(error, locale).message} onRetry={() => void reload()} />
+        ) : loading && !data ? (
+          <TableSkeleton rows={5} columns={4} />
+        ) : (
+          <DataTable
+            rows={entries}
+            columns={columns}
+            getRowId={row => row.id}
+            getRowLabel={row => `${row.action} ${row.caller} ${row.target}`}
+            searchable
+            emptyTitle={translate(locale, 'xpanelGeneral.teamActivity.noActivityRecorded')}
+            emptyDescription={translate(locale, 'xpanelGeneral.teamActivity.signinsChangesAccountAppearHere')}
+          />
+        )}
+      </CardBody>
     </Card>
   )
 }

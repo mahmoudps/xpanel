@@ -20,8 +20,9 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
@@ -334,7 +335,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: translate(locale, 'xwhmMail.mailMarketing.campaign'),
       sortValue: (r) => r.name,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <span>{r.name}</span>
           <Bdi className="text-muted text-[12px]">{r.fromAddress}</Bdi>
         </div>
@@ -370,59 +371,65 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       sortValue: (r) => r.sent,
       cell: (r) => `${formatNumber(r.sent, locale)} / ${formatNumber(r.failed, locale)}`,
     },
+  ];
+
+  const campaignActions: readonly RowAction<MarketingCampaign>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          {r.status === 'draft' || r.status === 'paused' ? (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() =>
-                void runAction(
-                  'campaigns/start',
-                  { id: r.id },
-                  translate(locale, 'xwhmMail.mailMarketing.campaignStarted'),
-                )
-              }
-            >
-              {translate(locale, 'xwhmMail.mailMarketing.start')}
-            </Button>
-          ) : null}
-          {r.status === 'sending' || r.status === 'scheduled' ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() =>
-                void runAction(
-                  'campaigns/pause',
-                  { id: r.id },
-                  translate(locale, 'xwhmMail.mailMarketing.campaignPaused'),
-                )
-              }
-            >
-              {translate(locale, 'xwhmMail.mailMarketing.pause')}
-            </Button>
-          ) : null}
-          <Button size="sm" variant="ghost" onClick={() => setTestCampaign(r)}>
-            {translate(locale, 'xwhmMail.mailMarketing.test')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              setConfirmDelete({
-                op: 'campaigns/remove',
-                payload: { id: r.id },
-                label: r.name,
-              })
-            }
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'run',
+      action: r => r.status === 'draft' || r.status === 'paused' ? (
+        <Button
+          size="sm"
+          variant="primary"
+          onClick={() =>
+            void runAction(
+              'campaigns/start',
+              { id: r.id },
+              translate(locale, 'xwhmMail.mailMarketing.campaignStarted'),
+            )
+          }
+        >
+          {translate(locale, 'xwhmMail.mailMarketing.start')}
+        </Button>
+      ) : (r.status === 'sending' || r.status === 'scheduled') && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() =>
+            void runAction(
+              'campaigns/pause',
+              { id: r.id },
+              translate(locale, 'xwhmMail.mailMarketing.campaignPaused'),
+            )
+          }
+        >
+          {translate(locale, 'xwhmMail.mailMarketing.pause')}
+        </Button>
+      ),
+    },
+    {
+      id: 'test',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => setTestCampaign(r)}>
+          {translate(locale, 'xwhmMail.mailMarketing.test')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            setConfirmDelete({
+              op: 'campaigns/remove',
+              payload: { id: r.id },
+              label: r.name,
+            })
+          }
+        >
+          {t('common.delete')}
+        </Button>
       ),
     },
   ];
@@ -451,46 +458,50 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       id: 'addedAt',
       header: translate(locale, 'xwhmMail.mailMarketing.added'),
       sortValue: (r) => r.addedAt,
-      cell: (r) => formatTimestamp(r.addedAt, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.addedAt, locale)}</DateCell>,
+    },
+  ];
+
+  const subscriberActions: readonly RowAction<MarketingSubscriber>[] = [
+    {
+      id: 'subscription',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            void runAction(
+              'subscribers/status',
+              {
+                address: r.address,
+                status: r.status === 'subscribed' ? 'unsubscribed' : 'subscribed',
+              },
+              translate(locale, 'xwhmMail.mailMarketing.subscriberStatusUpdated'),
+            )
+          }
+        >
+          {r.status === 'subscribed'
+            ? translate(locale, 'xwhmMail.mailMarketing.unsubscribe')
+            : translate(locale, 'xwhmMail.mailMarketing.resubscribe')}
+        </Button>
+      ),
     },
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              void runAction(
-                'subscribers/status',
-                {
-                  address: r.address,
-                  status: r.status === 'subscribed' ? 'unsubscribed' : 'subscribed',
-                },
-                translate(locale, 'xwhmMail.mailMarketing.subscriberStatusUpdated'),
-              )
-            }
-          >
-            {r.status === 'subscribed'
-              ? translate(locale, 'xwhmMail.mailMarketing.unsubscribe')
-              : translate(locale, 'xwhmMail.mailMarketing.resubscribe')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              void runAction(
-                'subscribers/remove',
-                { address: r.address },
-                translate(locale, 'xwhmMail.mailMarketing.subscriberRemoved'),
-              )
-            }
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'delete',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            void runAction(
+              'subscribers/remove',
+              { address: r.address },
+              translate(locale, 'xwhmMail.mailMarketing.subscriberRemoved'),
+            )
+          }
+        >
+          {t('common.delete')}
+        </Button>
       ),
     },
   ];
@@ -512,39 +523,43 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: translate(locale, 'xwhmMail.mailMarketing.format'),
       cell: (r) => <StatusBadge tone="info" label={r.format.toUpperCase()} />,
     },
+  ];
+
+  const templateActions: readonly RowAction<MarketingTemplate>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              void runAction(
-                'templates/duplicate',
-                { id: r.id },
-                translate(locale, 'xwhmMail.mailMarketing.templateDuplicated'),
-              )
-            }
-          >
-            {translate(locale, 'xwhmMail.mailMarketing.duplicate')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              setConfirmDelete({
-                op: 'templates/remove',
-                payload: { id: r.id },
-                label: r.name,
-              })
-            }
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'duplicate',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            void runAction(
+              'templates/duplicate',
+              { id: r.id },
+              translate(locale, 'xwhmMail.mailMarketing.templateDuplicated'),
+            )
+          }
+        >
+          {translate(locale, 'xwhmMail.mailMarketing.duplicate')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            setConfirmDelete({
+              op: 'templates/remove',
+              payload: { id: r.id },
+              label: r.name,
+            })
+          }
+        >
+          {t('common.delete')}
+        </Button>
       ),
     },
   ];
@@ -579,39 +594,43 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         />
       ),
     },
+  ];
+
+  const flowActions: readonly RowAction<MarketingFlow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() =>
-              void runAction(
-                'flows/toggle',
-                { id: r.id },
-                translate(locale, 'xwhmMail.mailMarketing.flowStateToggled'),
-              )
-            }
-          >
-            {r.enabled ? translate(locale, 'xwhmMail.mailMarketing.disable') : translate(locale, 'xwhmMail.mailMarketing.enable')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              setConfirmDelete({
-                op: 'flows/remove',
-                payload: { id: r.id },
-                label: r.name,
-              })
-            }
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'toggle',
+      action: r => (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() =>
+            void runAction(
+              'flows/toggle',
+              { id: r.id },
+              translate(locale, 'xwhmMail.mailMarketing.flowStateToggled'),
+            )
+          }
+        >
+          {r.enabled ? translate(locale, 'xwhmMail.mailMarketing.disable') : translate(locale, 'xwhmMail.mailMarketing.enable')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            setConfirmDelete({
+              op: 'flows/remove',
+              payload: { id: r.id },
+              label: r.name,
+            })
+          }
+        >
+          {t('common.delete')}
+        </Button>
       ),
     },
   ];
@@ -676,6 +695,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 <DataTable
                   rows={data?.campaigns ?? []}
                   columns={campaignColumns}
+                  rowActions={campaignActions}
                   getRowId={(r) => r.id}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.mailMarketing.searchCampaignSender')}
@@ -695,6 +715,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                   <DataTable
                     rows={data?.subscribers ?? []}
                     columns={subscriberColumns}
+                    rowActions={subscriberActions}
                     getRowId={(r) => r.address}
                     searchable
                     searchPlaceholder={translate(locale, 'xwhmMail.mailMarketing.searchSubscriberEmail')}
@@ -731,6 +752,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 <DataTable
                   rows={data?.templates ?? []}
                   columns={templateColumns}
+                  rowActions={templateActions}
                   getRowId={(r) => r.id}
                   toolbarExtra={
                     <Button variant="secondary" onClick={() => setTemplateDialogOpen(true)}>
@@ -750,6 +772,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                   <DataTable
                     rows={data?.flows ?? []}
                     columns={flowColumns}
+                    rowActions={flowActions}
                     getRowId={(r) => r.id}
                     emptyTitle={translate(locale, 'xwhmMail.mailMarketing.noAutomationFlows')}
                     emptyDescription={translate(locale, 'xwhmMail.mailMarketing.flowsAutomaticallyQueueFollowupMessages')}

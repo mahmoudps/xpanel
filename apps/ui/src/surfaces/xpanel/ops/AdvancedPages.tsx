@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatDuration, toAsciiDigits } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useToast } from '../../../components/Toast.tsx'
@@ -24,9 +24,10 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder, describeCronExpression } from '../../../components/CronBuilder.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -383,42 +384,48 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           </div>
         ),
       },
-      {
-        id: 'actions',
-        header: translate(locale, 'xpanelOps.advanced.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: row => (
-          <div className="flex items-center justify-end gap-2">
-            {data?.capabilities.runNow && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={runningId === row.id}
-                onClick={() => void runJobNow(row)}
-              >
-                <Play className="size-3.5" />
-                {translate(locale, 'xpanelOps.common.run')}
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" onClick={() => openEdit(row)}>
-              {translate(locale, 'common.edit')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              iconOnly
-              aria-label={translate(locale, 'xpanelOps.advanced.deleteJob')}
-              onClick={() => setConfirmDelete(row)}
-            >
-              <Trash2 className="size-4 text-bad" />
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [locale, data?.capabilities.runNow, runningId, toggleEnabled, runJobNow],
+    [locale, toggleEnabled],
   )
+
+  const rowActions: readonly RowAction<CronJobRecord>[] = [
+    {
+      id: 'run',
+      action: row => data?.capabilities.runNow && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={runningId === row.id}
+          onClick={() => void runJobNow(row)}
+        >
+          <Play className="size-3.5" />
+          {translate(locale, 'xpanelOps.common.run')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: row => (
+        <Button size="sm" variant="ghost" onClick={() => openEdit(row)}>
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          iconOnly
+          aria-label={translate(locale, 'xpanelOps.advanced.deleteJob')}
+          onClick={() => setConfirmDelete(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   const stats: readonly StatItem[] = data
     ? [
@@ -435,7 +442,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         {
           id: 'runtime',
           label: translate(locale, 'xpanelOps.advanced.maxRuntime'),
-          value: `${data.capacity.maxRuntimeSec}s`,
+          value: formatDuration(data.capacity.maxRuntimeSec, locale),
         },
         {
           id: 'mailto',
@@ -482,6 +489,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
 
           <DataTable
             columns={columns}
+            rowActions={rowActions}
             rows={[...data.jobs]}
             getRowId={r => r.id}
             getRowLabel={r => r.command}
@@ -637,7 +645,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             </Field>
             <Field
               label={translate(locale, 'xpanelOps.advanced.maxRuntimeSeconds')}
-              hint={data ? `${translate(locale, 'xpanelOps.advanced.up')} ${data.capacity.maxRuntimeSec}s` : undefined}
+              hint={data ? `${translate(locale, 'xpanelOps.advanced.up')} ${formatDuration(data.capacity.maxRuntimeSec, locale)}` : undefined}
             >
               {fieldProps => (
                 <Input
@@ -859,6 +867,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                 <p className="text-xs text-muted">
                   {translate(locale, 'common.status')}: <TechnicalCode>{response.result.status ?? 'ok'}</TechnicalCode>
                 </p>
+                {response.result.truncated && <StatusBadge tone="warn" label={translate(locale, 'xpanelOps.advanced.truncated')} />}
                 {response.result.records && response.result.records.length > 0 ? (
                   <ul className="space-y-1.5 rounded-control border border-line bg-subtle p-3">
                     {response.result.records.map((rec, idx) => (
@@ -884,7 +893,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                   {
                     id: 'rtt',
                     label: translate(locale, 'xpanelOps.advanced.averageRtt'),
-                    value: response.result.rtt ? `${response.result.rtt.avgMs} ms` : '—',
+                    value: response.result.rtt ? <Bdi>{`${response.result.rtt.avgMs} ms`}</Bdi> : '—',
                   },
                 ]}
               />
@@ -934,7 +943,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                   {
                     id: 'elapsed',
                     label: translate(locale, 'xpanelOps.advanced.elapsedTime'),
-                    value: typeof response.result.elapsedMs === 'number' ? `${response.result.elapsedMs} ms` : '—',
+                    value: typeof response.result.elapsedMs === 'number' ? <Bdi>{`${response.result.elapsedMs} ms`}</Bdi> : '—',
                   },
                 ]}
               />
@@ -1121,33 +1130,33 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
           description={translate(locale, 'xpanelOps.advanced.addDomainBeforeConfiguringDirectory')}
         />
       ) : (
-        <div className="space-y-6">
+        <Columns peers>
           <Card>
-            <CardHeader title={translate(locale, 'xpanelOps.common.targetDomain')} />
+            <CardHeader
+              title={translate(locale, 'xpanelOps.common.targetDomain')}
+              subtitle={data && (
+                <div className="flex flex-wrap gap-x-4">
+                  <p>
+                    {translate(locale, 'xpanelOps.common.path')}: <TechnicalCode>{data.context.path}</TechnicalCode>
+                  </p>
+                  <p>
+                    {translate(locale, 'xpanelOps.common.engine')}: <TechnicalCode>{data.context.engine}</TechnicalCode>
+                  </p>
+                </div>
+              )}
+            />
             <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-                <Field label={translate(locale, 'xpanelOps.common.domain')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={selectedDomainId}
-                      onValueChange={selectDomain}
-                      options={domains.map(d => ({ value: d.id, label: d.name }))}
-                    />
-                  )}
-                </Field>
-                {data && (
-                  <div className="text-xs text-muted space-y-1">
-                    <p>
-                      {translate(locale, 'xpanelOps.common.path')}: <TechnicalCode>{data.context.path}</TechnicalCode>
-                    </p>
-                    <p>
-                      {translate(locale, 'xpanelOps.common.engine')}: <TechnicalCode>{data.context.engine}</TechnicalCode>
-                    </p>
-                  </div>
+              <Field label={translate(locale, 'xpanelOps.common.domain')}>
+                {fieldProps => (
+                  <Select
+                    id={fieldProps.id}
+                    ariaDescribedBy={fieldProps.describedBy}
+                    value={selectedDomainId}
+                    onValueChange={selectDomain}
+                    options={domains.map(d => ({ value: d.id, label: d.name }))}
+                  />
                 )}
-              </div>
+              </Field>
             </CardBody>
           </Card>
 
@@ -1181,7 +1190,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
-        </div>
+        </Columns>
       )}
     </OpsPageShell>
   )
@@ -1288,12 +1297,11 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                 mobileRole: 'primary',
                 cell: r => <TechnicalCode>{r.path}</TechnicalCode>,
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'xpanelOps.advanced.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'delete',
+                action: r => (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1453,12 +1461,11 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
                 mobileRole: 'secondary',
                 cell: r => <TechnicalCode>{r.extensions.join(' ')}</TechnicalCode>,
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'xpanelOps.advanced.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'delete',
+                action: r => (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1483,7 +1490,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
               <CardBody>
                 <div className="space-y-2">
                   {data.system.map(sys => (
-                    <div key={sys.handler} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <div key={sys.handler} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
                       <TechnicalCode>{sys.handler}</TechnicalCode>
                       <TechnicalCode>{sys.extensions.join(' ')}</TechnicalCode>
                     </div>
@@ -1642,12 +1649,11 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
                 mobileRole: 'secondary',
                 cell: r => <TechnicalCode>{r.extensions.join(' ')}</TechnicalCode>,
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'xpanelOps.advanced.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'delete',
+                action: r => (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1939,7 +1945,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 </div>
 
                 {selectedFn && selectedFn.params.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     {selectedFn.params.map(p => (
                       <Field key={p} label={p}>
                         {fieldProps => (
@@ -1982,7 +1988,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 readOnly
                 rows={14}
                 aria-label={translate(locale, 'xpanelOps.advanced.apiResponsePayload')}
-                className="ds-input min-h-[260px] py-2 font-mono text-[13px]"
+                className="ds-input font-mono text-[13px]"
                 value={callResult.json !== undefined ? JSON.stringify(callResult.json, null, 2) : callResult.raw}
               />
             </CardBody>
@@ -2001,7 +2007,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 readOnly
                 rows={12}
                 aria-label={translate(locale, 'xpanelOps.advanced.apiResponsePayload')}
-                className="ds-input min-h-[220px] py-2 font-mono text-[13px]"
+                className="ds-input font-mono text-[13px]"
                 value={fallbackResult}
               />
             </CardBody>

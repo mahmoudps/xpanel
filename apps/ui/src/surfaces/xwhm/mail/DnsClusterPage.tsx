@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -339,6 +339,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     }
   }
 
+  const roles = [
+    { value: 'synchronize', label: translate(locale, 'xwhmMail.dnsCluster.synchronize') },
+    { value: 'write-only', label: translate(locale, 'xwhmMail.dnsCluster.writeonly') },
+    { value: 'standalone', label: translate(locale, 'xwhmMail.dnsCluster.standalone') },
+  ]
+
   const memberColumns = useMemo<DataTableColumn<ClusterMember>[]>(() => [
     {
       id: 'name',
@@ -356,7 +362,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     {
       id: 'role',
       header: translate(locale, 'xwhmMail.dnsCluster.role'),
-      cell: r => <StatusBadge tone="info" label={r.role} />,
+      cell: r => <StatusBadge tone="info" label={roles.find(role => role.value === r.role)?.label ?? r.role} />,
       sortValue: r => r.role,
     },
     {
@@ -375,23 +381,26 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       ),
       mobileRole: 'metric',
     },
+  ], [locale, t])
+
+  const memberActions: readonly RowAction<ClusterMember>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => void handleResetMember(r.name)}>
-            {translate(locale, 'common.reset')}
-          </Button>
-          <Button variant="ghost" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveMember(r)}>
-            <Trash2 className="size-4 text-bad" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'reset',
+      action: r => (
+        <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => void handleResetMember(r.name)}>
+          {translate(locale, 'common.reset')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="ghost" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveMember(r)}>
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const membersTab = loading ? (
     <TableSkeleton rows={4} columns={5} />
@@ -402,6 +411,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       <DataTable
         rows={cluster?.members ?? []}
         columns={memberColumns}
+        rowActions={memberActions}
         getRowId={r => r.name}
         getRowLabel={r => r.name}
         searchable
@@ -449,16 +459,19 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                 )}
               </Field>
               <LiveFormNotice form={settingsForm} />
-              <Switch
-                checked={enabled}
-                onCheckedChange={setEnabled}
-                label={translate(locale, 'xwhmMail.dnsCluster.enableDnsClusterSynchronization')}
-              />
-              <Field label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
-                {({ id, describedBy, invalid }) => (
-                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={1000} technicalLtr value={threshold} onChange={e => setThreshold(e.target.value)} />
-                )}
-              </Field>
+              <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
+                <Switch
+                  className="max-sm:w-full"
+                  checked={enabled}
+                  onCheckedChange={setEnabled}
+                  label={translate(locale, 'xwhmMail.dnsCluster.enableDnsClusterSynchronization')}
+                />
+                <Field className="w-full sm:w-72" label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
+                  {({ id, describedBy, invalid }) => (
+                    <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={1000} technicalLtr value={threshold} onChange={e => setThreshold(e.target.value)} />
+                  )}
+                </Field>
+              </div>
             </div>
           </CardBody>
           <CardFooter>
@@ -487,12 +500,11 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
           { id: 'name', header: translate(locale, 'xwhmMail.dnsCluster.memberHostHeader'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
           { id: 'address', header: translate(locale, 'xwhmMail.dnsCluster.address'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
           { id: 'hint', header: translate(locale, 'xwhmMail.dnsCluster.tokenHint'), cell: r => <Bdi className="font-mono">…{r.hint}</Bdi>, mobileRole: 'metric' },
+        ]}
+        rowActions={[
           {
-            id: 'actions',
-            header: t('common.actions'),
-            align: 'end',
-            mobileRole: 'actions',
-            cell: r => (
+            id: 'revoke',
+            action: r => (
               <Button variant="danger" size="sm" onClick={() => setRevokeInbound(r)}>
                 {translate(locale, 'xwhmMail.dnsCluster.revoke')}
               </Button>
@@ -584,25 +596,22 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                 { id: 'address', header: translate(locale, 'xwhmMail.dnsCluster.ipAddress'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
                 { id: 'transfer', header: translate(locale, 'xwhmMail.dnsCluster.zoneTransfer'), cell: r => axfrAnswer(locale, r.transferAllowed) },
                 { id: 'notify', header: translate(locale, 'xwhmMail.dnsCluster.changeNotices'), cell: r => axfrAnswer(locale, r.notified) },
+              ]}
+              rowActions={[
+                { id: 'compare', action: r => <CompareZones peer={r.name} /> },
                 {
-                  id: 'actions',
-                  header: t('common.actions'),
-                  align: 'end',
-                  mobileRole: 'actions',
-                  cell: r => (
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <CompareZones peer={r.name} />
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        iconOnly
-                        disabled={savingPeers}
-                        aria-label={t('common.delete')}
-                        onClick={() => void saveAxfrPeers((secCluster?.policy.peers ?? []).filter(peer => peer.name !== r.name))}
-                      >
-                        <Trash2 className="size-4 text-bad" aria-hidden="true" />
-                      </Button>
-                    </div>
+                  id: 'delete',
+                  action: r => (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      disabled={savingPeers}
+                      aria-label={t('common.delete')}
+                      onClick={() => void saveAxfrPeers((secCluster?.policy.peers ?? []).filter(peer => peer.name !== r.name))}
+                    >
+                      <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                    </Button>
                   ),
                 },
               ]}
@@ -690,11 +699,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                   id={id}
                   value={mRole}
                   onValueChange={v => setMRole(v as typeof mRole)}
-                  options={[
-                    { value: 'synchronize', label: translate(locale, 'xwhmMail.dnsCluster.synchronize') },
-                    { value: 'write-only', label: translate(locale, 'xwhmMail.dnsCluster.writeonly') },
-                    { value: 'standalone', label: translate(locale, 'xwhmMail.dnsCluster.standalone') },
-                  ]}
+                  options={roles}
                 />
               )}
             </Field>

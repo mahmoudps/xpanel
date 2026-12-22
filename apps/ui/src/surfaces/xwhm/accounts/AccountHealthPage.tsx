@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import {
   Bdi,
   Button,
+  CutNotice,
   DataTable,
   Dialog,
   Drawer,
@@ -17,6 +18,7 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
@@ -281,25 +283,28 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
         />
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<RowAction<AccountHealthRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setSelectedAccount(row)}>
-            {t('common.details')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => { void runHealthCheck([row.username]) }}
-            disabled={checking}
-          >
-            {translate(locale, 'xwhmAccounts.accountHealth.recheck')}
-          </Button>
-        </div>
+      id: 'details',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => setSelectedAccount(row)}>
+          {t('common.details')}
+        </Button>
+      ),
+    },
+    {
+      id: 'recheck',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => { void runHealthCheck([row.username]) }}
+          disabled={checking}
+        >
+          {translate(locale, 'xwhmAccounts.accountHealth.recheck')}
+        </Button>
       ),
     },
   ], [locale, t, checking, runHealthCheck])
@@ -332,6 +337,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
         <DataTable
           rows={filteredRows}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.username}
           getRowLabel={row => row.username}
           selectable
@@ -347,19 +353,17 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                   <Bdi>{formatDateTime(observedAt, locale)}</Bdi>
                 </span>
               )}
-              <div className="w-44">
-                <Select
-                  ariaLabel={t('common.filter')}
-                  value={filter}
-                  onValueChange={v => setFilter(v as typeof filter)}
-                  options={[
-                    { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
-                    { value: 'problem', label: translate(locale, 'xwhmAccounts.accountHealth.problemsLabel') },
-                    { value: 'unavailable', label: translate(locale, 'xwhmAccounts.accountHealth.unverifiedChecks') },
-                    { value: 'ok', label: translate(locale, 'xwhmAccounts.accountHealth.healthyLabel') },
-                  ]}
-                />
-              </div>
+              <Select
+                ariaLabel={t('common.filter')}
+                value={filter}
+                onValueChange={v => setFilter(v as typeof filter)}
+                options={[
+                  { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
+                  { value: 'problem', label: translate(locale, 'xwhmAccounts.accountHealth.problemsLabel') },
+                  { value: 'unavailable', label: translate(locale, 'xwhmAccounts.accountHealth.unverifiedChecks') },
+                  { value: 'ok', label: translate(locale, 'xwhmAccounts.accountHealth.healthyLabel') },
+                ]}
+              />
             </div>
           }
           emptyTitle={translate(locale, 'xwhmAccounts.accountHealth.noAccountsChecked')}
@@ -460,6 +464,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                       ))}
                     </ul>
                   )}
+                  {check.items && (check.omitted ?? 0) > 0 && <CutNotice shown={check.items.length} />}
                   {fix && (
                     <div>
                       <Link to={fix.to} className="text-[13px] font-semibold text-accent hover:underline">

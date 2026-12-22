@@ -1,6 +1,6 @@
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, Drawer, ErrorState, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
+import { ActionMenu, Bdi, Button, ConfirmDialog, CutNotice, DataTable, Drawer, ErrorState, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -105,7 +105,7 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
               onValueChange={setChosen}
               options={domains.map(value => ({ value, label: value, technical: true }))}
             />
-            {data.truncated && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.providerRecords.onlyFirst500Records')} />}
+            {data.truncated && <CutNotice shown={data.records.length} />}
             <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open(null)}>{translate(locale, 'xwhmMail.common.addRecord')}</Button>
           </div>
         )}
@@ -117,9 +117,11 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
           { id: 'content', header: translate(locale, 'xwhmMail.providerRecords.value'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono text-[13px] wrap-anywhere">{row.priority === null ? row.content : `${row.priority} ${row.content}`}</Bdi> },
           { id: 'ttl', header: 'TTL', numeric: true, cell: (row) => row.ttl === 1 ? translate(locale, 'xwhmMail.providerRecords.automatic') : <Bdi>{row.ttl}</Bdi> },
           { id: 'proxied', header: translate(locale, 'xwhmMail.providerRecords.proxy'), cell: (row) => row.proxied ? t('common.enabled') : t('common.disabled') },
+        ]}
+        rowActions={[
           {
-            id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-            cell: (row) => (
+            id: 'more',
+            action: row => (
               <ActionMenu
                 label={`${t('common.actions')}: ${name(row)}`}
                 items={[

@@ -1,6 +1,6 @@
 import { KeyRound, Play } from 'lucide-react'
 import { useState } from 'react'
-import { Bdi, Button, CodeBlock, Dialog, StatusBadge, type DataTableColumn } from '../../../components/index.ts'
+import { Bdi, DateCell, Button, CodeBlock, Dialog, StatusBadge, type DataTableColumn } from '../../../components/index.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { RecordList, runLabel, type RecordField, type RecordsView, type RecordValues, type TaskRun } from './RecordList.tsx'
@@ -106,7 +106,7 @@ const two = (value: number) => String(value).padStart(2, '0')
 
 /** When a task runs, in words; the server's timers use UTC. */
 function scheduleText(task: Task, locale: LocaleCode): string {
-  const clock = `${two(task.hour)}:${two(task.minute)} UTC`
+  const clock = translate(locale, 'xwhmServer.schedulerLists.clock', { time: `${two(task.hour)}:${two(task.minute)}` })
   switch (task.cycle) {
     case 'seconds': return translate(locale, 'xwhmServer.schedulerLists.everyEveryS', { every: task.every })
     case 'minutes': return translate(locale, 'xwhmServer.schedulerLists.everyEveryMin', { every: task.every })
@@ -317,7 +317,7 @@ export function WebhookList() {
         columns={(view) => [
           nameColumn<Webhook>(locale),
           { id: 'script', header: translate(locale, 'xwhmServer.schedulerLists.script'), mobileRole: 'secondary', cell: (row) => nameIn(view.scripts, row.scriptId) },
-          { id: 'created', header: translate(locale, 'xwhmServer.schedulerLists.added'), cell: (row) => <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi> },
+          { id: 'created', header: translate(locale, 'xwhmServer.schedulerLists.added'), cell: (row) => <DateCell>{formatTimestamp(row.createdAt, locale)}</DateCell> },
           lastRunColumn(view, locale),
         ]}
         actions={[{

@@ -906,7 +906,6 @@
       "colState": "الحالة",
       "colCount": "مرات الرصد",
       "colLastSeen": "آخر رصد",
-      "colActions": "الإجراءات",
       "acknowledge": "استلام",
       "resolve": "حلّ",
       "acknowledgedToast": "استُلم التنبيه",

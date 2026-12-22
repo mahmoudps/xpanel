@@ -6,6 +6,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   ErrorState,
   Field,
   LiveFormNotice,
@@ -191,109 +192,110 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
           onRetry={() => void loadAll()}
         />
       ) : (
-        <div data-ds-dashboard="true" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <Card className="lg:col-span-7">
-            <CardHeader
-              title={translate(locale, 'xwhmServer.myPreferences.administratorWorkspacePreferences')}
-              subtitle={translate(locale, 'xwhmServer.myPreferences.lastSavedUpdatedat', { updatedAt: formatTimestamp(prefsData?.updatedAt, locale) })}
-              actions={<SlidersHorizontal className="size-4 text-text-2" />}
-            />
-            <CardBody className="ds-form">
-              <LiveFormNotice form={prefsForm} />
-              <Field label={translate(locale, 'xwhmServer.myPreferences.interfaceLanguage')}>
-                {({ id }) => (
-                  <Select
-                    id={id}
-                    value={language}
-                    onValueChange={(v) => setPrefLanguage(v as 'en' | 'ar')}
-                    options={DEFAULT_OFFERED_LOCALES.map(item => ({ value: item.tag, label: `${item.nativeName} (${item.dir.toUpperCase()})` }))}
-                  />
-                )}
-              </Field>
-
-              <Field label={translate(locale, 'xwhmServer.myPreferences.colorScheme')}>
-                {({ id }) => (
-                  <Select
-                    id={id}
-                    value={theme}
-                    onValueChange={(v) => setPrefTheme(v as 'light' | 'dark')}
-                    options={[
-                      { value: 'light', label: translate(locale, 'xwhmServer.common.light') },
-                      { value: 'dark', label: translate(locale, 'xwhmServer.common.dark') },
-                    ]}
-                  />
-                )}
-              </Field>
-
-              <Field label={translate(locale, 'xwhmServer.myPreferences.informationDensity')}>
-                {({ id }) => (
-                  <Select
-                    id={id}
-                    value={density}
-                    onValueChange={(v) => setPrefDensity(v as 'comfortable' | 'compact')}
-                    options={[
-                      { value: 'comfortable', label: translate(locale, 'xwhmServer.common.comfortable') },
-                      { value: 'compact', label: translate(locale, 'xwhmServer.common.compact') },
-                    ]}
-                  />
-                )}
-              </Field>
-            </CardBody>
-            <CardFooter>
-              <Button
-                variant="primary"
-                leadingIcon={<Save className="size-4" />}
-                loading={savingPrefs}
-                onClick={() => void handleSavePreferences()}
-              >
-                {translate(locale, 'xwhmServer.myPreferences.savePreferences')}
-              </Button>
-            </CardFooter>
-          </Card>
-
-          {uiPrefsData ? (
-            <Card className="lg:col-span-5">
+        <div data-ds-dashboard="true">
+          <Columns split="7:5">
+            <Card>
               <CardHeader
-                title={translate(locale, 'xwhmServer.myPreferences.shellPresentationVariant')}
-                subtitle={translate(locale, 'xwhmServer.myPreferences.lastSavedUpdatedat', { updatedAt: formatTimestamp(uiPrefsData.updatedAt, locale) })}
+                title={translate(locale, 'xwhmServer.myPreferences.administratorWorkspacePreferences')}
+                subtitle={translate(locale, 'xwhmServer.myPreferences.lastSavedUpdatedat', { updatedAt: formatTimestamp(prefsData?.updatedAt, locale) })}
+                actions={<SlidersHorizontal className="size-4 text-text-2" />}
               />
-              <CardBody className="ds-form">
-                <LiveFormNotice form={uiThemeForm} />
-                <Field label={translate(locale, 'xwhmServer.myPreferences.interfacePreset')}>
+              <CardBody className="grid grid-cols-1 items-start gap-4 sm:grid-cols-3">
+                <LiveFormNotice form={prefsForm} className="sm:col-span-3" />
+                <Field label={translate(locale, 'xwhmServer.myPreferences.interfaceLanguage')}>
                   {({ id }) => (
                     <Select
                       id={id}
-                      value={uiTheme}
-                      onValueChange={setUiTheme}
-                      options={(uiPrefsData.choices?.length
-                        ? uiPrefsData.choices
-                        : [{ id: uiTheme, label: uiTheme }]
-                      ).map((c) => ({ value: c.id, label: c.label ?? builtInThemeLabel(c.id, locale) }))}
+                      value={language}
+                      onValueChange={(v) => setPrefLanguage(v as 'en' | 'ar')}
+                      options={DEFAULT_OFFERED_LOCALES.map(item => ({ value: item.tag, label: `${item.nativeName} (${item.dir.toUpperCase()})` }))}
+                    />
+                  )}
+                </Field>
+
+                <Field label={translate(locale, 'xwhmServer.myPreferences.colorScheme')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={theme}
+                      onValueChange={(v) => setPrefTheme(v as 'light' | 'dark')}
+                      options={[
+                        { value: 'light', label: translate(locale, 'xwhmServer.common.light') },
+                        { value: 'dark', label: translate(locale, 'xwhmServer.common.dark') },
+                      ]}
+                    />
+                  )}
+                </Field>
+
+                <Field label={translate(locale, 'xwhmServer.myPreferences.informationDensity')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={density}
+                      onValueChange={(v) => setPrefDensity(v as 'comfortable' | 'compact')}
+                      options={[
+                        { value: 'comfortable', label: translate(locale, 'xwhmServer.common.comfortable') },
+                        { value: 'compact', label: translate(locale, 'xwhmServer.common.compact') },
+                      ]}
                     />
                   )}
                 </Field>
               </CardBody>
               <CardFooter>
                 <Button
-                  variant="secondary"
+                  variant="primary"
                   leadingIcon={<Save className="size-4" />}
-                  loading={savingUiTheme}
-                  onClick={() => void handleSaveUiTheme()}
+                  loading={savingPrefs}
+                  onClick={() => void handleSavePreferences()}
                 >
-                  {translate(locale, 'xwhmServer.myPreferences.saveShellPreset')}
+                  {translate(locale, 'xwhmServer.myPreferences.savePreferences')}
                 </Button>
               </CardFooter>
             </Card>
-          ) : uiPrefsError ? (
-            <ErrorState
-              className="lg:col-span-5"
-              tone="warn"
-              title={t('states.partialDataTitle')}
-              message={uiPrefsError.message}
-              unknownOutcome={uiPrefsError.unknownOutcome}
-              onRetry={() => void loadAll()}
-            />
-          ) : null}
+
+            {uiPrefsData ? (
+              <Card>
+                <CardHeader
+                  title={translate(locale, 'xwhmServer.myPreferences.shellPresentationVariant')}
+                  subtitle={translate(locale, 'xwhmServer.myPreferences.lastSavedUpdatedat', { updatedAt: formatTimestamp(uiPrefsData.updatedAt, locale) })}
+                />
+                <CardBody className="ds-form">
+                  <LiveFormNotice form={uiThemeForm} />
+                  <Field label={translate(locale, 'xwhmServer.myPreferences.interfacePreset')}>
+                    {({ id }) => (
+                      <Select
+                        id={id}
+                        value={uiTheme}
+                        onValueChange={setUiTheme}
+                        options={(uiPrefsData.choices?.length
+                          ? uiPrefsData.choices
+                          : [{ id: uiTheme, label: uiTheme }]
+                        ).map((c) => ({ value: c.id, label: c.label ?? builtInThemeLabel(c.id, locale) }))}
+                      />
+                    )}
+                  </Field>
+                </CardBody>
+                <CardFooter>
+                  <Button
+                    variant="secondary"
+                    leadingIcon={<Save className="size-4" />}
+                    loading={savingUiTheme}
+                    onClick={() => void handleSaveUiTheme()}
+                  >
+                    {translate(locale, 'xwhmServer.myPreferences.saveShellPreset')}
+                  </Button>
+                </CardFooter>
+              </Card>
+            ) : uiPrefsError ? (
+              <ErrorState
+                tone="warn"
+                title={t('states.partialDataTitle')}
+                message={uiPrefsError.message}
+                unknownOutcome={uiPrefsError.unknownOutcome}
+                onRetry={() => void loadAll()}
+              />
+            ) : null}
+          </Columns>
         </div>
       )}
 

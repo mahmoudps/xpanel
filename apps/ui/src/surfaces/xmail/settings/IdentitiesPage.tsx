@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -185,44 +185,50 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         </span>
       ),
     },
+  ], [locale])
+
+  const rowActions = useMemo<readonly RowAction<WebmailIdentityItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-1">
-          {!row.isDefault && (
-            <Button
-              variant="ghost"
-              size="sm"
-              leadingIcon={<Check className="size-3.5" />}
-              onClick={() => {
-                void handleSetDefault(row)
-              }}
-            >
-              {translate(locale, 'xmailSettings.identities.setDefault')}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={`${t('common.edit')} ${row.displayName}`}
-            onClick={() => openEdit(row)}
-          >
-            <Pencil className="size-4" aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={`${t('common.delete')} ${row.displayName}`}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'default',
+      action: row => !row.isDefault && (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Check className="size-3.5" />}
+          onClick={() => {
+            void handleSetDefault(row)
+          }}
+        >
+          {translate(locale, 'xmailSettings.identities.setDefault')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`${t('common.edit')} ${row.displayName}`}
+          onClick={() => openEdit(row)}
+        >
+          <Pencil className="size-4" aria-hidden="true" />
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`${t('common.delete')} ${row.displayName}`}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
       ),
     },
   ], [locale, t, handleSetDefault])
@@ -248,6 +254,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         <DataTable
           rows={identities}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.id}
           getRowLabel={row => row.displayName}
           searchable={identities.length > 5}
@@ -332,7 +339,8 @@ export function IdentitiesPage(props: WorkspacePageProps) {
                 value={textSignature}
                 onChange={e => setTextSignature(e.target.value)}
                 disabled={saving}
-                className="ds-input min-h-[100px]"
+                rows={4}
+                className="ds-input"
               />
             )}
           </Field>
@@ -345,7 +353,8 @@ export function IdentitiesPage(props: WorkspacePageProps) {
                 value={htmlSignature}
                 onChange={e => setHtmlSignature(e.target.value)}
                 disabled={saving}
-                className="ds-input min-h-[90px] font-mono"
+                rows={4}
+                className="ds-input font-mono"
               />
             )}
           </Field>

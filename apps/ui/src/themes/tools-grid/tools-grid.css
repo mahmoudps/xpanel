@@ -715,8 +715,8 @@
   gap: var(--ds-space-16);
 }
 
-/* Tiles: ToolsHome shares the sections out among the columns so that these end together. */
-.tg-groups[data-layout="tiles"] {
+/* ToolsHome shares the sections out among the columns so that these end together. */
+.tg-groups {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
@@ -729,19 +729,6 @@
   flex-direction: column;
   gap: var(--ds-space-16);
   min-inline-size: 0;
-}
-
-/* The server's list: without panels beside them the sections run down one column after the other, as many as fit, and
-   the browser keeps the columns level. */
-.tg-groups[data-layout="list"] {
-  columns: 280px;
-  column-gap: var(--ds-space-16);
-  margin-block-end: calc(var(--ds-space-16) * -1);
-}
-
-.tg-groups[data-layout="list"] > .tg-group {
-  break-inside: avoid;
-  margin-block-end: var(--ds-space-16);
 }
 
 .tg-group,
@@ -869,6 +856,7 @@
 .tg-groups[data-layout="list"] .tg-group__tools {
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
+  padding-block-end: var(--ds-space-8);
 }
 
 .tg-tool {
@@ -1018,10 +1006,19 @@
   list-style: none;
 }
 
-.tg-panel__links--plugins {
+/* The plugins look like the tools beside them; a plugin's own icon keeps its colours. */
+.tg-panel__plugins {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-block-start: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ds-space-4) var(--ds-space-8);
+  margin: 0;
+  margin-inline: calc(var(--ds-space-8) * -1);
+  padding: 0;
+  list-style: none;
+}
+
+.tg-panel__plugins .tg-tool:is(:hover, :focus-visible) .tg-tool__icon {
+  background-color: var(--accent-soft);
 }
 
 .tg-panel__links a {
@@ -1399,10 +1396,6 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
 
   .tg-panel__links a {
     min-block-size: 44px;
-  }
-
-  .tg-panel__links--plugins {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .tg-group__tools {

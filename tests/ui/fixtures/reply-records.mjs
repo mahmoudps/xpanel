@@ -57,7 +57,19 @@ const NOTICES = [
     'صيانة مجدولة ليلة الجمعة', 'يُعاد تشغيل الخادم يوم الجمعة الساعة 02:00 بتوقيت UTC، وتتوقف المواقع والبريد نحو عشر دقائق.'],
   ['info', 'PHP 8.5 is available', 'Choose it per domain under Software, PHP.', 'أصبح PHP 8.5 متاحًا', 'اختره لكل نطاق من البرمجيات ثم PHP.'],
 ]
-const PLUGINS = ['Site builder', 'Image optimizer', 'Cookie banner', 'Uptime monitor', 'SEO checker']
+// Each plugin brings an icon of its own: its id, name, colour and drawing.
+const PLUGINS = [
+  ['builder', 'Site builder', '#6d28d9', '<rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/>'],
+  ['images', 'Image optimizer', '#047857', '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3-3a2 2 0 0 0-3 0l-9 9"/>'],
+  ['cookies', 'Cookie banner', '#b45309', '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01M16 15.5v.01M12 12v.01M11 17v.01M7 14v.01"/>'],
+  ['uptime', 'Uptime monitor', '#b91c1c', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
+  ['seo', 'SEO checker', '#1d4ed8', '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>'],
+]
+/** The icon a plugin link asks for, or null for any other picture. */
+export function pluginIcon(path) {
+  const plugin = PLUGINS.find(([id]) => path.endsWith(`/${id}/icon`))
+  return plugin && `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${plugin[2]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${plugin[3]}</svg>`
+}
 
 // A plan has room for what its account holds; one meter is close to its limit.
 function accountHome(reply, { mode }) {
@@ -332,6 +344,7 @@ const RECORDS = [
     },
   })],
   ['GET', /^\/api\/server\/services$/, () => ({ services: SERVICES })],
+  ['GET', /^\/api\/account\/server-information$/, reply => ({ hostname: HOST.hostname, os: { ...reply.os, kernel: HOST.kernel } })],
   ['GET', /^\/api\/server\/monitoring\/traffic$/, reply => ({
     interfaces: { ...reply.interfaces, skipped: 1, items: ['eth0', 'eth1', 'wg0'].map((name, i) => ({ name, state: 'read', receivedBps: 6_400_000 / 8 ** i, sentBps: 2_900_000 / 8 ** i })) },
   })],
@@ -342,17 +355,28 @@ const RECORDS = [
   })],
   ['GET', /^\/api\/server\/server-health$/, serverHealth],
   ['GET', /^\/api\/account\/home$/, accountHome],
-  ['GET', /^\/api\/account\/plugins$/, reply => ({ items: reply.items.map((item, i) => ({ ...item, name: pick(PLUGINS, i) })) })],
+  ['GET', /^\/api\/account\/plugins$/, reply => ({ items: reply.items.map((item, i) => ({ ...item, id: pick(PLUGINS, i)[0], name: pick(PLUGINS, i)[1] })) })],
   ['GET', /^\/api\/domains\/[^/]+\/web-directives\/(?:indexes|error-pages|handlers|mime-types)$/, (_, { path }) => ({ model: DIRECTIVES[path.split('/').at(-1)]() })],
   ['GET', /^\/api\/account\/logs\/[^/]+\/(?:access|error)$/, siteLog],
   ['GET', /^\/api\/account\/web-stats$/, webStats],
   ['GET', /^\/api\/mail\/quarantine$/, quarantine],
   ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/assistant$/, reply => ({
+    history: reply.history.map((item, i) => ({ ...item, run: { ...item.run, status: pick(['done', 'failed', 'stopped'], i) } })),
+  })],
+  ['GET', /^\/api\/server\/host-tools\/hosts-file$/, () => ({ other: ['127.0.0.1 localhost', `127.0.1.1 ${HOST.hostname} server1`, '::1 localhost ip6-localhost ip6-loopback'] })],
   ['GET', /^\/api\/server\/terminal$/, () => ({ execution: { state: 'available', idleTimeoutSeconds: 900, absoluteTimeoutSeconds: 28_800, maxInputBytes: 65_536 } })],
   ['GET', /^\/api\/(?:account\/)?alerting\/channels$/, channels],
   ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
   ['POST', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)\/queue$/, heldQueue],
   ['GET', /^\/api\/domains$/, siteDomains],
+  // The publisher always answers with these three (INDEXES in site_publisher.rs).
+  ['GET', /^\/api\/domains\/[^/]+\/site-publisher$/, (_, { mode }) => ({
+    files: ['index.html', 'index.htm', 'index.php'].map((name, i) => {
+      const exists = i < { long: 2, short: 1, empty: 0 }[mode]
+      return { name, exists, hash: exists ? String(i).repeat(64) : null, sizeBytes: exists ? 18_432 : 0 }
+    }),
+  })],
   ['POST', /^\/api\/accounts\/[^/]+\/files$/, accountFiles],
 ]
 

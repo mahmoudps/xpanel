@@ -78,6 +78,7 @@ export function PearPackages() {
       <div className="flex flex-wrap items-center gap-2">
         <Select
           ariaLabel={translate(locale, 'xwhmSoftware.common.phpVersion')}
+          className="w-36"
           value={version}
           onValueChange={(next) => { setChosen(next); setResults(null) }}
           options={data.versions.map(value => ({ value, label: `PHP ${value}`, technical: true }))}
@@ -85,6 +86,7 @@ export function PearPackages() {
         {data.state === 'read' && (
           <Form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
             <Input
+              className="w-64"
               aria-label={translate(locale, 'xwhmSoftware.pearPackages.packageNamePearChannel')}
               placeholder="Mail_Mime"
               technicalLtr
@@ -106,12 +108,9 @@ export function PearPackages() {
           columns={[
             { id: 'name', header: translate(locale, 'xwhmSoftware.pearPackages.searchResult'), mobileRole: 'primary', cell: (row) => <div><Bdi className="font-mono font-medium text-text">{row.name}</Bdi><div className="text-[12px] text-text-2" dir="ltr">{row.summary}</div></div> },
             { id: 'version', header: translate(locale, 'xwhmSoftware.common.version'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
-            {
-              id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-              cell: (row) => have.has(row.name.toLowerCase())
-                ? <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.pearPackages.installed')} />
-                : <Button size="sm" variant="primary" disabled={busy} leadingIcon={<Download className="size-4" />} onClick={() => void start('install', row.name)}>{translate(locale, 'xwhmSoftware.common.install')}</Button>,
-            },
+          ]}
+          rowActions={[
+            { id: 'install', action: row => have.has(row.name.toLowerCase()) ? <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.pearPackages.installed')} /> : <Button size="sm" variant="primary" disabled={busy} leadingIcon={<Download className="size-4" />} onClick={() => void start('install', row.name)}>{translate(locale, 'xwhmSoftware.common.install')}</Button> },
           ]}
         />
       )}
@@ -134,9 +133,11 @@ export function PearPackages() {
           columns={[
             { id: 'name', header: translate(locale, 'xwhmSoftware.pearPackages.installedPackage'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono font-medium text-text">{row.name}</Bdi> },
             { id: 'version', header: translate(locale, 'xwhmSoftware.common.version'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
+          ]}
+          rowActions={[
             {
-              id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-              cell: (row) => (
+              id: 'more',
+              action: row => (
                 <ActionMenu
                   label={`${t('common.actions')}: ${row.name}`}
                   items={[

@@ -11,7 +11,7 @@ export interface EmptyStateProps {
 
 export function EmptyState({ title, description, icon, action, className = '' }: EmptyStateProps) {
   return (
-    <div className={`mx-auto flex min-w-0 max-w-xl items-start gap-3 py-3 px-4 text-start wrap-anywhere ${className}`.trim()}>
+    <div className={`mx-auto flex min-w-0 max-w-xl ${description || action ? 'items-start' : 'items-center'} gap-3 py-2 px-4 text-start wrap-anywhere ${className}`.trim()}>
       <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-subtle text-muted" aria-hidden="true">
         {icon ?? <Inbox className="size-5" />}
       </div>

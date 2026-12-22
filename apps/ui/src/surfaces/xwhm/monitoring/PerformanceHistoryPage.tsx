@@ -169,18 +169,32 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
         title={title}
         breadcrumbs={breadcrumbs}
         statusPill={
-          history ? (
-            <StatusBadge
-              tone={history.truncated ? 'warn' : history.state === 'read' && history.samples ? 'ok' : 'neutral'}
-              label={
-                history.truncated
-                  ? translate(locale, 'xwhmMonitoring.performanceHistory.partialHistory')
-                  : history.state === 'read'
-                    ? translate(locale, 'xwhmMonitoring.performanceHistory.countSamples').replace('{count}', formatNumber(history.samples, locale))
-                    : t('states.unavailable')
-              }
+          <>
+            {history && (
+              <StatusBadge
+                tone={history.truncated ? 'warn' : history.state === 'read' && history.samples ? 'ok' : 'neutral'}
+                label={
+                  history.truncated
+                    ? translate(locale, 'xwhmMonitoring.performanceHistory.partialHistory')
+                    : history.state === 'read'
+                      ? translate(locale, 'xwhmMonitoring.performanceHistory.countSamples').replace('{count}', formatNumber(history.samples, locale))
+                      : t('states.unavailable')
+                }
+              />
+            )}
+            {/* The window scopes the numbers, the curves and the table, so it sits on the header's status line. */}
+            <Select
+              ariaLabel={translate(locale, 'xwhmMonitoring.performanceHistory.timeWindow')}
+              className="w-44"
+              value={windowRange}
+              onValueChange={(val) => setWindowRange(val as PerformanceWindow)}
+              options={[
+                { value: '1h', label: translate(locale, 'xwhmMonitoring.performanceHistory.last1Hour') },
+                { value: '24h', label: translate(locale, 'xwhmMonitoring.performanceHistory.last24Hours') },
+                { value: '7d', label: translate(locale, 'xwhmMonitoring.performanceHistory.last7Days') },
+              ]}
             />
-          ) : undefined
+          </>
         }
         secondaryActions={[
           {
@@ -219,7 +233,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
               <CardHeader
                 title={translate(locale, 'xwhmMonitoring.performanceHistory.trendOverview')}
                 subtitle={<>
-                  {translate(locale, 'xwhmMonitoring.performanceHistory.interval')} <Bdi>{formatDuration(history.bucketSeconds, locale)}</Bdi>
+                  {translate(locale, 'xwhmMonitoring.performanceHistory.interval')} <bdi>{formatDuration(history.bucketSeconds, locale)}</bdi>
                   {history.observedAt && <> · {translate(locale, 'xwhmMonitoring.common.lastMeasurement')} <Bdi>{formatDateTime(history.observedAt, locale)}</Bdi></>}
                 </>}
               />
@@ -242,18 +256,6 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
             getRowId={(r) => r.at}
             getRowLabel={(r) => formatDateTime(r.at, locale)}
             searchable={false}
-            toolbarExtra={
-              <Select
-                ariaLabel={translate(locale, 'xwhmMonitoring.performanceHistory.timeWindow')}
-                value={windowRange}
-                onValueChange={(val) => setWindowRange(val as PerformanceWindow)}
-                options={[
-                  { value: '1h', label: translate(locale, 'xwhmMonitoring.performanceHistory.last1Hour') },
-                  { value: '24h', label: translate(locale, 'xwhmMonitoring.performanceHistory.last24Hours') },
-                  { value: '7d', label: translate(locale, 'xwhmMonitoring.performanceHistory.last7Days') },
-                ]}
-              />
-            }
             emptyTitle={translate(locale, 'xwhmMonitoring.performanceHistory.noPerformanceSamplesWindow')}
             emptyDescription={translate(locale, 'xwhmMonitoring.performanceHistory.metricsSamplesAccumulateHostSampler')}
             pageSize={25}

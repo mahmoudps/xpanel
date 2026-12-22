@@ -80,6 +80,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 ### 3.3 Digits, Alignment & Bidi Isolation
 - **ASCII Digits Only:** Every rendered number, date, percentage, quota, count, and identifier uses ASCII `0-9` with `font-variant-numeric: tabular-nums`.
 - **Technical Isolation:** Wrap domains, emails, IPs, paths, usernames, systemd units, and formatted timestamps in `<bdi dir="ltr">`.
+  Sizes, rates and dates from `lib/formatters.ts` isolate themselves in Arabic; add no marks by hand.
   Inside a translated sentence, render it with `IsolatedText` (`components/Bdi.tsx`) so each named file name or pattern (`composer.json`, `cpmove-*.tar.gz`) gets its own isolate; mark `Select` options that list domains or paths `technical`.
 - **Field-Value Alignment:** Labels sit directly above controls/values (`8px` gap) aligned on the inline-start edge; LTR values inside RTL forms keep their inline-start placement without flipping to the opposite side.
 - **Logical CSS Only:** Use `margin-inline`, `padding-inline`, `inset-inline-start`, `border-inline-start`, and `text-align: start/end`. Physical `left`/`right` properties are prohibited.

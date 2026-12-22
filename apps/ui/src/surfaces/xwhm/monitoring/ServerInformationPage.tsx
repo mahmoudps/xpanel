@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -74,7 +75,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.common.memory'),
         value: memTotal !== undefined ? formatBytes(memTotal, locale) : '—',
         helper: memPct !== null && memAvail !== undefined
-          ? `${formatPercent(100 - memPct, locale, 1)} ${translate(locale, 'xwhmMonitoring.serverInformation.available')} (${formatBytes(memAvail, locale)})`
+          ? <>{formatPercent(100 - memPct, locale, 1)} {translate(locale, 'xwhmMonitoring.serverInformation.available')} (<Bdi>{formatBytes(memAvail, locale)}</Bdi>)</>
           : undefined,
       },
     ]
@@ -176,22 +177,18 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
         <>
           <StatStrip items={stats} />
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Columns peers>
             <Card>
               <CardHeader title={translate(locale, 'xwhmMonitoring.serverInformation.platformKernelIsolation')} />
               <CardBody className="space-y-3 text-[14px] leading-[22px]">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelVersion')}</span>
-                  <span className="font-mono text-text">{id?.version ? <Bdi>{id.version}</Bdi> : '—'}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.webEngine')}</span>
-                  <span className="text-text">{id?.engine ? <Bdi>{webStackName(id.engine)}</Bdi> : '—'}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelDomain')}</span>
-                  <span className="font-mono text-text">{id?.panelDomain ? <Bdi>{id.panelDomain}</Bdi> : '—'}</span>
-                </div>
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3">
+                  <dt className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelVersion')}</dt>
+                  <dd className="font-mono text-text">{id?.version ? <Bdi>{id.version}</Bdi> : '—'}</dd>
+                  <dt className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.webEngine')}</dt>
+                  <dd className="text-text">{id?.engine ? <Bdi>{webStackName(id.engine)}</Bdi> : '—'}</dd>
+                  <dt className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelDomain')}</dt>
+                  <dd className="font-mono text-text wrap-anywhere">{id?.panelDomain ? <Bdi>{id.panelDomain}</Bdi> : '—'}</dd>
+                </dl>
                 {id?.enforcedLimits && (
                   <div className="pt-2 border-t border-line flex flex-wrap items-center gap-2">
                     <span className="text-[13px] text-text-2 me-2">{translate(locale, 'xwhmMonitoring.serverInformation.cgroupV2Controllers')}:</span>
@@ -205,8 +202,8 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                   </div>
                 )}
                 {id?.observedLimits && (
-                  <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
-                    <span className="text-[13px] text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.accountLimitVerification')}</span>
+                  <div className="pt-2 border-t border-line flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] text-text-2 me-2">{translate(locale, 'xwhmMonitoring.serverInformation.accountLimitVerification')}</span>
                     <StatusBadge
                       tone={id.observedLimits.status === 'verified' ? 'ok' : id.observedLimits.status === 'gaps' ? 'warn' : 'neutral'}
                       label={stateLabel(locale, id.observedLimits.status)}
@@ -248,7 +245,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                 )}
               </CardBody>
             </Card>
-          </div>
+          </Columns>
 
           <DataTable
             rows={diskRows}

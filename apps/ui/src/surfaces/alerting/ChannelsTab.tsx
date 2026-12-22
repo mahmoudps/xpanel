@@ -113,18 +113,18 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
       ) : (
         <ul className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-label={t('alerting.tabs.channels')}>
           {view.channels.map(c => (
-            <li key={c.id}>
-              <Card className="h-full">
+            <li key={c.id} className="lg:last:odd:col-span-2">
+              <Card className="@container h-full">
                 <CardHeader
                   title={<span className="flex flex-wrap items-center gap-2">{c.name} {state(c)}</span>}
                   subtitle={t(`alerting.channelType.${c.type}`)}
                 />
                 <CardBody className="flex flex-col gap-4">
-                  <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <dl className="grid grid-cols-1 gap-4 @min-[22rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
                     {target(c) !== null ? (
-                      <div className="flex min-w-0 flex-col gap-2 sm:col-span-2">
+                      <div className="flex min-w-0 flex-col gap-2">
                         <dt className="text-sm text-muted">{t('alerting.channels.sendsTo')}</dt>
-                        <dd className="break-all"><Bdi>{target(c)}</Bdi></dd>
+                        <dd className="wrap-anywhere"><Bdi>{target(c)}</Bdi></dd>
                       </div>
                     ) : null}
                     <div className="flex flex-col gap-2">
@@ -143,7 +143,7 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
                       </dd>
                     </div>
                     {c.secret ? (
-                      <div className="flex flex-col gap-2 sm:col-span-2">
+                      <div className="flex flex-col gap-2">
                         <dt className="text-sm text-muted">{t(`alerting.secretField.${c.secret.field}`)}</dt>
                         <dd>
                           {c.secret.fingerprint

@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -170,12 +170,12 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
       cell: (row) => <span className="text-[13px] leading-[20px] text-text-2">{row.cause}</span>,
       mobileRole: 'secondary',
     },
+  ], [locale, t])
+
+  const diagActions = useMemo<RowAction<RepairDiagnostic>[]>(() => [
     {
-      id: 'action',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
+      id: 'repair',
+      action: (row) => {
         if (!row.repair.available) {
           return <span className="text-[12px] text-muted">{row.repair.reason ? stateLabel(locale, row.repair.reason) : '—'}</span>
         }
@@ -205,7 +205,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [locale, navigate, openRepairPreview, t])
+  ], [locale, navigate, openRepairPreview])
 
   const driftColumns = useMemo<DataTableColumn<ConfigurationHealthView['targets'][number]>[]>(() => [
     {
@@ -225,12 +225,12 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
       cell: (row) => <StatusBadge tone="warn" label={stateLabel(locale, row.reason)} />,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const driftActions = useMemo<RowAction<ConfigurationHealthView['targets'][number]>[]>(() => [
     {
-      id: 'action',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => (
+      id: 'repair',
+      action: (row) => (
         <Button
           variant="primary"
           size="sm"
@@ -242,7 +242,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [configResource.data?.canRepair, handleRepairConfigTarget, locale, repairingToken, t])
+  ], [configResource.data?.canRepair, handleRepairConfigTarget, locale, repairingToken])
 
   const problemCount = (diagResource.data?.diagnostics ?? []).filter(d => d.state === 'problem').length
 
@@ -291,6 +291,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={diagResource.data?.diagnostics ?? []}
                     columns={diagColumns}
+                    rowActions={diagActions}
                     getRowId={(r) => r.id}
                     getRowLabel={(r) => `${r.id} ${r.cause}`}
                     toolbarExtra={
@@ -310,7 +311,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
             value: 'configuration',
             label: translate(locale, 'xwhmMonitoring.repairCenter.configurationDrift'),
             content: (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 {configResource.error && (
                   <ErrorState
                     message={configResource.error.message}
@@ -357,6 +358,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                     <DataTable
                       rows={configResource.data.targets}
                       columns={driftColumns}
+                      rowActions={driftActions}
                       getRowId={(r) => r.token}
                       getRowLabel={(r) => r.path}
                       emptyTitle={translate(locale, 'xwhmMonitoring.repairCenter.noConfigurationDrift')}

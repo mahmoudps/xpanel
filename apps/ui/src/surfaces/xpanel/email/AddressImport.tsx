@@ -12,7 +12,6 @@ import { getErrorDetail } from './shared.tsx'
 import './messages.ts'
 
 const MAX_FILE_BYTES = 1024 * 1024
-const SHOWN_ROWS = 50
 
 interface ImportResult {
   readonly dryRun: boolean
@@ -131,11 +130,11 @@ export function AddressImport({ open, onOpenChange, onImported }: AddressImportP
                 : t('xpanelEmail.addressImport.importedAcceptedRefusedErrorscount', { accepted: formatNumber(accepted, locale), errorsCount: formatNumber(result.errors.length, locale) })}
             </p>
             <ul className="space-y-2 text-[13px] text-text-2">
-              {result.errors.slice(0, SHOWN_ROWS).map(row => (
+              {result.errors.map(row => (
                 <li key={`error-${row.row}`}>{t('xpanelEmail.addressImport.lineRow', { row: formatNumber(row.row, locale) })} {reasons[row.code] ?? reasons.FAILED}</li>
               ))}
-              {result.importedMailboxes.slice(0, SHOWN_ROWS).map(row => <li key={row.email}><Bdi>{row.email}</Bdi></li>)}
-              {result.importedForwarders.slice(0, SHOWN_ROWS).map(row => <li key={`${row.sourceAddress}-${row.destination}`}><Bdi>{`${row.sourceAddress} > ${row.destination}`}</Bdi></li>)}
+              {result.importedMailboxes.map(row => <li key={row.email}><Bdi>{row.email}</Bdi></li>)}
+              {result.importedForwarders.map(row => <li key={`${row.sourceAddress}-${row.destination}`}><Bdi>{`${row.sourceAddress} > ${row.destination}`}</Bdi></li>)}
             </ul>
           </div>
         )}

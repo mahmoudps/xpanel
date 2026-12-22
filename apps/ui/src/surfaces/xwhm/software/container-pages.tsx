@@ -3,8 +3,9 @@ import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
@@ -24,7 +25,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { containerEngineName, containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { isContainerName, isEnvText, isNetwork } from '../../../lib/form-rules.ts'
-import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApiErrorBanner,
@@ -572,7 +573,8 @@ export function ContainersPage(props: WorkspacePageProps) {
       id: 'image',
       header: translate(locale, 'xwhmSoftware.container.image'),
       sortValue: r => r.image,
-      cell: r => <Tech>{r.image}</Tech>,
+      // An image without a tag is named by its digest, which has no place to break.
+      cell: r => <Bdi className="font-mono wrap-anywhere">{r.image}</Bdi>,
     },
     {
       id: 'state',
@@ -591,48 +593,46 @@ export function ContainersPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.container.ports'),
       cell: r => (r.ports.length > 0 ? <Tech>{r.ports.join(', ')}</Tech> : <span className="text-muted">—</span>),
     },
+  ]
+
+  const hostActions: readonly RowAction<HostFlatRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex flex-wrap justify-end gap-1">
-          {r.state !== 'running' && (
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={startingHost === r.id}
-              disabled={!hostData?.actions.lifecycle || !r.revision || startingHost !== null}
-              onClick={() => void startHostContainer(r)}
-              leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
-            >
-              {translate(locale, 'xwhmSoftware.common.start')}
-            </Button>
-          )}
-          {r.state === 'running' && (
-            <>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!hostData?.actions.lifecycle || !r.revision}
-                onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
-                leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
-              >
-                {translate(locale, 'xwhmSoftware.common.restart')}
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={!hostData?.actions.lifecycle || !r.revision}
-                onClick={() => setPendingHostOp({ row: r, action: 'stop' })}
-                leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
-              >
-                {translate(locale, 'xwhmSoftware.common.stop')}
-              </Button>
-            </>
-          )}
-        </div>
+      id: 'power',
+      action: r => r.state === 'running' ? (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!hostData?.actions.lifecycle || !r.revision}
+          onClick={() => setPendingHostOp({ row: r, action: 'stop' })}
+          leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.stop')}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={startingHost === r.id}
+          disabled={!hostData?.actions.lifecycle || !r.revision || startingHost !== null}
+          onClick={() => void startHostContainer(r)}
+          leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.start')}
+        </Button>
+      ),
+    },
+    {
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!hostData?.actions.lifecycle || !r.revision}
+          onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
+          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
       ),
     },
   ]
@@ -657,7 +657,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       cell: s => (
         <div className="flex flex-wrap gap-1.5">
           {s.services.map(svc => (
-            <span key={svc.name} className="inline-flex items-center gap-1 rounded-pill border border-line bg-subtle px-2 py-0.5 text-[12px]">
+            <span key={svc.name} className="inline-flex max-w-full items-center gap-1 *:last:shrink-0 rounded-pill border border-line bg-subtle px-2 py-0.5 text-[12px]">
               <Tech>{svc.name}</Tech>
               <ServiceStateBadge state={svc.state} locale={locale} />
             </span>
@@ -670,44 +670,62 @@ export function ContainersPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.container.updated'),
       cell: s => <TimestampCell value={s.updatedAt} locale={locale} />,
     },
+  ]
+
+  const stackActions: readonly RowAction<CtrStackRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: s => (
-        <div className="flex flex-wrap justify-end gap-1">
-          <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
-            {translate(locale, 'xwhmSoftware.common.logs')}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
-            {translate(locale, 'common.edit')}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!scopeData?.actions.write}
-            onClick={() => setPendingStackOp({ name: s.name, op: 'stack.restart' })}
-          >
-            {translate(locale, 'xwhmSoftware.common.restart')}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!scopeData?.actions.jobs}
-            onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
-          >
-            {translate(locale, 'xwhmSoftware.container.update')}
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={!scopeData?.actions.write}
-            onClick={() => setPendingStackOp({ name: s.name, op: 'stack.remove' })}
-          >
-            {translate(locale, 'xwhmSoftware.common.remove')}
-          </Button>
-        </div>
+      id: 'restart',
+      action: s => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!scopeData?.actions.write}
+          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.restart' })}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
+      ),
+    },
+    {
+      id: 'update',
+      action: s => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!scopeData?.actions.jobs}
+          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
+        >
+          {translate(locale, 'xwhmSoftware.container.update')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: s => (
+        <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'logs',
+      action: s => (
+        <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
+          {translate(locale, 'xwhmSoftware.common.logs')}
+        </Button>
+      ),
+    },
+    {
+      id: 'remove',
+      action: s => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!scopeData?.actions.write}
+          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.remove' })}
+        >
+          {translate(locale, 'xwhmSoftware.common.remove')}
+        </Button>
       ),
     },
   ]
@@ -803,6 +821,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={hostRows}
                     columns={hostColumns}
+                    rowActions={hostActions}
                     getRowId={r => `${r.engine}:${r.id}`}
                     getRowLabel={r => r.name}
                     searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterContainersImages')}
@@ -837,7 +856,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                         {
                           id: 'observed',
                           label: translate(locale, 'xwhmSoftware.container.lastObserved'),
-                          value: <TimestampCell value={hostData.observedAt} locale={locale} />,
+                          value: <Bdi data-ds-ts="true">{formatDateTime(hostData.observedAt, locale)}</Bdi>,
                         },
                       ]}
                     />
@@ -862,6 +881,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                       <DataTable
                         rows={scopeData?.stacks ?? []}
                         columns={stackColumns}
+                        rowActions={stackActions}
                         getRowId={s => s.name}
                         getRowLabel={s => s.name}
                         searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterStacks')}
@@ -1488,58 +1508,60 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
               label: translate(locale, 'xwhmSoftware.container.hostRuntimes'),
               content: (
                 <div className="space-y-6">
-                  {(engineData?.engines ?? []).map(eng => (
-                    <Card key={eng.engine}>
-                      <CardHeader
-                        title={containerEngineName(eng.engine)}
-                        subtitle={eng.version ?? containerReasonLabel(locale, eng.reason, eng.engine)}
-                        actions={<ServiceStateBadge state={eng.state} locale={locale} />}
-                      />
-                      <CardBody className="space-y-4">
-                        {eng.facts ? (
-                          <FactGrid
-                            columns={4}
-                            items={[
-                              { id: 'runtime', label: translate(locale, 'xwhmSoftware.container.ociRuntime'), value: eng.facts.runtime ?? '—', technical: true },
-                              { id: 'storage', label: translate(locale, 'xwhmSoftware.container.storageDriver'), value: eng.facts.storageDriver ?? '—', technical: true },
-                              { id: 'cgroup', label: translate(locale, 'xwhmSoftware.container.cgroupVersion'), value: eng.facts.cgroupVersion ?? '—', technical: true },
-                              {
-                                id: 'rootless',
-                                label: translate(locale, 'xwhmSoftware.container.rootlessSupport'),
-                                value: eng.facts.rootless === null ? '—' : eng.facts.rootless ? translate(locale, 'common.yes') : translate(locale, 'common.no'),
-                              },
-                              {
-                                id: 'images',
-                                label: translate(locale, 'xwhmSoftware.container.hostImages'),
-                                value: formatNumber(eng.images.length, locale),
-                              },
-                              {
-                                id: 'networks',
-                                label: translate(locale, 'xwhmSoftware.container.hostNetworks'),
-                                value: formatNumber(eng.networks.length, locale),
-                              },
-                              {
-                                id: 'volumes',
-                                label: translate(locale, 'xwhmSoftware.container.hostVolumes'),
-                                value: formatNumber(eng.volumes.length, locale),
-                              },
-                              {
-                                id: 'registries',
-                                label: translate(locale, 'xwhmSoftware.container.configuredRegistries'),
-                                value: eng.facts.registries.join(', ') || '—',
-                                technical: true,
-                              },
-                            ]}
-                          />
-                        ) : (
-                          <EmptyState
-                            title={translate(locale, 'xwhmSoftware.container.engineRuntimeFactsUnavailable', { engine: containerEngineName(eng.engine) })}
-                            description={containerReasonLabel(locale, eng.reason, eng.engine)}
-                          />
-                        )}
-                      </CardBody>
-                    </Card>
-                  ))}
+                  <Columns peers>
+                    {(engineData?.engines ?? []).map(eng => (
+                      <Card key={eng.engine}>
+                        <CardHeader
+                          title={containerEngineName(eng.engine)}
+                          subtitle={eng.version ?? containerReasonLabel(locale, eng.reason, eng.engine)}
+                          actions={<ServiceStateBadge state={eng.state} locale={locale} />}
+                        />
+                        <CardBody className="space-y-4">
+                          {eng.facts ? (
+                            <FactGrid
+                              columns={2}
+                              items={[
+                                { id: 'runtime', label: translate(locale, 'xwhmSoftware.container.ociRuntime'), value: eng.facts.runtime ?? '—', technical: true },
+                                { id: 'storage', label: translate(locale, 'xwhmSoftware.container.storageDriver'), value: eng.facts.storageDriver ?? '—', technical: true },
+                                { id: 'cgroup', label: translate(locale, 'xwhmSoftware.container.cgroupVersion'), value: eng.facts.cgroupVersion ?? '—', technical: true },
+                                {
+                                  id: 'rootless',
+                                  label: translate(locale, 'xwhmSoftware.container.rootlessSupport'),
+                                  value: eng.facts.rootless === null ? '—' : eng.facts.rootless ? translate(locale, 'common.yes') : translate(locale, 'common.no'),
+                                },
+                                {
+                                  id: 'images',
+                                  label: translate(locale, 'xwhmSoftware.container.hostImages'),
+                                  value: formatNumber(eng.images.length, locale),
+                                },
+                                {
+                                  id: 'networks',
+                                  label: translate(locale, 'xwhmSoftware.container.hostNetworks'),
+                                  value: formatNumber(eng.networks.length, locale),
+                                },
+                                {
+                                  id: 'volumes',
+                                  label: translate(locale, 'xwhmSoftware.container.hostVolumes'),
+                                  value: formatNumber(eng.volumes.length, locale),
+                                },
+                                {
+                                  id: 'registries',
+                                  label: translate(locale, 'xwhmSoftware.container.configuredRegistries'),
+                                  value: eng.facts.registries.join(', ') || '—',
+                                  technical: true,
+                                },
+                              ]}
+                            />
+                          ) : (
+                            <EmptyState
+                              title={translate(locale, 'xwhmSoftware.container.engineRuntimeFactsUnavailable', { engine: containerEngineName(eng.engine) })}
+                              description={containerReasonLabel(locale, eng.reason, eng.engine)}
+                            />
+                          )}
+                        </CardBody>
+                      </Card>
+                    ))}
+                  </Columns>
 
                   {scopeData && (
                     <Card>
@@ -1602,8 +1624,8 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       }
                     />
                     <CardBody className="space-y-4">
-                      {accountSelector}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+                        {accountSelector}
                         <Field label={translate(locale, 'xwhmSoftware.container.registry')}>
                           {({ id, describedBy }) => (
                             <Select
@@ -1651,11 +1673,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             { id: 'name', header: translate(locale, 'xwhmSoftware.container.image'), mobileRole: 'primary', cell: r => <Tech>{r.name}</Tech> },
                             { id: 'desc', header: translate(locale, 'xwhmSoftware.common.description'), cell: r => <span className="text-[13px] text-text-2">{r.description}</span> },
                             { id: 'stars', header: translate(locale, 'xwhmSoftware.container.stars'), align: 'end', numeric: true, cell: r => formatNumber(r.stars, locale) },
+                          ]}
+                          rowActions={[
                             {
                               id: 'pull',
-                              header: translate(locale, 'xwhmSoftware.container.action'),
-                              align: 'end',
-                              cell: r => (
+                              action: r => (
                                 <Button
                                   size="sm"
                                   variant="secondary"
@@ -1698,12 +1720,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                         numeric: true,
                         cell: r => (r.size ? <Tech>{r.size}</Tech> : '—'),
                       },
+                    ]}
+                    rowActions={[
                       {
-                        id: 'actions',
-                        header: translate(locale, 'common.actions'),
-                        align: 'end',
-                        mobileRole: 'actions',
-                        cell: r => (
+                        id: 'remove',
+                        action: r => (
                           <Button
                             size="sm"
                             variant="danger"
@@ -1726,7 +1747,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
               content: (
                 <div className="space-y-6">
                   <Card>
-                    <CardBody className="flex flex-wrap items-end justify-between gap-4">
+                    <div className="flex flex-wrap items-end justify-between gap-4">
                       {accountSelector}
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => openDialog(setNetworkOpen)}>
@@ -1752,7 +1773,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                           {translate(locale, 'xwhmSoftware.container.pruneVolumes')}
                         </Button>
                       </div>
-                    </CardBody>
+                    </div>
                   </Card>
 
                   <DataTable
@@ -1764,11 +1785,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       { id: 'name', header: translate(locale, 'xwhmSoftware.container.network'), mobileRole: 'primary', cell: n => <Tech>{n.name}</Tech> },
                       { id: 'driver', header: translate(locale, 'xwhmSoftware.container.driver'), cell: n => n.driver ?? '—' },
                       { id: 'subnets', header: translate(locale, 'xwhmSoftware.container.subnets'), cell: n => <Tech>{n.subnets.join(', ') || '—'}</Tech> },
+                    ]}
+                    rowActions={[
                       {
-                        id: 'actions',
-                        header: translate(locale, 'common.actions'),
-                        align: 'end',
-                        cell: n => (
+                        id: 'remove',
+                        action: n => (
                           <Button
                             size="sm"
                             variant="danger"
@@ -1790,11 +1811,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     columns={[
                       { id: 'name', header: translate(locale, 'xwhmSoftware.container.volume'), mobileRole: 'primary', cell: v => <Tech>{v.name}</Tech> },
                       { id: 'driver', header: translate(locale, 'xwhmSoftware.container.driver'), cell: v => <Tech>{v.driver}</Tech> },
+                    ]}
+                    rowActions={[
                       {
-                        id: 'actions',
-                        header: translate(locale, 'common.actions'),
-                        align: 'end',
-                        cell: v => (
+                        id: 'remove',
+                        action: v => (
                           <Button
                             size="sm"
                             variant="danger"

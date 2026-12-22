@@ -26,7 +26,7 @@ export interface WizardProps {
   readonly summaryItems?: readonly WizardSummaryEntry[]
   readonly preflightKey?: string
   readonly onPreflight?: (signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly message: string }>
-  readonly dryRunPlan?: readonly string[]
+  readonly dryRunPlan?: readonly ReactNode[]
   readonly submitLabel?: string
   readonly submitDisabled?: boolean
   readonly onSubmit: () => Promise<void> | void

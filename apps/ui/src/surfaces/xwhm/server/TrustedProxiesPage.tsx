@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   ErrorState,
   Field,
   LiveFormNotice,
@@ -214,8 +215,8 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
             ]}
           />
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <Card className="lg:col-span-7" form={checks}>
+          <Columns split="7:5">
+            <Card form={checks}>
               <CardHeader
                 title={translate(locale, 'xwhmServer.trustedProxies.reverseProxyTrustPolicy')}
                 subtitle={translate(locale, 'xwhmServer.trustedProxies.onlyRequestsArrivingProxyAddresses')}
@@ -261,7 +262,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
               </CardFooter>
             </Card>
 
-            <Card className="lg:col-span-5">
+            <Card>
               <CardHeader
                 title={translate(locale, 'xwhmServer.trustedProxies.hostObservationActivation')}
                 actions={
@@ -274,37 +275,33 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 }
               />
               <CardBody className="space-y-4 text-[14px]">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.observationState')}</span>
-                  <span className="font-medium">
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3">
+                  <dt className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.observationState')}</dt>
+                  <dd className="font-medium">
                     {data?.observation.state === 'read'
                       ? translate(locale, 'xwhmServer.trustedProxies.verifiedHost')
                       : translate(locale, 'common.unavailable')}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.activeHeader')}</span>
-                  <span className="font-mono">
+                  </dd>
+                  <dt className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.activeHeader')}</dt>
+                  <dd className="font-mono">
                     <Bdi>{data?.observation.active?.header ?? '—'}</Bdi>
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.applicationMode')}</span>
-                  <span>{stateLabel(locale, data?.application ?? 'saved_only')}</span>
-                </div>
+                  </dd>
+                  <dt className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.applicationMode')}</dt>
+                  <dd>{stateLabel(locale, data?.application ?? 'saved_only')}</dd>
+                </dl>
                 {data?.observation.reason ? (
-                  <p className="text-[13px] text-text-2 border-t border-border-1 pt-3">
+                  <p className="text-[13px] text-text-2 border-t border-line pt-3">
                     {reasonLabel(locale, data.observation.reason)}
                   </p>
                 ) : null}
 
                 {data?.observation.active?.cidrs && data.observation.active.cidrs.length > 0 ? (
-                  <div className="border-t border-border-1 pt-3 space-y-2">
+                  <div className="border-t border-line pt-3 space-y-2">
                     <div className="flex items-center gap-2 text-[13px] font-medium text-text-2">
                       <ShieldCheck className="size-4" />
                       <span>{translate(locale, 'xwhmServer.trustedProxies.activeHostCidrs')}</span>
                     </div>
-                    <ul className="space-y-1 font-mono text-[13px]">
+                    <ul className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[13px]">
                       {data.observation.active.cidrs.map((cidr) => (
                         <li key={cidr}><Bdi>{cidr}</Bdi></li>
                       ))}
@@ -313,7 +310,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 ) : null}
               </CardBody>
             </Card>
-          </div>
+          </Columns>
         </div>
       )}
     </div>

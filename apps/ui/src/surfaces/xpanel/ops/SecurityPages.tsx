@@ -10,7 +10,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { isCertificatePem, PASSWORD_MIN, privateKeyMessage } from '../../../lib/form-rules.ts'
-import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatBytes, formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -18,7 +18,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -201,41 +201,37 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       sortValue: row => row.notAfter,
       mobileRole: 'metric',
     },
+  ], [data, locale])
+
+  const rowActions: readonly RowAction<CertificateRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => {
-        const domainObj = data?.domains.find(d => d.certificateId === row.id)
-        return (
-          <div className="inline-flex flex-wrap items-center justify-end gap-2">
-            {row.source === 'acme' && data?.capabilities.renew && (
-              <Button variant="secondary" size="sm" onClick={() => { void handleRenew(row) }}>
-                {translate(locale, 'xpanelOps.security.renew')}
-              </Button>
-            )}
-            {domainObj && (
-              <Button variant="secondary" size="sm" onClick={() => { void handleForceHttps(domainObj.id, true) }}>
-                {translate(locale, 'xpanelOps.security.forceHttps')}
-              </Button>
-            )}
-            {data?.capabilities.remove && (
-              <Button
-                variant="danger"
-                size="sm"
-                iconOnly
-                aria-label={t('common.delete')}
-                onClick={() => setRemoveTarget(row)}
-              >
-                <Trash2 className="size-3.5" aria-hidden="true" />
-              </Button>
-            )}
-          </div>
+      id: 'renew',
+      action: row => row.source === 'acme' && data?.capabilities.renew && (
+        <Button variant="secondary" size="sm" onClick={() => { void handleRenew(row) }}>
+          {translate(locale, 'xpanelOps.security.renew')}
+        </Button>
+      ),
+    },
+    {
+      id: 'https',
+      action: (row) => {
+        const domain = data?.domains.find(d => d.certificateId === row.id)
+        return domain && (
+          <Button variant="secondary" size="sm" onClick={() => { void handleForceHttps(domain.id, true) }}>
+            {translate(locale, 'xpanelOps.security.forceHttps')}
+          </Button>
         )
       },
     },
-  ], [data, locale, t])
+    {
+      id: 'delete',
+      action: row => data?.capabilities.remove && (
+        <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(row)}>
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -274,6 +270,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={data.certificates}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.names.join(', ')}
           searchMatcher={(r, q) => r.names.some(n => n.toLowerCase().includes(q)) || r.fingerprintSha256.toLowerCase().includes(q)}
@@ -517,7 +514,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
               description: translate(locale, 'xpanelOps.security.chooseDomainIssueRenewAcme'),
               validate: () => Boolean(selectedDomain),
               content: (
-                <div className="ds-form">
+                <div className="grid grid-cols-1 items-end gap-4 @min-[50rem]/page:grid-cols-2">
                   <Field label={translate(locale, 'xpanelOps.common.targetDomain')} required>
                     {({ id }) => (
                       <Select
@@ -542,7 +539,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             },
             {
               id: 'review',
-              title: t('wizard.summaryTitle'),
+              title: translate(locale, 'xpanelOps.security.reviewIssue'),
               description: translate(locale, 'xpanelOps.security.confirmAcmeIssuanceDetailsBefore'),
               content: (
                 <div className="space-y-2 text-[14px] leading-[22px] text-text-2">
@@ -568,7 +565,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             { label: translate(locale, 'xpanelOps.security.challenge'), value: <Bdi>HTTP-01</Bdi> },
             {
               label: translate(locale, 'xpanelOps.security.revision'),
-              value: formatNumber(targetRevision ?? data.revision, locale),
+              value: String(targetRevision ?? data.revision),
             },
           ]}
           submitLabel={translate(locale, 'xpanelOps.security.issueCertificate')}
@@ -730,8 +727,8 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.security.client'),
       cell: r => (
         <div className="space-y-0.5">
-          <div className="flex items-center gap-2 font-medium text-text">
-            <span>{r.userAgent ? r.userAgent.slice(0, 64) : translate(locale, 'xpanelOps.security.browserSession')}</span>
+          <div className="font-medium text-text">
+            {r.userAgent || translate(locale, 'xpanelOps.security.browserSession')}{' '}
             {r.current && <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.security.current')} />}
           </div>
           <div className="text-[12px] text-muted"><TechnicalCode>{r.ip ?? '—'}</TechnicalCode></div>
@@ -752,12 +749,12 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
       cell: r => <FormattedTime value={r.expiresAt} locale={locale} />,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const sessionActions: readonly RowAction<SessionItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'revoke',
+      action: r => (
         <Button
           variant="danger"
           size="sm"
@@ -776,7 +773,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [load, locale, pushToast, summary?.authPersonal.canRevokeSessions, t])
+  ]
 
   return (
     <OpsPageShell
@@ -816,6 +813,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                   <DataTable
                     rows={sessions}
                     columns={sessionColumns}
+                    rowActions={sessionActions}
                     getRowId={r => r.id}
                     getRowLabel={r => r.ip ?? r.id}
                     toolbarExtra={
@@ -856,7 +854,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                     <CardHeader title={t('auth.changePasswordTitle')} />
                     <CardBody>
                       <Form
-                        className="ds-form max-w-md"
+                        className="ds-form"
                         onSubmit={async (e: FormEvent) => {
                           e.preventDefault()
                           setPwBusy(true)
@@ -871,31 +869,33 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                           }
                         }}
                       >
-                        <Field label={t('auth.currentPasswordLabel')} required>
-                          {({ id }) => (
-                            <Input id={id} type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} allowPasswordToggle required />
-                          )}
-                        </Field>
-                        <Field label={t('auth.newPasswordLabel')} required problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="password"
-                              value={newPassword}
-                              onChange={(e) => setNewPassword(e.target.value)}
-                              onGenerate={generated => {
-                                setNewPassword(generated)
-                                setConfirmPassword(generated)
-                              }}
-                              required
-                            />
-                          )}
-                        </Field>
-                        <Field label={t('auth.confirmPasswordLabel')} required problem={newPassword === confirmPassword ? null : t('auth.passwordMismatch')}>
-                          {({ id }) => (
-                            <Input id={id} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} allowPasswordToggle required />
-                          )}
-                        </Field>
+                        <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-3">
+                          <Field label={t('auth.currentPasswordLabel')} required>
+                            {({ id }) => (
+                              <Input id={id} type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} allowPasswordToggle required />
+                            )}
+                          </Field>
+                          <Field label={t('auth.newPasswordLabel')} required problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="password"
+                                value={newPassword}
+                                onChange={(e) => setNewPassword(e.target.value)}
+                                onGenerate={generated => {
+                                  setNewPassword(generated)
+                                  setConfirmPassword(generated)
+                                }}
+                                required
+                              />
+                            )}
+                          </Field>
+                          <Field label={t('auth.confirmPasswordLabel')} required problem={newPassword === confirmPassword ? null : t('auth.passwordMismatch')}>
+                            {({ id }) => (
+                              <Input id={id} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} allowPasswordToggle required />
+                            )}
+                          </Field>
+                        </div>
                         <div>
                           <Button type="submit" variant="primary" loading={pwBusy} disabled={!summary.authPersonal.canChangePassword}>
                             {t('auth.updatePasswordButton')}
@@ -968,7 +968,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'body',
       label: translate(locale, 'xpanelOps.security.maxRequestBody'),
-      value: data?.server ? `${formatNumber(data.server.maxBodyMb, locale)} MiB` : '—',
+      value: data?.server ? formatBytes(data.server.maxBodyMb * 1024 ** 2, locale) : '—',
     },
   ], [data, locale, t])
 
@@ -986,16 +986,17 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <StatusBadge tone={r.modsecurity ? 'ok' : 'neutral'} label={r.modsecurity ? t('common.enabled') : t('common.disabled')} />,
       mobileRole: 'metric',
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<{ readonly domain: string; readonly modsecurity: boolean }>[] = [
     {
-      id: 'toggle',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'protection',
+      action: r => (
         <Switch
           checked={r.modsecurity}
           disabled={busyDomain !== null}
           label={r.modsecurity ? t('common.enabled') : t('common.disabled')}
+          labelHidden
           onCheckedChange={async (checked) => {
             if (!data) return
             setBusyDomain(r.domain)
@@ -1016,7 +1017,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
         />
       ),
     },
-  ], [busyDomain, data, locale, pushToast, t])
+  ]
 
   return (
     <OpsPageShell
@@ -1037,6 +1038,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={data.domains}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.domain}
             getRowLabel={r => r.domain}
           />
@@ -1086,18 +1088,18 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <TechnicalCode>{r.first === r.last ? r.first : `${r.first} — ${r.last}`}</TechnicalCode>,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const rowActions: readonly RowAction<IpBlockerView['entries'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'unblock',
+      action: r => (
         <Button variant="danger" size="sm" onClick={() => setRemoveTarget(r.entry)}>
           {translate(locale, 'xpanelOps.security.unblock')}
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   return (
     <OpsPageShell
@@ -1121,6 +1123,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={data.entries}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.entry}
           getRowLabel={r => r.entry}
           emptyTitle={translate(locale, 'xpanelOps.security.noBlockedAddresses')}
@@ -1294,7 +1297,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
           />
           <CardBody>
             <Form
-              className="ds-form max-w-xl"
+              className="ds-form"
               onSubmit={async (e: FormEvent) => {
                 e.preventDefault()
                 if (!view || saving) return
@@ -1323,54 +1326,58 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
               }}
             >
               <LiveFormNotice form={policyForm} />
-              <Switch
-                checked={enabled}
-                onCheckedChange={setEnabled}
-                disabled={!view.capabilities.canSave}
-                label={translate(locale, 'xpanelOps.security.enableHotlinkProtection')}
-              />
-              <Field label={translate(locale, 'xpanelOps.security.allowedReferrerDomainsOnePer')} required={enabled}>
-                {({ id }) => (
-                  <textarea
-                    id={id}
-                    dir="ltr"
-                    rows={4}
-                    value={hostsText}
-                    onChange={(e) => setHostsText(e.target.value)}
-                    disabled={!view.capabilities.canSave}
-                    className="ds-input font-mono text-[13px]"
-                  />
-                )}
-              </Field>
-              <Field label={translate(locale, 'xpanelOps.security.protectedExtensionsCommaseparated')} required={enabled}>
-                {({ id }) => (
-                  <Input
-                    id={id}
-                    value={extensionsText}
-                    onChange={(e) => setExtensionsText(e.target.value)}
-                    disabled={!view.capabilities.canSave}
-                    technicalLtr
-                  />
-                )}
-              </Field>
-              <Switch
-                checked={allowEmpty}
-                onCheckedChange={setAllowEmpty}
-                disabled={!view.capabilities.canSave}
-                label={translate(locale, 'xpanelOps.security.allowDirectRequestsEmptyReferer')}
-              />
-              <Field label={translate(locale, 'xpanelOps.security.redirectBlockedRequestsUrlOptional')}>
-                {({ id }) => (
-                  <Input
-                    id={id}
-                    value={redirectUrl}
-                    onChange={(e) => setRedirectUrl(e.target.value)}
-                    disabled={!view.capabilities.canSave}
-                    placeholder="https://example.com/blocked.html"
-                    technicalLtr
-                  />
-                )}
-              </Field>
+              <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-2">
+                <Switch
+                  checked={enabled}
+                  onCheckedChange={setEnabled}
+                  disabled={!view.capabilities.canSave}
+                  label={translate(locale, 'xpanelOps.security.enableHotlinkProtection')}
+                />
+                <Switch
+                  checked={allowEmpty}
+                  onCheckedChange={setAllowEmpty}
+                  disabled={!view.capabilities.canSave}
+                  label={translate(locale, 'xpanelOps.security.allowDirectRequestsEmptyReferer')}
+                />
+                <Field label={translate(locale, 'xpanelOps.security.allowedReferrerDomainsOnePer')} required={enabled}>
+                  {({ id }) => (
+                    <textarea
+                      id={id}
+                      dir="ltr"
+                      rows={5}
+                      value={hostsText}
+                      onChange={(e) => setHostsText(e.target.value)}
+                      disabled={!view.capabilities.canSave}
+                      className="ds-input font-mono text-[13px]"
+                    />
+                  )}
+                </Field>
+                <div className="ds-form">
+                  <Field label={translate(locale, 'xpanelOps.security.protectedExtensionsCommaseparated')} required={enabled}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        value={extensionsText}
+                        onChange={(e) => setExtensionsText(e.target.value)}
+                        disabled={!view.capabilities.canSave}
+                        technicalLtr
+                      />
+                    )}
+                  </Field>
+                  <Field label={translate(locale, 'xpanelOps.security.redirectBlockedRequestsUrlOptional')}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        value={redirectUrl}
+                        onChange={(e) => setRedirectUrl(e.target.value)}
+                        disabled={!view.capabilities.canSave}
+                        placeholder="https://example.com/blocked.html"
+                        technicalLtr
+                      />
+                    )}
+                  </Field>
+                </div>
+              </div>
               <div>
                 <Button type="submit" variant="primary" loading={saving} disabled={!view.capabilities.canSave}>
                   {t('common.save')}
@@ -1471,35 +1478,38 @@ export function LeechProtectionSection() {
       },
       mobileRole: 'secondary',
     },
+  ], [locale, stateLabel])
+
+  const rowActions: readonly RowAction<LeechFolderStatus>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!canSave}
-            aria-label={translate(locale, 'xpanelOps.security.editPath').replace('{path}', r.path)}
-            onClick={() => setEditing({ folder: { path: r.path, maxLogins: r.maxLogins, redirectUrl: r.redirectUrl, alertEmail: r.alertEmail, disableUsers: r.disableUsers }, isNew: false, revision: data?.revision ?? '' })}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            disabled={!canSave}
-            aria-label={translate(locale, 'xpanelOps.security.removeProtectionPath').replace('{path}', r.path)}
-            onClick={() => setRemoveTarget(r.path)}
-          >
-            {translate(locale, 'xpanelOps.security.remove')}
-          </Button>
-        </div>
+      id: 'edit',
+      action: r => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!canSave}
+          aria-label={translate(locale, 'xpanelOps.security.editPath').replace('{path}', r.path)}
+          onClick={() => setEditing({ folder: { path: r.path, maxLogins: r.maxLogins, redirectUrl: r.redirectUrl, alertEmail: r.alertEmail, disableUsers: r.disableUsers }, isNew: false, revision: data?.revision ?? '' })}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t, canSave, stateLabel])
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="danger"
+          size="sm"
+          disabled={!canSave}
+          aria-label={translate(locale, 'xpanelOps.security.removeProtectionPath').replace('{path}', r.path)}
+          onClick={() => setRemoveTarget(r.path)}
+        >
+          {translate(locale, 'xpanelOps.security.remove')}
+        </Button>
+      ),
+    },
+  ]
 
   const save = async (e: FormEvent) => {
     e.preventDefault()
@@ -1558,6 +1568,7 @@ export function LeechProtectionSection() {
         <DataTable
           rows={data.folders}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.path}
           getRowLabel={r => r.path}
           emptyTitle={translate(locale, 'xpanelOps.security.noFoldersUnderLeechProtection')}
@@ -1744,22 +1755,22 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'bits',
       header: translate(locale, 'xpanelOps.security.bits'),
-      cell: r => r.bits ? formatNumber(r.bits, locale) : '—',
+      cell: r => r.bits || '—',
       numeric: true,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const rowActions: readonly RowAction<AccountSshView['keys'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button variant="danger" size="sm" onClick={() => setRemoveTarget(r.fingerprint)}>
           {t('common.delete')}
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   return (
     <OpsPageShell
@@ -1791,6 +1802,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={data.keys}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => `${r.line}-${r.fingerprint}`}
             getRowLabel={r => r.comment || r.fingerprint}
             emptyTitle={translate(locale, 'xpanelOps.security.noAuthorizedSshKeys')}
@@ -1979,20 +1991,21 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
         ? formatNumber(r.summary.scannedFiles, locale)
         : '—',
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
     {
       id: 'infected',
       header: translate(locale, 'xpanelOps.security.detections'),
       cell: r => formatNumber(r.infected.length, locale),
       numeric: true,
+      mobileRole: 'metric',
     },
+  ], [locale])
+
+  const rowActions: readonly RowAction<AccountScanRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'findings',
+      action: r => (
         <Button
           variant="secondary"
           size="sm"
@@ -2003,7 +2016,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   return (
     <OpsPageShell
@@ -2037,6 +2050,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
           <DataTable
             rows={data.scans}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.jobId}
             getRowLabel={r => r.jobId}
             toolbarExtra={

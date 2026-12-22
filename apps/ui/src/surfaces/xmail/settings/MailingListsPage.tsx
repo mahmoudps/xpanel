@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -184,47 +184,26 @@ export function MailingListsPage(props: WorkspacePageProps) {
         />
       ),
     },
+  ], [locale])
+
+  const rowActions = useMemo<readonly RowAction<MailboxMailingListRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => {
-        const busy = togglingId === row.id
-        if (row.canUnsubscribe) {
-          return (
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={busy}
-              disabled={Boolean(togglingId)}
-              onClick={() => {
-                void handleToggleSubscription(row, false)
-              }}
-            >
-              {translate(locale, 'xmailSettings.mailingLists.unsubscribe')}
-            </Button>
-          )
-        }
-        if (row.canSubscribe) {
-          return (
-            <Button
-              variant="primary"
-              size="sm"
-              loading={busy}
-              disabled={Boolean(togglingId)}
-              onClick={() => {
-                void handleToggleSubscription(row, true)
-              }}
-            >
-              {translate(locale, 'xmailSettings.mailingLists.subscribe')}
-            </Button>
-          )
-        }
-        return <span className="text-[12px] text-muted">—</span>
-      },
+      id: 'membership',
+      action: row => (row.canUnsubscribe || row.canSubscribe) && (
+        <Button
+          variant={row.canUnsubscribe ? 'secondary' : 'primary'}
+          size="sm"
+          loading={togglingId === row.id}
+          disabled={Boolean(togglingId)}
+          onClick={() => {
+            void handleToggleSubscription(row, !row.canUnsubscribe)
+          }}
+        >
+          {translate(locale, row.canUnsubscribe ? 'xmailSettings.mailingLists.unsubscribe' : 'xmailSettings.mailingLists.subscribe')}
+        </Button>
+      ),
     },
-  ], [locale, t, togglingId, handleToggleSubscription])
+  ], [locale, togglingId, handleToggleSubscription])
 
   return (
     <div className="space-y-6">
@@ -261,6 +240,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         <DataTable
           rows={view.lists}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.id}
           getRowLabel={row => row.address}
           searchable
@@ -357,7 +337,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                   {translate(locale, 'xmailSettings.mailingLists.listCurrentlyHasNoMembers')}
                 </p>
               ) : (
-                <ul className="p-0 list-none divide-y divide-line max-h-56 overflow-y-auto">
+                <ul className="p-0 list-none divide-y divide-line">
                   {adminMembers.map(member => (
                     <li key={member} className="flex items-center justify-between gap-2 py-2">
                       <Bdi className="font-mono text-[13px] leading-[20px] text-text">{member}</Bdi>

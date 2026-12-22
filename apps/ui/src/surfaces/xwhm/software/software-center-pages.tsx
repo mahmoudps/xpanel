@@ -3,8 +3,9 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -35,11 +36,11 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { BundlePackages, type ReviewChange } from './package-jobs.tsx'
+import { BundlePackages, neededByPanel, type ReviewChange } from './package-jobs.tsx'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { PluginsSection } from './plugins-section.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { PearPackages } from './PearPackages.tsx'
 import './messages.ts'
 
@@ -219,7 +220,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     feedback: (
       <>
         {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />}
-        {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
+        {view?.state === 'unavailable' && <ErrorState hostGated message={reasonLabel(locale, view.reason) ?? t('common.unavailable')} />}
         {run.job && <JobProgress job={run.job} />}
         <RunningJobs kindPrefix="packages." except={run.job?.id} />
       </>
@@ -290,50 +291,35 @@ function ComponentTable({
         </Bdi>
       ),
     },
+  ], [locale, pendingId, t])
+
+  const rowActions: readonly RowAction<SoftwareComponentRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
+      id: 'change',
+      action: (r) => {
         if (r.activeJob) return null
         if (r.state === 'partial') return (
           <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
         )
-        const canInstall = r.state === 'absent'
-        const canRemove = r.state === 'installed'
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            {canInstall && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || !canManage}
-                onClick={() => onAction('install', r.id)}
-              >
-                {translate(locale, 'xwhmSoftware.common.install')}
-              </Button>
-            )}
-            {canRemove && (
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={busy || !canManage}
-                onClick={() => onAction('remove', r.id)}
-              >
-                {translate(locale, 'xwhmSoftware.common.remove')}
-              </Button>
-            )}
-          </div>
+        if (r.state === 'absent') return (
+          <Button size="sm" variant="primary" disabled={busy || !canManage} onClick={() => onAction('install', r.id)}>
+            {translate(locale, 'xwhmSoftware.common.install')}
+          </Button>
+        )
+        return r.state === 'installed' && (
+          <Button size="sm" variant="danger" disabled={busy || !canManage} onClick={() => onAction('remove', r.id)}>
+            {translate(locale, 'xwhmSoftware.common.remove')}
+          </Button>
         )
       },
     },
-  ], [busy, canManage, locale, onAction, pendingId, t])
+  ]
 
   return (
     <DataTable
       rows={rows}
       columns={columns}
+      rowActions={rowActions}
       getRowId={r => r.id}
       getRowLabel={r => r.name}
       searchMatcher={(r, q) =>
@@ -362,6 +348,7 @@ function PreviewChangeDialog({
   readonly locale: 'en' | 'ar'
 }) {
   const { t } = useI18n()
+  const needed = preview ? neededByPanel(preview) : []
   return (
     <Dialog
       open={preview !== null}
@@ -373,7 +360,7 @@ function PreviewChangeDialog({
         preview?.state === 'ready'
           ? translate(locale, 'xwhmSoftware.softwareCenter.reviewPackageTransactionBeforeSubmitting')
           : translate(locale, 'xwhmSoftware.softwareCenter.transactionRefusedReason', {
-              reason: preview?.message ?? preview?.reason ?? 'unavailable',
+              reason: preview?.message ?? reasonLabel(locale, preview?.reason) ?? t('common.unavailable'),
             })
       }
       footer={
@@ -395,6 +382,9 @@ function PreviewChangeDialog({
       {preview && (
         <div className="space-y-6">
           {stale && <ErrorState title={t('xwhmSoftware.softwareCenter.stale')} />}
+          {needed.length > 0 && (
+            <p className="wrap-anywhere">{t('xwhmSoftware.softwareCenter.neededByPanel')} <Tech>{needed.join(', ')}</Tech></p>
+          )}
           <FactGrid
             columns={2}
             items={[
@@ -625,12 +615,12 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.common.state'),
       cell: r => <ServiceStateBadge state={r.state === 'failed' ? 'failed' : r.state === 'running' ? 'queued' : 'ready'} locale={locale} />,
     },
+  ], [locale])
+
+  const envActions: readonly RowAction<{ name: string; account: string; version: string; state: string; revision: string }>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button
           size="sm"
           variant="danger"
@@ -641,7 +631,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, pyData?.available, sc.busy])
+  ]
 
   const capState: CapabilityState =
     !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
@@ -709,11 +699,11 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                   onRetry={() => void loadPython()}
                 />
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.createPythonEnvironment')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={translate(locale, 'xwhmSoftware.common.account')} className="min-w-[180px]">
+                      <Field label={translate(locale, 'xwhmSoftware.common.account')} className="w-48">
                         {({ id }) => (
                           <Select
                             id={id}
@@ -735,7 +725,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.environmentName')} className="min-w-[200px]">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.environmentName')} className="w-60">
                         {({ id }) => (
                           <Input
                             id={id}
@@ -784,6 +774,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={pyEnvs}
                     columns={envColumns}
+                    rowActions={envActions}
                     getRowId={r => `${r.account}/${r.name}`}
                     getRowLabel={r => r.name}
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noVirtualEnvironments')}
@@ -1062,7 +1053,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
           res.import?.outcome === 'imported'
             ? translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogImported')
             : translate(locale, 'xwhmSoftware.softwareCenter.catalogImportRefusedReason', {
-                reason: res.import?.reason ?? 'invalid',
+                reason: reasonLabel(locale, res.import?.reason) ?? stateLabel(locale, 'invalid'),
               }),
         tone: res.import?.outcome === 'imported' ? 'ok' : 'bad',
       })
@@ -1209,39 +1200,45 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.softwareCenter.updated'),
       cell: r => <TimestampCell value={r.updatedAt} locale={locale} />,
     },
+  ], [apps, locale])
+
+  /** The newest release of the copy's application, when the copy has another one. */
+  const newer = (row: SiteInstanceRow) => {
+    const latest = apps.find(app => app.id === row.appId)?.versions[0]
+    return latest === row.version ? undefined : latest
+  }
+
+  const instanceActions: readonly RowAction<SiteInstanceRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        const latest = apps.find(a => a.id === r.appId)?.versions[0]
-        const canUpdate = latest && latest !== r.version
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            {canUpdate && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
-                onClick={() => setConfirmInstance({ row: r, action: 'update', nextVersion: latest })}
-              >
-                {translate(locale, 'xwhmSoftware.softwareCenter.updateV', { v: latest })}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
-              onClick={() => setConfirmInstance({ row: r, action: 'remove' })}
-            >
-              {translate(locale, 'xwhmSoftware.softwareCenter.uninstall')}
-            </Button>
-          </div>
+      id: 'update',
+      action: r => {
+        const latest = newer(r)
+        return latest && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
+            onClick={() => setConfirmInstance({ row: r, action: 'update', nextVersion: latest })}
+          >
+            {translate(locale, 'xwhmSoftware.softwareCenter.updateV', { v: latest })}
+          </Button>
         )
       },
     },
-  ], [apps, busy, locale])
+    {
+      id: 'uninstall',
+      action: r => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
+          onClick={() => setConfirmInstance({ row: r, action: 'remove' })}
+        >
+          {translate(locale, 'xwhmSoftware.softwareCenter.uninstall')}
+        </Button>
+      ),
+    },
+  ]
 
   const releaseOptions = useMemo(
     () =>
@@ -1296,60 +1293,60 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noSignedCatalogLoaded')}
                   />
 
-                  <Card>
-                    <CardBody>
-                      <FactGrid
-                        columns={4}
-                        items={[
-                          {
-                            id: 'trust',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.signingTrust'),
-                            value: <ServiceStateBadge state={siteView?.host?.trust.state ?? 'unavailable'} locale={locale} />,
-                          },
-                          {
-                            id: 'keys',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.keyIds'),
-                            value: siteView?.host?.trust.keyIds.join(', ') || '—',
-                            technical: true,
-                          },
-                          {
-                            id: 'seq',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.catalogSequence'),
-                            value: siteView?.host?.catalog.sequence !== null && siteView?.host?.catalog.sequence !== undefined
-                              ? String(siteView.host.catalog.sequence)
-                              : '—',
-                          },
-                          {
-                            id: 'expires',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.expires'),
-                            value: <TimestampCell value={siteView?.host?.catalog.expiresAt} locale={locale} />,
-                          },
-                        ]}
+                  <Columns peers>
+                    <Card>
+                      <CardHeader
+                        title={translate(locale, 'xwhmSoftware.softwareCenter.signingTrust')}
+                        actions={<ServiceStateBadge state={siteView?.host?.trust.state ?? 'unavailable'} locale={locale} />}
                       />
-                    </CardBody>
-                  </Card>
-
-                  <Card>
-                    <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />
-                    <CardBody className="flex flex-wrap items-center gap-4">
-                      {siteView && !siteView.actions.importCatalog && (
-                        <p role="note" className="w-full text-sm text-muted">
-                          {translate(locale, 'xwhmSoftware.softwareCenter.serverHasNoCatalogTrust')}
-                        </p>
-                      )}
-                      <input
-                        type="file"
-                        accept="application/json,.json"
-                        disabled={busy}
-                        onChange={e => setCatalogFile(e.target.files?.[0] ?? null)}
-                        aria-label={translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogFile')}
-                        className="ds-input max-w-md"
-                      />
-                      <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.importCatalog || !catalogFile} onClick={() => void importCatalog()}>
-                        {translate(locale, 'xwhmSoftware.softwareCenter.importCatalog')}
-                      </Button>
-                    </CardBody>
-                  </Card>
+                      <CardBody>
+                        <FactGrid
+                          columns={2}
+                          items={[
+                            {
+                              id: 'keys',
+                              label: translate(locale, 'xwhmSoftware.softwareCenter.keyIds'),
+                              value: siteView?.host?.trust.keyIds.join(', ') || '—',
+                              technical: true,
+                            },
+                            {
+                              id: 'seq',
+                              label: translate(locale, 'xwhmSoftware.softwareCenter.catalogSequence'),
+                              value: siteView?.host?.catalog.sequence !== null && siteView?.host?.catalog.sequence !== undefined
+                                ? String(siteView.host.catalog.sequence)
+                                : '—',
+                            },
+                            {
+                              id: 'expires',
+                              label: translate(locale, 'xwhmSoftware.softwareCenter.expires'),
+                              value: <TimestampCell value={siteView?.host?.catalog.expiresAt} locale={locale} />,
+                            },
+                          ]}
+                        />
+                      </CardBody>
+                    </Card>
+                    <Card>
+                      <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />
+                      <CardBody className="flex flex-wrap content-start items-center gap-4">
+                        {siteView && !siteView.actions.importCatalog && (
+                          <p role="note" className="w-full text-sm text-muted">
+                            {translate(locale, 'xwhmSoftware.softwareCenter.serverHasNoCatalogTrust')}
+                          </p>
+                        )}
+                        <input
+                          type="file"
+                          accept="application/json,.json"
+                          disabled={busy}
+                          onChange={e => setCatalogFile(e.target.files?.[0] ?? null)}
+                          aria-label={translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogFile')}
+                          className="ds-input max-w-md"
+                        />
+                        <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.importCatalog || !catalogFile} onClick={() => void importCatalog()}>
+                          {translate(locale, 'xwhmSoftware.softwareCenter.importCatalog')}
+                        </Button>
+                      </CardBody>
+                    </Card>
+                  </Columns>
                 </div>
               ),
             },
@@ -1361,6 +1358,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                   <DataTable
                     rows={instances}
                     columns={instanceColumns}
+                    rowActions={instanceActions}
                     getRowId={r => r.revision}
                     getRowLabel={r => `${r.username} ${r.domain}`}
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noInstalledApplications')}
@@ -1369,7 +1367,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.uploadSignedReleaseArchive')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.release')} className="min-w-[240px]">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.release')} className="w-60">
                         {({ id }) => (
                           <Select
                             id={id}

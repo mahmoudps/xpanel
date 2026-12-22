@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 import { completeReply } from './fixtures/reply-data.mjs'
-import { records } from './fixtures/reply-records.mjs'
+import { pluginIcon, records } from './fixtures/reply-records.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json'), 'utf8'))
@@ -112,7 +112,7 @@ async function completeReads(ctx, base, surface, mode) {
       return route.fallback()
     }
     // The generated records have no files on the server: their pictures and icons are one plain picture.
-    if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: PICTURE })
+    if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: pluginIcon(url.pathname) ?? PICTURE })
     const call = url.pathname + url.search
     const key = `${surface} ${call}`
     try {
@@ -473,47 +473,20 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
 const UNCONVERTED = {
-  'xpanel/general': `/home?view=overview /resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team
-    /alerts`,
+  'xpanel/general': `/home?view=overview /resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team`,
   'xpanel/domains': `/domains /domains/site-settings /domains/staging /domains/redirects /domains/reverse-proxy /domains/zone-editor
     /domains/dynamic-dns /domains/cloudflare /domains/site-publisher`,
   'xpanel/files': `/files/manager /files/trash /files/directory-privacy /files/web-disk /files/ftp /files/backup
     /files/git`,
   'xpanel/databases': `/databases/phpmyadmin /databases/mariadb /databases/insights /databases/remote-access /databases/postgresql
     /databases/phppgadmin`,
-  'xpanel/email': `/email/accounts /email/forwarders /email/mailing-lists /email/filters /email/deliverability /email/spam-filters
-    /email/spam-quarantine /email/archive /email/encryption /email/calendars-contacts`,
-  'xpanel/ops': `/metrics/traffic /metrics/logs /metrics/web-stats /security/ssl /security/ssl/issue /security/ssl/files
-    /security/account /security/waf /security/ip-blocker /security/hotlink /security/ssh /security/virus-scanner
-    /software/php /software/installer /software/apps /software/containers /software/cache /software/htaccess
-    /software/optimize /software/packages /advanced/terminal /advanced/cron /advanced/network-tools
-    /advanced/indexes /advanced/error-pages /advanced/handlers /advanced/mime-types /advanced/api-shell`,
-  'xwhm/monitoring': `/whm/jobs /whm/audit /whm/support /whm/monitoring/health /whm/monitoring/alerts /whm/monitoring/repair
-    /whm/monitoring/performance /whm/monitoring/traffic /whm/monitoring/io /whm/monitoring/limits
-    /whm/monitoring/processes /whm/monitoring/disk /whm/monitoring/logs /whm/services/web-status
-    /whm/monitoring/server-info /whm/monitoring/benchmark /whm/monitoring/health/ops-assistant`,
-  'xwhm/accounts': `/whm/accounts /whm/accounts/new /whm/accounts/health /whm/accounts/bandwidth /whm/accounts/announcements
-    /whm/accounts/templates /whm/plans /whm/plans/features /whm/plans/enhancements /whm/resellers
-    /whm/resellers/privileges /whm/resellers/ips-nameservers`,
-  'xwhm/mail': `/whm/email/monitor /whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
-    /whm/email/delivery /whm/email/outbound /whm/email/spam /whm/email/quality /whm/email/routing /whm/email/relay
-    /whm/email/server /whm/email/maintenance /whm/email/bcc /whm/email/marketing`,
-  'xwhm/software': `/whm/databases /whm/databases/users /whm/databases/phpmyadmin /whm/databases/tuning /whm/databases/processes
-    /whm/databases/servers /whm/databases/upgrade /whm/databases/redis /whm/databases/mongodb /whm/software/php
-    /whm/software/runtimes /whm/software/catalog /whm/software/site-software /whm/software/modules
-    /whm/software/addon-services /whm/software/containers /whm/software/containers/engine /whm/software/updates
-    /whm/software/deployments /whm/software/application-projects /whm/software/composer`,
+  'xwhm/monitoring': `/whm/monitoring/processes`,
   'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
     /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
     /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
     /whm/security/sign-in`,
-  'xwhm/server': `/whm/backups /whm/backups/destinations /whm/backups/restore /whm/backups/files /whm/transfers
-    /whm/transfers/convert-addon /whm/transfers/server /whm/server/terminal /whm/server/file-sharing
-    /whm/server/setup /whm/server/networking /whm/server/ips /whm/server/trusted-proxies /whm/server/cron
-    /whm/server/nodes /whm/server/role /whm/server/tuning /whm/server/assistant /whm/server/upgrade
-    /whm/panel/settings /whm/panel/branding /whm/panel/data /whm/panel/languages /whm/panel/notifications /whm/panel/integrations
-    /whm/panel/whmcs /whm/panel/api-tokens /whm/panel/developer /whm/preferences`,
+  'xwhm/server': `/whm/panel/api-tokens`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview
