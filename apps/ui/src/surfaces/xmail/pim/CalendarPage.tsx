@@ -186,7 +186,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
       })
     } catch (err) {
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailPim.cal.exportIcs') }),
         description: err instanceof Error ? err.message : t('states.errorDefaultBody'),
         tone: 'bad',
       })

@@ -25,6 +25,7 @@ import {
   ApiErrorBanner,
   DriftBadge,
   FactGrid,
+  parseActionFailure,
   parseApiFailure,
   stateTone,
   Tech,
@@ -402,7 +403,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
         tone: 'ok',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbOverview.runOperation')))
     } finally {
       setBusy(false)
     }
@@ -428,7 +429,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       })
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbOverview.assignAccount')))
     } finally {
       setBusy(false)
     }
@@ -447,7 +448,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       await reload()
       pushToast({ title: translate(locale, 'xwhmSoftware.dbOverview.databaseQuotaUpdated'), tone: 'ok' })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, limitMb === null ? 'xwhmSoftware.dbOverview.removeLimit' : 'xwhmSoftware.dbOverview.saveLimit')))
     } finally {
       setBusy(false)
     }
@@ -845,7 +846,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
       await reload()
       pushToast({ title: translate(locale, 'xwhmSoftware.dbOverview.accessHostsSaved'), tone: 'ok' })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbOverview.saveList')))
     } finally {
       setBusy(false)
     }
@@ -869,7 +870,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
         tone: failed > 0 || report.pending.length > 0 ? 'warn' : 'ok',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbOverview.pushHosts')))
     } finally {
       setBusy(false)
     }
@@ -1058,7 +1059,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       })
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, mode === 'query' ? 'xwhmSoftware.dbOverview.killQuery' : 'xwhmSoftware.dbOverview.killConnection')))
     } finally {
       setBusy(false)
     }

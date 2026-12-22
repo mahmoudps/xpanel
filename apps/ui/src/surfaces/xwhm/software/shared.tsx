@@ -33,6 +33,13 @@ export interface ParsedApiFailure {
   readonly code: string
   readonly reason: string | null
   readonly stateChanged: boolean
+  /** The label of the change that failed, empty for one without a label; absent for a read. */
+  readonly action?: string
+}
+
+/** What a page keeps when a change failed, so its banner names the change and not the read. */
+export function parseActionFailure(err: unknown, locale: LocaleCode, action = ''): ParsedApiFailure {
+  return { ...parseApiFailure(err, locale), action }
 }
 
 export function parseApiFailure(err: unknown, locale: LocaleCode): ParsedApiFailure {
@@ -214,6 +221,7 @@ export function ApiErrorBanner({
   if (!error) return null
   return (
     <ErrorState
+      failedAction={error.action}
       message={error.message}
       unknownOutcome={error.unknownOutcome}
       onRetry={onRetry}

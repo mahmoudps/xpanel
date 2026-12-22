@@ -689,7 +689,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                             <Bdi className="font-mono">{anonView.logins.join(', ')}</Bdi>
                           </div>
                         )}
-                        {anonError && <ErrorState message={anonError} />}
+                        {anonError && <ErrorState failedAction={t('common.save')} message={anonError} />}
                         <div className="flex justify-end">
                           <Button
                             variant="primary"

@@ -122,7 +122,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.convertAddon.convertAddonDomain') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       refresh()
       setSubmitting(false)

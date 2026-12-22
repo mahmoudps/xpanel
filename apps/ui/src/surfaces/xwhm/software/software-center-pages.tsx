@@ -27,6 +27,7 @@ import {
   ApiErrorBanner,
   FactGrid,
   JobReceiptBanner,
+  parseActionFailure,
   parseApiFailure,
   ServiceStateBadge,
   Tech,
@@ -160,7 +161,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
         })
         setPreview(res.preview)
       } catch (err) {
-        setError(parseApiFailure(err, locale))
+        setError(parseActionFailure(err, locale))
       } finally {
         setPendingId(null)
         setBusy(false)
@@ -187,7 +188,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
         void run.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void reload())
         await reload()
       } catch (err) {
-        setError(parseApiFailure(err, locale))
+        setError(parseActionFailure(err, locale))
         await reload()
       } finally {
         setPreview(null)
@@ -770,7 +771,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                             pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.pythonEnvironmentCreated'), tone: 'ok' })
                             await loadPython()
                           } catch (err) {
-                            sc.setError(parseApiFailure(err, locale))
+                            sc.setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.softwareCenter.createEnvironment')))
                           } finally {
                             sc.setBusy(false)
                           }
@@ -1034,7 +1035,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       await reload()
       pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.catalogOfferUpdated'), tone: 'ok' })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale))
     } finally {
       setBusy(false)
     }
@@ -1062,7 +1063,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         tone: res.import?.outcome === 'imported' ? 'ok' : 'bad',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.softwareCenter.importCatalog')))
     } finally {
       setBusy(false)
     }
@@ -1094,7 +1095,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.releaseArtifactVerifiedStored'), tone: 'ok' })
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.softwareCenter.uploadRelease')))
     } finally {
       setBusy(false)
       setUploadProgress(null)
@@ -1125,7 +1126,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.oneclickDeploymentJobSubmitted'), tone: 'ok' })
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.softwareCenter.deployApplication')))
     } finally {
       setBusy(false)
     }

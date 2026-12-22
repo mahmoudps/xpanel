@@ -170,7 +170,9 @@
     "errorDefaultTitle": "Could not load data",
     "errorDefaultBody": "An unexpected error prevented loading this section.",
     "notSetOnServer": "Not set on this server",
-    "notMeasured": "Not measured"
+    "notMeasured": "Not measured",
+    "actionFailed": "Could not complete “{action}”",
+    "actionFailedTitle": "Could not complete this action"
   },
   "table": {
     "jumpToPage": "Go to page",

@@ -228,7 +228,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
       await loadStatus()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.terminal.closeActiveSession') }), description: info.message, tone: 'bad' })
     }
   }
 

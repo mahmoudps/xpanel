@@ -636,7 +636,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                       {typeof preflightOutput === 'string' ? (
                         <CodeBlock title={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} language="JSON" code={preflightOutput} />
                       ) : preflightOutput ? (
-                        <ErrorState message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
+                        <ErrorState failedAction={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
                       ) : null}
                     </CardBody>
                     <CardFooter className="flex flex-wrap items-center gap-3">

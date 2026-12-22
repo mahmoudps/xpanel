@@ -127,7 +127,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.fileSharing.createFileShareLink') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -153,7 +153,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.fileSharing.addNfsExport') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -171,7 +171,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.fileSharing.applyExports') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setSubmitting(false)
     }

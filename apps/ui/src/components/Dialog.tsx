@@ -2,6 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
+import { ActionTitleContext } from './ErrorState.tsx'
 
 export interface DialogProps {
   readonly open: boolean
@@ -85,7 +86,9 @@ export function DialogPanel({
               </button>
             </DialogPrimitive.Close>
           </div>
-          <div className={`min-w-0 wrap-anywhere pt-4 ${drawer ? 'flex-1' : ''}`.trim()}>{children}</div>
+          <div className={`min-w-0 wrap-anywhere pt-4 ${drawer ? 'flex-1' : ''}`.trim()}>
+            <ActionTitleContext value={title}>{children}</ActionTitleContext>
+          </div>
           {footer && (
             <div className="mt-6 pt-4 border-t border-line flex shrink-0 flex-wrap items-center justify-end gap-3 wrap-anywhere">
               {footer}

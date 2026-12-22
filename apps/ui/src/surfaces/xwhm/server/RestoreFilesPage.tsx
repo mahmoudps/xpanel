@@ -175,7 +175,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       const review = info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
-      pushToast({ title: review ? t('states.unknownOutcomeTitle') : t('states.errorDefaultTitle'), description: info.message, tone: review ? 'warn' : 'bad' })
+      pushToast({ title: review ? t('states.unknownOutcomeTitle') : t('states.actionFailed', { action: t('xwhmServer.restoreFiles.restoreSelectedFiles') }), description: info.message, tone: review ? 'warn' : 'bad' })
     } finally {
       // The restore can change both quota and the destinations that existed during review.
       setSelectedPaths([])

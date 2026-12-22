@@ -223,7 +223,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         <form className="space-y-6" onSubmit={(e) => { void handleSave(e) }} noValidate>
           {stale && <ErrorState tone="warn" message={t('states.stale')} onRetry={loadPreferences} />}
           <LiveFormNotice form={prefsForm} />
-          {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+          {saveError && <ErrorState failedAction={t('common.save')} message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
           <Card>
             <CardHeader

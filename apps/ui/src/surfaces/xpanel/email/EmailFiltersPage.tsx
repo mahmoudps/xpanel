@@ -805,7 +805,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           <Button type="submit" variant="primary" leadingIcon={<FlaskConical className="size-4" />} loading={testPending}>
             {t('xpanelEmail.emailFilters.runFilterTrace')}
           </Button>
-          {testError && <ErrorState message={testError} />}
+          {testError && <ErrorState failedAction={t('xpanelEmail.emailFilters.runFilterTrace')} message={testError} />}
           {testResult && (
             <Card className="space-y-3">
               <CardHeader

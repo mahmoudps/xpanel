@@ -1,11 +1,17 @@
 import { AlertTriangle, Info, RotateCw } from 'lucide-react'
-import { useId, useState, type ReactNode } from 'react'
+import { createContext, useContext, useId, useState, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
 
+/** The title of the dialog or drawer around the error: the action a failure in it belongs to. */
+export const ActionTitleContext = createContext<string | null>(null)
+
 export interface ErrorStateProps {
   readonly title?: string
-  readonly message: string
+  /** The label of the action that failed, for the heading (empty when it has none); the title of the dialog around it by default. */
+  readonly failedAction?: string
+  /** What went wrong; a plain statement can stand alone as the title. */
+  readonly message?: string
   readonly unknownOutcome?: boolean
   /** The host cannot serve this read: a truthful state, not a failure, so no alert and no retry. */
   readonly hostGated?: boolean
@@ -13,19 +19,21 @@ export interface ErrorStateProps {
   readonly tone?: 'bad' | 'warn'
   readonly onRetry?: () => void
   readonly retryLabel?: string
+  /** A button beside the message. */
   readonly action?: ReactNode
   readonly className?: string
 }
 
 export function ErrorState({
   title,
+  failedAction,
   message,
   unknownOutcome = false,
   hostGated = false,
   tone = unknownOutcome ? 'warn' : 'bad',
   onRetry,
   retryLabel,
-  action,
+  action: button,
   className = '',
 }: ErrorStateProps) {
   const { t } = useI18n()
@@ -34,8 +42,13 @@ export function ErrorState({
   const [retrying, setRetrying] = useState(false)
   const [retryFailed, setRetryFailed] = useState(false)
   const retry = hostGated ? undefined : onRetry
+  // Only a read offers a retry: what else failed inside a dialog is the action the dialog is about.
+  const panelTitle = useContext(ActionTitleContext)
+  const action = failedAction ?? (onRetry ? null : panelTitle ?? '')
   const heading = title ?? (hostGated ? t('states.hostGated')
-    : unknownOutcome ? t('states.unknownOutcomeTitle') : t('states.errorDefaultTitle'))
+    : unknownOutcome ? t('states.unknownOutcomeTitle')
+      : action === null ? t('states.errorDefaultTitle')
+        : action ? t('states.actionFailed', { action }) : t('states.actionFailedTitle'))
   const warning = tone === 'warn' || unknownOutcome
   const Icon = hostGated ? Info : AlertTriangle
   const panel = hostGated ? 'border-line bg-surface'
@@ -70,9 +83,9 @@ export function ErrorState({
           {retryFailed && <p className="text-[13px] leading-(--ds-lh-13) font-medium">{t('common.retry')} · {t('common.failed')}</p>}
         </div>
       </div>
-      {(retry || action) && (
+      {(retry || button) && (
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {action}
+          {button}
           {retry && (
             <Button
               variant="secondary"

@@ -352,7 +352,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
         <CardBody>
           <form className="ds-form" noValidate onSubmit={(event) => { event.preventDefault(); void saveSettings() }}>
             <LiveFormNotice form={form} />
-            {problem?.at === 'settings' && <ErrorState message={problem.message} unknownOutcome={problem.unknownOutcome} />}
+            {problem?.at === 'settings' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <Switch
                 label={t('boxTrapper.holdMailUnknownSenders')}
@@ -470,7 +470,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
             {view.lists ? (
               <form className="ds-form" noValidate onSubmit={(event) => { event.preventDefault(); void saveLists() }}>
                 <LiveFormNotice form={lists} />
-                {problem?.at === 'lists' && <ErrorState message={problem.message} unknownOutcome={problem.unknownOutcome} />}
+                {problem?.at === 'lists' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                   {LIST_NAMES.map(name => (
                     <Field key={name} label={listLabels[name].label} hint={listLabels[name].hint}>

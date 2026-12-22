@@ -263,7 +263,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                     <CardBody>
                       <form className="ds-form" onSubmit={(e) => { void handleSendInstructions(e) }} noValidate>
                         <LiveFormNotice form={targetForm} />
-                        {sendError && <ErrorState message={sendError} />}
+                        {sendError && <ErrorState failedAction={translate(locale, 'xmailSettings.connectDevices.sendInstructions')} message={sendError} />}
                         <div className="flex flex-wrap items-end gap-3">
                           <div className="min-w-0 grow basis-56">
                             <Field label={translate(locale, 'xmailSettings.connectDevices.recipientEmail')} required>

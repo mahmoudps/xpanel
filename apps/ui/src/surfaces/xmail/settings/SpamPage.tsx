@@ -268,7 +268,7 @@ export function SpamPage(props: WorkspacePageProps) {
                 <StatStrip items={stats} />
 
                 <LiveFormNotice form={spamForm} />
-                {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+                {saveError && <ErrorState failedAction={t('common.save')} message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
                 <Card>
                   <CardHeader

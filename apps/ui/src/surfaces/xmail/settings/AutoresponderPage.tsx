@@ -211,7 +211,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
           <CardBody>
             <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
               <LiveFormNotice form={vacationForm} />
-              {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+              {saveError && <ErrorState failedAction={t('common.save')} message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
               <Switch
                 label={translate(locale, 'xmailSettings.autoresponder.enableVacationAutoresponder')}

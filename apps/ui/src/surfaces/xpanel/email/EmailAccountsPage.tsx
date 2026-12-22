@@ -384,7 +384,12 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       })
       await openDiskUsage(diskLogin)
     } catch (err) {
-      setDiskError({ message: getErrorDetail(err, t('states.errorDefaultBody')).message, hostGated: false })
+      const failure = getErrorDetail(err, t('states.errorDefaultBody'))
+      pushToast({
+        title: t('states.actionFailed', { action: t('xpanelEmail.emailAccounts.runCleanup') }),
+        description: failure.message,
+        tone: failure.unknownOutcome ? 'warn' : 'bad',
+      })
     } finally {
       setCleanupPending(false)
     }

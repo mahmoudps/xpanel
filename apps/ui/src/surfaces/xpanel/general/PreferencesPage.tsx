@@ -353,7 +353,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                       </Field>
                     </div>
 
-                    {shownContactError && <ErrorState message={shownContactError} />}
+                    {shownContactError && <ErrorState failedAction={translate(locale, 'xpanelGeneral.preferences.updateContactEmail')} message={shownContactError} />}
                   </CardBody>
                   <CardFooter>
                     <Button

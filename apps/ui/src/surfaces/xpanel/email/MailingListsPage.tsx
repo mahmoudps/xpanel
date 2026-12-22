@@ -235,7 +235,12 @@ export function MailingListsPage(props: WorkspacePageProps) {
       })
       await loadLists()
     } catch (err) {
-      setModError(getErrorDetail(err, t('states.errorDefaultBody')).message)
+      const failure = getErrorDetail(err, t('states.errorDefaultBody'))
+      pushToast({
+        title: t('states.actionFailed', { action: t('common.save') }),
+        description: failure.message,
+        tone: failure.unknownOutcome ? 'warn' : 'bad',
+      })
     } finally {
       setModSavePending(false)
     }
@@ -251,7 +256,12 @@ export function MailingListsPage(props: WorkspacePageProps) {
       )
       setQueueRows(Array.isArray(res.rows) ? res.rows : [])
     } catch (err) {
-      setModError(getErrorDetail(err, t('xpanelEmail.mailingLists.queueRequiresActiveHostAgent')).message)
+      const failure = getErrorDetail(err, t('xpanelEmail.mailingLists.queueRequiresActiveHostAgent'))
+      pushToast({
+        title: t('states.actionFailed', { action: t('xpanelEmail.mailingLists.loadQueue') }),
+        description: failure.message,
+        tone: failure.unknownOutcome ? 'warn' : 'bad',
+      })
     } finally {
       setQueueLoading(false)
     }
@@ -267,7 +277,12 @@ export function MailingListsPage(props: WorkspacePageProps) {
       pushToast({ title: t('xpanelEmail.mailingLists.moderationActionApplied'), tone: 'ok' })
       await loadHeldQueue()
     } catch (err) {
-      setModError(getErrorDetail(err, t('states.errorDefaultBody')).message)
+      const failure = getErrorDetail(err, t('states.errorDefaultBody'))
+      pushToast({
+        title: t('states.actionFailed', { action: t(action === 'approve' ? 'xpanelEmail.mailingLists.approve' : 'common.discard') }),
+        description: failure.message,
+        tone: failure.unknownOutcome ? 'warn' : 'bad',
+      })
     }
   }
 

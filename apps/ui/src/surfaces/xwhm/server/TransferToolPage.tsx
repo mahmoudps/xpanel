@@ -463,7 +463,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshHostKeys(res.hostKeys)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.scanHostKeys') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -474,7 +474,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setTransferKey(await apiGet<{ publicKey: string; fingerprint: string }>('/api/transfers/ssh-key'))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.showTransferKey') }), description: info.message, tone: 'bad' })
     }
   }
 
@@ -502,7 +502,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshInventory(await apiPost<SourceInventory>('/api/transfers/cpanel-imports/ssh/accounts', sshSource()))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.sourcePlan.discover') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -516,7 +516,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshPackages(res.packages)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.listSourcePackages') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -543,7 +543,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.makePlansSelectedPackages') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -556,7 +556,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.reviewSourceServerSettings') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -581,7 +581,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.takeSelectedSettings') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -693,7 +693,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.saveCredential') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -720,7 +720,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.connectDiscover') }), description: info.message, tone: 'bad' })
       await loadAll()
     } finally {
       setSubmitting(false)
@@ -741,7 +741,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t(action === 'stop' ? 'xwhmServer.common.stop' : 'common.cancel') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setSubmitting(false)
     }

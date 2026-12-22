@@ -221,7 +221,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       />
       <CardBody>
         <form aria-label={t('shell.changePassword')} className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }} noValidate>
-          {passwordError && <ErrorState message={passwordError.message} unknownOutcome={passwordError.unknownOutcome} />}
+          {passwordError && <ErrorState failedAction={t('shell.changePassword')} message={passwordError.message} unknownOutcome={passwordError.unknownOutcome} />}
 
           <div className="grid gap-4 md:grid-cols-3">
             <Field label={t('auth.currentPasswordLabel')} required>

@@ -399,7 +399,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   })
                 }).catch((err: unknown) => {
                   pushToast({
-                    title: t('states.errorDefaultTitle'),
+                    title: t('states.actionFailed', { action: t('xmailPim.pim.copy') }),
                     description: err instanceof Error ? err.message : t('states.errorDefaultBody'),
                     tone: 'bad',
                   })

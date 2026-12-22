@@ -205,7 +205,7 @@ export function WebStatisticsSection() {
           onRetry={() => void reload()}
         />
       )}
-      {problem && <ErrorState message={problem.message} unknownOutcome={problem.unknownOutcome} />}
+      {problem && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
 
       <form className="space-y-6" noValidate onSubmit={(event) => { event.preventDefault(); void save() }}>
         <LiveFormNotice form={form} />

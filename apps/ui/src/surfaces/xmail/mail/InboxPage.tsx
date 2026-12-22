@@ -592,7 +592,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t(nextFlagged ? 'xmailMail.starMessage' : 'xmailMail.removeStar') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -635,7 +635,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.move') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -666,7 +666,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t(destination === 'Junk' ? 'xmailMail.markJunk' : 'xmailMail.notJunk') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -719,7 +719,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.move') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -752,7 +752,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t(destination === 'Junk' ? 'xmailMail.markJunk' : 'xmailMail.notJunk') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -835,7 +835,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.sendReply') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -1749,7 +1749,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       )}
                     </div>
 
-                    {attachmentsError && <ErrorState message={attachmentsError} />}
+                    {attachmentsError && <ErrorState failedAction={translate(locale, 'xmailMail.readAttachments')} message={attachmentsError} />}
 
                     {attachments && attachments.length > 0 ? (
                       <>

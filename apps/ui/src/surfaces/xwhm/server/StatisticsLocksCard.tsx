@@ -55,7 +55,7 @@ export function StatisticsLocksCard() {
         ) : (
           <form className="ds-form" noValidate onSubmit={(event) => { event.preventDefault(); void save() }}>
             <LiveFormNotice form={form} />
-            {problem && <ErrorState message={problem.message} unknownOutcome={problem.unknownOutcome} />}
+            {problem && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               {STATISTICS_ENGINES.filter(engine => data.available.includes(engine)).map((engine) => {
                 const lock = form.values.locks[engine]

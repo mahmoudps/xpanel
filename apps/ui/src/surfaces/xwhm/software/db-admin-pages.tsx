@@ -25,6 +25,7 @@ import { DbServicePanel } from './db-service-panel.tsx'
 import {
   ApiErrorBanner,
   FactGrid,
+  parseActionFailure,
   parseApiFailure,
   ServiceStateBadge,
   stateTone,
@@ -157,7 +158,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
         tone: 'ok',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.openPhpmyadmin')))
     } finally {
       setBusy(false)
     }
@@ -191,7 +192,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
         tone: updated.application?.status === 'failed' ? 'warn' : 'ok',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.saveAccessSettings')))
     } finally {
       setBusy(false)
     }
@@ -532,7 +533,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
       )
       setDiffText(res.changed ? res.diff || res.proposedContent : '')
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.previewDropinButton')))
     } finally {
       setBusy(false)
     }
@@ -552,7 +553,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
       setDiffText(null)
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.applyTuning')))
     } finally {
       setBusy(false)
     }
@@ -570,7 +571,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
       setDiffText(null)
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.rollBack')))
     } finally {
       setBusy(false)
     }
@@ -951,7 +952,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
       try {
         await work()
       } catch (err) {
-        setError(parseApiFailure(err, locale))
+        setError(parseActionFailure(err, locale))
       } finally {
         setBusy(false)
       }
@@ -988,7 +989,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
       setProfCa('')
       pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.serverProfileSaved'), tone: 'ok' })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.saveProfile')))
     } finally {
       setBusy(false)
     }
@@ -1063,7 +1064,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     await reload()
                     pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileValidated'), tone: 'ok' })
                   } catch (err) {
-                    setError(parseApiFailure(err, locale))
+                    setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.validate')))
                   } finally {
                     setBusy(false)
                   }
@@ -1455,7 +1456,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                                 })
                                 await load()
                               } catch (err) {
-                                setError(parseApiFailure(err, locale))
+                                setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.createMissingRoles')))
                               } finally {
                                 setBusy(false)
                               }

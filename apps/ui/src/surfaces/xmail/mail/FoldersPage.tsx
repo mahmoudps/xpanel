@@ -172,7 +172,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertain(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.folderSubscriptionStatus') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })

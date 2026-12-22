@@ -170,7 +170,9 @@
     "errorDefaultTitle": "تعذّر تحميل البيانات",
     "errorDefaultBody": "حدث خطأ منع تحميل هذا القسم.",
     "notSetOnServer": "غير مضبوط على هذا الخادم",
-    "notMeasured": "لم يُقس"
+    "notMeasured": "لم يُقس",
+    "actionFailed": "تعذّر إكمال «{action}»",
+    "actionFailedTitle": "تعذّر إكمال هذا الإجراء"
   },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",
