@@ -1,12 +1,14 @@
 import { CheckCircle2, Circle, Loader2, MinusCircle, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useAuth } from '../lib/auth-context.tsx'
 import { formatBytes, formatDuration, formatPercent, formatRate } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
-import { useRunningJobs, type JobStatus, type JobView, type Meter, type MeterStep } from '../lib/jobs.ts'
+import { isFinished, stopJob, useJobLog, useRunningJobs, type JobStatus, type JobView, type Meter, type MeterStep } from '../lib/jobs.ts'
 import { stateLabel } from '../lib/state-labels.ts'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { StatusBadge, type StatusTone } from './StatusBadge.tsx'
+import { useToast } from './Toast.tsx'
 
 const TONES: Record<JobStatus, StatusTone> = {
   queued: 'neutral',
@@ -60,6 +62,8 @@ export interface ProgressMeterProps {
   readonly cancelRequested?: boolean
   /** Names of steps the catalog does not hold, such as a host job's own step titles. */
   readonly stepTitles?: Readonly<Record<string, string>>
+  /** More about the run under its facts, such as its log. */
+  readonly children?: ReactNode
 }
 
 function useNow(active: boolean): number {
@@ -76,7 +80,7 @@ function useNow(active: boolean): number {
  * The live progress of one backup, restore or transfer: its bar, steps, current item, counts,
  * bytes, speed, elapsed time and, only when the server measured it, the time left.
  */
-export function ProgressMeter({ title, status, meter, error, percent, onCancel, cancelRequested = false, stepTitles }: ProgressMeterProps) {
+export function ProgressMeter({ title, status, meter, error, percent, onCancel, cancelRequested = false, stepTitles, children }: ProgressMeterProps) {
   const { t, locale } = useI18n()
   const running = status === 'running' || status === 'queued'
   const now = useNow(running)
@@ -178,24 +182,80 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
       {status === 'failed' && error && (
         <p className="text-[13px] leading-(--ds-lh-13) text-bad wrap-anywhere">{error}</p>
       )}
+      {children}
       <p className="sr-only" aria-live="polite">{spoken}</p>
     </section>
+  )
+}
+
+/** A job's log, read only while the disclosure is open, kept at its end while it grows. */
+function JobLogDisclosure({ job }: { readonly job: JobView }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const log = useJobLog(job.id, open, job.logBytes, !isFinished(job.status))
+  const tail = useRef<HTMLPreElement>(null)
+  const following = useRef(true)
+  const text = log.data?.text ?? ''
+  useEffect(() => {
+    if (tail.current && following.current) tail.current.scrollTop = tail.current.scrollHeight
+  }, [text])
+  return (
+    <details onToggle={event => setOpen(event.currentTarget.open)} className="min-w-0">
+      <summary className="cursor-pointer rounded-control py-2 text-[13px] leading-(--ds-lh-13) font-semibold text-accent">
+        {t('progress.log')}
+      </summary>
+      {open && (
+        log.error && !log.data ? (
+          <p role="alert" className="text-[13px] leading-(--ds-lh-13) text-bad">{t('progress.logFailed')}</p>
+        ) : !log.data ? (
+          <p role="status" className="text-[13px] leading-(--ds-lh-13) text-text-2">{t('common.loading')}</p>
+        ) : text ? (
+          <pre
+            ref={tail}
+            dir="ltr"
+            tabIndex={0}
+            aria-label={t('progress.log')}
+            onScroll={event => {
+              const el = event.currentTarget
+              following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16
+            }}
+            className="mt-2 max-h-80 overflow-auto rounded-control bg-code p-4 font-mono text-[13px] leading-(--ds-lh-13) text-code-text whitespace-pre-wrap wrap-anywhere"
+          >{text}</pre>
+        ) : (
+          <p className="text-[13px] leading-(--ds-lh-13) text-text-2">{t('progress.logEmpty')}</p>
+        )
+      )}
+    </details>
   )
 }
 
 export interface JobProgressProps {
   readonly job: JobView
   readonly title?: string
-  readonly onCancel?: () => void
 }
 
-/** A job's live progress; it stops between accounts when the job can be stopped. */
-export function JobProgress({ job, title, onCancel }: JobProgressProps) {
+/**
+ * A job's live progress: the one view of every long job. A job that can stop safely offers
+ * Stop, which the job honours at its next safe point; a job with a log offers its log.
+ */
+export function JobProgress({ job, title }: JobProgressProps) {
   const { t } = useI18n()
+  const { surface } = useAuth()
+  const { pushToast } = useToast()
+  const [asked, setAsked] = useState(false)
   const jobTitle = (view: JobView) => {
     const key = `progress.kind.${view.kind.replaceAll('.', '_')}`
     const label = t(key)
     return label === key ? view.summary : label
+  }
+  const stop = async () => {
+    setAsked(true)
+    try {
+      await stopJob(surface, job.id)
+    } catch (err) {
+      setAsked(false)
+      pushToast({ title: t('progress.stopFailed'), description: err instanceof Error ? err.message : undefined, tone: 'bad' })
+    }
   }
   return (
     <ProgressMeter
@@ -204,10 +264,12 @@ export function JobProgress({ job, title, onCancel }: JobProgressProps) {
       meter={job.meter}
       error={job.error}
       percent={job.progress}
-      onCancel={job.cancellable ? onCancel : undefined}
-      cancelRequested={job.cancelRequested}
+      onCancel={job.cancellable ? () => void stop() : undefined}
+      cancelRequested={job.cancelRequested || (asked && !isFinished(job.status))}
       stepTitles={Object.fromEntries(job.steps.map(step => [step.id, step.title]))}
-    />
+    >
+      {(job.logBytes > 0 || job.steps.length > 0) && <JobLogDisclosure job={job} />}
+    </ProgressMeter>
   )
 }
 
@@ -216,13 +278,10 @@ export interface RunningJobsProps {
   readonly kindPrefix: string
   /** The job the page follows itself, shown by its own `JobProgress`. */
   readonly except?: string | null
-  readonly onCancel?: (job: JobView) => void
 }
 
 /** The progress of every job of a kind that runs now, the ones started before a reload too. */
-export function RunningJobs({ kindPrefix, except, onCancel }: RunningJobsProps) {
+export function RunningJobs({ kindPrefix, except }: RunningJobsProps) {
   const jobs = useRunningJobs(kindPrefix).filter(job => job.id !== except)
-  return jobs.map(job => (
-    <JobProgress key={job.id} job={job} onCancel={onCancel ? () => onCancel(job) : undefined} />
-  ))
+  return jobs.map(job => <JobProgress key={job.id} job={job} />)
 }

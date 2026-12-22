@@ -4,9 +4,8 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
-import { cancelJob, useJob } from '../../../lib/jobs.ts'
+import { useJob } from '../../../lib/jobs.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
-import { useToast } from '../../../components/Toast.tsx'
 import { formatDateTime, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
@@ -202,15 +201,11 @@ export function JobReceiptBanner({
   readonly message?: string
   readonly locale: LocaleCode
 }) {
-  const { pushToast } = useToast()
   const live = useJob(jobId).data
-  const stop = () => cancelJob(jobId).catch((err: unknown) => {
-    pushToast({ tone: 'bad', title: parseApiFailure(err, locale).message })
-  })
   return (
     <div className="grid gap-2">
       {live
-        ? <JobProgress job={live} title={message} onCancel={() => void stop()} />
+        ? <JobProgress job={live} title={message} />
         : <p role="status">{message ?? bi(locale, 'Host job submitted.', 'تم إرسال مهمة الخادم.')}</p>}
       <p className="flex flex-wrap items-center gap-4 text-[13px] leading-[20px] text-text-2">
         <span>

@@ -1,7 +1,6 @@
 import { Gauge, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
-import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -16,7 +15,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { BenchmarkResult, BenchmarkView, WorkspacePageProps } from './types.ts'
-import type { JobView } from '../../../lib/jobs.ts'
+import { isFinished, useJobRun, useRunningJobs } from '../../../lib/jobs.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
 
@@ -26,53 +25,23 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [starting, setStarting] = useState(false)
-  const [activeJobId, setActiveJobId] = useState<string | null>(null)
-  const [activeJob, setActiveJob] = useState<JobView | null>(null)
+  const run = useJobRun()
+  // A run started before a reload or from the CLI shows here too.
+  const running = useRunningJobs('monitoring.benchmark')
+  const activeJob = run.job ?? running[0] ?? null
+  const busy = activeJob !== null && !isFinished(activeJob.status)
 
   const benchResource = useLiveResource<BenchmarkView>(
     (signal) => apiGet<BenchmarkView>('/api/server/monitoring/benchmark', { signal }),
     { topics: ['state', 'job'] },
   )
 
-  useEffect(() => {
-    if (!activeJobId) return
-    let cancelled = false
-    const poll = async () => {
-      try {
-        const res = await apiGet<{ readonly job: JobView }>(`/api/jobs/${activeJobId}`)
-        if (cancelled) return
-        setActiveJob(res.job)
-        if (res.job.status !== 'queued' && res.job.status !== 'running') {
-          setActiveJobId(null)
-          benchResource.reload()
-        }
-      } catch {
-        // Ignore transient polling failures cleanly.
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => {
-      void poll()
-    }, 2500)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [activeJobId, benchResource])
-
   const handleRunBenchmark = useCallback(async () => {
     setStarting(true)
     try {
-      const res = await apiPost<{ readonly job: { readonly id: string; readonly kind: string; readonly status: string } }>(
-        '/api/server/monitoring/benchmark/jobs',
-        { confirm: 'RUN' },
-      )
-      setActiveJobId(res.job.id)
-      pushToast({
-        title: pick(locale, 'Benchmark job queued', 'تمت جدولة قياس الأداء'),
-        description: res.job.id,
-        tone: 'info',
-      })
+      const reply = await apiPost<{ readonly job: { readonly id: string } }>('/api/server/monitoring/benchmark/jobs', { confirm: 'RUN' })
+      // The meter shows the run and how it ended; the history reads its result after.
+      void run.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void benchResource.reload())
     } catch (err) {
       pushToast({
         title: pick(locale, 'Could not start the benchmark', 'تعذّر بدء القياس'),
@@ -82,7 +51,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     } finally {
       setStarting(false)
     }
-  }, [locale, pushToast, t])
+  }, [locale, pushToast, t, run, benchResource])
 
   const view = benchResource.data
   const latest = view?.history.results[0] ?? null
@@ -201,7 +170,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
         primaryAction={{
           label: pick(locale, 'Run benchmark', 'تشغيل قياس الأداء'),
           icon: <Gauge className="size-4" />,
-          disabled: !view?.jobsAvailable || activeJobId !== null || starting,
+          disabled: !view?.jobsAvailable || busy || starting,
           onClick: () => { void handleRunBenchmark() },
         }}
         secondaryActions={[
@@ -236,17 +205,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
         <>
           <StatStrip items={stats} />
 
-          {activeJob && (
-            <Card>
-              <CardHeader
-                title={pick(locale, 'Active benchmark job', 'مهمة قياس الأداء الجارية')}
-                subtitle={<span className="font-mono"><Bdi>{activeJob.referenceCode ?? activeJob.id}</Bdi></span>}
-              />
-              <CardBody>
-                <JobProgress job={activeJob} title={activeJob.summary} />
-              </CardBody>
-            </Card>
-          )}
+          {activeJob && <JobProgress job={activeJob} title={activeJob.summary} />}
 
           <DataTable
             rows={view?.history.results ?? []}

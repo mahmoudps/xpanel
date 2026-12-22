@@ -1,12 +1,16 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { JobProgress, ProgressBar, ProgressMeter } from '../components/ProgressMeter.tsx'
+import { ToastProvider } from '../components/Toast.tsx'
 import { ApiError } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
-import { isJobStarted, jobError, type JobView, type Meter } from '../lib/jobs.ts'
+import { isJobStarted, jobError, jobOutcome, type JobView, type Meter } from '../lib/jobs.ts'
 
-const render = (node: ReactNode) => renderToStaticMarkup(<I18nProvider>{node}</I18nProvider>)
+vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xwhm' }) }))
+
+const render = (node: ReactNode) =>
+  renderToStaticMarkup(<I18nProvider><ToastProvider>{node}</ToastProvider></I18nProvider>)
 
 const meter = (over: Partial<Meter> = {}): Meter => ({
   steps: [{ id: 'databases', state: 'done' }, { id: 'archive', state: 'running' }, { id: 'store', state: 'pending' }],
@@ -93,12 +97,19 @@ describe('ProgressMeter', () => {
   })
 
   it('offers stop only while a stoppable run is going on', () => {
-    const stoppable = render(<JobProgress job={job()} onCancel={() => {}} />)
+    const stoppable = render(<JobProgress job={job()} />)
     expect(stoppable).toContain('<button')
     expect(stoppable).toContain('Stop')
-    expect(render(<JobProgress job={job({ cancellable: false })} onCancel={() => {}} />)).not.toContain('<button')
-    expect(render(<JobProgress job={job({ status: 'succeeded' })} onCancel={() => {}} />)).not.toContain('<button')
-    expect(render(<JobProgress job={job({ cancelRequested: true })} onCancel={() => {}} />)).toContain('disabled')
+    expect(render(<JobProgress job={job({ cancellable: false })} />)).not.toContain('<button')
+    expect(render(<JobProgress job={job({ status: 'succeeded' })} />)).not.toContain('<button')
+    expect(render(<JobProgress job={job({ cancelRequested: true })} />)).toContain('disabled')
+  })
+
+  it('offers the log once the job has written one', () => {
+    expect(render(<JobProgress job={job()} />)).not.toContain('<details')
+    const logged = render(<JobProgress job={job({ logBytes: 120 })} />)
+    expect(logged).toContain('<details')
+    expect(logged).toContain('Log')
   })
 
   it('names a job by its kind and falls back to the server summary', () => {
@@ -121,6 +132,14 @@ describe('job results', () => {
     expect(isJobStarted({ job: job() })).toBe(true)
     expect(isJobStarted({ backup: { file: 'a.tar.zst' } })).toBe(false)
     expect(isJobStarted(null)).toBe(false)
+  })
+
+  it('answers the start reply with the job result over it, field by field', () => {
+    const started = { job: job(), zones: { restored: 2 }, counts: { restored: 1, skipped: 0 } }
+    expect(jobOutcome(started, null)).toEqual({ zones: { restored: 2 }, counts: { restored: 1, skipped: 0 } })
+    expect(jobOutcome(started, { counts: { restored: 5 } }))
+      .toEqual({ zones: { restored: 2 }, counts: { restored: 5, skipped: 0 } })
+    expect(jobOutcome({ job: job() }, 'done')).toBe('done')
   })
 
   it('rebuilds the error the request would have answered', () => {

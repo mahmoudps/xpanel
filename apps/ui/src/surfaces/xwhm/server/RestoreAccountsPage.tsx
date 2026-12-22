@@ -107,7 +107,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const [restoring, setRestoring] = useState(false)
   const restoreJob = useJobRun()
   const submitting = restoring || inspection.pending
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
   const hasSelection = selectedMailboxes.length + selectedDbs.length + selectedZones.length > 0
   const canRestore = componentsReady(inventory?.archive, selectedArchive, preview, selectedMailboxes, selectedDbs, selectedZones)
 
@@ -123,7 +122,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   }
   useEffect(() => {
     clearSelection()
-    setJobProgress(null)
     restoreJob.clear()
   }, [selectedUser, selectedArchive])
 
@@ -138,7 +136,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const loadInventory = async () => {
     if (!selectedUser || !selectedArchive || submitting) return
     clearSelection()
-    setJobProgress(null)
     await inspection.inspect(async signal => {
       const inv = await apiPost<InventoryResponse>(
         `/api/backups/components/${encodeURIComponent(selectedUser)}/inventory`,
@@ -178,7 +175,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const handleRestore = async () => {
     if (submitting || !inventory || !canRestore || (selectedMailboxes.length && !preview)) return
     setRestoring(true)
-    setJobProgress(null)
     const path = `/api/backups/components/${encodeURIComponent(selectedUser)}`
     let mailRestored = false
     try {
@@ -207,7 +203,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       const message = remaining
         ? bi(locale, `${formatCount(remaining, locale)} messages remain. Review the next mail batch.`, `تبقّى ${formatCount(remaining, locale)} من الرسائل. راجع دفعة البريد التالية.`)
         : bi(locale, 'The selected components were restored.', 'تمت استعادة المكوّنات المحددة.')
-      setJobProgress({ status: remaining ? 'warning' : 'succeeded', message })
       pushToast({ title: message, tone: remaining ? 'warn' : 'ok' })
       // Never replay a database or DNS restore when reviewing another mail batch.
       setSelectedDbs([])
@@ -220,7 +215,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       const message = mailRestored
         ? bi(locale, 'Mail batch restored. Check databases and DNS before continuing.', 'تمت استعادة دفعة البريد. تحقق من قواعد البيانات ومناطق DNS قبل المتابعة.')
         : review ? t('states.unknownOutcomeBody') : info.message
-      setJobProgress({ status: review ? 'warning' : 'failed', message })
       pushToast({ title: message, tone: review ? 'warn' : 'bad' })
       clearSelection()
       inspection.clear()
@@ -458,7 +452,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
             { label: bi(locale, 'Archive', 'الأرشيف'), value: selectedArchive ? <Bdi>{selectedArchive}</Bdi> : '—' },
             { label: bi(locale, 'SHA-256', 'SHA-256'), value: inventory ? <Bdi>{inventory.archive.sha256.slice(0, 16)}</Bdi> : '—' },
           ]}
-          jobProgress={jobProgress}
           submitting={submitting}
           submitLabel={bi(locale, 'Restore account components', 'استعادة مكونات الحساب')}
           onSubmit={handleRestore}

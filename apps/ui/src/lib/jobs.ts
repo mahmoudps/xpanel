@@ -104,7 +104,10 @@ export function jobError(job: JobView): ApiError {
   return new ApiError(500, job.error ?? 'The job failed', { code: 'JOB_FAILED' })
 }
 
-/** One job, refetched whenever a job changes: xWHM reads every job, xPanel the account's own. */
+// Every route is written out per surface: xWHM reads every job, xPanel the account's own, and
+// the contract reads each literal path.
+
+/** One job, refetched whenever a job changes. */
 export function useJob(id: string | null) {
   const { surface } = useAuth()
   const server = surface === 'xwhm'
@@ -119,6 +122,66 @@ export function useJob(id: string | null) {
     },
     { topics: ['job'], deps: [id, server] },
   )
+}
+
+/** The part of a job's log a read answered. */
+export interface JobLog {
+  readonly text?: string
+  readonly totalBytes: number
+  readonly truncated?: boolean
+}
+
+/** The last bytes of a log shown at once; the agent keeps a bounded tail of each job's output. */
+export const JOB_LOG_TAIL_BYTES = 65_536
+
+/** How often an open log of a running job is read again: its output lands between job saves. */
+const LOG_REFRESH_MS = 2000
+
+/**
+ * A job's log while `open`, its newest part, read again as the job changes and, while it runs,
+ * every two seconds with one read in flight at a time.
+ */
+export function useJobLog(id: string, open: boolean, logBytes: number, running: boolean) {
+  const { surface } = useAuth()
+  const server = surface === 'xwhm'
+  const size = useRef(logBytes)
+  size.current = logBytes
+  const log = useLiveResource<JobLog | null>(
+    signal => {
+      if (!open) return Promise.resolve(null)
+      const job = encodeURIComponent(id)
+      // The size is the job's last save; the log can be longer, so the read starts no later.
+      const query = `offset=${Math.max(0, size.current - JOB_LOG_TAIL_BYTES)}&limit=${JOB_LOG_TAIL_BYTES}`
+      return server
+        ? apiGet<JobLog>(`/api/jobs/${job}/log?${query}`, { signal })
+        : apiGet<JobLog>(`/api/account/jobs/${job}/log?${query}`, { signal })
+    },
+    { topics: ['job'], deps: [id, open, server] },
+  )
+  const { reload } = log
+  useEffect(() => {
+    if (!open || !running) return
+    let stopped = false
+    let timer = 0
+    const refresh = async () => {
+      if (!document.hidden) await reload()
+      if (!stopped) timer = window.setTimeout(refresh, LOG_REFRESH_MS)
+    }
+    timer = window.setTimeout(refresh, LOG_REFRESH_MS)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [open, running, reload])
+  return log
+}
+
+/** Asks a job to stop where it can stop safely; the job reports how it ended. */
+export function stopJob(surface: string, id: string): Promise<unknown> {
+  const job = encodeURIComponent(id)
+  return surface === 'xwhm'
+    ? apiPost(`/api/jobs/${job}/cancel`, {})
+    : apiPost(`/api/account/jobs/${job}/cancel`, {})
 }
 
 /**
@@ -138,20 +201,37 @@ export function useRunningJobs(kindPrefix: string) {
   return list.data ?? []
 }
 
-export function cancelJob(id: string): Promise<unknown> {
-  return apiPost(`/api/jobs/${encodeURIComponent(id)}/cancel`, {})
-}
-
 interface Waiter {
-  readonly id: string
+  readonly reply: JobStarted
   readonly resolve: (result: unknown) => void
   readonly reject: (error: unknown) => void
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** `add` over `base`, object fields one by one; a missing value keeps what is there. */
+function merge(base: unknown, add: unknown): unknown {
+  if (add === null || add === undefined) return base
+  if (!isRecord(base) || !isRecord(add)) return add
+  const out: Record<string, unknown> = { ...base }
+  for (const [key, value] of Object.entries(add)) out[key] = merge(out[key], value)
+  return out
+}
+
 /**
- * Follows the job a request starts. `follow` resolves with the job's result, the reply the
- * request answered before the work ran as a job, or rejects with its error; `job` is the job
- * while it runs and after it ended, for the page's progress view.
+ * What a followed job answers: the start reply's own fields (zones restored at once) with the
+ * job's result over them, as the CLI prints it.
+ */
+export function jobOutcome(reply: JobStarted, result: unknown): unknown {
+  const { job: _job, ...rest } = reply
+  return merge(rest, result)
+}
+
+/**
+ * Follows the job a request starts. `follow` resolves with the job's outcome (`jobOutcome`) or
+ * the reply a request answered at once, or rejects with the job's error; `job` is the job while
+ * it runs and after it ended, for the page's progress view.
  */
 export function useJobRun() {
   const [started, setStarted] = useState<JobView | null>(null)
@@ -163,9 +243,9 @@ export function useJobRun() {
 
   useEffect(() => {
     const pending = waiter.current
-    if (!job || !pending || pending.id !== job.id || !isFinished(job.status)) return
+    if (!job || !pending || pending.reply.job.id !== job.id || !isFinished(job.status)) return
     waiter.current = null
-    if (job.status === 'succeeded') pending.resolve(job.result)
+    if (job.status === 'succeeded') pending.resolve(jobOutcome(pending.reply, job.result))
     else pending.reject(jobError(job))
   }, [job])
 
@@ -173,7 +253,7 @@ export function useJobRun() {
     const reply = await request
     if (!isJobStarted(reply)) return reply as T
     return new Promise<T>((resolve, reject) => {
-      waiter.current = { id: reply.job.id, resolve: resolve as (result: unknown) => void, reject }
+      waiter.current = { reply, resolve: resolve as (result: unknown) => void, reject }
       setStarted(reply.job)
     })
   }, [])

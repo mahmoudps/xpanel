@@ -1,5 +1,5 @@
 import { ClipboardCheck, RotateCcw, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   Bdi,
   Button,
@@ -23,7 +23,8 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import type { JobView } from '../../../lib/jobs.ts'
+import { useJobRun, type JobView } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 
 export const INPLACE_PHASES = ['preflight', 'snapshot', 'stage', 'cutover', 'verify', 'cleanup'] as const
@@ -101,12 +102,6 @@ export interface InplaceRemoval {
 /** A cleanup's dry run: the run as it stands and what the cleanup would remove. */
 interface InplaceCleanupReview extends InplaceRunDetail {
   readonly removals: readonly InplaceRemoval[]
-}
-
-interface InplaceJob {
-  readonly id: string
-  readonly status: string
-  readonly kind: string
 }
 
 export interface MappingFilter {
@@ -637,44 +632,32 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
     signal => runId ? apiGet<InplaceRunDetail>(`${RUNS}/${encodeURIComponent(runId)}`, { signal }) : Promise.resolve(null),
     { deps: [runId] },
   )
-  const [job, setJob] = useState<{ readonly id: string; readonly runId: string; readonly action: InplaceAction } | null>(null)
+  const actionJob = useJobRun()
+  const [running, setRunning] = useState<{ readonly runId: string; readonly action: InplaceAction } | null>(null)
   const [removals, setRemovals] = useState<{ readonly runId: string; readonly items: readonly InplaceRemoval[] } | null>(null)
   const [confirm, setConfirm] = useState<'rollback' | 'cleanup' | null>(null)
   const [busy, setBusy] = useState(false)
   const reloadList = list.reload
   const reloadDetail = detail.reload
 
-  useEffect(() => {
-    if (!job) return
-    let done = false
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          const res = await apiGet<{ readonly job: JobView }>(`/api/jobs/${encodeURIComponent(job.id)}`)
-          if (done) return
-          await reloadDetail()
-          if (res.job.status === 'queued' || res.job.status === 'running') return
-          done = true
-          setJob(null)
-          await reloadList()
-          pushToast(jobOutcome(locale, job.action, res.job))
-        } catch {
-          // A rollback stops xPanel itself: the view keeps its last reading.
-        }
-      })()
-    }, 3000)
-    return () => {
-      done = true
-      window.clearInterval(timer)
-    }
-  }, [job, locale, pushToast, reloadDetail, reloadList])
-
+  // Resolves once the job started; its progress and its end come from the job itself. A rollback
+  // stops xPanel: the meter keeps its last reading.
   const start = async (id: string, action: InplaceAction) => {
-    const res = action === 'cleanup'
-      ? await apiPost<{ readonly job: InplaceJob }>(`${RUNS}/${encodeURIComponent(id)}/cleanup`, { dryRun: false })
-      : await apiPost<{ readonly job: InplaceJob }>(`${RUNS}/${encodeURIComponent(id)}/${action}`, {})
-    setJob({ id: res.job.id, runId: id, action })
+    const reply = await (action === 'cleanup'
+      ? apiPost<{ readonly job: { readonly id: string } }>(`${RUNS}/${encodeURIComponent(id)}/cleanup`, { dryRun: false })
+      : apiPost<{ readonly job: { readonly id: string } }>(`${RUNS}/${encodeURIComponent(id)}/${action}`, {}))
     if (action === 'cleanup') setRemovals(null)
+    setRunning({ runId: id, action })
+    const ended = (job: Pick<JobView, 'status' | 'error'>) => {
+      setRunning(null)
+      pushToast(jobOutcome(locale, action, job))
+      void reloadList()
+      void reloadDetail()
+    }
+    actionJob.follow(Promise.resolve(reply)).then(
+      () => ended({ status: 'succeeded', error: null }),
+      (err: unknown) => ended({ status: 'failed', error: err instanceof Error ? err.message : null }),
+    )
   }
 
   const fail = (title: string, err: unknown) => {
@@ -751,11 +734,13 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
         <Skeleton heightClass="h-64" />
       ) : (
         <>
+          {actionJob.job && <JobProgress job={actionJob.job} />}
+          <RunningJobs kindPrefix="server.inplace." except={actionJob.job?.id} />
           <InplaceRunView
             locale={locale}
             detail={shown}
             removals={removals?.runId === shown.run.id ? removals.items : null}
-            running={job?.runId === shown.run.id ? job.action : null}
+            running={running?.runId === shown.run.id ? running.action : null}
             busy={busy}
             onVerify={() => void verify(shown.run.id)}
             onRollback={() => setConfirm('rollback')}

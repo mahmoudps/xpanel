@@ -20,7 +20,8 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { PackageLogs, PackageResult } from '../software/package-jobs.tsx'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
+import { useJobRun } from '../../../lib/jobs.ts'
 import { RecordList, type RecordsView } from './RecordList.tsx'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 
@@ -95,15 +96,14 @@ export function SwapCard() {
   const saved = useMemo(() => (data ? { size: String(data.sizeMb) } : null), [data])
   const form = useLiveForm(saved, { size: '0' })
   const [saving, setSaving] = useState(false)
-  const [job, setJob] = useState<string | null>(null)
-  const [log, setLog] = useState<string | null>(null)
+  const run = useJobRun()
   if (!data) return <Waiting error={error} reload={reload} />
   const save = async () => {
     setSaving(true)
     try {
-      const answer = await apiPut<{ job: { id: string } }>('/api/server/host-tools/swap', { sizeMb: Number(form.values.size) })
+      const answer = await apiPut<{ readonly job: { readonly id: string } }>('/api/server/host-tools/swap', { sizeMb: Number(form.values.size) })
       form.markSaved()
-      setJob(answer.job.id)
+      void run.follow(Promise.resolve(answer)).catch(() => {}).finally(() => void reload())
     } catch (err) {
       pushToast({ tone: 'bad', title: bi(locale, 'The swap file was not changed', 'لم يتغيّر ملف التبديل'), description: extractErrorInfo(err, locale).message })
     } finally {
@@ -144,12 +144,11 @@ export function SwapCard() {
             <Input id={id} aria-describedby={describedBy} type="number" min={0} max={data.maxMb} technicalLtr value={form.values.size} onChange={(event) => form.set('size', event.target.value)} />
           )}
         </Field>
-        {job && <PackageResult id={job} onLog={setLog} />}
+        {run.job && <JobProgress job={run.job} />}
       </CardBody>
       <CardFooter>
         <Button variant="primary" loading={saving} disabled={!form.dirty} onClick={() => void save()}>{t('common.save')}</Button>
       </CardFooter>
-      {log && <PackageLogs id={log} onClose={() => setLog(null)} />}
     </Card>
   )
 }
