@@ -15,8 +15,9 @@ function resolveNumberLocale(locale: LocaleCode): string {
   return locale === 'ar' ? 'ar-u-nu-latn' : 'en-US'
 }
 
-export function formatNumber(value: number, locale: LocaleCode, options?: Intl.NumberFormatOptions): string {
-  if (!Number.isFinite(value)) return '0'
+/** A quantity with grouped digits. An identifier (UID, port, PID, generation, serial) is not one: print `String(id)`. */
+export function formatNumber(value: number | bigint, locale: LocaleCode, options?: Intl.NumberFormatOptions): string {
+  if (typeof value === 'number' && !Number.isFinite(value)) return '0'
   const formatted = new Intl.NumberFormat(resolveNumberLocale(locale), options).format(value)
   return toAsciiDigits(formatted)
 }
@@ -49,6 +50,20 @@ export function formatBytes(
   const decimals = exponent === 0 ? 0 : fractionDigits
   const unit = units[exponent] ?? 'B'
   return `${formatNumber(scaled, locale, { maximumFractionDigits: decimals, minimumFractionDigits: decimals })} ${unit}`
+}
+
+/**
+ * How full a file system is, as `df` and the disk alerts count it: used of what programs may use.
+ * The blocks kept for root are left out, so `usedBytes / totalBytes` is always a little lower.
+ */
+export function diskUsedPercent(disk: { readonly usedBytes: number; readonly availableBytes: number }): number | null {
+  const usable = disk.usedBytes + disk.availableBytes
+  return usable > 0 ? (disk.usedBytes / usable) * 100 : null
+}
+
+/** The space only root may fill: what is neither used nor available. */
+export function diskReservedBytes(disk: { readonly totalBytes: number; readonly usedBytes: number; readonly availableBytes: number }): number {
+  return Math.max(0, disk.totalBytes - disk.usedBytes - disk.availableBytes)
 }
 
 export function formatRate(bytesPerSec: number, locale: LocaleCode, mode: 'iec' | 'si' = 'iec'): string {

@@ -23,6 +23,7 @@ import {
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
+import { webStackName } from '../../../lib/web-stack.ts'
 import {
   extractErrorInfo,
   formatReconcileSummary,
@@ -268,7 +269,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               {
                 id: 'engine',
                 label: translate(locale, 'xwhmServer.setupServer.webEngine'),
-                value: <Bdi>{settings?.engine ?? '—'}</Bdi>,
+                value: settings ? <Bdi>{webStackName(settings.engine)}</Bdi> : '—',
               },
               {
                 id: 'quotas',
@@ -322,15 +323,15 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   )}
                 </Field>
 
-                <Field label={translate(locale, 'xwhmServer.setupServer.webBackendEngine')}>
+                <Field label={translate(locale, 'xwhmServer.setupServer.webEngine')}>
                   {({ id }) => (
                     <Select
                       id={id}
                       value={engine}
                       onValueChange={(v) => setEngine(v as 'apache' | 'openlitespeed')}
                       options={[
-                        { value: 'apache', label: 'Nginx + Apache (mpm_itk)' },
-                        { value: 'openlitespeed', label: 'Nginx + OpenLiteSpeed' },
+                        { value: 'apache', label: webStackName('apache') },
+                        { value: 'openlitespeed', label: webStackName('openlitespeed') },
                       ]}
                     />
                   )}

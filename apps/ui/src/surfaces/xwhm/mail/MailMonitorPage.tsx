@@ -28,6 +28,7 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { reasonLabel } from '../../../lib/state-labels.ts';
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -443,7 +444,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
             <EmptyState
               title={translate(locale, 'xwhmMail.mailMonitor.mailLogTelemetryUnavailable')}
               description={
-                monitor.reason ??
+                reasonLabel(locale, monitor.reason) ??
                 translate(locale, 'xwhmMail.mailMonitor.mailDeliveryLogsNotAccessible')
               }
               action={<LiveReadState state="unavailable" detail={formatTimestamp(monitor.observedAt, locale)} />}

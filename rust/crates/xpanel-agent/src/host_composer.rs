@@ -219,14 +219,14 @@ struct Target {
 }
 
 fn targets(state: &AgentAppState) -> Result<Vec<Target>> {
-    let accounts: BTreeMap<String, AccountRecord> = state
-        .store
+    let store = state.store.live();
+    let accounts: BTreeMap<String, AccountRecord> = store
         .list_account_records()?
         .into_iter()
         .map(|a| (a.account.id.clone(), a))
         .collect();
     let mut out = Vec::new();
-    for domain in state.store.list_domains(None)?.into_iter().take(1000) {
+    for domain in store.list_domains(None)?.into_iter().take(1000) {
         let Some(acc) = accounts.get(&domain.account_id) else {
             continue;
         };

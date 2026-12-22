@@ -175,7 +175,6 @@
   "ftpLogAnalysis": {
     "timestamp": "Timestamp",
     "userClient": "User / client",
-    "anonymous": "Anonymous",
     "event": "Event",
     "path": "Path",
     "bytes": "Bytes",
@@ -186,7 +185,18 @@
     "eventType": "Event type",
     "allEvents": "All events",
     "noFtpEventsLast24": "No FTP events in the last 24 hours",
-    "pureftpdConnectionLoginTransferEvents": "Pure-FTPd connection, login, and transfer events appear here as activity occurs."
+    "pureftpdConnectionLoginTransferEvents": "Pure-FTPd connection, login, and transfer events appear here as activity occurs.",
+    "beforeSignIn": "Before sign-in",
+    "kinds": {
+      "connect": "Connection",
+      "login": "Sign-in",
+      "login-failed": "Failed sign-in",
+      "logout": "Session ended",
+      "timeout": "Timed out",
+      "upload": "Upload",
+      "download": "Download",
+      "delete": "Deletion"
+    }
   },
   "signIn": {
     "signinSessionPolicySaved": "Sign-in & session policy saved",
@@ -420,7 +430,6 @@
     "autosslCheckTriggered": "AutoSSL check triggered",
     "autosslFailed": "AutoSSL failed",
     "serviceEndpoint": "Service endpoint",
-    "coveredNames": "Covered names",
     "validUntil": "Valid until",
     "daysDaysRemaining": "{days} days remaining",
     "valid": "Valid",
@@ -439,7 +448,9 @@
     "targetDomain": "Target domain",
     "fullchainPemCertificateChain": "Fullchain PEM (certificate + chain)",
     "privateKeyPem": "Private key PEM",
-    "pastePemPrivateKeyPkcs": "Paste PEM private key (PKCS#8 / RSA)"
+    "pastePemPrivateKeyPkcs": "Paste PEM private key (PKCS#8 / RSA)",
+    "certificate": "Certificate",
+    "issuedBy": "Issued by"
   },
   "wafVendors": {
     "installedModsecuritySystemPackages": "Installed with ModSecurity from the system packages.",
@@ -738,7 +749,10 @@
     "systemdUnitInventoryUnavailable": "Systemd unit inventory unavailable",
     "connectHostAgentInspectManage": "Connect the host agent to inspect and manage all systemd units.",
     "daemons": "Your daemons",
-    "watchdog": "Watchdog"
+    "watchdog": "Watchdog",
+    "start": "Start",
+    "serviceStarted": "Service started",
+    "couldNotStartService": "Could not start the service"
   },
   "nginxProxy": {
     "failedLoadDomainProxyRules": "Failed to load domain proxy rules",
@@ -781,12 +795,10 @@
     "engineWorkers": "Engine & workers",
     "edgeReverseProxy": "Edge reverse proxy",
     "activeEdge": "Active edge",
-    "backendEngine": "Backend engine",
     "loopbackBackendPorts": "Loopback backend ports",
     "openlitespeedDaemon": "OpenLiteSpeed daemon",
     "webBackendApacheMpm": "Web backend & Apache MPM",
     "configureOriginWebEngineWorker": "Configure the origin web engine and worker concurrency behind NGINX.",
-    "originWebEngine": "Origin web engine",
     "openlitespeedNotInstalledServerBuild": "OpenLiteSpeed is not installed on this server. Build the OpenLiteSpeed stack on the Web Stack tab first.",
     "apacheMpm": "Apache MPM",
     "mpmItkEnforcesPeraccountLinux": "mpm_itk enforces per-account Linux UID isolation.",
@@ -825,7 +837,8 @@
     "stackPlanPreview": "Stack plan preview",
     "lastObserved": "Last observed:",
     "previewPlan": "Preview plan",
-    "applyStack": "Apply stack"
+    "applyStack": "Apply stack",
+    "webEngine": "Web engine"
   },
   "securityAdvisor": {
     "sshPasswordAuthentication": "SSH password authentication",

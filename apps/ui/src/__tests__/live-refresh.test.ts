@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAccountFeatures, watchAccountFeatures } from '../lib/account-features.ts'
 import type { AuthMeResponse } from '../lib/types.ts'
 import { LiveRefreshController, matchesLiveTopics, type LiveEventSource, type VisibilitySource } from '../lib/live-refresh.ts'
-import { formSyncDecision } from '../lib/live-resource.ts'
+import { formSyncDecision, readOrder } from '../lib/live-resource.ts'
 import type { LiveEventMessage, WsConnectionStatus } from '../lib/ws-client.ts'
 
 class FakeSource implements LiveEventSource {
@@ -202,6 +202,21 @@ describe('LiveRefreshController', () => {
     stop()
   })
 
+  it('does not read a page again because its first connection opened', async () => {
+    const source = new FakeSource()
+    source.status = 'offline'
+    const refresh = vi.fn(async () => {})
+    const stop = new LiveRefreshController({ source, visibility: new FakeVisibility(), refresh, topics: ['state'] }).start()
+    source.setStatus('connected')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(refresh).not.toHaveBeenCalled()
+    source.setStatus('reconnecting')
+    source.setStatus('connected')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
   it('checks a visible Inbox on silent connections and keeps one timer through reconnects', async () => {
     const source = new FakeSource()
     const visibility = new FakeVisibility()
@@ -220,7 +235,7 @@ describe('LiveRefreshController', () => {
     visibility.set(true)
     await vi.advanceTimersByTimeAsync(400)
     expect(refresh).toHaveBeenCalledTimes(2)
-    source.setStatus('offline')
+    source.setStatus('reconnecting')
     source.setStatus('connected')
     await vi.advanceTimersByTimeAsync(30_000)
     expect(refresh).toHaveBeenCalledTimes(4)
@@ -236,6 +251,18 @@ describe('LiveRefreshController', () => {
     source.setStatus('offline')
     await vi.advanceTimersByTimeAsync(60_000)
     expect(refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('readOrder', () => {
+  it('shows a first load that a refetch overtook, and never an older answer after a newer one', () => {
+    const order = readOrder()
+    const first = order.start()
+    const second = order.start()
+    expect(order.isLatest(first)).toBe(false)
+    expect(order.accept(first)).toBe(true)
+    expect(order.accept(second)).toBe(true)
+    expect(order.accept(first)).toBe(false)
   })
 })
 

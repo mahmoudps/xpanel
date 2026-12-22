@@ -899,7 +899,7 @@ impl BandwidthMeterService {
 
     pub async fn report(&self) -> Result<serde_json::Value> {
         let _guard = self.lock.lock().await;
-        let snapshot = self.store.read_snapshot()?;
+        let snapshot = self.store.live().read_snapshot()?;
         let report = build_report(
             &snapshot,
             self.read_ledger().as_ref(),
@@ -911,7 +911,7 @@ impl BandwidthMeterService {
 
     pub async fn traffic(&self) -> Result<serde_json::Value> {
         let _guard = self.lock.lock().await;
-        let snapshot = self.store.read_snapshot()?;
+        let snapshot = self.store.live().read_snapshot()?;
         Ok(traffic_report(
             &snapshot,
             self.read_ledger().as_ref(),

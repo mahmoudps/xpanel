@@ -175,7 +175,6 @@
   "ftpLogAnalysis": {
     "timestamp": "الوقت",
     "userClient": "المستخدم / العميل",
-    "anonymous": "مجهول",
     "event": "الحدث",
     "path": "المسار",
     "bytes": "الحجم",
@@ -186,7 +185,18 @@
     "eventType": "نوع الحدث",
     "allEvents": "جميع الأحداث",
     "noFtpEventsLast24": "لا توجد أحداث FTP خلال آخر 24 ساعة",
-    "pureftpdConnectionLoginTransferEvents": "تظهر أحداث الاتصال وتسجيل الدخول ونقل الملفات عبر FTP هنا عند حدوث نشاط."
+    "pureftpdConnectionLoginTransferEvents": "تظهر أحداث الاتصال وتسجيل الدخول ونقل الملفات عبر FTP هنا عند حدوث نشاط.",
+    "beforeSignIn": "قبل تسجيل الدخول",
+    "kinds": {
+      "connect": "اتصال",
+      "login": "تسجيل دخول",
+      "login-failed": "تسجيل دخول فاشل",
+      "logout": "انتهت الجلسة",
+      "timeout": "انتهت المهلة",
+      "upload": "رفع",
+      "download": "تنزيل",
+      "delete": "حذف"
+    }
   },
   "signIn": {
     "signinSessionPolicySaved": "تم حفظ سياسة الدخول والجلسات",
@@ -420,7 +430,6 @@
     "autosslCheckTriggered": "تم تشغيل فحص AutoSSL",
     "autosslFailed": "فشل تشغيل AutoSSL",
     "serviceEndpoint": "نقطة الخدمة",
-    "coveredNames": "الأسماء المشمولة",
     "validUntil": "صالحة حتى",
     "daysDaysRemaining": "{days} يوم متبقٍ",
     "valid": "صالحة",
@@ -439,7 +448,9 @@
     "targetDomain": "النطاق المستهدف",
     "fullchainPemCertificateChain": "سلسلة الشهادة PEM",
     "privateKeyPem": "المفتاح الخاص PEM",
-    "pastePemPrivateKeyPkcs": "ألصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)"
+    "pastePemPrivateKeyPkcs": "ألصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)",
+    "certificate": "الشهادة",
+    "issuedBy": "أصدرتها"
   },
   "wafVendors": {
     "installedModsecuritySystemPackages": "مثبّتة مع ModSecurity من حزم النظام.",
@@ -738,7 +749,10 @@
     "systemdUnitInventoryUnavailable": "جرد وحدات النظام غير متاح",
     "connectHostAgentInspectManage": "قم بتوصيل وكيل المضيف لفحص وإدارة جميع وحدات النظام.",
     "daemons": "خدماتك الخاصة",
-    "watchdog": "المراقبة"
+    "watchdog": "المراقبة",
+    "start": "تشغيل",
+    "serviceStarted": "تم تشغيل الخدمة",
+    "couldNotStartService": "تعذّر تشغيل الخدمة"
   },
   "nginxProxy": {
     "failedLoadDomainProxyRules": "تعذر تحميل قواعد الوكيل للنطاق",
@@ -781,12 +795,10 @@
     "engineWorkers": "المحرك والعمليات",
     "edgeReverseProxy": "الوكيل العكسي",
     "activeEdge": "نشط",
-    "backendEngine": "محرك الخلفية",
     "loopbackBackendPorts": "منافذ الخلفية المحلية",
     "openlitespeedDaemon": "خدمة OpenLiteSpeed",
     "webBackendApacheMpm": "محرك الويب ومعالج Apache MPM",
     "configureOriginWebEngineWorker": "تهيئة محرك الويب الخلفي ومعالجة الطلبات خلف NGINX.",
-    "originWebEngine": "محرك الويب الخلفي",
     "openlitespeedNotInstalledServerBuild": "OpenLiteSpeed غير مثبّت على هذا الخادم. ابنِ حزمة OpenLiteSpeed من تبويب حزمة الويب أولًا.",
     "apacheMpm": "معالج Apache MPM",
     "mpmItkEnforcesPeraccountLinux": "يوفر mpm_itk عزلًا لكل حساب على مستوى النظام.",
@@ -825,7 +837,8 @@
     "stackPlanPreview": "معاينة خطة الحزمة",
     "lastObserved": "آخر رصد:",
     "previewPlan": "معاينة الخطة",
-    "applyStack": "تطبيق الحزمة"
+    "applyStack": "تطبيق الحزمة",
+    "webEngine": "محرك الويب"
   },
   "securityAdvisor": {
     "sshPasswordAuthentication": "المصادقة بكلمة المرور عبر SSH",

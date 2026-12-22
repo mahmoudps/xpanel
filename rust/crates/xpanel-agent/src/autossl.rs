@@ -698,7 +698,7 @@ pub async fn run(state: &AgentAppState, account_id: Option<&str>, manual: bool) 
     let now_ms = parse_iso_ms(&started).unwrap_or_default();
     let mut results = Vec::new();
     let mut changed = false;
-    let domains = store.list_domains(account_id)?;
+    let domains = store.live().list_domains(account_id)?;
     let count = domains.len() as u64;
     for (done, domain) in domains.into_iter().enumerate() {
         // A manual run is a job: it shows the domain it checks and how many are left.

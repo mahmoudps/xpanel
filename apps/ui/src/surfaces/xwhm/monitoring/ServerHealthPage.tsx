@@ -16,7 +16,7 @@ import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { healthCheckLabel, healthStateBadge } from './i18n.ts'
+import { healthCheckLabel, healthEvidence, healthReasonLabel, healthStateBadge } from './i18n.ts'
 import { opsAssistantRoute } from './ops-assistant-route.ts'
 import type { ServerHealthCheck, ServerHealthReport, WorkspacePageProps } from './types.ts'
 import './messages.ts'
@@ -97,9 +97,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       cell: (row) => (
         <div className="min-w-0">
           <div className="font-medium text-text">{healthCheckLabel(row.id, locale)}</div>
-          <div className="text-[12px] leading-[18px] text-muted font-mono">
-            <Bdi>{row.reason}</Bdi>
-          </div>
+          <div className="text-[12px] leading-[18px] text-muted">{healthReasonLabel(row.reason, locale)}</div>
         </div>
       ),
       sortValue: (row) => healthCheckLabel(row.id, locale),
@@ -119,9 +117,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       id: 'evidence',
       header: translate(locale, 'xwhmMonitoring.serverHealth.observedEvidence'),
       cell: (row) => (
-        <span className="text-[13px] leading-[20px] text-text-2 font-mono break-all">
-          <Bdi>{row.evidence}</Bdi>
-        </span>
+        <span className="text-[13px] leading-[20px] text-text-2 tabular-nums">{healthEvidence(row.id, row, locale) ?? '—'}</span>
       ),
       mobileRole: 'secondary',
     },
@@ -191,7 +187,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
             rows={report.checks}
             columns={columns}
             getRowId={(row) => row.id}
-            getRowLabel={(row) => `${healthCheckLabel(row.id, locale)} ${row.reason} ${row.evidence}`}
+            getRowLabel={(row) => `${healthCheckLabel(row.id, locale)} ${healthReasonLabel(row.reason, locale)} ${healthEvidence(row.id, row, locale) ?? ''}`}
             searchPlaceholder={translate(locale, 'xwhmMonitoring.serverHealth.filterHealthChecks')}
             pageSize={25}
           />
@@ -204,7 +200,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
           if (!open) setSelectedId(null)
         }}
         title={selectedCheck ? healthCheckLabel(selectedCheck.id, locale) : ''}
-        description={selectedCheck?.evidence}
+        description={selectedCheck ? healthEvidence(selectedCheck.id, selectedCheck, locale) ?? undefined : undefined}
         footer={
           <Button variant="primary" onClick={() => setSelectedId(null)}>
             {t('common.close')}
@@ -220,6 +216,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
             )}
             {(selectedCheck.items ?? []).map((item, idx) => {
               const badge = healthStateBadge(item.state, locale)
+              const evidence = healthEvidence(selectedCheck.id, item, locale)
               return (
                 <div
                   key={`${item.name}-${idx}`}
@@ -231,12 +228,8 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
                     </span>
                     <StatusBadge tone={badge.tone} label={badge.label} />
                   </div>
-                  <div className="text-[12px] leading-[18px] text-muted font-mono">
-                    <Bdi>{item.reason}</Bdi>
-                  </div>
-                  <div className="text-[12px] leading-[18px] text-text-2 font-mono break-all">
-                    <Bdi>{item.evidence}</Bdi>
-                  </div>
+                  <div className="text-[13px] leading-[20px] text-text-2">{healthReasonLabel(item.reason, locale)}</div>
+                  {evidence && <div className="text-[12px] leading-[18px] text-muted tabular-nums">{evidence}</div>}
                 </div>
               )
             })}

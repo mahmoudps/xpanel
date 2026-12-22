@@ -366,7 +366,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         statusPill={
           <LiveReadState
             state={page.disposition ?? 'verified'}
-            detail={activeZone ? `${t('xpanelDomains.zoneEditor.serialLabel')}: ${formatNumber(activeZone.serial, locale)}` : undefined}
+            detail={activeZone ? `${t('xpanelDomains.zoneEditor.serialLabel')}: ${String(activeZone.serial)}` : undefined}
           />
         }
         primaryAction={{

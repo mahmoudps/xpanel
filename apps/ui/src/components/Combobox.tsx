@@ -77,12 +77,13 @@ export function Combobox({
           type="button"
           disabled={disabled}
           aria-label={ariaLabel}
-          data-placeholder={selected ? undefined : ''}
-          aria-describedby={ariaLabel && selected ? `${listboxId}-value` : undefined}
+          data-placeholder={value ? undefined : ''}
+          aria-describedby={ariaLabel && value ? `${listboxId}-value` : undefined}
           className={`ds-input inline-flex min-w-0 max-w-full items-center justify-between gap-2 text-start cursor-pointer ${className}`.trim()}
         >
-          <span id={`${listboxId}-value`} className={selected ? 'text-text truncate' : 'text-muted truncate'}>
-            {selected ? optionLabel(selected) : placeholder ?? t('common.search')}
+          <span id={`${listboxId}-value`} className={value ? 'text-text truncate' : 'text-muted truncate'}>
+            {/* A value the options leave out is still the one in use. */}
+            {value ? optionLabel(selected ?? { value, label: value }) : placeholder ?? t('common.search')}
           </span>
           <ChevronsUpDown className="size-4 text-muted shrink-0" aria-hidden="true" />
         </button>

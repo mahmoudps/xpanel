@@ -105,7 +105,7 @@
     "trashedTrash": "{trashed} في السلة",
     "observedSchemas": "المخططات المرصودة",
     "usersGrants": "المستخدمون والصلاحيات",
-    "grantsGrantsAcrossAccountsAccounts": "{grants} صلاحية عبر {accounts} حسابات",
+    "grantsGrantsAcrossAccountsAccounts": "الصلاحيات: {grants}، في حسابات: {accounts}",
     "schemaDrift": "انحراف المخططات",
     "reviewDrift": "مراجعة الانحراف",
     "tables": "الجداول",
@@ -184,7 +184,9 @@
     "noMariadbClientThreadsReported": "لم يتم رصد أي جلسات عملاء MariaDB.",
     "terminateRunningQuery": "إنهاء الاستعلام النشط؟",
     "terminateDatabaseConnection": "قطع اتصال قاعدة البيانات؟",
-    "programUsingGetsErrorUnfinished": "يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل."
+    "programUsingGetsErrorUnfinished": "يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل.",
+    "trashedAndHeldTrash": "{trashed} في السلة، و{held} لحسابات في السلة",
+    "usersHeldTrash": "غير معروضين: مستخدمو الحسابات التي في السلة ({count})."
   },
   "dbAdmin": {
     "1": "مفعل (1)",
@@ -211,7 +213,7 @@
     "signonPrerequisites": "متطلبات الدخول الموحد",
     "passed": "ناجح",
     "publicListenerBasicAuth": "الوصول العام والمصادقة الأساسية",
-    "keepPublicAccessOffRestrict": "اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.",
+    "keepPublicAccessOffRestrict": "يفتح xPanel تطبيق phpMyAdmin عبر هذا المنفذ، لذا يجب تفعيله. ويمكن حمايته باسم مستخدم وكلمة مرور.",
     "enablePublicPhpmyadminListener": "تفعيل منفذ الوصول العام لـ phpMyAdmin",
     "httpsPort": "منفذ HTTPS",
     "httpPortOptional": "منفذ HTTP (اختياري)",
@@ -289,7 +291,8 @@
     "createMissingRoles": "إنشاء الأدوار الناقصة",
     "newPostgresAdminPassword": "كلمة مرور مدير postgres الجديدة",
     "postgresqlPasswordUpdated": "تم تحديث كلمة مرور PostgreSQL.",
-    "changePostgresPassword": "تغيير كلمة مرور postgres"
+    "changePostgresPassword": "تغيير كلمة مرور postgres",
+    "turnOnListenerToOpen": "لفتح phpMyAdmin من هنا، فعّل منفذ الوصول العام أدناه ثم احفظ."
   },
   "project": {
     "inspectionFailed": "فشل الفحص",

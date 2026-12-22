@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Power, RefreshCw, RotateCcw } from 'lucide-react'
+import { Play, Power, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   ActionMenu,
   Bdi,
@@ -14,27 +14,15 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { expectedServices, hostServiceTone, type HostServiceRow } from '../../../lib/host-services.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { DaemonList } from '../server/DaemonList.tsx'
 import { ServiceWatchdog } from '../server/HostWatch.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
-import { stateLabel as sharedStateLabel } from '../../../lib/state-labels.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
-
-interface HostServiceRow {
-  readonly id: string
-  readonly label: string
-  readonly unit: string | null
-  readonly state: 'active' | 'inactive' | 'failed' | 'not-installed' | 'unchecked'
-  readonly fpm?: {
-    readonly version: string
-    readonly masters: number
-    readonly running: number
-    readonly failed: number
-  }
-}
 
 interface HostServicesResponse {
   readonly services: readonly HostServiceRow[]
@@ -71,6 +59,7 @@ export function ServicesPage(props: WorkspacePageProps) {
   const [tab, setTab] = useState<'core' | 'units' | 'daemons' | 'watchdog'>('core')
   const [stateFilter, setStateFilter] = useState<string>('all')
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
+  const [starting, setStarting] = useState<string | null>(null)
 
   const { data, loading, error, reload: loadData } = useLiveResource(
     async (signal) => {
@@ -97,31 +86,6 @@ export function ServicesPage(props: WorkspacePageProps) {
     if (stateFilter === 'all') return coreServices
     return coreServices.filter((row) => row.state === stateFilter)
   }, [coreServices, stateFilter])
-
-  const stateTone = (state: HostServiceRow['state']): StatusTone => {
-    if (state === 'active') return 'ok'
-    if (state === 'failed') return 'bad'
-    if (state === 'inactive') return 'warn'
-    return 'neutral'
-  }
-
-  const stateLabel = useCallback(
-    (state: HostServiceRow['state']): string => {
-      switch (state) {
-        case 'active':
-          return t('common.active')
-        case 'inactive':
-          return t('xwhmSecurity.common.inactive')
-        case 'failed':
-          return t('common.failed')
-        case 'not-installed':
-          return t('xwhmSecurity.common.notInstalled')
-        default:
-          return t('common.unavailable')
-      }
-    },
-    [t],
-  )
 
   const unitTone = (active: string | null): StatusTone => {
     if (active === 'active') return 'ok'
@@ -155,6 +119,24 @@ export function ServicesPage(props: WorkspacePageProps) {
       })
     }
   }, [locale, pushToast, runUnitAction, t])
+
+  const startCore = useCallback(async (row: HostServiceRow) => {
+    setStarting(row.id)
+    try {
+      await apiPost(`/api/server/services/${encodeURIComponent(row.id)}/restart`, {})
+      pushToast({ tone: 'ok', title: t('xwhmSecurity.services.serviceStarted'), description: row.label })
+    } catch (err) {
+      const info = describeApiError(err, locale)
+      pushToast({
+        tone: info.unknownOutcome ? 'warn' : 'bad',
+        title: t('xwhmSecurity.services.couldNotStartService'),
+        description: info.message,
+      })
+    } finally {
+      setStarting(null)
+    }
+    await loadData()
+  }, [loadData, locale, pushToast, t])
 
   const executePending = async () => {
     if (!pendingAction) return
@@ -196,7 +178,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         cell: (row) => (
           <div className="flex flex-col gap-0.5">
             <span className="font-semibold text-text">{row.label}</span>
-            {row.fpm && (
+            {row.fpm && row.fpm.masters > 0 && (
               <span className="text-[12px] leading-[18px] text-muted tabular-nums">
                 {t('xwhmSecurity.services.runningMastersPoolsActive', {
                   running: formatNum(row.fpm.running),
@@ -226,7 +208,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         header: t('common.status'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
-        cell: (row) => <StatusBadge tone={stateTone(row.state)} label={stateLabel(row.state)} />,
+        cell: (row) => <StatusBadge tone={hostServiceTone(row.state)} label={stateLabel(locale, row.state)} />,
       },
       {
         id: 'actions',
@@ -234,24 +216,27 @@ export function ServicesPage(props: WorkspacePageProps) {
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => {
-          const canRestart = row.state !== 'not-installed' && row.state !== 'unchecked'
+          // Nothing to run: not installed, not checked, or a PHP version no site uses.
+          if (!expectedServices([row]).length) return <span className="text-muted">—</span>
+          // Starting a stopped service interrupts nobody, so it runs at once.
+          const stopped = row.state === 'inactive'
           return (
             <div className="flex justify-end">
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={!canRestart}
-                leadingIcon={<RotateCcw className="size-3.5" aria-hidden="true" />}
-                onClick={() => setPendingAction({ kind: 'core-restart', id: row.id, label: row.label })}
+                loading={starting === row.id}
+                leadingIcon={stopped ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
+                onClick={() => stopped ? void startCore(row) : setPendingAction({ kind: 'core-restart', id: row.id, label: row.label })}
               >
-                {t('xwhmSecurity.services.restart')}
+                {t(stopped ? 'xwhmSecurity.services.start' : 'xwhmSecurity.services.restart')}
               </Button>
             </div>
           )
         },
       },
     ],
-    [t, formatNum, stateLabel],
+    [t, formatNum, locale, starting, startCore],
   )
 
   const unitColumns = useMemo<DataTableColumn<ServiceManagerUnit>[]>(
@@ -275,7 +260,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={unitTone(row.active)}
-            label={row.active ? `${sharedStateLabel(locale, row.active)}${row.sub ? ` (${sharedStateLabel(locale, row.sub)})` : ''}` : t('xwhmSecurity.services.unloaded')}
+            label={row.active ? `${stateLabel(locale, row.active)}${row.sub ? ` (${stateLabel(locale, row.sub)})` : ''}` : t('xwhmSecurity.services.unloaded')}
           />
         ),
       },
@@ -287,7 +272,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={row.boot === 'enabled' ? 'ok' : row.boot === 'disabled' ? 'neutral' : 'info'}
-            label={row.boot ? sharedStateLabel(locale, row.boot) : '—'}
+            label={row.boot ? stateLabel(locale, row.boot) : '—'}
           />
         ),
       },
@@ -433,10 +418,8 @@ export function ServicesPage(props: WorkspacePageProps) {
                     ariaLabel={t('xwhmSecurity.services.filterState')}
                     options={[
                       { value: 'all', label: t('xwhmSecurity.services.allStates') },
-                      { value: 'active', label: t('common.active') },
-                      { value: 'inactive', label: t('xwhmSecurity.common.inactive') },
-                      { value: 'failed', label: t('common.failed') },
-                      { value: 'not-installed', label: t('xwhmSecurity.common.notInstalled') },
+                      ...['active', 'inactive', 'failed', 'unused', 'not-installed', 'unchecked']
+                        .map(value => ({ value, label: stateLabel(locale, value) })),
                     ]}
                   />
                 }

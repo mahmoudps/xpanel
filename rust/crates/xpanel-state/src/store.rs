@@ -79,19 +79,54 @@ fn conflict(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Conflict, msg)
 }
 
-/// The first names of a refusal, `None` when there is none to name.
+/// The names a refusal lists, the first of them when there are many; `None` when there is none.
 fn named<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    const NAMED: usize = 10;
     let names: Vec<&str> = names.collect();
-    let shown = names.iter().take(5).copied().collect::<Vec<_>>().join(", ");
-    match names.len() {
-        0 => None,
-        n if n > 5 => Some(format!("{shown} (+{})", n - 5)),
-        _ => Some(shown),
-    }
+    let (shown, more) = names.split_at(names.len().min(NAMED));
+    let more = if more.is_empty() {
+        String::new()
+    } else {
+        format!(" +{}", more.len())
+    };
+    (!shown.is_empty()).then(|| format!("{}{more}", shown.join(", ")))
 }
 
 fn already_exists(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Conflict, msg)
+}
+
+/// No list shows a domain of an account in the Trash, so the refusal says where the name is.
+fn domain_taken(name: &str, account_id: &str, accounts: &[StoredAccount]) -> XpanelError {
+    let trashed = accounts
+        .iter()
+        .any(|a| a.id == account_id && a.trash.is_some());
+    already_exists(if trashed {
+        format!(
+            "domain \"{name}\" belongs to an account in the Trash; restore that account or delete it permanently first"
+        )
+    } else {
+        format!("domain \"{name}\" already exists")
+    })
+}
+
+/// Accounts that keep a plan or a reseller from being deleted, by name.
+enum Holders {
+    Live(String),
+    /// Only accounts in the Trash are left, which no list shows.
+    Trashed(String),
+}
+
+impl Holders {
+    fn of(accounts: &[StoredAccount]) -> Option<Self> {
+        let names = |trashed: bool| {
+            let held = accounts.iter().filter(|a| a.trash.is_some() == trashed);
+            named(held.map(|a| a.username.as_str()))
+        };
+        names(false)
+            .map(Self::Live)
+            .or_else(|| names(true).map(Self::Trashed))
+    }
 }
 
 pub(crate) fn new_id() -> Id {
@@ -166,6 +201,7 @@ pub struct StateStore {
     config: StateStoreConfig,
     lock: WriterLock,
     server_settings: ServerSettingsStore,
+    live: bool,
 }
 
 impl StateStore {
@@ -183,6 +219,17 @@ impl StateStore {
             config,
             lock,
             server_settings,
+            live: false,
+        }
+    }
+
+    /// The same state without the accounts in the Trash and everything they own: what every list,
+    /// picker, count and total reads. It is read-only, because a change must see the names, uids
+    /// and addresses a trashed account still holds.
+    pub fn live(&self) -> Self {
+        Self {
+            live: true,
+            ..self.clone()
         }
     }
 
@@ -364,6 +411,12 @@ impl StateStore {
     where
         F: FnOnce(&mut FileWriterLease) -> Result<T>,
     {
+        if self.live {
+            return Err(XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                "the view without the Trash is read-only",
+            ));
+        }
         let mut lease = self.lock.acquire()?;
         lease.assert_fencing_token(opts.fencing_token)?;
         if let Some(expected) = opts.expected_revision
@@ -435,10 +488,19 @@ impl StateStore {
     /// live.
     fn holding_rels(&self, rel: impl Fn(Scope) -> String) -> Result<Vec<String>> {
         let mut out = vec![rel(Scope::Server)];
-        for username in list_subdirs(&self.path_for(paths::ACCOUNTS_DIR)?)? {
+        for username in self.account_folders()? {
             out.push(rel(Scope::Account(&username)));
         }
         Ok(out)
+    }
+
+    /// The usernames of every account folder.
+    fn account_folders(&self) -> Result<Vec<String>> {
+        if self.live {
+            let accounts = self.list_stored_accounts(None)?;
+            return Ok(accounts.into_iter().map(|a| a.username).collect());
+        }
+        list_subdirs(&self.path_for(paths::ACCOUNTS_DIR)?)
     }
 
     /// The first of `rels` that exists on disk.
@@ -1221,16 +1283,29 @@ impl StateStore {
 
     pub fn delete_plan(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let accounts = self.list_stored_accounts(None)?;
-        let users = accounts.iter().filter(|a| a.plan_id == valid_id);
-        if let Some(users) = named(users.map(|a| a.username.as_str())) {
-            return Err(conflict(format!(
-                "the plan is still used by these accounts: {users}"
-            )));
+        let missing = || not_found("plan not found");
+        let plan = self.get_plan(&valid_id)?.ok_or_else(missing)?;
+        let accounts = self.list_stored_accounts(Some(&AccountFilter {
+            plan_id: Some(valid_id.clone()),
+            ..Default::default()
+        }))?;
+        let plan = plan.name;
+        match Holders::of(&accounts) {
+            None => {}
+            Some(Holders::Live(names)) => {
+                return Err(conflict(format!(
+                    "plan \"{plan}\" is still assigned to these accounts: {names}"
+                )));
+            }
+            Some(Holders::Trashed(names)) => {
+                return Err(conflict(format!(
+                    "plan \"{plan}\" is still assigned to these accounts in the Trash: {names}; restore them or delete them permanently from Account trash first"
+                )));
+            }
         }
         let rel = self
             .existing_rel(self.catalog_rels(|s| paths::plan(s, &valid_id))?)?
-            .ok_or_else(|| not_found("plan not found"))?;
+            .ok_or_else(missing)?;
         self.run_locked_mutation_value("delete-plan", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-plan", &rel)
         })?;
@@ -1402,12 +1477,22 @@ impl StateStore {
 
     pub fn delete_reseller(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let accounts = self.list_stored_accounts(None)?;
-        if accounts
-            .iter()
-            .any(|a| a.owner_id.as_deref() == Some(valid_id.as_str()))
-        {
-            return Err(conflict("reseller still owns hosting accounts"));
+        let accounts = self.list_stored_accounts(Some(&AccountFilter {
+            owner_id: Some(Some(valid_id.clone())),
+            ..Default::default()
+        }))?;
+        match Holders::of(&accounts) {
+            None => {}
+            Some(Holders::Live(names)) => {
+                return Err(conflict(format!(
+                    "the reseller still owns these hosting accounts: {names}"
+                )));
+            }
+            Some(Holders::Trashed(names)) => {
+                return Err(conflict(format!(
+                    "the reseller still owns these accounts in the Trash: {names}; restore them or delete them permanently from Account trash first"
+                )));
+            }
         }
         let plans = self.list_plans(None)?;
         if plans
@@ -1691,6 +1776,9 @@ impl StateStore {
                     valid.username
                 )));
             }
+            if self.live && valid.trash.is_some() {
+                continue;
+            }
             if let Some(f) = filter {
                 if let Some(owner_filter) = &f.owner_id
                     && valid.owner_id != *owner_filter
@@ -1727,7 +1815,7 @@ impl StateStore {
                 valid.username
             )));
         }
-        Ok(Some(valid))
+        Ok(Some(valid).filter(|a| !self.live || a.trash.is_none()))
     }
 
     pub fn get_account_by_id(&self, id: &str) -> Result<Option<StoredAccount>> {
@@ -1771,16 +1859,18 @@ impl StateStore {
             .ok_or_else(|| not_found("referenced plan not found"))?;
 
         let accounts = self.list_stored_accounts(None)?;
-        if accounts.iter().any(|a| a.username == username) {
-            return Err(already_exists(format!(
-                "account \"{username}\" already exists"
-            )));
+        if let Some(taken) = accounts.iter().find(|a| a.username == username) {
+            return Err(already_exists(if taken.trash.is_some() {
+                format!(
+                    "account \"{username}\" is in the Trash; restore it or delete it permanently first"
+                )
+            } else {
+                format!("account \"{username}\" already exists")
+            }));
         }
         let domains = self.list_domains(None)?;
-        if domains.iter().any(|d| d.name == primary_domain) {
-            return Err(already_exists(format!(
-                "domain \"{primary_domain}\" already exists"
-            )));
+        if let Some(taken) = domains.iter().find(|d| d.name == primary_domain) {
+            return Err(domain_taken(&taken.name, &taken.account_id, &accounts));
         }
         // `<username>` and `<username>_...` become this account's names, so no saved MariaDB
         // name of another account may be one of them already.
@@ -2251,6 +2341,16 @@ impl StateStore {
     }
 
     pub fn delete_account(&self, id: &str, opts: &MutationOptions) -> Result<()> {
+        self.remove_account("delete-account", id, opts)
+    }
+
+    /// Deletes an account in the Trash for good. The writer lease refuses any other account, and
+    /// one whose restoration is not finished.
+    pub fn purge_account(&self, id: &str, opts: &MutationOptions) -> Result<()> {
+        self.remove_account(crate::lock::PURGE_ACCOUNT, id, opts)
+    }
+
+    fn remove_account(&self, op: &str, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
         let acc = self
             .get_account_by_id(&valid_id)?
@@ -2263,9 +2363,9 @@ impl StateStore {
 
         // The account folder holds everything the account owns: its zones, certificates,
         // settings and the preferences of its sign-ins go with it.
-        self.run_locked_mutation_value("delete-account", opts, |lease| {
+        self.run_locked_mutation_value(op, opts, |lease| {
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
-            lease.record_intent("delete-account", Vec::new(), &backup_refs)?;
+            lease.record_intent(op, Vec::new(), &backup_refs)?;
             if acc_dir.exists()
                 && let Err(err) = lease.remove_state_path(&acc_dir)
             {
@@ -2341,10 +2441,9 @@ impl StateStore {
 
         let all_domains = self.list_domains(None)?;
         let candidate_name = validate_domain_name(&input.name)?;
-        if all_domains.iter().any(|d| d.name == candidate_name) {
-            return Err(already_exists(format!(
-                "domain \"{candidate_name}\" already exists"
-            )));
+        if let Some(taken) = all_domains.iter().find(|d| d.name == candidate_name) {
+            let accounts = self.list_stored_accounts(None)?;
+            return Err(domain_taken(&taken.name, &taken.account_id, &accounts));
         }
 
         let acc_domains: Vec<&Domain> = all_domains
@@ -2591,18 +2690,16 @@ impl StateStore {
             }
         }
         let moving: BTreeSet<&str> = moves.iter().map(|m| m.id.as_str()).collect();
-        let taken: BTreeSet<&str> = all
+        let taken: BTreeMap<&str, &str> = all
             .iter()
             .filter(|d| !moving.contains(d.id.as_str()))
-            .map(|d| d.name.as_str())
+            .map(|d| (d.name.as_str(), d.account_id.as_str()))
             .collect();
         let mut files = vec![crate::paths::account_file(&acc.username)];
         for m in &moves {
-            if taken.contains(m.to.as_str()) {
-                return Err(already_exists(format!(
-                    "cannot rename: domain \"{}\" already exists",
-                    m.to
-                )));
+            if let Some(holder) = taken.get(m.to.as_str()) {
+                let accounts = self.list_stored_accounts(None)?;
+                return Err(domain_taken(&m.to, holder, &accounts));
             }
             files.push(crate::paths::account_domain(&acc.username, &m.from));
             files.push(crate::paths::account_domain(&acc.username, &m.to));
@@ -4454,7 +4551,7 @@ impl StateStore {
     }
 
     pub fn get_mail_routing(&self) -> Result<Option<MailRoutingState>> {
-        crate::account_mail::read(&self.config.root)
+        crate::account_mail::read_of(&self.config.root, &self.account_folders()?)
     }
 
     /// Who owns each mail record: the current accounts and their domains.

@@ -2946,7 +2946,7 @@ impl AppState {
                     }
                 }
             }
-            "accounts.delete" => {
+            "accounts.delete" | "accounts.trash.delete" => {
                 if let Some(aid) = res
                     .get("accountId")
                     .and_then(Value::as_str)
@@ -3657,7 +3657,7 @@ impl AppState {
                 let db = self.require_db()?;
                 let store = self.store.clone();
                 return tokio::task::spawn_blocking(move || {
-                    let snapshot = store.read_snapshot()?;
+                    let snapshot = store.live().read_snapshot()?;
                     let result = reindex_from_state(&db, &snapshot)?;
                     Ok(json!({ "ok": true, "reindexed": result }))
                 })
@@ -4222,7 +4222,7 @@ fn build_whmcs_response(
     let rev_input = json!({ "settings": settings, "token": token, "updatedAt": updated_at });
     let revision = sha256_hex_bytes(rev_input.to_string().as_bytes());
     let plans = store.list_plans(None)?;
-    let accounts = store.list_stored_accounts(None)?;
+    let accounts = store.live().list_stored_accounts(None)?;
     let mut plan_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for acc in &accounts {
         *plan_counts.entry(acc.plan_id.as_str()).or_insert(0) += 1;
@@ -4835,7 +4835,10 @@ fn feature_list_disabled(body: &Value) -> xpanel_core::Result<Option<Vec<String>
         .transpose()
 }
 
-fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_core::Result<Value> {
+/// Reads leave the accounts in the Trash and what they own out. `held` still has them, for the
+/// reads that report the names, addresses and plans they hold.
+fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_core::Result<Value> {
+    let store = &held.live();
     let caller = caller_from_params(params);
     let reseller_id = reseller_owner_filter(caller.as_ref());
     let aid_param = params.get("accountId").and_then(Value::as_str);
@@ -5076,7 +5079,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 XpanelError::new(ErrorCode::Forbidden, "hosting account access is required")
             })?;
             let revision = store.authority()?.revision;
-            let mut accounts = match &caller.principal {
+            let accounts = match &caller.principal {
                 Principal::User { account_id, .. } => {
                     let account = store
                         .get_account_by_id(account_id)?
@@ -5097,7 +5100,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 }
                 Principal::Root { .. } => store.list_stored_accounts(None)?,
             };
-            accounts.retain(|a| a.trash.is_none());
             json!({ "accounts": accounts, "revision": revision })
         }
         "accounts.trash.list" => {
@@ -5111,8 +5113,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 ));
             }
             let revision = store.authority()?.revision;
-            let imports = cpanel_imports::retained(store)?;
-            let accounts: Vec<_> = store.list_stored_accounts(None)?.into_iter().filter_map(|a|{
+            let imports = cpanel_imports::retained(held)?;
+            let accounts: Vec<_> = held.list_stored_accounts(None)?.into_iter().filter_map(|a|{
                 let trash = a.trash?;
                 let count = imports.get(&a.id).copied().unwrap_or_default();
                 Some(json!({"id": a.id, "username": a.username, "primaryDomain": a.primary_domain,
@@ -5121,17 +5123,14 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "accounts": accounts, "revision": revision })
         }
         "accounts.admin.get" => {
-            let mut accounts = store.list_stored_accounts(None)?;
-            accounts.retain(|a| a.trash.is_none());
-            json!({ "accounts": accounts, "revision": store.authority()?.revision })
+            json!({ "accounts": store.list_stored_accounts(None)?, "revision": store.authority()?.revision })
         }
         "accounts.disk_quotas" => {
             let filter = reseller_id.as_ref().map(|rid| xpanel_state::AccountFilter {
                 owner_id: Some(Some(rid.clone())),
                 ..Default::default()
             });
-            let mut accounts = store.list_stored_accounts(filter.as_ref())?;
-            accounts.retain(|a| a.trash.is_none());
+            let accounts = store.list_stored_accounts(filter.as_ref())?;
             let quota_state = store.server_settings().get_quota_state()?;
             json!({ "accounts": accounts, "quotaState": quota_state })
         }
@@ -5147,7 +5146,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "accounts.preflight" => {
             let q = parse_query_map(params.get("query").and_then(Value::as_str).unwrap_or(""));
-            workspace_views::build_accounts_preflight(store, caller.as_ref(), &q)?
+            workspace_views::build_accounts_preflight(held, caller.as_ref(), &q)?
         }
         "accounts.bandwidth.custom" => store
             .server_settings()
@@ -5168,7 +5167,27 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                     .collect(),
                 None => plans,
             };
-            json!({ "plans": scoped })
+            // The accounts in the Trash that keep a plan from being deleted; no list shows them.
+            let trashed: Vec<_> = held
+                .list_stored_accounts(None)?
+                .into_iter()
+                .filter(|a| {
+                    a.trash.is_some() && (reseller_id.is_none() || a.owner_id == reseller_id)
+                })
+                .collect();
+            let plans: Vec<Value> = scoped
+                .iter()
+                .map(|plan| {
+                    let mut row = json!(plan);
+                    row["trashedAccounts"] = trashed
+                        .iter()
+                        .filter(|a| a.plan_id == plan.id)
+                        .map(|a| a.username.as_str())
+                        .collect();
+                    row
+                })
+                .collect();
+            json!({ "plans": plans })
         }
         "feature_lists.list" => {
             let lists = store.list_feature_lists(None)?;
@@ -5213,6 +5232,12 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 })
                 .collect();
             json!({ "zones": zones })
+        }
+        // Whose zone a name is: an account in the Trash still holds its zones, so no other
+        // account takes one over.
+        "dns.zones.holder" => {
+            let zone = held.get_zone(req_str_param(params, "zone", "zone name is required")?)?;
+            json!({ "saved": zone.is_some(), "accountId": zone.and_then(|z| z.account_id) })
         }
         "dns.dnssec.get" => {
             let zone = req_str_param(params, "zone", "zone name is required")?;
@@ -5303,8 +5328,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let accounts: Vec<Value> = store
                 .list_stored_accounts(None)?
                 .into_iter()
-                // The agent refuses an account in the trash, which would fail the whole list.
-                .filter(|a| a.trash.is_none())
                 .filter(|a| match caller.as_ref().map(|c| &c.principal) {
                     Some(Principal::Root { .. }) => aid_param.is_none_or(|id| id == a.id),
                     Some(Principal::Reseller { id: rid, .. }) => {
@@ -5340,7 +5363,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "transfers.convert_addon.get" => account_moves::read_view(store)?,
         "transfers.convert_addon.preview" => account_moves::preview(
-            store,
+            held,
             params
                 .get("body")
                 .and_then(Value::as_object)
@@ -5349,7 +5372,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 })?,
         )?,
         "transfers.credentials.list" => workspace_views::build_transfers_credentials(store)?,
-        "transfers.sessions.list" => workspace_views::build_transfers_sessions(store)?,
+        // It leaves out the imports of the accounts in the Trash, so it must know them.
+        "transfers.sessions.list" => workspace_views::build_transfers_sessions(held)?,
         "transfers.source.inventory" => {
             transfer_sessions::source_inventory(store, params.get("disk").unwrap_or(&Value::Null))?
         }
@@ -5376,11 +5400,11 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 Some(id) => workspace_views::reseller_ip_pool(store, id)?,
             }
         }),
-        "ips.allocation" => store.account_ip_allocation(
+        "ips.allocation" => held.account_ip_allocation(
             req_str_param(params, "planId", "planId is required")?,
             params.get("ownerId").and_then(Value::as_str),
         )?,
-        "ips.usage" => workspace_views::build_ips_usage(store, params)?,
+        "ips.usage" => workspace_views::build_ips_usage(held, params)?,
         "server.ips.overview" => workspace_views::build_server_ips_overview(store)?,
         "ips.ranges.get" => json!({ "ranges": store.get_ipv6_ranges()? }),
         "mail.ips.get" => serde_json::to_value(store.get_mail_ip_config()?).unwrap_or(Value::Null),
@@ -5572,8 +5596,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "server.mail_quality.check" => mail_quality::targets(store, &params["body"])?,
         "server.mail_reports.send_limits.get" => mail_policy::send_limits_get(store)?,
         "server.mail_server.routing" => workspace_views::build_mail_routing_domains(store)?,
-        "server.mailx.get" => mail_policy::view(store, params)?,
-        "server.mailx.preview" => mail_policy::preview(store, params)?,
+        "server.mailx.get" => mail_policy::view(held, params)?,
+        "server.mailx.preview" => mail_policy::preview(held, params)?,
         "server.mailx.backups.list" => mail_policy::backups_list(store)?,
         "server.mailx.backups.get" => mail_policy::backup_get(store, params)?,
         "team.list" => {
@@ -5805,7 +5829,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "snapshot.overview" => {
             let snap = store.read_snapshot()?;
             json!({
-                "checksum": snap.checksum,
+                "checksum": held.read_snapshot()?.checksum,
                 "revision": snap.revision,
                 "accounts": snap.accounts.len(),
                 "resellers": snap.resellers.len(),
@@ -5862,6 +5886,12 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 .read_or_default("file-sharing/links.json", json!({ "links": [] }))?;
             let revision = panel_config_revision("file-share-links", &doc);
             let now_iso = now_iso_utc();
+            let trashed: HashSet<String> = held
+                .list_stored_accounts(None)?
+                .into_iter()
+                .filter(|a| a.trash.is_some())
+                .map(|a| a.id)
+                .collect();
             let raw_links = doc
                 .get("links")
                 .and_then(Value::as_array)
@@ -5869,12 +5899,9 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 .unwrap_or_default();
             let links: Vec<Value> = raw_links
                 .into_iter()
-                .filter(|row| {
-                    if let Some(aid) = aid_param {
-                        row.get("accountId").and_then(Value::as_str) == Some(aid)
-                    } else {
-                        true
-                    }
+                .filter(|row| match (aid_param, row["accountId"].as_str()) {
+                    (Some(aid), account) => account == Some(aid),
+                    (None, account) => !account.is_some_and(|id| trashed.contains(id)),
                 })
                 .map(|row| {
                     let expires_at = row.get("expiresAt").and_then(Value::as_str).unwrap_or("");
@@ -6826,6 +6853,11 @@ fn dispatch_store_mutate(
                 json!({ "account": {"id": account.id, "status": account.status}, "trashed": !restore, "revision": opts.expected_revision }),
             )
         }
+        "accounts.trash.delete" => {
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            store.purge_account(aid, &opts)?;
+            Ok(json!({ "ok": true, "accountId": aid }))
+        }
         "accounts.delete" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             if store
@@ -7315,6 +7347,7 @@ fn dispatch_store_mutate(
                 &opts,
             )?;
             let targets: Vec<_> = store
+                .live()
                 .list_stored_accounts(None)?
                 .into_iter()
                 .filter(|a| a.owner_id.as_deref() == Some(id))

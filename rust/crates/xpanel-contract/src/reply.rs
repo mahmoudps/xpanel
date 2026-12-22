@@ -63,9 +63,35 @@ fn type_name(value: &Value) -> &'static str {
     }
 }
 
+/// JavaScript reads every number as a double: above this it rounds a whole number.
+const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
+
 /// The first place where `value` breaks `schema`, as `path: what`; `None` when it fits.
 pub fn mismatch(schema: &Value, value: &Value) -> Option<String> {
-    at(schema, value, "reply")
+    rounded(value, "reply").or_else(|| at(schema, value, "reply"))
+}
+
+/// The first whole number a browser would round, named by the schema or not.
+fn rounded(value: &Value, path: &str) -> Option<String> {
+    match value {
+        Value::Number(n) => {
+            let size = n
+                .as_u64()
+                .or_else(|| n.as_i64().map(i64::unsigned_abs))
+                .unwrap_or(0);
+            (size > MAX_EXACT_INTEGER).then(|| {
+                format!("{path}: {n} is above 2^53, which a browser rounds; send it as text")
+            })
+        }
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| rounded(v, &format!("{path}[{i}]"))),
+        Value::Object(fields) => fields
+            .iter()
+            .find_map(|(name, v)| rounded(v, &format!("{path}.{name}"))),
+        _ => None,
+    }
 }
 
 fn at(schema: &Value, value: &Value, path: &str) -> Option<String> {
@@ -171,5 +197,12 @@ mod tests {
         );
         assert!(mismatch(&schema, &json!({ "name": "b", "either": false })).is_some());
         assert_eq!(mismatch(&json!({}), &json!([1, "x"])), None);
+        assert_eq!(
+            mismatch(
+                &json!({}),
+                &json!({ "a": [(1u64 << 53) - 1, { "b": u64::MAX }] })
+            ),
+            Some("reply.a[1].b: 18446744073709551615 is above 2^53, which a browser rounds; send it as text".into())
+        );
     }
 }

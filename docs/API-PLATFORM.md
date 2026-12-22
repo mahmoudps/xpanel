@@ -130,6 +130,8 @@ removed, a signed-in owner can still revoke a known token with `POST /api/auth/a
     (`every_read_of_the_interface_fits_its_declared_reply`). So a field the server does not send fails the tests.
   - Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
   `x-xpanel-effect`, `x-xpanel-idempotent`, `x-xpanel-reseller-acl`, `x-xpanel-root-only`, `x-xpanel-features`.
+- A whole number that can pass 2^53 (`fs.file-max`) travels as text, because JavaScript rounds it: the field uses
+  `xpanel_core::exact_integer`, which reads a plain number too. The same check of every reply fails on a larger number.
 - After a route change: `XPANEL_WRITE_OPENAPI=1 cargo test -p xpanel-contract`, then
   `pnpm --filter @xpanel/sdk generate`. After a change to what the interface sends or reads: the `api-bodies` command
   above first. The type check and both tests fail while a file is stale.

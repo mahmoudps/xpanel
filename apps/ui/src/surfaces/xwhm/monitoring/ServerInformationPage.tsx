@@ -10,22 +10,20 @@ import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
-import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
+import { diskUsedPercent, formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
+import { hostServiceTone, type HostServiceRow } from '../../../lib/host-services.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
+import { diskSplit } from './i18n.ts'
 import type { HostInfoPayload, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { webStackName } from '../../../lib/web-stack.ts'
 import './messages.ts'
 
 interface ServicesPayload {
-  readonly services?: readonly {
-    readonly id?: string
-    readonly label: string
-    readonly unit: string | null
-    readonly state: string
-  }[]
+  readonly services?: readonly HostServiceRow[]
 }
 
 export default function ServerInformationPage(props: WorkspacePageProps) {
@@ -105,9 +103,10 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmMonitoring.common.usedTotal'),
       numeric: true,
       cell: (row) => (
-        <span className="tabular-nums text-[13px]">
-          <Bdi>{`${formatBytes(row.usedBytes, locale)} / ${formatBytes(row.totalBytes, locale)}`}</Bdi>
-        </span>
+        <div className="tabular-nums text-[13px]">
+          <div><Bdi>{`${formatBytes(row.usedBytes, locale)} / ${formatBytes(row.totalBytes, locale)}`}</Bdi></div>
+          <div className="text-[12px] text-muted">{diskSplit(row, locale)}</div>
+        </div>
       ),
       mobileRole: 'secondary',
     },
@@ -116,10 +115,10 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmMonitoring.common.usage'),
       numeric: true,
       cell: (row) => {
-        const pct = row.totalBytes > 0 ? (row.usedBytes / row.totalBytes) * 100 : 0
+        const pct = diskUsedPercent(row)
         return (
           <div className="min-w-28 space-y-1">
-            <div className="text-[12px] tabular-nums">{formatPercent(pct, locale, 1)}</div>
+            <div className="text-[12px] tabular-nums">{pct === null ? '—' : formatPercent(pct, locale, 1)}</div>
             <BarMeter value={pct} label={row.mount} warnAt={85} badAt={95} />
           </div>
         )
@@ -187,7 +186,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.webEngine')}</span>
-                  <span className="font-mono text-text">{id?.engine ? <Bdi>{id.engine}</Bdi> : '—'}</span>
+                  <span className="text-text">{id?.engine ? <Bdi>{webStackName(id.engine)}</Bdi> : '—'}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelDomain')}</span>
@@ -240,8 +239,8 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                   <div className="flex flex-wrap gap-2">
                     {(servicesResource.data?.services ?? []).map((svc) => (
                       <StatusBadge
-                        key={svc.unit ?? svc.label}
-                        tone={svc.state === 'active' ? 'ok' : svc.state === 'failed' ? 'bad' : 'neutral'}
+                        key={svc.id}
+                        tone={hostServiceTone(svc.state)}
                         label={`${svc.label}: ${stateLabel(locale, svc.state)}`}
                       />
                     ))}

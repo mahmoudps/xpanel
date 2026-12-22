@@ -23,6 +23,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { reasonLabel } from '../../../lib/state-labels.ts';
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -382,7 +383,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             <EmptyState
               title={translate(locale, 'xwhmMail.mailQueue.mailQueueUnavailable')}
               description={
-                data.reason ??
+                reasonLabel(locale, data.reason) ??
                 translate(locale, 'xwhmMail.mailQueue.postfixQueueObservationCurrentlyUnavailable')
               }
               action={<LiveReadState state="unavailable" detail={formatTimestamp(data.observedAt, locale)} />}

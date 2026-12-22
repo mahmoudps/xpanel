@@ -22,7 +22,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
-import { containerReasonLabel } from '../../../lib/container-reasons.ts'
+import { containerEngineName, containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { isContainerName, isEnvText, isNetwork } from '../../../lib/form-rules.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -1491,8 +1491,8 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                   {(engineData?.engines ?? []).map(eng => (
                     <Card key={eng.engine}>
                       <CardHeader
-                        title={<span className="capitalize">{eng.engine}</span>}
-                        subtitle={eng.version ?? containerReasonLabel(locale, eng.reason)}
+                        title={containerEngineName(eng.engine)}
+                        subtitle={eng.version ?? containerReasonLabel(locale, eng.reason, eng.engine)}
                         actions={<ServiceStateBadge state={eng.state} locale={locale} />}
                       />
                       <CardBody className="space-y-4">
@@ -1533,8 +1533,8 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                           />
                         ) : (
                           <EmptyState
-                            title={translate(locale, 'xwhmSoftware.container.engineRuntimeFactsUnavailable', { engine: eng.engine })}
-                            description={containerReasonLabel(locale, eng.reason)}
+                            title={translate(locale, 'xwhmSoftware.container.engineRuntimeFactsUnavailable', { engine: containerEngineName(eng.engine) })}
+                            description={containerReasonLabel(locale, eng.reason, eng.engine)}
                           />
                         )}
                       </CardBody>
@@ -1843,7 +1843,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                           {
                             id: 'seq',
                             label: translate(locale, 'xwhmSoftware.container.sequence'),
-                            value: policyData.catalog.sequence !== null ? formatNumber(policyData.catalog.sequence, locale) : '—',
+                            value: policyData.catalog.sequence !== null ? String(policyData.catalog.sequence) : '—',
                           },
                           { id: 'exp', label: translate(locale, 'xwhmSoftware.container.expires'), value: <TimestampCell value={policyData.catalog.expiresAt} locale={locale} /> },
                           { id: 'cfg', label: translate(locale, 'xwhmSoftware.container.policyPath'), value: policyData.configPath, technical: true },

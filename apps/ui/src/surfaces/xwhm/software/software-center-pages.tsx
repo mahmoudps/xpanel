@@ -19,7 +19,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
-import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
+import { formatBytes } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
@@ -1316,7 +1316,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                             id: 'seq',
                             label: translate(locale, 'xwhmSoftware.softwareCenter.catalogSequence'),
                             value: siteView?.host?.catalog.sequence !== null && siteView?.host?.catalog.sequence !== undefined
-                              ? formatNumber(siteView.host.catalog.sequence, locale)
+                              ? String(siteView.host.catalog.sequence)
                               : '—',
                           },
                           {

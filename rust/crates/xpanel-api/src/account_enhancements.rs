@@ -367,7 +367,7 @@ pub(crate) fn view(store: &StateStore, reseller_id: Option<&str>) -> Result<Valu
         Ok(None) => ("default", empty()),
         Err(_) => ("invalid", empty()),
     };
-    let dir = directory(store)?;
+    let dir = directory(&store.live())?;
     let rev = revision(&document);
     if let Some(rid) = reseller_id {
         let limits = document["resellerLimits"]

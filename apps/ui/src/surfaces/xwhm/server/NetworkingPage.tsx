@@ -39,6 +39,13 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
+interface NetworkRoute {
+  readonly destination: string
+  readonly gateway: string | null
+  readonly device: string | null
+  readonly metric: number | null
+}
+
 interface NetworkObservationResponse {
   readonly observedAt: string
   readonly hostname: { readonly state: string; readonly value: string | null }
@@ -53,12 +60,8 @@ interface NetworkObservationResponse {
       readonly addresses: readonly { readonly family: 4 | 6; readonly address: string; readonly prefixLength: number; readonly scope: string }[]
     }[]
   }
-  readonly routes4: {
-    readonly items: readonly { readonly destination: string; readonly gateway: string | null; readonly device: string | null; readonly metric: number | null }[]
-  }
-  readonly routes6: {
-    readonly items: readonly { readonly destination: string; readonly gateway: string | null; readonly device: string | null; readonly metric: number | null }[]
-  }
+  readonly routes4: { readonly items: readonly NetworkRoute[] }
+  readonly routes6: { readonly items: readonly NetworkRoute[] }
   readonly hostnameComparison: string
   readonly pool: readonly { readonly address: string; readonly interfaceName: string; readonly status: string }[]
 }
@@ -152,7 +155,12 @@ export default function NetworkingPage(props: WorkspacePageProps) {
     {
       id: 'name',
       header: translate(locale, 'xwhmServer.common.interface'),
-      cell: row => <span className="font-mono font-semibold"><Bdi>{row.name}</Bdi></span>,
+      cell: row => (
+        <div>
+          <div className="font-mono font-semibold"><Bdi>{row.name}</Bdi></div>
+          {row.loopback && <div className="text-[12px] leading-(--ds-lh-12) text-muted">{translate(locale, 'xwhmServer.networking.loopback')}</div>}
+        </div>
+      ),
       mobileRole: 'primary',
     },
     {
@@ -182,6 +190,47 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       cell: row => <StatusBadge tone={row.operstate === 'UP' ? 'ok' : 'neutral'} label={stateLabel(locale, row.operstate)} />,
     },
   ], [locale, t])
+
+  const routes = useMemo(() => [
+    ...(network?.routes4.items ?? []).map(route => ({ ...route, family: 'IPv4' })),
+    ...(network?.routes6.items ?? []).map(route => ({ ...route, family: 'IPv6' })),
+  ], [network])
+  const routeColumns = useMemo<DataTableColumn<(typeof routes)[number]>[]>(() => [
+    {
+      id: 'destination',
+      header: translate(locale, 'xwhmServer.networking.destination'),
+      cell: row => <span className="font-mono font-semibold"><Bdi>{row.destination}</Bdi></span>,
+      sortValue: row => row.destination,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'gateway',
+      header: translate(locale, 'xwhmServer.networking.gateway'),
+      cell: row => row.gateway
+        ? <span className="font-mono"><Bdi>{row.gateway}</Bdi></span>
+        : <span className="text-muted">{translate(locale, 'xwhmServer.networking.directlyConnected')}</span>,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'device',
+      header: translate(locale, 'xwhmServer.common.interface'),
+      cell: row => row.device ? <span className="font-mono"><Bdi>{row.device}</Bdi></span> : <span className="text-muted">—</span>,
+      sortValue: row => row.device ?? '',
+      mobileRole: 'metric',
+    },
+    {
+      id: 'family',
+      header: translate(locale, 'xwhmServer.networking.protocol'),
+      cell: row => <Bdi>{row.family}</Bdi>,
+      sortValue: row => row.family,
+    },
+    {
+      id: 'metric',
+      header: translate(locale, 'xwhmServer.networking.metric'),
+      cell: row => <span className="tabular-nums">{formatCount(row.metric, locale)}</span>,
+      numeric: true,
+    },
+  ], [locale])
 
   const forwardColumns = useMemo<DataTableColumn<DomainForwardRow>[]>(() => [
     {
@@ -269,13 +318,27 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                 value: 'interfaces',
                 label: translate(locale, 'xwhmServer.networking.interfacesRoutes'),
                 content: (
-                  <DataTable
-                    rows={network?.interfaces.items ?? []}
-                    columns={ifaceColumns}
-                    getRowId={r => r.name}
-                    getRowLabel={r => r.name}
-                    emptyTitle={translate(locale, 'xwhmServer.networking.hostNetworkInterfacesUnavailable')}
-                  />
+                  <div className="space-y-6">
+                    <DataTable
+                      rows={network?.interfaces.items ?? []}
+                      columns={ifaceColumns}
+                      getRowId={r => r.name}
+                      getRowLabel={r => r.name}
+                      emptyTitle={translate(locale, 'xwhmServer.networking.hostNetworkInterfacesUnavailable')}
+                    />
+                    <section aria-labelledby="network-routes" className="space-y-4">
+                      <h2 id="network-routes" className="text-[16px] leading-(--ds-lh-16) font-semibold text-text">
+                        {translate(locale, 'xwhmServer.networking.activeRoutes')}
+                      </h2>
+                      <DataTable
+                        rows={routes}
+                        columns={routeColumns}
+                        getRowId={r => `${r.family} ${r.destination} ${r.gateway ?? ''} ${r.device ?? ''} ${r.metric ?? ''}`}
+                        getRowLabel={r => `${r.destination} ${r.gateway ?? ''} ${r.device ?? ''}`}
+                        emptyTitle={translate(locale, 'xwhmServer.networking.noRoutesRead')}
+                      />
+                    </section>
+                  </div>
                 ),
               },
               {
@@ -345,7 +408,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
               {
                 id: 'routes',
                 label: translate(locale, 'xwhmServer.networking.activeRoutes'),
-                value: formatCount((network?.routes4.items.length ?? 0) + (network?.routes6.items.length ?? 0), locale),
+                value: formatCount(routes.length, locale),
               },
               {
                 id: 'observedAt',

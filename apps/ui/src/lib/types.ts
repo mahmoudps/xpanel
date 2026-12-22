@@ -107,6 +107,8 @@ export interface AuthMeResponse {
   readonly passwordChangeRequired: boolean
   readonly mfaEnrollmentRequired: boolean
   readonly csrfToken: string | null
+  /** The last live event before this answer; the page's event stream starts after it. */
+  readonly eventSeq?: number
   readonly impersonation?: {
     readonly target: string
     readonly issuer: string

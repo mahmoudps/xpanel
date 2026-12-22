@@ -74,7 +74,7 @@ fn read(store: &StateStore) -> Result<(Option<Value>, Option<Vec<String>>)> {
 }
 
 fn accounts(store: &StateStore) -> Result<Vec<Value>> {
-    let mut list = store.list_stored_accounts(None)?;
+    let mut list = store.live().list_stored_accounts(None)?;
     list.retain(|a| a.status != AccountStatus::Terminating);
     list.sort_by(|a, b| a.username.cmp(&b.username));
     Ok(list
@@ -121,11 +121,9 @@ pub(crate) fn put(store: &StateStore, body: &Value) -> Result<Value> {
         .ok_or_else(|| invalid("exactly accountIds and expectedRevision are required"))?;
     let ids = parse_ids(&obj["accountIds"])
         .ok_or_else(|| invalid("accountIds must list at most 5000 distinct account ids"))?;
-    let current = accounts(store)?;
-    if ids
-        .iter()
-        .any(|id| !current.iter().any(|a| a["id"] == json!(id)))
-    {
+    // A demo account keeps its place in the list while it is in the Trash.
+    let current = store.list_stored_accounts(None)?;
+    if ids.iter().any(|id| !current.iter().any(|a| &a.id == id)) {
         let mut err = invalid("every demo account must be a current account");
         err.detail
             .insert("reason".to_owned(), json!("unknown_account"));
@@ -153,7 +151,7 @@ pub(crate) fn put(store: &StateStore, body: &Value) -> Result<Value> {
             "the saved demo mode list could not be verified",
         ));
     }
-    Ok(view_of(raw.as_ref(), saved.as_ref(), current))
+    Ok(view_of(raw.as_ref(), saved.as_ref(), accounts(store)?))
 }
 
 /// Whether a request only reads, by its declared route policy or else its method. `None` for a

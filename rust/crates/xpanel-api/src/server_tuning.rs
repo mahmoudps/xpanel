@@ -122,7 +122,7 @@ impl Facts {
                 .unwrap_or_default(),
             sysctl: ["vm.swappiness", "net.core.somaxconn", "fs.file-max"]
                 .iter()
-                .map(|k| ((*k).to_owned(), p["sysctl"][*k].as_u64()))
+                .map(|k| ((*k).to_owned(), whole(&p["sysctl"][*k])))
                 .collect(),
             journal_read: p["journal"]["read"] == json!(true),
             journal_max_use: p["journal"]["systemMaxUse"].as_str().map(str::to_owned),
@@ -149,6 +149,11 @@ impl Facts {
             _ => None,
         }
     }
+}
+
+/// A whole number, or the text of one above 2^53 (`fs.file-max`), which a browser would round.
+fn whole(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 /// One row of the plan.
@@ -675,14 +680,20 @@ fn cache(b: &mut Builder, f: &Facts, budget: Option<&Budget>) {
 fn kernel(b: &mut Builder, f: &Facts) {
     let cur = |k: &str| f.sysctl.get(k).copied().flatten();
     let swappiness = cur("vm.swappiness");
+    // Without swap the kernel has nowhere to swap to, so the value changes nothing.
+    let (recommended, why) = if f.swap_mib == Some(0) {
+        (json!(swappiness), "tuning.reason.swappinessNoSwap")
+    } else {
+        (json!(10), "tuning.reason.swappiness")
+    };
     b.push(
         "kernel.swappiness",
         "kernel",
         "vm.swappiness",
         json!(swappiness),
-        Some(json!(10)),
+        Some(recommended),
         None,
-        reason("tuning.reason.swappiness", json!({})),
+        reason(why, json!({})),
         true,
         None,
     );
@@ -703,8 +714,8 @@ fn kernel(b: &mut Builder, f: &Facts) {
         "kernel.fileMax",
         "kernel",
         "fs.file-max",
-        json!(file_max),
-        file_max.map(|v| json!(v.max(262_144))),
+        json!(file_max.map(|v| v.to_string())),
+        file_max.map(|v| json!(v.max(262_144).to_string())),
         None,
         reason("tuning.reason.fileMax", json!({})),
         true,
@@ -986,7 +997,7 @@ fn state_facts(store: &StateStore, f: &mut Facts) -> Result<u64> {
             .is_some_and(|v| v["enabled"] == json!(true)),
     );
     f.backups_enabled = Some(store.server_settings().get_backup_schedule()?.enabled);
-    Ok(store.list_domains(None)?.len() as u64)
+    Ok(store.live().list_domains(None)?.len() as u64)
 }
 
 /// What the wizard reads: the agent's host profile, the desired state and the facts built from
@@ -1252,9 +1263,9 @@ fn changes(
             _ => continue,
         };
         if live {
-            *before = item.current.as_u64();
+            *before = whole(&item.current);
         }
-        *next = item.recommended.as_u64();
+        *next = whole(&item.recommended);
     }
     let host = (host.0 != host.1).then_some(host);
     let database = if picked.iter().any(|i| i.id.starts_with("db.")) {
@@ -1851,6 +1862,34 @@ mod tests {
         assert_eq!(rec(&items, "apache.maxRequestWorkers"), json!(339));
         assert_eq!(rec(&items, "php.opcacheMemory"), json!(256));
         assert_valid(&f, &g);
+    }
+
+    #[test]
+    fn the_kernel_rows_keep_the_exact_file_limit_and_leave_swappiness_without_swap() {
+        let mut f = facts(4096, 2);
+        let row = |f: &Facts, id: &str| {
+            plan(f, &goals(Workload::SmallSites, 5))
+                .into_iter()
+                .find(|i| i.id == id)
+                .unwrap()
+        };
+        let files = row(&f, "kernel.fileMax");
+        assert_eq!(
+            (files.state, &files.current),
+            ("keep", &json!("9223372036854775807"))
+        );
+        assert_eq!(whole(&files.recommended), Some(i64::MAX as u64));
+        let swappiness = row(&f, "kernel.swappiness");
+        assert_eq!(
+            (swappiness.state, swappiness.reason.key),
+            ("keep", "tuning.reason.swappinessNoSwap")
+        );
+        f.swap_mib = Some(2048);
+        let swappiness = row(&f, "kernel.swappiness");
+        assert_eq!(
+            (swappiness.state, swappiness.recommended),
+            ("change", json!(10))
+        );
     }
 
     #[test]

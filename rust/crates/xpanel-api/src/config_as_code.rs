@@ -115,7 +115,7 @@ fn tree_revision(files: &BTreeMap<String, String>) -> String {
 
 /// `GET /api/server/config-as-code/export`: `{ files, revision }`.
 pub(crate) fn export(store: &StateStore) -> Result<Value> {
-    let files: BTreeMap<String, String> = export_values(&store.read_snapshot()?)
+    let files: BTreeMap<String, String> = export_values(&store.live().read_snapshot()?)
         .iter()
         .map(|(k, v)| (k.clone(), text(v)))
         .collect();
@@ -308,7 +308,7 @@ fn diff(files: &BTreeMap<String, Map<String, Value>>, snapshot: &StateSnapshot) 
 /// revision an apply must name.
 pub(crate) fn preview(store: &StateStore, body: &Value) -> Result<Value> {
     let files = parse_files(&body["files"])?;
-    let snapshot = store.read_snapshot()?;
+    let snapshot = store.live().read_snapshot()?;
     let changes = diff(&files, &snapshot);
     Ok(json!({
         "changes": changes.iter().map(Change::view).collect::<Vec<_>>(),
@@ -439,7 +439,8 @@ fn restore(store: &StateStore, snapshot: &StateSnapshot, done: &[(Change, Map<St
 /// `POST /api/server/config-as-code/apply`: `files` and the `expectedRevision` of the preview.
 pub(crate) fn apply(store: &StateStore, caller: &CallerContext, body: &Value) -> Result<Value> {
     let files = parse_files(&body["files"])?;
-    let snapshot = store.read_snapshot()?;
+    // The same view the export and the preview read, so their revision still names it.
+    let snapshot = store.live().read_snapshot()?;
     let revision = current_revision(&snapshot);
     if body["expectedRevision"].as_str() != Some(revision.as_str()) {
         return Err(XpanelError::new(
@@ -473,7 +474,7 @@ pub(crate) fn apply(store: &StateStore, caller: &CallerContext, body: &Value) ->
     Ok(json!({
         "applied": changes.len(),
         "paths": changes.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
-        "revision": current_revision(&store.read_snapshot()?),
+        "revision": current_revision(&store.live().read_snapshot()?),
     }))
 }
 

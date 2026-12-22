@@ -192,7 +192,9 @@
     "previousPage": "Previous page",
     "nextPage": "Next page",
     "sortBy": "Sort by {column}",
-    "scrollRegionLabel": "Data table"
+    "scrollRegionLabel": "Data table",
+    "page": "Page",
+    "ofPages": "of {totalPages}"
   },
   "cron": {
     "fieldCount": "Enter the five schedule fields in order.",
@@ -681,7 +683,8 @@
       "application_install": "Application install",
       "application_update": "Application update",
       "application_rollback": "Application rollback",
-      "application_remove": "Application removal"
+      "application_remove": "Application removal",
+      "account_delete": "Permanent account deletion"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -718,7 +721,9 @@
       "apply": "Writing the application files",
       "readback": "Checking the written files",
       "commit": "Committing the change",
-      "recover": "Restoring the previous files"
+      "recover": "Restoring the previous files",
+      "removal": "Deleting files",
+      "retire": "Removing databases and system users"
     },
     "step": {
       "pending": "not started",

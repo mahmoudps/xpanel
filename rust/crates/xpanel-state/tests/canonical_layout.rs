@@ -1537,3 +1537,240 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
         assert_eq!(err.code, xpanel_core::ErrorCode::Conflict, "{name}");
     }
 }
+
+/// Two accounts on one plan, alice with one of everything an account owns, then in the Trash.
+fn with_alice_in_the_trash() -> (TempStateDir, StateStore, String) {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+    let list = store
+        .create_feature_list(
+            &NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            &opts,
+        )
+        .unwrap();
+    let plan = store
+        .create_plan(
+            &NewPlan {
+                name: "Starter".to_owned(),
+                owner_id: None,
+                feature_list_id: list.id,
+                resources: default_plan_resources(),
+                caps: default_plan_caps(),
+                dedicated_ip: false,
+                shell: ShellAccess::None,
+                default_mailbox_quota_mb: Limit::Bounded(1024),
+                enforce_bandwidth: None,
+                updated_at: None,
+                updated_by: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    for username in ["alice", "bob"] {
+        store
+            .create_account(&new_account(username, &plan.id), &opts)
+            .unwrap();
+    }
+    let alice = store.get_account("alice").unwrap().unwrap().id;
+    store
+        .create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: alice.clone(),
+                login: "info@alice.example.com".to_owned(),
+                password_hash: "{ARGON2ID}$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHQ$hashvalue"
+                    .to_owned(),
+                services: ServiceUserServices {
+                    email: true,
+                    ftp: false,
+                    webdisk: false,
+                },
+                mailbox_quota_mb: Limit::Bounded(256),
+                ftp_dir: String::new(),
+                webdisk_read_only: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    store.create_database(&alice, "alice_app", &opts).unwrap();
+    store
+        .create_database_user(
+            &NewDatabaseUser {
+                account_id: alice.clone(),
+                name: "alice_usr".to_owned(),
+                auth_string: "*AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+                auth_plugin: None,
+                initial_grant: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    store
+        .create_postgresql_user(&alice, "alice_pg", &sample_scram(), &opts)
+        .unwrap();
+    store
+        .create_cron_job(&alice, "0 * * * *", "true", "", true, None, &opts)
+        .unwrap();
+    store
+        .upsert_zone(
+            &zone(
+                "55555555-5555-4555-8555-555555555555",
+                Some(&alice),
+                "alice.example.com",
+            ),
+            &opts,
+        )
+        .unwrap();
+    store
+        .upsert_certificate(
+            &NewCertificate {
+                id: None,
+                account_id: Some(alice.clone()),
+                names: vec!["alice.example.com".to_owned()],
+                source: CertificateSource::SelfSigned,
+                challenge: None,
+                not_before: None,
+                not_after: "2030-01-01T00:00:00.000Z".to_owned(),
+                auto_renew: false,
+                cert_path: "/etc/ssl/alice.crt".to_owned(),
+                key_path: "/etc/ssl/alice.key".to_owned(),
+                chain_path: None,
+                fingerprint_sha256: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    store
+        .update_mail_routing(&opts, |r| {
+            r.forwarders.push(serde_json::json!({
+                "accountId": alice, "sourceAddress": "sales@alice.example.com",
+            }));
+            Ok(())
+        })
+        .unwrap();
+    let revision = store.authority().unwrap().revision;
+    store
+        .set_account_trash(
+            &alice,
+            false,
+            &MutationOptions {
+                expected_revision: Some(revision),
+                fencing_token: None,
+            },
+        )
+        .unwrap();
+    (tmp, store, alice)
+}
+
+fn new_account(username: &str, plan_id: &str) -> NewAccount {
+    NewAccount {
+        username: username.to_owned(),
+        primary_domain: format!("{username}.example.com"),
+        plan_id: plan_id.to_owned(),
+        owner_id: None,
+        contact_email: format!("{username}@example.com"),
+        ipv4: Some("192.0.2.10".to_owned()),
+        ipv6: None,
+        extra_ips: None,
+        shell: ShellAccess::None,
+        home_base: None,
+        php: default_php(),
+    }
+}
+
+#[test]
+fn the_live_view_leaves_out_an_account_in_the_trash_with_everything_it_owns() {
+    let (_tmp, store, alice) = with_alice_in_the_trash();
+    let live = store.live();
+    // The same readers, whole and live: what the Trash holds is in the first count only.
+    let counts = |s: &StateStore| {
+        [
+            s.list_stored_accounts(None).unwrap().len(),
+            s.list_domains(None).unwrap().len(),
+            s.list_zones(None).unwrap().len(),
+            s.list_certificates(None).unwrap().len(),
+            s.list_databases(None).unwrap().len(),
+            s.list_database_users(None).unwrap().len(),
+            s.list_postgresql_users(None).unwrap().len(),
+            s.list_service_users(None).unwrap().len(),
+            s.list_cron_jobs(None).unwrap().len(),
+            s.get_mail_routing()
+                .unwrap()
+                .map_or(0, |r| r.forwarders.len()),
+        ]
+    };
+    assert_eq!(counts(&store), [2, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(counts(&live), [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let snapshot = live.read_snapshot().unwrap();
+    assert_eq!(snapshot.accounts[0].username, "bob");
+    assert_eq!((snapshot.domains.len(), snapshot.zones.len()), (1, 0));
+    assert!(live.get_account("alice").unwrap().is_none());
+    assert!(live.get_account_by_id(&alice).unwrap().is_none());
+    assert!(live.get_domain("alice.example.com").unwrap().is_none());
+    assert!(live.get_zone("alice.example.com").unwrap().is_none());
+    // A change must see the names the Trash holds, so the view saves nothing.
+    assert!(
+        live.create_account(
+            &new_account("carol", &snapshot.plans[0].id),
+            &MutationOptions::default()
+        )
+        .is_err()
+    );
+    assert!(store.get_account("carol").unwrap().is_none());
+}
+
+#[test]
+fn names_held_in_the_trash_are_refused_by_name_until_the_account_is_purged() {
+    let (tmp, store, alice) = with_alice_in_the_trash();
+    let opts = MutationOptions::default();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let plan = bob.plan_id.clone();
+    let message = |e: xpanel_core::XpanelError| {
+        assert_eq!(e.code, xpanel_core::ErrorCode::Conflict);
+        e.message
+    };
+    let taken = |username: &str, domain: &str| {
+        let mut input = new_account(username, &plan);
+        input.primary_domain = domain.to_owned();
+        message(store.create_account(&input, &opts).unwrap_err())
+    };
+    assert!(taken("alice", "new.example.com").contains("\"alice\" is in the Trash"));
+    assert!(taken("carol", "alice.example.com").contains("an account in the Trash"));
+    assert!(taken("carol", "bob.example.com").ends_with("already exists"));
+
+    // Bob still uses the plan, so he is named; once he is gone, only the Trash holds it.
+    let used = message(store.delete_plan(&plan, &opts).unwrap_err());
+    assert!(used.contains("\"Starter\"") && used.ends_with("accounts: bob"));
+    // The purge takes only an account in the Trash, and nothing else removes one there.
+    assert!(store.purge_account(&bob.id, &opts).is_err());
+    assert!(store.delete_account(&alice, &opts).is_err());
+    store.delete_account(&bob.id, &opts).unwrap();
+    let held = message(store.delete_plan(&plan, &opts).unwrap_err());
+    assert!(held.contains("\"Starter\"") && held.contains("in the Trash: alice;"));
+    assert!(!held.contains(&plan) && !held.contains(&alice), "{held}");
+
+    // A restore the host has not confirmed is finished first.
+    let revision = MutationOptions {
+        expected_revision: Some(store.authority().unwrap().revision),
+        fencing_token: None,
+    };
+    store.set_account_trash(&alice, true, &revision).unwrap();
+    assert!(store.purge_account(&alice, &opts).is_err());
+    store
+        .finish_account_restore(&alice, revision.expected_revision.unwrap(), false)
+        .unwrap();
+
+    let old_uid = store.get_account("alice").unwrap().unwrap().uid;
+    store.purge_account(&alice, &opts).unwrap();
+    assert!(!tmp.path().join("accounts/alice").exists());
+    store
+        .create_account(&new_account("alice", &plan), &opts)
+        .unwrap();
+    let again = store.get_account("alice").unwrap().unwrap();
+    assert!(again.trash.is_none() && again.uid != old_uid);
+}

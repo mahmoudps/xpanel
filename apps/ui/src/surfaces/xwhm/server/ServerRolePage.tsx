@@ -25,6 +25,7 @@ import {
 } from '../../../components/index.ts'
 import { useWizardReview } from '../../../components/Wizard.tsx'
 import { ApiError, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { hostServiceTone, type HostServiceRow } from '../../../lib/host-services.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   extractErrorInfo,
@@ -60,12 +61,7 @@ interface RoleObservationResponse {
   readonly observedAt: string
   readonly services: {
     readonly state: string
-    readonly items: readonly {
-      readonly id: string
-      readonly label: string
-      readonly unit: string
-      readonly state: string
-    }[]
+    readonly items: readonly HostServiceRow[]
   }
 }
 
@@ -323,7 +319,9 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         id: 'unit',
         header: translate(locale, 'xwhmServer.common.systemdUnit'),
         mobileRole: 'secondary',
-        cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.unit}</Bdi></span>,
+        cell: (row) => row.unit
+          ? <span className="font-mono text-[13px]"><Bdi>{row.unit}</Bdi></span>
+          : <span className="text-muted">—</span>,
       },
       {
         id: 'state',
@@ -331,7 +329,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
-            tone={row.state === 'active' ? 'ok' : row.state === 'inactive' || row.state === 'failed' ? 'bad' : 'neutral'}
+            tone={hostServiceTone(row.state)}
             label={stateLabel(locale, row.state)}
           />
         ),

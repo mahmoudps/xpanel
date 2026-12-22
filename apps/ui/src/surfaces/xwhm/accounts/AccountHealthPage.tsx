@@ -440,7 +440,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                     />
                   </div>
                   <p className="text-[13px] leading-[20px] text-text-2">
-                    <Bdi>{check.reason}</Bdi>
+                    {translate(locale, `xwhmAccounts.accountHealth.reasons.${check.reason}`)}
                   </p>
                   {check.evidence && (
                     <pre className="p-2 rounded-control bg-code text-code-text text-[12px] leading-[18px] overflow-x-auto" dir="ltr">
@@ -454,7 +454,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                           <Bdi className="font-mono">{item.name}</Bdi>
                           <StatusBadge
                             tone={item.state === 'ok' ? 'ok' : item.state === 'problem' ? 'bad' : 'warn'}
-                            label={item.reason}
+                            label={translate(locale, `xwhmAccounts.accountHealth.reasons.${item.reason}`)}
                           />
                         </li>
                       ))}

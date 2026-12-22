@@ -1,6 +1,16 @@
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { IsolatedText } from '../components/Bdi.tsx'
+import { Bdi, IsolatedText } from '../components/Bdi.tsx'
+
+describe('Bdi', () => {
+  it('lets a host name or a path break after a dot or a slash, and never inside a number', () => {
+    expect(renderToString(<Bdi>{'panel.example.test'}</Bdi>)).toBe('<bdi dir="ltr">panel.<wbr/>example.<wbr/>test</bdi>')
+    expect(renderToString(<Bdi>{'/etc/nginx'}</Bdi>)).toBe('<bdi dir="ltr">/<wbr/>etc/<wbr/>nginx</bdi>')
+    for (const whole of ['43.9 GiB / 149.9 GiB', '198.51.100.20', '2026-12-22 05:12 UTC']) {
+      expect(renderToString(<Bdi>{whole}</Bdi>)).toBe(`<bdi dir="ltr">${whole}</bdi>`)
+    }
+  })
+})
 
 describe('IsolatedText', () => {
   it('isolates every listed token and escapes regex characters in it', () => {

@@ -1705,7 +1705,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'port',
       label: translate(locale, 'xpanelOps.security.sshPort'),
-      value: data?.login.port ? formatNumber(data.login.port, locale) : '—',
+      value: data?.login.port ? String(data.login.port) : '—',
     },
     {
       id: 'keys',
@@ -1938,7 +1938,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       {
         id: 'defs',
         label: translate(locale, 'xpanelOps.security.definitionsDb'),
-        value: eng?.signatureVersion ? formatNumber(eng.signatureVersion, locale) : '—',
+        value: eng?.signatureVersion ? String(eng.signatureVersion) : '—',
         helper: eng?.signatureDate ? <Bdi>{toAsciiDigits(eng.signatureDate)}</Bdi> : undefined,
       },
       {

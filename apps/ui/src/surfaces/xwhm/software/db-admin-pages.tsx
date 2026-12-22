@@ -316,6 +316,9 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                       </li>
                     ))}
                   </ol>
+                  {webClient?.signon.reason === 'local-only' && (
+                    <p className="pt-3 text-[13px] leading-(--ds-lh-13) text-text-2">{translate(locale, 'xwhmSoftware.dbAdmin.turnOnListenerToOpen')}</p>
+                  )}
                 </CardBody>
               </Card>
             </aside>

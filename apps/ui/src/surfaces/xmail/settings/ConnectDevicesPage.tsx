@@ -13,7 +13,6 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { formatNumber } from '../../../lib/formatters.ts'
 import {
   CopyButton,
   formatApiError,
@@ -228,7 +227,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             label={translate(locale, 'xmailSettings.connectDevices.incomingImap')}
                             value={
                               <div className="flex flex-wrap items-center gap-2">
-                                <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${formatNumber(ep.port, locale)}`} />
+                                <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${String(ep.port)}`} />
                                 <StatusBadge
                                   tone="ok"
                                   label={ep.security === 'implicit-tls' ? 'SSL/TLS' : 'STARTTLS'}
@@ -243,7 +242,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             label={translate(locale, 'xmailSettings.connectDevices.outgoingSmtp')}
                             value={
                               <div className="flex flex-wrap items-center gap-2">
-                                <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${formatNumber(ep.port, locale)}`} />
+                                <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${String(ep.port)}`} />
                                 <StatusBadge
                                   tone="ok"
                                   label={ep.security === 'implicit-tls' ? 'SSL/TLS' : 'STARTTLS'}

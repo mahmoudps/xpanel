@@ -499,7 +499,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     {
                       id: 'sigVer',
                       label: t('xwhmSecurity.antivirus.signatureDatabase'),
-                      value: av.engine.signatureVersion !== null ? `#${formatNum(av.engine.signatureVersion)}` : '—',
+                      value: av.engine.signatureVersion !== null ? `#${String(av.engine.signatureVersion)}` : '—',
                       technical: true,
                     },
                     {

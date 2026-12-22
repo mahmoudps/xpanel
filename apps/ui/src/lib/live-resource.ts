@@ -28,6 +28,26 @@ const RETRY_MS = 3_000
 const RETRY_MAX_MS = 60_000
 
 /**
+ * Which answers a view shows when its reads overlap: each one as it comes, also while a newer read
+ * runs, and never one older than what it shows, such as a change applied meanwhile. A first load an
+ * event overtook is still shown.
+ */
+export function readOrder() {
+  let started = 0
+  let shown = 0
+  return {
+    start: () => ++started,
+    accept: (seq: number) => {
+      if (seq < shown) return false
+      shown = seq
+      return true
+    },
+    /** A failure matters only when no newer read is on its way. */
+    isLatest: (seq: number) => seq === started,
+  }
+}
+
+/**
  * The one way a view loads server data: it loads once, then refetches when a matching live
  * event arrives, when the tab becomes visible again, when the event socket reconnects, and on a
  * modest interval while the socket is offline. Every refetch goes through the view's own loader,
@@ -44,22 +64,19 @@ export function useLiveResource<T>(
   const loaderRef = useRef(loader)
   loaderRef.current = loader
   const hasData = useRef(false)
-  /** The number of the last read or change begun, and of the newest one shown. */
-  const latest = useRef(0)
-  const shown = useRef(0)
+  const [order] = useState(readOrder)
   const failures = useRef(0)
   const retry = useRef(0)
   const controllers = useRef(new Set<AbortController>())
 
   const fetchOnce = useCallback(async (first: boolean): Promise<void> => {
     window.clearTimeout(retry.current)
-    const seq = ++latest.current
+    const seq = order.start()
     const controller = new AbortController()
     controllers.current.add(controller)
     try {
       const result = await loaderRef.current(controller.signal)
-      if (controller.signal.aborted || (!first && seq < shown.current)) return
-      shown.current = seq
+      if (controller.signal.aborted || !order.accept(seq)) return
       failures.current = 0
       hasData.current = true
       setData(result)
@@ -67,7 +84,7 @@ export function useLiveResource<T>(
       setStale(false)
       setLoading(false)
     } catch (err) {
-      if (controller.signal.aborted || seq !== latest.current) return
+      if (controller.signal.aborted || !order.isLatest(seq)) return
       if (err instanceof DOMException && err.name === 'AbortError') return
       if (first || !hasData.current) {
         setError(err instanceof Error ? err : new Error(String(err)))
@@ -82,7 +99,7 @@ export function useLiveResource<T>(
     } finally {
       controllers.current.delete(controller)
     }
-  }, [])
+  }, [order])
 
   const deps = options.deps ?? []
   useEffect(() => {
@@ -112,9 +129,9 @@ export function useLiveResource<T>(
   const reload = useCallback(() => fetchOnce(false), [fetchOnce])
   const apply = useCallback((change: (current: T) => T) => {
     if (!hasData.current) return
-    shown.current = ++latest.current
+    order.accept(order.start())
     setData(current => (current === null ? current : change(current)))
-  }, [])
+  }, [order])
   return { data, loading, error, stale, reload, apply }
 }
 

@@ -17,7 +17,6 @@
 "DELETE /api/mail/filters/{param}": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
 "DELETE /api/security/ssh/keys": {"properties":{"expectedRevision":{"type":"string"},"fingerprint":{"type":"string"}},"always":["expectedRevision","fingerprint"]},
 "DELETE /api/server/account-templates/{param}": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
-"DELETE /api/server/announcements/{param}": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
 "DELETE /api/server/dns-cluster/inbound/{param}": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
 "DELETE /api/server/dns-cluster/members/{param}": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
 "DELETE /api/server/domain-forwards/{param}": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
