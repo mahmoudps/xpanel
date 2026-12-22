@@ -1621,7 +1621,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.common.size'),
       cell: r => formatBytes(r.sizeBytes, locale, 'iec'),
       numeric: true,
-      mobileRole: 'metric',
+      mobileRole: 'secondary',
     },
   ], [locale, t])
 
@@ -1668,7 +1668,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       onRetry={domainsError ? reloadDomains : load}
     >
       {view && (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <Card>
             <CardHeader
               title={<TechnicalCode>{view.context.path}</TechnicalCode>}
@@ -1981,6 +1981,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
   const [searchQuery, setSearchQuery] = useState('')
   // Search results come from the last search or package operation, not from the page read.
   const [results, setResults] = useState<AccountPackagesView['results'] | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
 
   const { data: loaded, loading, error: loadError, reload: load } = useLiveResource((signal) =>
     apiGet<AccountPackagesView>('/api/account/packages', { signal }),
@@ -2059,7 +2060,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'delete',
       action: r => (
-        <Button variant="danger" size="sm" disabled={busy} onClick={() => { void pkgOp('remove', r.name) }}>
+        <Button variant="danger" size="sm" disabled={busy} onClick={() => setRemoving(r.name)}>
           {t('common.delete')}
         </Button>
       ),
@@ -2177,6 +2178,17 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
           { value: 'pear', label: translate(locale, 'xpanelOps.software.phpPackages'), content: data ? pear(data) : null },
           { value: 'perl', label: translate(locale, 'xpanelOps.software.perlModules'), content: <PerlModules /> },
         ]}
+      />
+      <ConfirmDialog
+        reversible
+        open={removing !== null}
+        onOpenChange={open => { if (!open) setRemoving(null) }}
+        title={translate(locale, 'xpanelOps.software.removePackage')}
+        description={translate(locale, 'xpanelOps.software.packageRemovedSitesStop')}
+        targetLabel={removing ?? ''}
+        confirmLabel={t('common.delete')}
+        destructive
+        onConfirm={async () => { if (removing) await pkgOp('remove', removing) }}
       />
     </OpsPageShell>
   )

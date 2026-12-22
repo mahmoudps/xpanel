@@ -1991,7 +1991,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
         ? formatNumber(r.summary.scannedFiles, locale)
         : '—',
       numeric: true,
-      mobileRole: 'metric',
+      mobileRole: 'secondary',
     },
     {
       id: 'infected',

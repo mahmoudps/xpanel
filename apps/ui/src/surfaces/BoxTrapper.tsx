@@ -301,9 +301,9 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
       mobileRole: 'primary',
       sortValue: row => row.subject,
       cell: row => (
-        <div className="min-w-0">
-          <div className="truncate font-medium text-text" dir="auto">{row.subject || t('boxTrapper.noSubject')}</div>
-          <Bdi className="block truncate text-[13px] text-muted">{row.from || t('boxTrapper.emptySender')}</Bdi>
+        <div>
+          <div className="wrap-anywhere font-medium text-text"><bdi>{row.subject || t('boxTrapper.noSubject')}</bdi></div>
+          <div className="wrap-anywhere text-[13px] text-muted"><Bdi>{row.from || t('boxTrapper.emptySender')}</Bdi></div>
         </div>
       ),
     },
@@ -371,18 +371,21 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
           <Form className="ds-form" onSubmit={(event) => { event.preventDefault(); void saveSettings() }}>
             <LiveFormNotice form={form} />
             {problem?.at === 'settings' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="flex flex-wrap gap-x-8 gap-y-2">
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.holdMailUnknownSenders')}
                 checked={values.enabled}
                 onCheckedChange={value => form.set('enabled', value)}
               />
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.allowPeopleMailboxWrites')}
                 checked={values.autoAllowSent}
                 onCheckedChange={value => form.set('autoAllowSent', value)}
               />
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.allowEveryoneNamedAllowedMessage')}
                 checked={values.allowByAssociation}
                 onCheckedChange={value => form.set('allowByAssociation', value)}

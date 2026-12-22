@@ -355,6 +355,8 @@
     "includePathPearSearch": "Include path & PEAR search",
     "searchPearRepository": "Search PEAR repository",
     "noUserPearPackagesInstalled": "No user PEAR packages installed",
+    "removePackage": "Remove package",
+    "packageRemovedSitesStop": "The package is removed from your account. Sites that load it stop working until you install it again.",
     "phpPackages": "PHP packages",
     "perlModules": "Perl modules"
   },

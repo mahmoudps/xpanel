@@ -33,6 +33,7 @@ const SHARED = {
   scope: ['account', 'domain'], provider: ['cloudflare', 'local'], origin: ['upload', 'account'], comparator: ['over', 'under'],
   engine: ['mariadb', 'postgresql'], role: ['administrator', 'operator'], result: ['sent'], phase: ['verify'], runtime: ['php'],
   surface: ['xpanel', 'xwhm', 'xmail'], frequency: ['daily', 'weekly'], source: ['account', 'server'], kind: ['full'], mode: ['automatic'],
+  specialties: ['server', 'security', 'web', 'mail'],
 }
 function valuesOf(name, call) {
   const area = call.split('/').find(part => typeof labelsOfShell[part] === 'object')
@@ -40,7 +41,7 @@ function valuesOf(name, call) {
   if (labels && typeof labels === 'object') return Object.keys(labels)
   // The rules of the alert catalog are known by their own names.
   if (area === 'alerting' && name === 'id' && /rules$/.test(call)) return Object.keys(labelsOfShell.alerting.rule)
-  return SHARED[name]
+  return SHARED[name.replace(/\[\]$/, '')]
 }
 
 const LISTS = { long: 40, short: 2, empty: 0 }

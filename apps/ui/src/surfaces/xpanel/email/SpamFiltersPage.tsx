@@ -491,20 +491,23 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                     />
                     <CardBody className="space-y-6">
                       <LiveFormNotice form={policyForm} />
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="flex flex-wrap gap-x-8 gap-y-2">
                         <Switch
+                          className="max-sm:w-full"
                           checked={enabled}
                           onCheckedChange={setEnabled}
                           label={t('xpanelEmail.spamFilters.enableSpamFiltering')}
                           description={t('xpanelEmail.spamFilters.scoreIncomingMessagesBeforeDelivery')}
                         />
                         <Switch
+                          className="max-sm:w-full"
                           checked={spamBoxEnabled}
                           onCheckedChange={setSpamBoxEnabled}
                           label={t('xpanelEmail.spamFilters.moveSpamSpamFolder')}
                           description={t('xpanelEmail.spamFilters.routeFlaggedMailAwayInbox')}
                         />
                         <Switch
+                          className="max-sm:w-full"
                           checked={autoDeleteSpam}
                           onCheckedChange={setAutoDeleteSpam}
                           label={t('xpanelEmail.spamFilters.autodeleteHighScores')}

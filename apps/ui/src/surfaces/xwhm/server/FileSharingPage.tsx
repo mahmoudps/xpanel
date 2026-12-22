@@ -436,7 +436,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       >
         {createdSharePath && (
           <div className="rounded-control bg-subtle border border-line p-3 flex items-center justify-between gap-2">
-            <code dir="ltr" className="text-[12px] font-mono break-all text-text">{createdSharePath}</code>
+            <code dir="ltr" className="text-[12px] font-mono wrap-anywhere text-text">{createdSharePath}</code>
             <Button
               variant="secondary"
               size="sm"

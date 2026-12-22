@@ -725,6 +725,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
+  const [deletingCredential, setDeletingCredential] = useState<(typeof credentials.items)[number] | null>(null)
   const handleDeleteCredential = async (credential: (typeof credentials.items)[number]) => {
     try {
       await apiDelete(`/api/transfers/credentials/${credential.id}`, { expectedRevision: credentials.revision })
@@ -1001,7 +1002,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               </p>
               {transferKey && (
                 <div className="grid gap-2">
-                  <Bdi className="font-mono text-sm break-all">{transferKey.publicKey}</Bdi>
+                  <Bdi className="font-mono text-sm wrap-anywhere">{transferKey.publicKey}</Bdi>
                   <span className="text-sm text-muted">
                     {translate(locale, 'xwhmServer.transferTool.fingerprint')}: <Bdi>{transferKey.fingerprint}</Bdi>
                   </span>
@@ -1538,7 +1539,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                               variant="ghost"
                               size="sm"
                               aria-label={`${t('common.delete')}: ${c.label}`}
-                              onClick={() => void handleDeleteCredential(c)}
+                              onClick={() => setDeletingCredential(c)}
                             >
                               {c.label} ×
                             </Button>
@@ -1594,6 +1595,17 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     </Card>
                   </Columns>
 
+                  <ConfirmDialog
+                    reversible={false}
+                    open={deletingCredential !== null}
+                    onOpenChange={open => { if (!open) setDeletingCredential(null) }}
+                    title={translate(locale, 'xwhmServer.transferTool.deleteCredential')}
+                    description={translate(locale, 'xwhmServer.transferTool.credentialDeletedEnterAgain')}
+                    targetLabel={deletingCredential?.label ?? ''}
+                    confirmLabel={t('common.delete')}
+                    destructive
+                    onConfirm={async () => { if (deletingCredential) await handleDeleteCredential(deletingCredential) }}
+                  />
                   <DataTable
                     rows={workspace?.sessions ?? []}
                     columns={sessionColumns}

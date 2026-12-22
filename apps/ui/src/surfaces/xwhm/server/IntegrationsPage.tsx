@@ -342,7 +342,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         header: translate(locale, 'xwhmServer.integrations.endpointUrl'),
         mobileRole: 'primary',
         sortValue: (row) => row.url,
-        cell: (row) => <span className="font-mono text-[13px] break-all"><Bdi>{row.url}</Bdi></span>,
+        cell: (row) => <span className="font-mono text-[13px] wrap-anywhere"><Bdi>{row.url}</Bdi></span>,
       },
       {
         id: 'events',
