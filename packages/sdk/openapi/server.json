@@ -36574,7 +36574,10 @@
                             ]
                           },
                           "held": {
-                            "type": "boolean"
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
                           },
                           "kernel": {
                             "type": "boolean"

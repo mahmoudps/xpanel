@@ -491,7 +491,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                     ]}
                   />
 
-                  <Columns>
+                  <Columns peers>
                     <Card>
                       <CardHeader
                         title={t('xwhmSecurity.webServer.webBackendApacheMpm')}
@@ -695,6 +695,27 @@ export function WebServerPage(props: WorkspacePageProps) {
                             )}
                           </Field>
                         </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                          <Switch
+                            checked={gzipEnabled}
+                            onCheckedChange={setGzipEnabled}
+                            label={t('xwhmSecurity.webServer.gzipCompression')}
+                          />
+                          <Field label={t('xwhmSecurity.webServer.compressionLevel19')}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="number"
+                                min={1}
+                                max={9}
+                                value={gzipLevel}
+                                onChange={(e) => setGzipLevel(e.target.value)}
+                                disabled={!gzipEnabled}
+                                technicalLtr
+                              />
+                            )}
+                          </Field>
+                        </div>
                       </div>
 
                       <div className="ds-form">
@@ -720,27 +741,6 @@ export function WebServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-                          <Switch
-                            checked={gzipEnabled}
-                            onCheckedChange={setGzipEnabled}
-                            label={t('xwhmSecurity.webServer.gzipCompression')}
-                          />
-                          <Field label={t('xwhmSecurity.webServer.compressionLevel19')}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                type="number"
-                                min={1}
-                                max={9}
-                                value={gzipLevel}
-                                onChange={(e) => setGzipLevel(e.target.value)}
-                                disabled={!gzipEnabled}
-                                technicalLtr
-                              />
-                            )}
-                          </Field>
-                        </div>
                       </div>
                     </div>
                   </CardBody>
