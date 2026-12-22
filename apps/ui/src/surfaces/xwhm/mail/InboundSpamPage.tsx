@@ -19,10 +19,9 @@ import {
 } from '../../../components/index.ts';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
-  bi,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -32,6 +31,7 @@ import {
   type MailxSectionResponse,
   type WorkspacePageProps,
 } from './shared.tsx';
+import './messages.ts';
 
 interface SpamPolicy {
   enabled: boolean;
@@ -208,7 +208,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Save failed', 'فشل الحفظ'),
+        title: translate(locale, 'xwhmMail.common.saveFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -235,7 +235,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Save failed', 'فشل الحفظ'),
+        title: translate(locale, 'xwhmMail.common.saveFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -263,7 +263,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Save failed', 'فشل الحفظ'),
+        title: translate(locale, 'xwhmMail.common.saveFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -286,7 +286,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Save failed', 'فشل الحفظ'),
+        title: translate(locale, 'xwhmMail.common.saveFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -312,7 +312,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmMail.common.applyFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -327,11 +327,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Configure Rspamd thresholds, per-domain greylisting, spamd workers, and GeoIP country blocks.',
-          'ضبط عتبات Rspamd والقائمة الرمادية للنطاقات ومعاملات spamd وحظر الدول عبر GeoIP.',
-        )}
+        subtitle={translate(locale, 'xwhmMail.inboundSpam.configureRspamdThresholdsPerdomainGreylisting')}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           spamRes ? (
@@ -342,7 +338,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Apply mail policy', 'تطبيق سياسة البريد'),
+          label: translate(locale, 'xwhmMail.inboundSpam.applyMailPolicy'),
           icon: <Check className="size-4" />,
           onClick: () => void handleApplyAll(),
           disabled: applying || !spamRes,
@@ -359,7 +355,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load inbound spam policy', 'تعذر تحميل سياسة البريد المزعج الوارد')}
+          title={translate(locale, 'xwhmMail.inboundSpam.unableLoadInboundSpamPolicy')}
           message={error}
           onRetry={() => void loadAll()}
         />
@@ -372,16 +368,12 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
           items={[
             {
               value: 'filtering',
-              label: bi(locale, 'Spam scoring & blocks', 'تقييم البريد المزعج والحظر'),
+              label: translate(locale, 'xwhmMail.inboundSpam.spamScoringBlocks'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Rspamd scoring thresholds', 'عتبات تقييم Rspamd')}
-                    subtitle={bi(
-                      locale,
-                      'Configure header marking, greylist threshold, rejection threshold, and blocked sender domains.',
-                      'اضبط علامات الترويسة وعتبة القائمة الرمادية وعتبة الرفض ونطاقات المرسلين المحظورة.',
-                    )}
+                    title={translate(locale, 'xwhmMail.inboundSpam.rspamdScoringThresholds')}
+                    subtitle={translate(locale, 'xwhmMail.inboundSpam.configureHeaderMarkingGreylistThreshold')}
                   />
                   <CardBody>
                     <div className="space-y-4">
@@ -389,10 +381,10 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                       <Switch
                         checked={enabled}
                         onCheckedChange={setEnabled}
-                        label={bi(locale, 'Enable inbound spam filtering', 'تفعيل تصفية البريد المزعج الوارد')}
+                        label={translate(locale, 'xwhmMail.inboundSpam.enableInboundSpamFiltering')}
                       />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'Add spam header score', 'درجة إضافة ترويسة مزعج')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.addSpamHeaderScore')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -405,7 +397,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Greylist score', 'درجة القائمة الرمادية')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.greylistScore')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -418,7 +410,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Reject score', 'درجة الرفض')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.rejectScore')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -433,7 +425,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                         </Field>
                       </div>
                       <Field
-                        label={bi(locale, 'Blocked sender domains (one per line)', 'نطاقات المرسلين المحظورة (نطاق لكل سطر)')}
+                        label={translate(locale, 'xwhmMail.inboundSpam.blockedSenderDomainsOnePer')}
                       >
                         {({ id, describedBy }) => (
                           <Textarea
@@ -459,20 +451,16 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
             },
             {
               value: 'greylist',
-              label: bi(locale, 'Greylisting', 'القائمة الرمادية'),
+              label: translate(locale, 'xwhmMail.inboundSpam.greylisting'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Per-domain greylist targets', 'نطاقات القائمة الرمادية')}
-                    subtitle={bi(
-                      locale,
-                      'Specify recipient domains subjected to temporary deferral on unknown senders.',
-                      'حدد نطاقات المستلمين الخاضعة للتأجيل المؤقت للمرسلين غير المعروفين.',
-                    )}
+                    title={translate(locale, 'xwhmMail.inboundSpam.perdomainGreylistTargets')}
+                    subtitle={translate(locale, 'xwhmMail.inboundSpam.specifyRecipientDomainsSubjectedTemporary')}
                   />
                   <CardBody>
                     <LiveFormNotice form={greylistForm} className="mb-4" />
-                    <Field label={bi(locale, 'Domains (one per line)', 'النطاقات (نطاق لكل سطر)')}>
+                    <Field label={translate(locale, 'xwhmMail.inboundSpam.domainsOnePerLine')}>
                       {({ id, describedBy }) => (
                         <Textarea
                           id={id}
@@ -496,15 +484,15 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
             },
             {
               value: 'spamd',
-              label: bi(locale, 'Spamd daemon', 'خدمة Spamd'),
+              label: translate(locale, 'xwhmMail.inboundSpam.spamdDaemon'),
               content: (
                 <Card>
-                  <CardHeader title={bi(locale, 'SpamAssassin spamd tuning', 'ضبط خدمة SpamAssassin')} />
+                  <CardHeader title={translate(locale, 'xwhmMail.inboundSpam.spamassassinSpamdTuning')} />
                   <CardBody>
                     <div className="space-y-4">
                       <LiveFormNotice form={spamdForm} className="mb-4" />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'Max child workers', 'أقصى عدد للعمليات الفرعية')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.maxChildWorkers')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -517,7 +505,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Max connections per child', 'أقصى اتصالات لكل عملية')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.maxConnectionsPerChild')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -530,7 +518,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'TCP timeout (seconds)', 'مهلة TCP (بالثواني)')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.tcpTimeoutSeconds')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -543,7 +531,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Child timeout (seconds)', 'مهلة العملية الفرعية (بالثواني)')}>
+                        <Field label={translate(locale, 'xwhmMail.inboundSpam.childTimeoutSeconds')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -557,7 +545,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                           )}
                         </Field>
                       </div>
-                      <Field label={bi(locale, 'Allowed client IPs / CIDRs (one per line)', 'عناوين IP المسموحة (سطر لكل عنوان)')}>
+                      <Field label={translate(locale, 'xwhmMail.inboundSpam.allowedClientIpsCidrsOne')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -582,23 +570,21 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
             },
             {
               value: 'country',
-              label: bi(locale, 'Country blocking', 'حظر الدول'),
+              label: translate(locale, 'xwhmMail.inboundSpam.countryBlocking'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'GeoIP country blocks', 'حظر الدول عبر GeoIP')}
+                    title={translate(locale, 'xwhmMail.inboundSpam.geoipCountryBlocks')}
                     actions={
                       countryRes?.geoip ? (
                         <StatusBadge
                           tone={countryRes.geoip.installed ? 'ok' : 'warn'}
                           label={
                             countryRes.geoip.installed
-                              ? bi(
-                                  locale,
-                                  `GeoIP ready (${countryRes.geoip.month ?? 'current'})`,
-                                  `GeoIP جاهز (${countryRes.geoip.month ?? 'الحالي'})`,
-                                )
-                              : bi(locale, 'GeoIP database missing', 'قاعدة GeoIP مفقودة')
+                              ? translate(locale, 'xwhmMail.inboundSpam.geoipReady', {
+                                  month: countryRes.geoip.month ?? translate(locale, 'xwhmMail.inboundSpam.geoipCurrentMonth'),
+                                })
+                              : translate(locale, 'xwhmMail.inboundSpam.geoipDatabaseMissing')
                           }
                         />
                       ) : undefined
@@ -607,11 +593,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                   <CardBody>
                     <LiveFormNotice form={countryForm} className="mb-4" />
                     <Field
-                      label={bi(
-                        locale,
-                        'Blocked ISO country codes (comma or newline separated, e.g. KP, SY)',
-                        'رموز الدول المحظورة بصيغة ISO (مفصولة بفاصلة أو سطر)',
-                      )}
+                      label={translate(locale, 'xwhmMail.inboundSpam.blockedIsoCountryCodesComma')}
                     >
                       {({ id, describedBy }) => (
                         <Textarea

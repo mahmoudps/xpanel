@@ -19,6 +19,7 @@ import {
 } from './ops-actions.ts'
 import { operationLabels } from './ops-labels.ts'
 import { OpsLogReview } from './OpsLogReview.tsx'
+import './messages.ts'
 
 interface Prompt {
   request: Request
@@ -41,7 +42,7 @@ function identifier(id: string) {
 
 export function OpsWorkspace({ report, reload, children }: Props) {
   const { locale, t } = useI18n()
-  const { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, problems, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
+  const { modules, modes, profiles, profileNotes, triggers, decisions, engines, problems, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
   const goTo = useNavigate()
   const workspace = useRef<HTMLDivElement>(null)
   const [tab, selectTab] = useState('summary')
@@ -60,22 +61,20 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   const time = (at: number) => formatDateTime(new Date(at * 1000), locale)
   const deadline = (at: number) => formatDeadline(new Date(at * 1000))
   const inactive = (request: Request) => busy || !payload(report, request, now)
-  const uncertain = text('Outcome unconfirmed. Check the history and jobs before retrying.', 'النتيجة غير مؤكدة. راجع السجل والمهام قبل المحاولة مجددًا.')
-  const changed = text('The action is no longer available. Review the current policy and approvals.', 'لم يعد الإجراء متاحًا. راجع السياسة الحالية والموافقات.')
-  const queueTitle = text('Approvals', 'الموافقات')
-  const historyTitle = text('History', 'السجل')
-  const policyTitle = text('Modules and policies', 'الوحدات والسياسات')
+  const uncertain = t('xwhmMonitoring.opsWorkspace.outcomeUnconfirmedCheckHistoryJobs')
+  const changed = t('xwhmMonitoring.opsWorkspace.actionNoLongerAvailableReview')
+  const queueTitle = t('xwhmMonitoring.common.approvals')
+  const historyTitle = t('xwhmMonitoring.opsWorkspace.history')
+  const policyTitle = t('xwhmMonitoring.opsWorkspace.modulesPolicies')
   const pendingReviews = report.pending.filter(r => enabled(report, r.action))
   const scope = policyScope(report)
   const grants = report.policies.filter(p => p.granted)
-  const mixed = text('Mixed', 'إعدادات مختلطة')
-  const autonomy = text('Autonomy', 'مستوى التحكم')
+  const mixed = t('xwhmMonitoring.opsWorkspace.mixed')
+  const autonomy = t('xwhmMonitoring.opsWorkspace.autonomy')
   const currentProfile = scope && scope.profile !== 'custom' ? scope.profile : ''
   const suggestionRule = (action: string) => action === 'hermes-review'
-    ? text('Reviews are off. Hermes will not read measurements or call the model.',
-      'المراجعات متوقفة. لن يقرأ Hermes القياسات أو يستدعي النموذج.')
-    : text('Hermes can recommend this action. It cannot be previewed, queued or run.',
-      'يمكن أن يقترح Hermes هذا الإجراء فقط. لا يمكن معاينته أو طلب الموافقة عليه أو تنفيذه.')
+    ? t('xwhmMonitoring.opsWorkspace.reviewsOffHermesNotRead')
+    : t('xwhmMonitoring.opsWorkspace.hermesRecommendActionCannotPreviewed')
 
   // Keep the queue current even when a background rule produces no host event.
   useEffect(() => {
@@ -98,8 +97,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   function rollbackNote(id: string) {
     const source = report.history.find(entry => entry.id === id)
     return <div className="text-sm text-text-2">
-      {source ? <>{text('Reverses the change at', 'تراجع عن تغيير بتاريخ')} <Bdi>{time(source.at)}</Bdi></>
-        : text('Rollback', 'تراجع عن تغيير')}
+      {source ? <>{t('xwhmMonitoring.opsWorkspace.reversesChange')} <Bdi>{time(source.at)}</Bdi></>
+        : t('xwhmMonitoring.opsWorkspace.rollback')}
     </div>
   }
 
@@ -108,9 +107,9 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       if (typeof n !== 'boolean' && !Number.isFinite(n)) return []
       const unit = key.endsWith('Percent') ? '%' : /Mi?B$/i.test(key) ? ' MiB' : ''
       let value = String(n) + unit
-      if (typeof n === 'boolean' || key.endsWith('Sustained') || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? text('Yes', 'نعم') : text('No', 'لا')
-      else if (n === 0 && (key.endsWith('Limit') || ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key))) value = text('Unlimited', 'بلا حد')
-      else if (n === 0 && ['pingPerSecond', 'newConnectionsPerSecond', 'newConnectionsBurst'].includes(key)) value = text('No new limit', 'بلا حد جديد')
+      if (typeof n === 'boolean' || key.endsWith('Sustained') || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? t('common.yes') : t('common.no')
+      else if (n === 0 && (key.endsWith('Limit') || ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key))) value = t('xwhmMonitoring.opsWorkspace.unlimited')
+      else if (n === 0 && ['pingPerSecond', 'newConnectionsPerSecond', 'newConnectionsBurst'].includes(key)) value = t('xwhmMonitoring.opsWorkspace.noNewLimit')
       else if (key === 'expiresAt' || key === 'trafficAt' || key === 'performanceAt') value = time(n)
       else if (key === 'listeners') value = ['xPanel', 'xWHM', 'xMail'].filter((_, i) => n & (1 << i)).join(', ')
       return [{ key, label: metrics[key] ?? key, value }]
@@ -124,11 +123,11 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   }
   function adviceText(advice: ReturnType<typeof recommendation>) {
     return <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
-      <p className="font-medium">{text('Model recommendation', 'توصية النموذج')}</p>
+      <p className="font-medium">{t('xwhmMonitoring.opsWorkspace.modelRecommendation')}</p>
       {advice?.text ? <p dir="auto">{advice.text}</p>
-        : <p>{advice?.problem ? problems[advice.problem] : text('Recommendation unavailable.', 'التوصية غير متاحة.')}</p>}
+        : <p>{advice?.problem ? problems[advice.problem] : t('xwhmMonitoring.opsWorkspace.recommendationUnavailable')}</p>}
       {advice && !advice.problem && <p className="text-text-2">{advice.action && <>{identifier(advice.action)} · </>}{decisions[advice.decision]}</p>}
-      {advice && <p className="text-text-2">{text('Provider', 'المزوّد')} <Bdi>{engines[advice.engine]}</Bdi></p>}
+      {advice && <p className="text-text-2">{t('xwhmMonitoring.opsWorkspace.provider')} <Bdi>{engines[advice.engine]}</Bdi></p>}
     </div>
   }
   function navigate(tab: 'policies' | 'approvals', module = '') {
@@ -144,7 +143,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     const review = p.mode === 'approval'
     const request: Request = { kind: review ? 'preview' : 'run', policy: p }
     const label = title ?? (p.trigger === 'condition' && !review
-      ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن'))
+      ? t('xwhmMonitoring.opsWorkspace.runEligible') : t('xwhmMonitoring.common.runNow'))
     // A check only reads, so the click runs it. A change shows its effect once before it runs.
     return <Button disabled={inactive(request)} onClick={() => review || p.trigger === 'scheduled' ? void submit(request)
       : setPrompt({ request, title: label, description: effect(p.action) ?? '', target: p.action, reversible: false })}>{label}</Button>
@@ -153,7 +152,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     return {
       request: { kind: 'execute', review }, title, target: review.action, reversible: false, destructive: true,
       description: [impactText(review), ...facts(review.impact).map(f => f.label + ' ' + f.value),
-        text('Expires', 'تنتهي المهلة'), deadline(review.expiresAt)].join(' '),
+        t('xwhmMonitoring.opsWorkspace.expires'), deadline(review.expiresAt)].join(' '),
     }
   }
   function hermesPanel() {
@@ -168,68 +167,65 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     const ready = runtime?.state === 'ready'
     const sources = runtime?.sources
     const next = runtime?.eligibleAt
-    const label = !policy ? text('Unknown', 'غير معروف') : !active ? text('Disabled', 'معطّل')
+    const label = !policy ? t('common.unknown') : !active ? t('common.disabled')
       : outcome ? outcome[1] : modes[policy.mode]
     return <Card role="region" aria-label="Hermes Agent" className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg font-semibold"><Bdi>Hermes Agent</Bdi></h2>
         <StatusBadge label={label} tone={outcome ? outcome[0] : active ? 'info' : 'neutral'} />
-        {last && <span className="text-sm text-text-2">{text('Last review', 'آخر مراجعة')} <Bdi>{time(last.at)}</Bdi></span>}
+        {last && <span className="text-sm text-text-2">{t('xwhmMonitoring.opsWorkspace.lastReview')} <Bdi>{time(last.at)}</Bdi></span>}
       </div>
       {policy?.granted && policy.mode === 'suggestion' &&
         <p className="text-sm">{modes.suggestion} · {suggestionRule(policy.action)}</p>}
       {policy && active && <div className="space-y-2 text-sm text-text-2">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge tone={ready ? 'ok' : 'warn'} label={
-            ready ? text('AI provider connected', 'مزوّد الذكاء مربوط')
-              : runtime?.state === 'blocked' ? text('Check the current review', 'تحقّق من المراجعة الحالية')
-              : runtime?.state === 'revoked' ? text('Authorization unavailable', 'التفويض غير متاح')
-              : text('No AI provider', 'لا يوجد مزوّد ذكاء')
+            ready ? t('xwhmMonitoring.opsWorkspace.aiProviderConnected')
+              : runtime?.state === 'blocked' ? t('xwhmMonitoring.opsWorkspace.checkCurrentReview')
+              : runtime?.state === 'revoked' ? t('xwhmMonitoring.opsWorkspace.authorizationUnavailable')
+              : t('xwhmMonitoring.opsWorkspace.noAiProvider')
           } />
-          {ready && runtime.engine && <span>{text('Model', 'النموذج')} <Bdi>{runtime.engine.model}</Bdi></span>}
+          {ready && runtime.engine && <span>{t('xwhmMonitoring.opsWorkspace.model')} <Bdi>{runtime.engine.model}</Bdi></span>}
           {typeof sources === 'number' && Number.isSafeInteger(sources) && sources >= 0 &&
-            <span>{text('Recent data sources', 'عدد مصادر البيانات الحديثة')} <Bdi>{sources}</Bdi></span>}
+            <span>{t('xwhmMonitoring.opsWorkspace.recentDataSources')} <Bdi>{sources}</Bdi></span>}
         </div>
         {ready ? <p>{policy.mode === 'automatic'
-          ? text('Reviews run on schedule. Each action keeps its own policy.', 'تعمل المراجعات حسب الجدول. يخضع كل إجراء لسياسته.')
-          : text('Reviews run when you ask. A permitted automatic action can run immediately.',
-            'تعمل المراجعات عندما تطلبها. قد يُنفَّذ إجراء تلقائي مسموح به فورًا.')}</p>
+          ? t('xwhmMonitoring.opsWorkspace.reviewsRunScheduleEachAction')
+          : t('xwhmMonitoring.opsWorkspace.reviewsRunWhenAskPermitted')}</p>
           : <p>{runtime?.state === 'revoked'
-            ? text('Check the granting administrator and the policy.', 'تحقّق من حساب المسؤول الذي منح التفويض ومن السياسة.')
-            : runtime?.state === 'blocked' ? text('A review is open or its outcome is unconfirmed.', 'توجد مراجعة مفتوحة أو لم تتأكد نتيجتها.')
-            : text('Add your provider key in Server assistant. The scheduled rules work without it.', 'أضف مفتاح المزوّد في مساعد الخادم. تعمل القواعد المجدولة بدونه.')}</p>}
+            ? t('xwhmMonitoring.opsWorkspace.checkGrantingAdministratorPolicy')
+            : runtime?.state === 'blocked' ? t('xwhmMonitoring.opsWorkspace.reviewOpenOutcomeUnconfirmed')
+            : t('xwhmMonitoring.opsWorkspace.addProviderKeyServerAssistant')}</p>}
         {ready && policy.mode === 'automatic' && typeof next === 'number' && Number.isSafeInteger(next) &&
-          next > now && next <= now + 86400 && <p>{text('Eligible after', 'تُتاح المراجعة بعد')} <Bdi>{time(next)}</Bdi></p>}
+          next > now && next <= now + 86400 && <p>{t('xwhmMonitoring.opsWorkspace.eligibleAfter')} <Bdi>{time(next)}</Bdi></p>}
       </div>}
       {last && (advice || last.status === 'completed') ? adviceText(advice)
         : <p className="text-sm text-text-2">
-          {active && !last && text('No review recorded yet.', 'لم تُسجّل أي مراجعة حتى الآن.')}
-          {' '}{text('Monitoring and the scheduled rules work without Hermes.', 'تعمل المراقبة والقواعد المجدولة بدون Hermes.')}
+          {active && !last && t('xwhmMonitoring.opsWorkspace.noReviewRecordedYet')}
+          {' '}{t('xwhmMonitoring.opsWorkspace.monitoringScheduledRulesWorkWithout')}
         </p>}
       {policy && <div className="flex flex-wrap gap-2">
-        {ready && !pending && permitted(report, policy.action) && runButton(policy, text('Review now', 'مراجعة الآن'))}
+        {ready && !pending && permitted(report, policy.action) && runButton(policy, t('xwhmMonitoring.opsWorkspace.reviewNow'))}
         {active && runtime?.state === 'unavailable' &&
-          <Button variant="primary" onClick={() => goTo('/whm/server/assistant')}>{text('Connect a provider', 'ربط مزوّد')}</Button>}
-        <Button onClick={() => navigate('policies', policy.module)}>{text('Hermes policy', 'سياسة Hermes')}</Button>
-        {suggested && <Button onClick={() => navigate('policies', suggested.module)}>{text('Review action policy', 'مراجعة سياسة الإجراء')}</Button>}
-        {pending && <Button onClick={() => navigate('approvals')}>{text('View approvals', 'عرض الموافقات')}</Button>}
+          <Button variant="primary" onClick={() => goTo('/whm/server/assistant')}>{t('xwhmMonitoring.opsWorkspace.connectProvider')}</Button>}
+        <Button onClick={() => navigate('policies', policy.module)}>{t('xwhmMonitoring.opsWorkspace.hermesPolicy')}</Button>
+        {suggested && <Button onClick={() => navigate('policies', suggested.module)}>{t('xwhmMonitoring.opsWorkspace.reviewActionPolicy')}</Button>}
+        {pending && <Button onClick={() => navigate('approvals')}>{t('xwhmMonitoring.opsWorkspace.viewApprovals')}</Button>}
       </div>}
     </Card>
   }
   const proposalLabel = (enable: boolean) => enable
-    ? text('Schedule proposals', 'جدولة الاقتراحات')
-    : text('Pause proposals', 'إيقاف جدولة الاقتراحات')
+    ? t('xwhmMonitoring.opsWorkspace.scheduleProposals')
+    : t('xwhmMonitoring.opsWorkspace.pauseProposals')
   function openProfile(mode: Mode) {
     if (!scope || busy || mode === scope.profile || redundantProfile(scope, mode)) return
     setPrompt({
       request: { kind: 'policy', scope, mode },
-      title: text('Apply to all', 'تطبيق على الكل'),
+      title: t('xwhmMonitoring.opsWorkspace.applyAll'),
       description: [
-        text(`Change from ${currentProfile ? profiles[currentProfile] : mixed} to ${profiles[mode]}.`,
-          `تغيير مستوى التحكم من «${currentProfile ? profiles[currentProfile] : mixed}» إلى «${profiles[mode]}».`),
+        t('xwhmMonitoring.opsWorkspace.changeCurrentprofileProfiles', { currentProfile: currentProfile ? profiles[currentProfile] : mixed, profiles: profiles[mode] }),
         profileNotes[mode],
-        text(`This replaces individual exceptions across all granted actions (${grants.length}), including actions outside the current filter. It cancels affected approvals and pending Hermes reviews.`,
-          `سيُطبّق التغيير على كل الإجراءات الممنوحة (${grants.length}) حتى لو لم تظهر في نتائج البحث. سيستبدل الاستثناءات الفردية ويُلغي طلبات الموافقة المتأثرة ومراجعات Hermes المعلّقة.`),
+        t('xwhmMonitoring.opsWorkspace.replacesIndividualExceptionsAcrossAll', { grantsCount: grants.length }),
       ].join(' '),
       target: profiles[mode],
       // Changing the policy cancels approvals and pending reviews, which do not come back.
@@ -240,24 +236,21 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   function openPolicy(policy: Policy, mode: Mode, scheduleProposals?: boolean) {
     const proposalsOnly = mode === policy.mode && scheduleProposals !== undefined
     const proposalNote = scheduleProposals
-      ? text('When the condition is met, a proposal enters the approval queue. You decide whether to run it.',
-        'عند تحقّق الشرط، يُضاف اقتراح إلى قائمة الموافقات. أنت تقرّر إن كنت تريد تنفيذه.')
-      : text('Scheduled checks will no longer queue this action. You can still request a review.',
-        'لن تضيف الفحوص الدورية هذا الإجراء إلى قائمة الموافقات. يمكنك طلب مراجعته يدويًا.')
-    const rule = mode === 'denied' ? text('This blocks further runs.', 'يمنع هذا أي تشغيل جديد.')
+      ? t('xwhmMonitoring.opsWorkspace.whenConditionMetProposalEnters')
+      : t('xwhmMonitoring.opsWorkspace.scheduledChecksNoLongerQueue')
+    const rule = mode === 'denied' ? t('xwhmMonitoring.opsWorkspace.blocksFurtherRuns')
       : mode === 'suggestion' ? suggestionRule(policy.action)
       : mode === 'approval' && policy.trigger === 'condition' ? proposalNote
-      : mode === 'approval' ? text('It runs when you run it, or when you approve a proposal.', 'يعمل عندما تشغّله أنت، أو عندما توافق على اقتراح.')
-      : policy.trigger === 'request' ? text('Requests run without a queued approval.', 'تُنفّذ الطلبات دون انتظار موافقة.')
-      : text('This action can run in the background without further approval.', 'قد يُنفّذ هذا الإجراء في الخلفية دون طلب موافقة أخرى.')
+      : mode === 'approval' ? t('xwhmMonitoring.opsWorkspace.runsWhenRunWhenApprove')
+      : policy.trigger === 'request' ? t('xwhmMonitoring.opsWorkspace.requestsRunWithoutQueuedApproval')
+      : t('xwhmMonitoring.opsWorkspace.actionRunBackgroundWithoutFurther')
     setPrompt({
       request: { kind: 'policy', policy, mode, scheduleProposals },
-      title: proposalsOnly ? proposalLabel(scheduleProposals) : text('Change policy', 'تغيير السياسة'),
+      title: proposalsOnly ? proposalLabel(scheduleProposals) : t('xwhmMonitoring.opsWorkspace.changePolicy'),
       description: [
-        proposalsOnly ? '' : text(`From ${modes[policy.mode]} to ${modes[mode]}.`, `من «${modes[policy.mode]}» إلى «${modes[mode]}».`),
+        proposalsOnly ? '' : t('xwhmMonitoring.opsWorkspace.modesModes2', { modes: modes[policy.mode], modes2: modes[mode] }),
         mode === 'suggestion' ? '' : effect(policy.action), rule,
-        text('Changing the policy cancels related approvals and all pending Hermes reviews.',
-          'يُلغي تغيير السياسة طلبات الموافقة المرتبطة بها وكل مراجعات Hermes المعلّقة.'),
+        t('xwhmMonitoring.opsWorkspace.changingPolicyCancelsRelatedApprovals'),
       ].filter(Boolean).join(' '),
       target: policy.action,
       reversible: false,
@@ -280,14 +273,14 @@ export function OpsWorkspace({ report, reload, children }: Props) {
             const { updated } = result
             if (result.mode !== request.mode || typeof updated !== 'number' || !Number.isSafeInteger(updated) ||
               updated < 1 || updated > Object.keys(request.scope.revisions).length) throw new Error()
-            setMessage(text(`Policies updated · ${updated}`, `عدد السياسات التي حُدّثت · ${updated}`))
+            setMessage(t('xwhmMonitoring.opsWorkspace.policiesUpdatedUpdated', { updated }))
             break
           }
           if (result.action !== request.policy.action || result.mode !== request.mode ||
             result.revision !== request.policy.revision + 1 ||
             (request.mode === 'approval' && request.policy.trigger === 'condition' &&
               result.proposalsScheduled !== (request.scheduleProposals ?? false))) throw new Error()
-          setMessage(text('Policy saved.', 'حُفظت السياسة.'))
+          setMessage(t('xwhmMonitoring.opsWorkspace.policySaved'))
           break
         case 'preview':
         case 'rollback':
@@ -296,32 +289,29 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           break
         case 'acknowledge':
           if (result.status !== 'acknowledged') throw new Error()
-          setMessage(text('Another attempt is allowed. No action was run.', 'يمكن الآن المحاولة مجددًا. لم يُنفّذ أي إجراء.'))
+          setMessage(t('xwhmMonitoring.opsWorkspace.anotherAttemptAllowedNoAction'))
           break
         case 'reject':
           if (result.status !== 'rejected') throw new Error()
-          setMessage(text('Request rejected.', 'رُفض الطلب.'))
+          setMessage(t('xwhmMonitoring.opsWorkspace.requestRejected'))
           break
         case 'cycle': {
           const { queued, executed, unavailable } = result
           if (![queued, executed, unavailable].every(n => Number.isSafeInteger(n) && Number(n) >= 0)) throw new Error()
-          setMessage(text(`Queued ${queued} · Executed ${executed} · Unavailable ${unavailable}`,
-            `بانتظار الموافقة ${queued} · نُفّذ ${executed} · غير متاح ${unavailable}`))
+          setMessage(t('xwhmMonitoring.opsWorkspace.cycleResult', { queued: Number(queued), executed: Number(executed), unavailable: Number(unavailable) }))
           break
         }
         case 'run':
         case 'execute': {
           const action = request.kind === 'run' ? request.policy.action : request.review.action
-          setMessage(result.status === 'completed' ? action === 'rebuild-index' ? text('Index rebuilt.', 'أُعيد بناء الفهرس.')
-            : action === 'analyze-logs' ? text('Review log coverage and alerts in History.',
-              'راجع مدى تغطية السجلات والتنبيهات في سجل الإجراءات.')
-            : action === 'hermes-review' ? text('Hermes review complete. Check approvals and history for the outcome of any delegated action.',
-              'اكتملت مراجعة Hermes. راجع الموافقات والسجل لمعرفة نتيجة أي إجراء مفوّض.')
-            : text('Operation completed.', 'اكتمل الإجراء.')
-            : result.status === 'rolled-back' ? text('Previous state restored.', 'استُعيدت الحالة السابقة.')
-            : result.status === 'accepted' ? text('Request accepted. Check the job status.', 'قُبل الطلب. راجع حالة المهمة.')
-            : result.status === 'verify' ? networkChange(action) ? firewallStep : text('Command sent. Verify the result.', 'أُرسل الأمر. تحقّق من النتيجة.')
-            : result.status === 'unavailable' ? text('Operation unavailable. Check the evidence.', 'الإجراء غير متاح. راجع القياسات.')
+          setMessage(result.status === 'completed' ? action === 'rebuild-index' ? t('xwhmMonitoring.opsWorkspace.indexRebuilt')
+            : action === 'analyze-logs' ? t('xwhmMonitoring.opsWorkspace.reviewLogCoverageAlertsHistory')
+            : action === 'hermes-review' ? t('xwhmMonitoring.opsWorkspace.hermesReviewCompleteCheckApprovals')
+            : t('xwhmMonitoring.opsWorkspace.operationCompleted')
+            : result.status === 'rolled-back' ? t('xwhmMonitoring.opsWorkspace.previousStateRestored')
+            : result.status === 'accepted' ? t('xwhmMonitoring.opsWorkspace.requestAcceptedCheckJobStatus')
+            : result.status === 'verify' ? networkChange(action) ? firewallStep : t('xwhmMonitoring.opsWorkspace.commandSentVerifyResult')
+            : result.status === 'unavailable' ? t('xwhmMonitoring.opsWorkspace.operationUnavailableCheckEvidence')
             : uncertain)
           selectTab('history')
         }
@@ -332,19 +322,19 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       await reload()
       inFlight.current = false
       setBusy(false)
-      if (requested) setPrepared({ id: requested, title: request.kind === 'rollback' ? text('Roll back', 'تراجع') : text('Run now', 'تشغيل الآن') })
+      if (requested) setPrepared({ id: requested, title: request.kind === 'rollback' ? t('xwhmMonitoring.opsWorkspace.rollBack') : t('xwhmMonitoring.common.runNow') })
     }
   }
 
   const policies = report.policies.filter(p => !module || p.module === module)
     .sort((a, b) => Number(b.granted) - Number(a.granted))
-  const evaluate = text('Evaluate rules', 'تقييم القواعد')
+  const evaluate = t('xwhmMonitoring.opsWorkspace.evaluateRules')
   const policyTable = <div className="space-y-4">
     <Card className="space-y-4">
       <div className="grid min-w-0 items-start gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
         <Field label={autonomy}>{({ id }) =>
           <Select id={id} ariaLabel={autonomy} ariaDescribedBy={scopeId} value={currentProfile}
-            placeholder={scope ? mixed : grants.length ? text('Unknown', 'غير معروف') : text('No grants', 'لا توجد صلاحيات')}
+            placeholder={scope ? mixed : grants.length ? t('common.unknown') : t('xwhmMonitoring.opsWorkspace.noGrants')}
             disabled={busy || !scope} onValueChange={value => openProfile(value as Mode)}
             options={Object.entries(profiles).map(([value, label]) => ({
               value, label, disabled: !!scope && redundantProfile(scope, value),
@@ -352,26 +342,21 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         }</Field>
         <div id={scopeId} className="min-w-0 space-y-2 wrap-anywhere text-sm text-text-2">
           {grants.length ? <>
-            <p className="font-medium text-text">{text('Granted actions', 'عدد الإجراءات الممنوحة')} <Bdi>{grants.length}</Bdi></p>
+            <p className="font-medium text-text">{t('xwhmMonitoring.opsWorkspace.grantedActions')} <Bdi>{grants.length}</Bdi></p>
             <p>{scope ? profileNotes[scope.profile] :
-              text('Refresh to check the current level before changing it.', 'حدّث الصفحة للتحقّق من المستوى الحالي قبل تغييره.')}</p>
-            {scope?.scheduledOnly && <p>{text(
-              'Only scheduled checks are granted. Approval and suggestions would run the same checks as full autonomy.',
-              'تقتصر الصلاحيات على الفحوص المجدولة. يعمل وضعا الموافقة والاقتراح هنا مثل القيادة الذاتية الكاملة.',
-            )}</p>}
-          </> : <p>{text('No operations granted on this server.', 'لم تُمنح أي صلاحيات تنفيذ على هذا الخادم.')}</p>}
+              t('xwhmMonitoring.opsWorkspace.refreshCheckCurrentLevelBefore')}</p>
+            {scope?.scheduledOnly && <p>{t('xwhmMonitoring.opsWorkspace.onlyScheduledChecksGrantedApproval')}</p>}
+          </> : <p>{t('xwhmMonitoring.opsWorkspace.noOperationsGrantedServer')}</p>}
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
         <Button disabled={inactive({ kind: 'cycle' })} onClick={() => setPrompt({
-          title: evaluate, request: { kind: 'cycle' }, description: text(
-            'Evaluate rules across all modules. Eligible automatic actions can run immediately. Other matches can enter the approval queue.',
-            'يقيّم القواعد في جميع الوحدات. قد تُنفّذ الإجراءات التلقائية المستوفية للشروط فورًا، وقد تنتظر إجراءات أخرى موافقتك.'),
-          target: t('serverAssistant.allModules'), reversible: false,
+          title: evaluate, request: { kind: 'cycle' }, description: t('xwhmMonitoring.opsWorkspace.evaluateRulesAcrossAllModules'),
+          target: t('xwhmMonitoring.opsWorkspace.allModules'), reversible: false,
         })}>{evaluate}</Button>
         <Button aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(open => !open)}
           trailingIcon={expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}>
-          {text('Individual policies', 'سياسات الإجراءات')}
+          {t('xwhmMonitoring.opsWorkspace.individualPolicies')}
         </Button>
       </div>
     </Card>
@@ -379,31 +364,31 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       <DataTable<Policy> rows={policies} getRowId={p => p.action} scrollRegionLabel={policyTitle}
         getRowLabel={p => [modules[p.module], effect(p.action), modes[p.mode]].join(' ')}
         toolbarExtra={
-          <Select value={module} onValueChange={selectModule} ariaLabel={text('Module', 'الوحدة')} className="sm:max-w-56"
-            options={[{ value: '', label: text('All modules', 'كل الوحدات') },
+          <Select value={module} onValueChange={selectModule} ariaLabel={t('xwhmMonitoring.opsWorkspace.module')} className="sm:max-w-56"
+            options={[{ value: '', label: t('xwhmMonitoring.opsWorkspace.allModules') },
               ...Object.entries(modules).map(([value, label]) => ({ value, label }))]} />
         }
         columns={[
-          { id: 'action', header: text('Module and action', 'الوحدة والإجراء'), mobileRole: 'primary', className: 'md:min-w-44',
+          { id: 'action', header: t('xwhmMonitoring.opsWorkspace.moduleAction'), mobileRole: 'primary', className: 'md:min-w-44',
             cell: p => <><div className="font-medium">{modules[p.module]}</div>{identifier(p.action)}</> },
-          { id: 'effect', header: text('Effect and timing', 'الأثر والتوقيت'), mobileRole: 'secondary',
+          { id: 'effect', header: t('xwhmMonitoring.opsWorkspace.effectTiming'), mobileRole: 'secondary',
             cell: p => <>{p.mode === 'suggestion' && p.action === 'hermes-review' ? null : effect(p.action)}<div className="text-sm text-text-2">
               {p.mode === 'suggestion' ? suggestionRule(p.action)
                 : p.mode === 'denied' ? null
                 : p.trigger === 'condition' && p.mode === 'approval' && typeof p.proposalsScheduled === 'boolean'
                 ? p.proposalsScheduled
-                  ? text('Proposals scheduled · Approval required', 'الاقتراحات مجدولة والتنفيذ بموافقتك')
-                  : text('Proposals on request', 'الاقتراحات عند الطلب')
+                  ? t('xwhmMonitoring.opsWorkspace.proposalsScheduledApprovalRequired')
+                  : t('xwhmMonitoring.opsWorkspace.proposalsRequest')
                 : triggers[p.trigger === 'scheduled' && p.mode === 'approval' ? 'request' : p.trigger]}
             </div></> },
-          { id: 'policy', header: text('Policy', 'السياسة'), mobileRole: 'metric',
-            cell: p => p.granted ? <div className="w-32"><Select value={p.mode} ariaLabel={text('Policy for ', 'سياسة ') + p.action}
+          { id: 'policy', header: t('xwhmMonitoring.opsWorkspace.policy'), mobileRole: 'metric',
+            cell: p => p.granted ? <div className="w-32"><Select value={p.mode} ariaLabel={t('xwhmMonitoring.opsWorkspace.policyFor', { action: p.action })}
               className="[&>span]:whitespace-normal!"
               disabled={busy || !effect(p.action)} onValueChange={value => openPolicy(p, value as Mode)}
               options={Object.entries(modes).map(([value, label]) => ({ value, label }))} /></div>
-            : <StatusBadge label={text('Not granted', 'غير مخوّل')} /> },
-          { id: 'run', header: text('Execution', 'التنفيذ'), mobileRole: 'actions', cell: p => {
-            if (blocked(report, p.action)) return <Button onClick={() => selectTab('history')}>{text('Review history', 'مراجعة السجل')}</Button>
+            : <StatusBadge label={t('xwhmMonitoring.opsWorkspace.notGranted')} /> },
+          { id: 'run', header: t('xwhmMonitoring.opsWorkspace.execution'), mobileRole: 'actions', cell: p => {
+            if (blocked(report, p.action)) return <Button onClick={() => selectTab('history')}>{t('xwhmMonitoring.opsWorkspace.reviewHistory')}</Button>
             if (!permitted(report, p.action) || !effect(p.action)) return null
             const review = p.mode === 'approval'
             return <div className="flex flex-wrap gap-2">
@@ -415,45 +400,39 @@ export function OpsWorkspace({ report, reload, children }: Props) {
             </div>
           } },
         ]} />
-      <p className="text-sm text-text-2">{text('Only actions granted in server configuration can be enabled here.',
-        'يمكنك تفعيل الإجراءات المسموح بها في إعدادات الخادم فقط.')}</p>
+      <p className="text-sm text-text-2">{t('xwhmMonitoring.opsWorkspace.onlyActionsGrantedServerConfiguration')}</p>
     </div>
   </div>
 
   function impactText(r: Review) {
     if (!r.rollbackOf) return effect(r.action)
-    if (r.action === 'flood-protect') return text('Restores the previous web limit. Zero means no limit.',
-      'يستعيد حدّ اتصالات الويب السابق. تعني القيمة صفر عدم وجود حدّ.') + ' ' + firewallStep
-    if (networkChange(r.action)) return text('Restores the previous rates only if the policy still matches this change.',
-      'يستعيد المعدّلات السابقة فقط إذا كانت السياسة ما زالت مطابقة لهذا التغيير.') + ' ' + firewallStep
-    if (r.action === 'quarantine-temp') return text('Returns the file from the trash to the original staging directory.',
-      'يعيد الملف من سلة المهملات إلى مجلده المؤقت الأصلي.')
-    if (r.action === 'archive-logs') return text(
-      'Restores the previous archive policy. Expiration may resume and existing archives may be deleted on the next rotation.',
-      'يستعيد سياسة الأرشفة السابقة. قد تعود مدة الاحتفاظ إلى السريان وتُحذف أرشيفات موجودة عند التدوير التالي.')
-    return text('Restores the previous state of this setting.', 'يستعيد الحالة السابقة لهذا الإعداد.')
+    if (r.action === 'flood-protect') return t('xwhmMonitoring.opsWorkspace.restoresPreviousWebLimitZero') + ' ' + firewallStep
+    if (networkChange(r.action)) return t('xwhmMonitoring.opsWorkspace.restoresPreviousRatesOnlyPolicy') + ' ' + firewallStep
+    if (r.action === 'quarantine-temp') return t('xwhmMonitoring.opsWorkspace.returnsFileTrashOriginalStaging')
+    if (r.action === 'archive-logs') return t('xwhmMonitoring.opsWorkspace.restoresPreviousArchivePolicyExpiration')
+    return t('xwhmMonitoring.opsWorkspace.restoresPreviousStateSetting')
   }
   const approvals = <DataTable<Review> rows={pendingReviews} getRowId={r => r.preview} getRowLabel={r => r.action}
     scrollRegionLabel={queueTitle} searchable={pendingReviews.length > 10}
-    emptyTitle={text('No pending approvals', 'لا توجد طلبات بانتظار الموافقة')}
-    emptyDescription={text('New requests appear here until they expire.', 'تظهر الطلبات الجديدة هنا حتى انتهاء مهلتها.')}
+    emptyTitle={t('xwhmMonitoring.opsWorkspace.noPendingApprovals')}
+    emptyDescription={t('xwhmMonitoring.opsWorkspace.newRequestsAppearHereUntil')}
     columns={[
-      { id: 'action', header: text('Action', 'الإجراء'), mobileRole: 'primary', cell: r => <>
+      { id: 'action', header: t('xwhmMonitoring.common.action'), mobileRole: 'primary', cell: r => <>
         {identifier(r.action)}
         {r.rollbackOf && rollbackNote(r.rollbackOf)}
       </> },
-      { id: 'impact', header: text('Impact', 'الأثر'), mobileRole: 'secondary', cell: r => <>
+      { id: 'impact', header: t('xwhmMonitoring.opsWorkspace.impact'), mobileRole: 'secondary', cell: r => <>
         <p>{impactText(r)}</p>{evidence(r.impact)}
       </> },
-      { id: 'expiry', header: text('Deadline', 'المهلة'), mobileRole: 'metric',
+      { id: 'expiry', header: t('xwhmMonitoring.opsWorkspace.deadline'), mobileRole: 'metric',
         cell: r => <div className="max-w-28 sm:max-w-none">
-          <div className="text-sm">{text('Expires', 'تنتهي المهلة')}</div><Bdi>{deadline(r.expiresAt)}</Bdi>
+          <div className="text-sm">{t('xwhmMonitoring.opsWorkspace.expires')}</div><Bdi>{deadline(r.expiresAt)}</Bdi>
         </div> },
-      { id: 'decision', header: text('Decision', 'القرار'), mobileRole: 'actions', cell: review => {
-        if (!review.canApprove) return text('View only', 'للعرض فقط')
-        if (review.expiresAt <= now) return text('Expired', 'انتهت المهلة')
-        const approve = text('Approve and run', 'موافقة وتنفيذ')
-        const reject = text('Reject', 'رفض')
+      { id: 'decision', header: t('xwhmMonitoring.opsWorkspace.decision'), mobileRole: 'actions', cell: review => {
+        if (!review.canApprove) return t('xwhmMonitoring.opsWorkspace.viewOnly')
+        if (review.expiresAt <= now) return t('xwhmMonitoring.common.expired')
+        const approve = t('xwhmMonitoring.opsWorkspace.approveRun')
+        const reject = t('xwhmMonitoring.opsWorkspace.reject')
         return <div className="flex flex-wrap gap-2">
           <Button variant="primary" disabled={!effect(review.action) || inactive({ kind: 'execute', review })}
             onClick={() => setPrompt(executePrompt(review, approve))}>{approve}</Button>
@@ -464,14 +443,14 @@ export function OpsWorkspace({ report, reload, children }: Props) {
 
   const history = <DataTable<Entry> rows={report.history} getRowId={r => r.id} getRowLabel={r => r.action}
     scrollRegionLabel={historyTitle} searchable={report.history.length > 10}
-    emptyTitle={text('No history yet', 'السجل فارغ')}
-    emptyDescription={text('Policy changes and operation results appear here.', 'تظهر هنا تغييرات السياسات ونتائج الإجراءات.')}
+    emptyTitle={t('xwhmMonitoring.opsWorkspace.noHistoryYet')}
+    emptyDescription={t('xwhmMonitoring.opsWorkspace.policyChangesOperationResultsAppear')}
     columns={[
-      { id: 'action', header: text('Action and time', 'الإجراء والوقت'), mobileRole: 'primary', cell: e => <>
+      { id: 'action', header: t('xwhmMonitoring.opsWorkspace.actionTime'), mobileRole: 'primary', cell: e => <>
         {identifier(e.action)}<div className="text-sm text-text-2"><Bdi>{time(e.at)}</Bdi></div>
         {e.rollbackOf && rollbackNote(e.rollbackOf)}
       </> },
-      { id: 'metrics', header: text('Details', 'التفاصيل'), mobileRole: 'secondary', cell: e => <>
+      { id: 'metrics', header: t('common.details'), mobileRole: 'secondary', cell: e => <>
         <span>{modes[e.mode as Mode]}</span>
         {e.action === 'analyze-logs' && (e.status === 'unavailable' || (e.status === 'completed' && e.metrics.windowMinutes === 60))
           ? <OpsLogReview locale={locale} entry={e} />
@@ -479,36 +458,36 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         {e.action === 'hermes-review' && (e.status === 'completed' || e.advice) && adviceText(recommendation(e, report.policies))}
         {networkChange(e.action) && unresolved(e) && <p className="text-sm">{firewallStep}</p>}
       </> },
-      { id: 'status', header: text('Outcome', 'النتيجة'), mobileRole: 'metric', cell: e => {
+      { id: 'status', header: t('xwhmMonitoring.common.outcome'), mobileRole: 'metric', cell: e => {
         if (e.action === 'analyze-logs' && e.status === 'completed' && e.metrics.windowMinutes === 60) {
           if (typeof e.metrics.alerts === 'number' && e.metrics.alerts > 0) {
-            return <StatusBadge label={text('Needs review', 'يحتاج إلى مراجعة')} tone="warn" />
+            return <StatusBadge label={t('xwhmMonitoring.opsWorkspace.needsReview')} tone="warn" />
           }
           if (e.metrics.sourcesComplete !== 3) {
-            return <StatusBadge label={text('Partial results', 'نتائج جزئية')} tone="warn" />
+            return <StatusBadge label={t('xwhmMonitoring.opsWorkspace.partialResults')} tone="warn" />
           }
         }
-        const [tone, label] = statuses[e.status] ?? ['warn', text('Unknown', 'غير معروف')]
+        const [tone, label] = statuses[e.status] ?? ['warn', t('common.unknown')]
         return <StatusBadge label={label} tone={tone} />
       } },
-      { id: 'review', header: text('Review', 'المراجعة'), mobileRole: 'actions', cell: entry => {
+      { id: 'review', header: t('xwhmMonitoring.opsWorkspace.review'), mobileRole: 'actions', cell: entry => {
         if (unresolved(entry)) {
           // Clearing an unconfirmed outcome runs nothing; the click is kept in the audit log.
           const request: Request = { kind: 'acknowledge', entry }
           return <div className="space-y-2">
             {networkChange(entry.action) &&
               <Link to="/whm/security/flood" className="inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-2">
-                {text('Review in Flood Protection', 'المراجعة في صفحة الحماية من الإغراق')}
+                {t('xwhmMonitoring.opsWorkspace.reviewFloodProtection')}
               </Link>}
-            <Button disabled={inactive(request)} onClick={() => void submit(request)}>{t('serverAssistant.allowRetry')}</Button>
+            <Button disabled={inactive(request)} onClick={() => void submit(request)}>{t('xwhmMonitoring.opsWorkspace.allowRetry')}</Button>
           </div>
         }
         const previous = previousPolicy(report, entry)
         if (previous) return <Button disabled={busy} onClick={() => openPolicy(previous.policy, previous.mode, previous.scheduleProposals)}>
-          {text('Restore policy', 'استعادة السياسة')}</Button>
+          {t('xwhmMonitoring.opsWorkspace.restorePolicy')}</Button>
         return entry.rollback && entry.rollback !== 'policy' &&
           <Button disabled={inactive({ kind: 'rollback', entry })} onClick={() => void submit({ kind: 'rollback', entry })}>
-            {text('Roll back', 'تراجع')}</Button>
+            {t('xwhmMonitoring.opsWorkspace.rollBack')}</Button>
       } },
     ]} />
 
@@ -518,7 +497,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     {message && <p role="status">{message}</p>}
     <Tabs
       value={tab} onValueChange={value => { selectTab(value); setMessage('') }} items={[
-      { value: 'summary', label: text('Summary', 'الملخص'), content: children(hermesPanel()) },
+      { value: 'summary', label: t('xwhmMonitoring.common.summary'), content: children(hermesPanel()) },
       { value: 'policies', label: policyTitle, content: policyTable },
       { value: 'approvals', label: queueTitle + (pendingReviews.length ? ' (' + pendingReviews.length + ')' : ''), content: approvals },
       { value: 'history', label: historyTitle, content: history },

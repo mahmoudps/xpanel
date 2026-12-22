@@ -302,8 +302,9 @@ fn valid_target(target: &VerificationTarget) -> bool {
     true
 }
 
-/// A capability checked by the account API or host. The same file provides the bilingual
-/// labels for the editor. Pages name primary entry points, not every optional action on a page.
+/// A capability checked by the account API or host. The editor reads the same file and takes
+/// each feature's label from the UI catalog. Pages name primary entry points, not every optional
+/// action on a page.
 #[derive(Debug, Deserialize)]
 pub struct AccountFeature {
     pub key: String,

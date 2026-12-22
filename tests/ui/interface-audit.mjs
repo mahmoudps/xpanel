@@ -1,12 +1,21 @@
 // Exercise registered routes in a disposable local Rust fixture. No external URL, stored session,
 // or pre-existing server is accepted. Report only public route names, layout metrics and rule IDs.
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json'), 'utf8'))
+// The first two segments of every catalog key (`common.save`, `xwhmServer.tuning`), from the shell catalog and
+// each namespace. A key on screen is a message that never reached its page.
+const locales = resolve(root, 'apps/ui/src/lib/locales')
+const readCatalog = path => JSON.parse(readFileSync(resolve(locales, path), 'utf8'))
+const catalogHeads = [
+  ...Object.entries(readCatalog('en.json')).flatMap(([group, tree]) => Object.keys(tree).map(key => `${group}.${key}`)),
+  ...readdirSync(locales, { withFileTypes: true }).filter(entry => entry.isDirectory())
+    .flatMap(({ name }) => Object.keys(readCatalog(`${name}/en.json`)).map(key => `${name}.${key}`)),
+]
 const args = process.argv.slice(2)
 const option = (name, fallback) => args.find(a => a.startsWith('--' + name + '='))?.slice(name.length + 3) ?? fallback
 const out = resolve(option('out', 'test-results/interface'))
@@ -87,7 +96,7 @@ async function signIn(browser, base, username, password) {
   } finally { await ctx.close() }
 }
 
-function inspectViewport() {
+function inspectViewport(catalogHeads) {
   const doc = document.documentElement
   const area = document.querySelector('main') ?? document.body
   const isVisible = el => {
@@ -186,6 +195,10 @@ function inspectViewport() {
   const dashboard = area.querySelector('[data-ds-dashboard], [data-ds-wizard]') ??
     area.querySelector('[data-ds-template="dashboard"] [data-ds-kpi-strip]')
   const primaryTop = dashboard ? Math.round(dashboard.getBoundingClientRect().top + scrollY) : null
+  const heads = catalogHeads.map(head => head.replaceAll('.', '\\.')).join('|')
+  const keyPattern = new RegExp(`(?<![\\w./-])(?:${heads})(?![\\w-])`)
+  const shown = [document.body.innerText, ...[...document.querySelectorAll('[aria-label],[title],[placeholder]')]
+    .flatMap(el => ['aria-label', 'title', 'placeholder'].map(name => el.getAttribute(name) ?? ''))]
   return {
     height: doc.scrollHeight, overflow: Math.max(0, doc.scrollWidth - doc.clientWidth),
     outside, headings: headings.length, content: Boolean(area.innerText.trim()),
@@ -194,6 +207,7 @@ function inspectViewport() {
     spaces, deadSpace, primaryTop, tableTop: row ? Math.round(row.getBoundingClientRect().top + scrollY) : null,
     rowTop: first ? Math.round(first.getBoundingClientRect().top + scrollY) : null,
     lang: doc.lang, dir: doc.dir, theme: doc.dataset.theme, ui: doc.dataset.uiTheme ?? 'standard',
+    rawKeys: shown.filter(text => keyPattern.test(text)).length,
   }
 }
 
@@ -252,11 +266,11 @@ async function exercise(browser, base, storage, surface, settings, paths) {
       for (const width of widths) {
         await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-        let metrics = await page.evaluate(inspectViewport)
+        let metrics = await page.evaluate(inspectViewport, catalogHeads)
         if (metrics.busy && !metrics.headings) {
           await page.locator('main h1').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
           await page.evaluate(() => document.fonts.ready)
-          metrics = await page.evaluate(inspectViewport)
+          metrics = await page.evaluate(inspectViewport, catalogHeads)
         }
         const failures = []
         if (!metrics.content) failures.push('blank')
@@ -271,6 +285,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         if (metrics.lang !== settings.lang || metrics.dir !== (settings.lang === 'ar' ? 'rtl' : 'ltr')) failures.push('locale')
         if (metrics.theme !== settings.theme || metrics.ui !== settings.ui) failures.push('theme')
         if (errors.length) failures.push('pageerror')
+        if (metrics.rawKeys) failures.push('raw-key')
         const violations = width === widths[0] || (width === 1280 && settings.theme === 'light')
           ? await page.evaluate(async () => {
             const report = await window.axe.run(document, {

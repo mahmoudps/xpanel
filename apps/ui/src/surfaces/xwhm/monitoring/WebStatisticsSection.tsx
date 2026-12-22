@@ -21,13 +21,10 @@ import {
 } from '../../../components/index.ts'
 import { ApiError, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { pick } from './i18n.ts'
-
-export const STATISTICS_ENGINES = ['awstats', 'webalizer', 'analog'] as const
-export type StatisticsEngine = (typeof STATISTICS_ENGINES)[number]
-export const ENGINE_NAMES: Readonly<Record<StatisticsEngine, string>> = { awstats: 'AWStats', webalizer: 'Webalizer', analog: 'Analog' }
+import { ENGINE_NAMES, STATISTICS_ENGINES, type StatisticsEngine } from './types.ts'
+import './messages.ts'
 
 interface StatisticsPolicy {
   readonly engines: Readonly<Record<StatisticsEngine, { readonly available: boolean; readonly byDefault: boolean }>>
@@ -130,7 +127,7 @@ export function WebStatisticsSection() {
       })
       form.markSaved()
       await reload()
-      pushToast({ tone: 'ok', title: pick(locale, 'Statistics settings saved', 'حُفظت إعدادات الإحصاءات') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmMonitoring.webStatisticsSection.statisticsSettingsSaved') })
     } catch (err) {
       setProblem(explain(err))
     } finally {
@@ -143,7 +140,7 @@ export function WebStatisticsSection() {
     try {
       await apiPost(`${route}/process`, { username: account })
       await reload()
-      pushToast({ tone: 'ok', title: pick(locale, 'Statistics run started', 'بدأت معالجة الإحصاءات'), description: account })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmMonitoring.webStatisticsSection.statisticsRunStarted'), description: account })
     } catch (err) {
       setProblem(explain(err))
     } finally {
@@ -158,17 +155,17 @@ export function WebStatisticsSection() {
   }
 
   const lateColumns: readonly DataTableColumn<LateAccount>[] = [
-    { id: 'account', header: pick(locale, 'Account', 'الحساب'), mobileRole: 'primary', sortValue: row => row.username, cell: row => <Bdi className="font-medium">{row.username}</Bdi> },
+    { id: 'account', header: translate(locale, 'xwhmMonitoring.common.account'), mobileRole: 'primary', sortValue: row => row.username, cell: row => <Bdi className="font-medium">{row.username}</Bdi> },
     {
       id: 'late',
-      header: pick(locale, 'Late by', 'مدة التأخر'),
+      header: translate(locale, 'xwhmMonitoring.webStatisticsSection.late'),
       mobileRole: 'secondary',
       sortValue: row => row.minutes ?? Number.MAX_SAFE_INTEGER,
       cell: row => (row.minutes === null
-        ? pick(locale, 'Never processed', 'لم تُعالج بعد')
-        : pick(locale, `${row.minutes} minutes`, `${row.minutes} دقيقة`)),
+        ? translate(locale, 'xwhmMonitoring.webStatisticsSection.neverProcessed')
+        : translate(locale, 'xwhmMonitoring.webStatisticsSection.minutesMinutes', { minutes: row.minutes })),
     },
-    { id: 'pending', header: pick(locale, 'Waiting log', 'السجل المنتظر'), align: 'end', numeric: true, mobileRole: 'metric', sortValue: row => row.pendingBytes, cell: row => <Bdi>{formatBytes(row.pendingBytes, locale)}</Bdi> },
+    { id: 'pending', header: translate(locale, 'xwhmMonitoring.webStatisticsSection.waitingLog'), align: 'end', numeric: true, mobileRole: 'metric', sortValue: row => row.pendingBytes, cell: row => <Bdi>{formatBytes(row.pendingBytes, locale)}</Bdi> },
     {
       id: 'actions',
       header: t('common.actions'),
@@ -176,35 +173,35 @@ export function WebStatisticsSection() {
       mobileRole: 'actions',
       cell: row => (
         <Button size="sm" variant="secondary" loading={busy === row.username} disabled={busy !== null || data.host?.running} leadingIcon={<Play className="size-4" />} onClick={() => void process(row.username)}>
-          {pick(locale, 'Process', 'معالجة')}
+          {translate(locale, 'xwhmMonitoring.webStatisticsSection.process')}
         </Button>
       ),
     },
   ]
-  const time = (value: string | null | undefined) => (value ? formatDateTime(value, locale) : pick(locale, 'None', 'لا يوجد'))
+  const time = (value: string | null | undefined) => (value ? formatDateTime(value, locale) : translate(locale, 'xwhmMonitoring.webStatisticsSection.none'))
 
   return (
     <div className="space-y-6">
       {data.host ? (
         <StatStrip
           items={[
-            { id: 'last', label: pick(locale, 'Last run', 'آخر معالجة'), value: <Bdi>{time(data.host.lastRunAt)}</Bdi> },
+            { id: 'last', label: translate(locale, 'xwhmMonitoring.webStatisticsSection.lastRun'), value: <Bdi>{time(data.host.lastRunAt)}</Bdi> },
             {
               id: 'next',
-              label: pick(locale, 'Next run', 'المعالجة التالية'),
-              value: data.host.running ? pick(locale, 'Running now', 'تعمل الآن') : <Bdi>{time(data.host.nextRunAt)}</Bdi>,
+              label: translate(locale, 'xwhmMonitoring.webStatisticsSection.nextRun'),
+              value: data.host.running ? translate(locale, 'xwhmMonitoring.webStatisticsSection.runningNow') : <Bdi>{time(data.host.nextRunAt)}</Bdi>,
             },
             {
               id: 'engines',
-              label: pick(locale, 'Installed engines', 'المحركات المثبتة'),
-              value: [data.host.engines.awstats && 'AWStats', data.host.engines.webalizer && 'Webalizer'].filter(Boolean).join(' + ') || pick(locale, 'None', 'لا يوجد'),
+              label: translate(locale, 'xwhmMonitoring.webStatisticsSection.installedEngines'),
+              value: [data.host.engines.awstats && 'AWStats', data.host.engines.webalizer && 'Webalizer'].filter(Boolean).join(' + ') || translate(locale, 'xwhmMonitoring.webStatisticsSection.none'),
             },
           ]}
         />
       ) : (
         <ErrorState
-          title={pick(locale, 'Run status unavailable', 'حالة المعالجة غير متاحة')}
-          message={pick(locale, 'The host agent did not answer. The settings can still be saved.', 'لم يُجب وكيل الخادم. يمكن حفظ الإعدادات مع ذلك.')}
+          title={translate(locale, 'xwhmMonitoring.webStatisticsSection.runStatusUnavailable')}
+          message={translate(locale, 'xwhmMonitoring.webStatisticsSection.hostAgentDidNotAnswer')}
           onRetry={() => void reload()}
         />
       )}
@@ -213,7 +210,7 @@ export function WebStatisticsSection() {
       <form className="space-y-6" noValidate onSubmit={(event) => { event.preventDefault(); void save() }}>
         <LiveFormNotice form={form} />
         <Card>
-          <CardHeader title={pick(locale, 'Engines', 'المحركات')} subtitle={pick(locale, 'An engine that is not offered is off for every account.', 'المحرك غير المتاح متوقف في كل الحسابات.')} />
+          <CardHeader title={translate(locale, 'xwhmMonitoring.webStatisticsSection.engines')} subtitle={translate(locale, 'xwhmMonitoring.webStatisticsSection.engineNotOfferedOffEvery')} />
           <CardBody>
             <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
               {STATISTICS_ENGINES.map(engine => (
@@ -222,19 +219,19 @@ export function WebStatisticsSection() {
                   {engineInstalled(data.host, engine) ? (
                     <>
                       <Switch
-                        label={pick(locale, 'Offer to accounts', 'إتاحته للحسابات')}
+                        label={translate(locale, 'xwhmMonitoring.webStatisticsSection.offerAccounts')}
                         checked={policy.engines[engine].available}
                         onCheckedChange={available => change({ engines: { ...policy.engines, [engine]: { ...policy.engines[engine], available } } })}
                       />
                       <Switch
-                        label={pick(locale, 'On for new sites', 'مفعّل للمواقع الجديدة')}
+                        label={translate(locale, 'xwhmMonitoring.webStatisticsSection.newSites')}
                         checked={policy.engines[engine].byDefault}
                         disabled={!policy.engines[engine].available}
                         onCheckedChange={byDefault => change({ engines: { ...policy.engines, [engine]: { ...policy.engines[engine], byDefault } } })}
                       />
                     </>
                   ) : (
-                    <StatusBadge tone="neutral" label={pick(locale, 'Not installed on this server', 'غير مثبت على هذا الخادم')} />
+                    <StatusBadge tone="neutral" label={translate(locale, 'xwhmMonitoring.webStatisticsSection.notInstalledServer')} />
                   )}
                 </fieldset>
               ))}
@@ -243,37 +240,37 @@ export function WebStatisticsSection() {
         </Card>
 
         <Card>
-          <CardHeader title={pick(locale, 'Processing', 'المعالجة')} />
+          <CardHeader title={translate(locale, 'xwhmMonitoring.webStatisticsSection.processing')} />
           <CardBody>
             <div className="ds-form">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <Field label={pick(locale, 'Process logs every (hours)', 'معالجة السجلات كل (ساعات)')} hint={pick(locale, '0.25 to 168, in steps of 0.25.', 'من 0.25 إلى 168 بخطوة 0.25.')}>
+                <Field label={translate(locale, 'xwhmMonitoring.webStatisticsSection.processLogsEveryHours')} hint={translate(locale, 'xwhmMonitoring.webStatisticsSection.025168Steps0')}>
                   {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} type="number" min={0.25} max={168} step={0.25} technicalLtr value={form.values.intervalHours} onChange={event => form.set('intervalHours', event.target.value)} />}
                 </Field>
-                <Field label={pick(locale, 'Count bandwidth every (minutes)', 'احتساب حجم النقل كل (دقائق)')} hint={pick(locale, '5 to 360, in steps of 5.', 'من 5 إلى 360 بخطوة 5.')}>
+                <Field label={translate(locale, 'xwhmMonitoring.webStatisticsSection.countBandwidthEveryMinutes')} hint={translate(locale, 'xwhmMonitoring.webStatisticsSection.5360Steps5')}>
                   {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} type="number" min={5} max={360} step={5} technicalLtr value={form.values.bandwidthMinutes} onChange={event => form.set('bandwidthMinutes', event.target.value)} />}
                 </Field>
-                <Field label={pick(locale, 'Who chooses engines', 'من يختار المحركات')}>
+                <Field label={translate(locale, 'xwhmMonitoring.webStatisticsSection.whoChoosesEngines')}>
                   {({ id }) => (
                     <Select
                       id={id}
                       value={policy.users}
                       onValueChange={users => change({ users: users as StatisticsPolicy['users'] })}
                       options={[
-                        { value: 'all', label: pick(locale, 'Every account', 'كل الحسابات') },
-                        { value: 'listed', label: pick(locale, 'Only listed accounts', 'الحسابات المدرجة فقط') },
+                        { value: 'all', label: translate(locale, 'xwhmMonitoring.webStatisticsSection.everyAccount') },
+                        { value: 'listed', label: translate(locale, 'xwhmMonitoring.webStatisticsSection.onlyListedAccounts') },
                       ]}
                     />
                   )}
                 </Field>
               </div>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <Switch label={pick(locale, 'Wait while a backup runs', 'الانتظار أثناء النسخ الاحتياطي')} checked={policy.avoidBackups} onCheckedChange={avoidBackups => change({ avoidBackups })} />
-                <Switch label={pick(locale, 'Look up visitor host names', 'استعلام أسماء مضيفي الزوار')} checked={policy.reverseDns} onCheckedChange={reverseDns => change({ reverseDns })} />
-                <Switch label={pick(locale, "Read accounts' own AWStats settings", 'قراءة إعدادات AWStats الخاصة بالحسابات')} checked={policy.allowInclude} onCheckedChange={allowInclude => change({ allowInclude })} />
+                <Switch label={translate(locale, 'xwhmMonitoring.webStatisticsSection.waitWhileBackupRuns')} checked={policy.avoidBackups} onCheckedChange={avoidBackups => change({ avoidBackups })} />
+                <Switch label={translate(locale, 'xwhmMonitoring.webStatisticsSection.lookUpVisitorHostNames')} checked={policy.reverseDns} onCheckedChange={reverseDns => change({ reverseDns })} />
+                <Switch label={translate(locale, 'xwhmMonitoring.webStatisticsSection.readAccountsOwnAwstatsSettings')} checked={policy.allowInclude} onCheckedChange={allowInclude => change({ allowInclude })} />
               </div>
               <fieldset className="space-y-2">
-                <legend className="text-[13px] font-medium text-text">{pick(locale, 'Hours with no processing (UTC)', 'ساعات بلا معالجة (UTC)')}</legend>
+                <legend className="text-[13px] font-medium text-text">{translate(locale, 'xwhmMonitoring.webStatisticsSection.hoursNoProcessingUtc')}</legend>
                 <div className="flex flex-wrap gap-2" dir="ltr">
                   {HOURS.map(hour => (
                     <Button
@@ -290,9 +287,9 @@ export function WebStatisticsSection() {
               </fieldset>
               {policy.users === 'listed' && (
                 <fieldset className="space-y-4">
-                  <legend className="text-[13px] font-medium text-text">{pick(locale, 'Listed accounts', 'الحسابات المدرجة')}</legend>
+                  <legend className="text-[13px] font-medium text-text">{translate(locale, 'xwhmMonitoring.webStatisticsSection.listedAccounts')}</legend>
                   <div className="flex max-w-md items-end gap-2">
-                    <Field label={pick(locale, 'Account username', 'اسم مستخدم الحساب')} className="flex-1">
+                    <Field label={translate(locale, 'xwhmMonitoring.webStatisticsSection.accountUsername')} className="flex-1">
                       {({ id }) => (
                         <Input
                           id={id}
@@ -347,9 +344,9 @@ export function WebStatisticsSection() {
 
       {data.host && (
         <Card>
-          <CardHeader title={pick(locale, 'Accounts waiting for processing', 'حسابات تنتظر المعالجة')} />
+          <CardHeader title={translate(locale, 'xwhmMonitoring.webStatisticsSection.accountsWaitingProcessing')} />
           <CardBody>
-            <DataTable rows={data.host.behind} columns={lateColumns} getRowId={row => row.username} getRowLabel={row => row.username} emptyTitle={pick(locale, 'Every account is up to date', 'كل الحسابات محدّثة')} emptyDescription={pick(locale, 'An account is listed here when its statistics are late.', 'يظهر الحساب هنا عند تأخر إحصاءاته.')} />
+            <DataTable rows={data.host.behind} columns={lateColumns} getRowId={row => row.username} getRowLabel={row => row.username} emptyTitle={translate(locale, 'xwhmMonitoring.webStatisticsSection.everyAccountUpDate')} emptyDescription={translate(locale, 'xwhmMonitoring.webStatisticsSection.accountListedHereWhenStatistics')} />
           </CardBody>
         </Card>
       )}

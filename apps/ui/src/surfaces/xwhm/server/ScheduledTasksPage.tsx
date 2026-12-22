@@ -23,12 +23,13 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { ScriptList, TaskList, TriggerList, WebhookList } from './SchedulerLists.tsx'
 import {
-  bi,
   extractErrorInfo,
   formatTimestamp,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface TimersObservationResponse {
   readonly observedAt: string
@@ -93,13 +94,13 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Maintenance schedule updated', 'تم تحديث جدول الصيانة'),
+        title: translate(locale, 'xwhmServer.scheduledTasks.maintenanceScheduleUpdated'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save schedule', 'تعذر حفظ الجدول'),
+        title: translate(locale, 'xwhmServer.common.failedSaveSchedule'),
         description: parsed.message,
       })
     } finally {
@@ -111,25 +112,25 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'unit',
-        header: bi(locale, 'Systemd unit', 'وحدة النظام'),
+        header: translate(locale, 'xwhmServer.common.systemdUnit'),
         mobileRole: 'primary',
         sortValue: (row) => row.unit,
         cell: (row) => <span className="font-mono"><Bdi>{row.unit}</Bdi></span>,
       },
       {
         id: 'activates',
-        header: bi(locale, 'Activates', 'يُفعّل'),
+        header: translate(locale, 'xwhmServer.scheduledTasks.activates'),
         mobileRole: 'secondary',
         cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.activates}</Bdi></span>,
       },
       {
         id: 'next',
-        header: bi(locale, 'Next run', 'التشغيل القادم'),
+        header: translate(locale, 'xwhmServer.scheduledTasks.nextRun'),
         cell: (row) => <Bdi>{formatTimestamp(row.next, locale)}</Bdi>,
       },
       {
         id: 'last',
-        header: bi(locale, 'Last run', 'آخر تشغيل'),
+        header: translate(locale, 'xwhmServer.common.lastRun'),
         mobileRole: 'metric',
         cell: (row) => <Bdi>{formatTimestamp(row.last, locale)}</Bdi>,
       },
@@ -163,13 +164,13 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
       <Tabs
         defaultValue="tasks"
         items={[
-          { value: 'tasks', label: bi(locale, 'Tasks', 'المهام'), content: <TaskList /> },
-          { value: 'scripts', label: bi(locale, 'Script library', 'مكتبة السكربتات'), content: <ScriptList /> },
-          { value: 'triggers', label: bi(locale, 'Triggers', 'المشغّلات'), content: <TriggerList /> },
-          { value: 'webhooks', label: bi(locale, 'Webhooks', 'خطافات الويب'), content: <WebhookList /> },
+          { value: 'tasks', label: translate(locale, 'xwhmServer.scheduledTasks.tasks'), content: <TaskList /> },
+          { value: 'scripts', label: translate(locale, 'xwhmServer.scheduledTasks.scriptLibrary'), content: <ScriptList /> },
+          { value: 'triggers', label: translate(locale, 'xwhmServer.scheduledTasks.triggers'), content: <TriggerList /> },
+          { value: 'webhooks', label: translate(locale, 'xwhmServer.scheduledTasks.webhooks'), content: <WebhookList /> },
           {
             value: 'timers',
-            label: bi(locale, 'System timers & cron.d', 'مؤقتات النظام و cron.d'),
+            label: translate(locale, 'xwhmServer.scheduledTasks.systemTimersCronD'),
             content: observed(
               <div className="space-y-6">
                 <DataTable
@@ -178,16 +179,12 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
                   getRowId={(r) => r.unit}
                   getRowLabel={(r) => r.unit}
                   searchable
-                  emptyTitle={bi(locale, 'No host timers reported', 'لا توجد مؤقتات نظام مرصودة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Systemd timer visibility depends on host observation privileges.',
-                    'تعتمد رؤية مؤقتات النظام على صلاحيات المراقبة على الخادم.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmServer.scheduledTasks.noHostTimersReported')}
+                  emptyDescription={translate(locale, 'xwhmServer.scheduledTasks.systemdTimerVisibilityDependsHost')}
                 />
                 {timersData?.cronDirectory.items.length ? (
                   <Card>
-                    <CardHeader title={bi(locale, 'Host cron directory entries', 'ملفات مجلد cron على الخادم')} />
+                    <CardHeader title={translate(locale, 'xwhmServer.scheduledTasks.hostCronDirectoryEntries')} />
                     <CardBody>
                       <div className="flex flex-wrap gap-2">
                         {timersData.cronDirectory.items.map((item) => (
@@ -206,23 +203,19 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
           },
           {
             value: 'maintenance',
-            label: bi(locale, 'Maintenance schedule', 'جدول الصيانة'),
+            label: translate(locale, 'xwhmServer.common.maintenanceSchedule'),
             content: observed(
               <Card>
                 <CardHeader
-                  title={bi(locale, 'Automatic updater schedule', 'جدول التحديث التلقائي')}
-                  subtitle={bi(
-                    locale,
-                    'When an automatic panel update may start, in UTC. Turn automatic updates on in Upgrade Panel.',
-                    'الوقت الذي قد يبدأ فيه تحديث اللوحة التلقائي، بتوقيت UTC. فعّل التحديثات التلقائية من صفحة ترقية اللوحة.',
-                  )}
+                  title={translate(locale, 'xwhmServer.scheduledTasks.automaticUpdaterSchedule')}
+                  subtitle={translate(locale, 'xwhmServer.scheduledTasks.whenAutomaticPanelUpdateMay')}
                 />
                 <CardBody className="space-y-6">
                   <LiveFormNotice form={maintForm} />
                   <CronBuilder value={updaterCron} onChange={setUpdaterCron} />
                   {maintData?.backup ? (
                     <div className="flex items-center justify-between text-[14px] border-t border-border-1 pt-4">
-                      <span className="text-text-2">{bi(locale, 'Backup schedule (configured in Backups)', 'جدول النسخ الاحتياطي')}</span>
+                      <span className="text-text-2">{translate(locale, 'xwhmServer.scheduledTasks.backupScheduleConfiguredBackups')}</span>
                       <span className="font-mono"><Bdi>{maintData.backup}</Bdi></span>
                     </div>
                   ) : null}
@@ -235,7 +228,7 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
                     disabled={!maintData}
                     onClick={() => void handleSaveMaintenance()}
                   >
-                    {bi(locale, 'Save maintenance schedule', 'حفظ جدول الصيانة')}
+                    {translate(locale, 'xwhmServer.scheduledTasks.saveMaintenanceSchedule')}
                   </Button>
                 </CardFooter>
               </Card>

@@ -26,9 +26,8 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -36,6 +35,7 @@ import {
 } from './shared.tsx';
 import { SmtpRestrictionCard } from '../security/AccessPolicies.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 type OutboundScope = 'plan' | 'account' | 'domain' | 'mailbox';
 
@@ -140,13 +140,13 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       policyForm.markSaved();
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Outbound rate policy updated', 'تم تحديث سياسة معدل الصادر'),
+        title: translate(locale, 'xwhmMail.outboundSpam.outboundRatePolicyUpdated'),
       });
       await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save outbound policy', 'تعذر حفظ سياسة الصادر'),
+        title: translate(locale, 'xwhmMail.outboundSpam.failedSaveOutboundPolicy'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -166,15 +166,15 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
         tone: 'ok',
         title:
           holdAction.action === 'release'
-            ? bi(locale, 'Hold released', 'تم فك التعليق')
-            : bi(locale, 'Held messages deleted', 'تم حذف الرسائل المعلقة'),
+            ? translate(locale, 'xwhmMail.outboundSpam.holdReleased')
+            : translate(locale, 'xwhmMail.outboundSpam.heldMessagesDeleted'),
       });
       setHoldAction(null);
       void loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Hold action failed', 'فشل إجراء التعليق'),
+        title: translate(locale, 'xwhmMail.outboundSpam.holdActionFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     }
@@ -188,7 +188,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     if (!target || !Number.isFinite(hourly) || hourly < 0 || !Number.isFinite(daily) || daily < 0) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Invalid rule fields', 'حقول قاعدة غير صالحة'),
+        title: translate(locale, 'xwhmMail.outboundSpam.invalidRuleFields'),
       });
       return;
     }
@@ -209,18 +209,18 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const holdColumns: DataTableColumn<OutboundHold>[] = [
     {
       id: 'key',
-      header: bi(locale, 'Held entity', 'الكيان المعلق'),
+      header: translate(locale, 'xwhmMail.outboundSpam.heldEntity'),
       sortValue: (r) => r.key,
       cell: (r) => <Bdi>{r.key}</Bdi>,
     },
     {
       id: 'scope',
-      header: bi(locale, 'Scope', 'النطاق'),
+      header: translate(locale, 'xwhmMail.outboundSpam.scope'),
       cell: (r) => <StatusBadge tone="warn" label={`${r.scope} (${r.window})`} />,
     },
     {
       id: 'count',
-      header: bi(locale, 'Count / limit', 'العدد / الحد'),
+      header: translate(locale, 'xwhmMail.outboundSpam.countLimit'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.count,
@@ -228,7 +228,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'at',
-      header: bi(locale, 'Held at', 'تاريخ التعليق'),
+      header: translate(locale, 'xwhmMail.outboundSpam.held'),
       sortValue: (r) => r.at,
       cell: (r) => formatTimestamp(r.at, locale),
     },
@@ -243,14 +243,14 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
             variant="secondary"
             onClick={() => setHoldAction({ action: 'release', hold: r })}
           >
-            {bi(locale, 'Release', 'فك التعليق')}
+            {translate(locale, 'xwhmMail.outboundSpam.release')}
           </Button>
           <Button
             size="sm"
             variant="danger"
             onClick={() => setHoldAction({ action: 'delete', hold: r })}
           >
-            {bi(locale, 'Delete', 'حذف')}
+            {translate(locale, 'common.delete')}
           </Button>
         </div>
       ),
@@ -260,19 +260,19 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const ruleColumns: DataTableColumn<OutboundRule>[] = [
     {
       id: 'scope',
-      header: bi(locale, 'Scope', 'النطاق'),
+      header: translate(locale, 'xwhmMail.outboundSpam.scope'),
       sortValue: (r) => r.scope,
       cell: (r) => <StatusBadge tone="info" label={stateLabel(locale, r.scope)} />,
     },
     {
       id: 'target',
-      header: bi(locale, 'Target', 'الهدف'),
+      header: translate(locale, 'xwhmMail.outboundSpam.target'),
       sortValue: (r) => r.target,
       cell: (r) => <Bdi>{r.target}</Bdi>,
     },
     {
       id: 'hourly',
-      header: bi(locale, 'Hourly limit', 'الحد الساعي'),
+      header: translate(locale, 'xwhmMail.outboundSpam.hourlyLimit'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.hourly,
@@ -280,7 +280,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'daily',
-      header: bi(locale, 'Daily limit', 'الحد اليومي'),
+      header: translate(locale, 'xwhmMail.outboundSpam.dailyLimit'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.daily,
@@ -315,18 +315,18 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const usageColumns: DataTableColumn<OutboundUsage>[] = [
     {
       id: 'scope',
-      header: bi(locale, 'Scope', 'النطاق'),
+      header: translate(locale, 'xwhmMail.outboundSpam.scope'),
       cell: (r) => <StatusBadge tone="neutral" label={stateLabel(locale, r.scope)} />,
     },
     {
       id: 'target',
-      header: bi(locale, 'Target', 'الهدف'),
+      header: translate(locale, 'xwhmMail.outboundSpam.target'),
       sortValue: (r) => r.target,
       cell: (r) => <Bdi>{r.target}</Bdi>,
     },
     {
       id: 'hourly',
-      header: bi(locale, 'Last hour', 'آخر ساعة'),
+      header: translate(locale, 'xwhmMail.outboundSpam.lastHour'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.hourly,
@@ -334,7 +334,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'daily',
-      header: bi(locale, 'Last 24h', 'آخر 24 ساعة'),
+      header: translate(locale, 'xwhmMail.outboundSpam.last24h'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.daily,
@@ -356,14 +356,14 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
               tone={data.policy.enabled ? 'ok' : 'warn'}
               label={
                 data.policy.enabled
-                  ? bi(locale, 'Rate limits active', 'حدود الإرسال نشطة')
-                  : bi(locale, 'Rate limits disabled', 'حدود الإرسال معطلة')
+                  ? translate(locale, 'xwhmMail.outboundSpam.rateLimitsActive')
+                  : translate(locale, 'xwhmMail.outboundSpam.rateLimitsDisabled')
               }
             />
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Add scope override', 'إضافة استثناء نطاق'),
+          label: translate(locale, 'xwhmMail.outboundSpam.addScopeOverride'),
           icon: <Plus className="size-4" />,
           onClick: () => setAddRuleOpen(true),
           disabled: !policyDraft,
@@ -380,7 +380,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load outbound protection', 'تعذر تحميل حماية الصادر')}
+          title={translate(locale, 'xwhmMail.outboundSpam.unableLoadOutboundProtection')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -393,34 +393,26 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
           items={[
             {
               value: 'holds',
-              label: bi(
-                locale,
-                `Active holds (${formatNumber(data?.holds.length ?? 0, locale)})`,
-                `التعليقات النشطة (${formatNumber(data?.holds.length ?? 0, locale)})`,
-              ),
+              label: translate(locale, 'xwhmMail.outboundSpam.activeHoldsHoldscount', { holdsCount: formatNumber(data?.holds.length ?? 0, locale) }),
               content: (
                 <DataTable
                   rows={data?.holds ?? []}
                   columns={holdColumns}
                   getRowId={(r) => `${r.scope}:${r.window}:${r.key}`}
                   searchable
-                  searchPlaceholder={bi(locale, 'Search held senders or domains', 'ابحث عن المرسلين أو النطاقات المعلقة')}
-                  emptyTitle={bi(locale, 'No active outbound holds', 'لا توجد تعليقات صادر نشطة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Senders exceeding hourly or daily limits appear here for release or deletion.',
-                    'يظهر المرسلون الذين يتجاوزون الحدود الساعية أو اليومية هنا لفك التعليق أو الحذف.',
-                  )}
+                  searchPlaceholder={translate(locale, 'xwhmMail.outboundSpam.searchHeldSendersDomains')}
+                  emptyTitle={translate(locale, 'xwhmMail.outboundSpam.noActiveOutboundHolds')}
+                  emptyDescription={translate(locale, 'xwhmMail.outboundSpam.sendersExceedingHourlyDailyLimits')}
                 />
               ),
             },
             {
               value: 'policy',
-              label: bi(locale, 'Rate limits & overrides', 'الحدود والاستثناءات'),
+              label: translate(locale, 'xwhmMail.outboundSpam.rateLimitsOverrides'),
               content: policyDraft ? (
                 <div className="space-y-6">
                   <Card>
-                    <CardHeader title={bi(locale, 'Global outbound quotas', 'حصص الإرسال الصادر العامة')} />
+                    <CardHeader title={translate(locale, 'xwhmMail.outboundSpam.globalOutboundQuotas')} />
                     <CardBody>
                       <div className="space-y-4">
                         <LiveFormNotice form={policyForm} className="mb-4" />
@@ -429,10 +421,10 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                           onCheckedChange={(checked) =>
                             setPolicyDraft({ ...policyDraft, enabled: checked })
                           }
-                          label={bi(locale, 'Enforce outbound rate limits', 'تطبيق حدود معدل الإرسال الصادر')}
+                          label={translate(locale, 'xwhmMail.outboundSpam.enforceOutboundRateLimits')}
                         />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={bi(locale, 'Mailbox hourly', 'الساعة لصندوق البريد')}>
+                          <Field label={translate(locale, 'xwhmMail.outboundSpam.mailboxHourly')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -450,7 +442,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Mailbox daily', 'اليومي لصندوق البريد')}>
+                          <Field label={translate(locale, 'xwhmMail.outboundSpam.mailboxDaily')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -468,7 +460,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Account hourly', 'الساعة للحساب')}>
+                          <Field label={translate(locale, 'xwhmMail.outboundSpam.accountHourly')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -486,7 +478,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Account daily', 'اليومي للحساب')}>
+                          <Field label={translate(locale, 'xwhmMail.outboundSpam.accountDaily')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -504,7 +496,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Domain hourly', 'الساعة للنطاق')}>
+                          <Field label={translate(locale, 'xwhmMail.outboundSpam.domainHourly')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -522,7 +514,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Domain daily', 'اليومي للنطاق')}>
+                          <Field label={translate(locale, 'xwhmMail.outboundSpam.domainDaily')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -558,49 +550,37 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                     rows={policyDraft.rules}
                     columns={ruleColumns}
                     getRowId={(r) => `${r.scope}:${r.target}`}
-                    emptyTitle={bi(locale, 'No custom overrides', 'لا توجد استثناءات مخصصة')}
-                    emptyDescription={bi(
-                      locale,
-                      'Add per-plan, per-account, per-domain, or per-mailbox overrides as needed.',
-                      'أضف استثناءات لكل باقة أو حساب أو نطاق أو صندوق بريد عند الحاجة.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmMail.outboundSpam.noCustomOverrides')}
+                    emptyDescription={translate(locale, 'xwhmMail.outboundSpam.addPerplanPeraccountPerdomainPermailbox')}
                   />
                 </div>
               ) : null,
             },
             {
               value: 'usage',
-              label: bi(locale, 'Live usage', 'الاستخدام الحالي'),
+              label: translate(locale, 'xwhmMail.outboundSpam.liveUsage'),
               content: (
                 <DataTable
                   rows={data?.usage ?? []}
                   columns={usageColumns}
                   getRowId={(r) => `${r.scope}:${r.target}`}
                   searchable
-                  searchPlaceholder={bi(locale, 'Search targets', 'ابحث عن الأهداف')}
-                  emptyTitle={bi(locale, 'No usage counters', 'لا توجد عدادات استخدام')}
-                  emptyDescription={bi(
-                    locale,
-                    'Usage counters appear as accounts send mail.',
-                    'تظهر عدادات الاستخدام عند إرسال الحسابات للبريد.',
-                  )}
+                  searchPlaceholder={translate(locale, 'xwhmMail.outboundSpam.searchTargets')}
+                  emptyTitle={translate(locale, 'xwhmMail.outboundSpam.noUsageCounters')}
+                  emptyDescription={translate(locale, 'xwhmMail.outboundSpam.usageCountersAppearAccountsSend')}
                 />
               ),
             },
             {
               value: 'postfix',
-              label: bi(locale, 'Postfix limits', 'حدود Postfix'),
+              label: translate(locale, 'xwhmMail.outboundSpam.postfixLimits'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Postfix outbound rate parameters', 'معاملات معدل الصادر في Postfix')}
+                    title={translate(locale, 'xwhmMail.outboundSpam.postfixOutboundRateParameters')}
                     subtitle={
                       serverData
-                        ? bi(
-                            locale,
-                            `Observed ${formatTimestamp(serverData.observedAt, locale)}`,
-                            `آخر رصد ${formatTimestamp(serverData.observedAt, locale)}`,
-                          )
+                        ? translate(locale, 'xwhmMail.common.observedObservedat', { observedAt: formatTimestamp(serverData.observedAt, locale) })
                         : undefined
                     }
                   />
@@ -633,7 +613,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
             },
             {
               value: 'direct-smtp',
-              label: bi(locale, 'Direct SMTP', 'SMTP المباشر'),
+              label: translate(locale, 'xwhmMail.outboundSpam.directSmtp'),
               content: <SmtpRestrictionCard />,
             },
           ]}
@@ -643,7 +623,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       <Dialog
         open={addRuleOpen}
         onOpenChange={setAddRuleOpen}
-        title={bi(locale, 'Add outbound rate override', 'إضافة استثناء معدل صادر')}
+        title={translate(locale, 'xwhmMail.outboundSpam.addOutboundRateOverride')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setAddRuleOpen(false)}>
@@ -656,7 +636,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Scope', 'النطاق')}>
+          <Field label={translate(locale, 'xwhmMail.outboundSpam.scope')}>
             {({ id, describedBy }) => (
               <Select
                 id={id}
@@ -664,15 +644,15 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                 value={newScope}
                 onValueChange={(val) => setNewScope(val as OutboundScope)}
                 options={[
-                  { value: 'domain', label: bi(locale, 'Domain', 'نطاق') },
-                  { value: 'account', label: bi(locale, 'Account', 'حساب') },
-                  { value: 'mailbox', label: bi(locale, 'Mailbox', 'صندوق بريد') },
-                  { value: 'plan', label: bi(locale, 'Plan', 'باقة') },
+                  { value: 'domain', label: translate(locale, 'xwhmMail.outboundSpam.domain') },
+                  { value: 'account', label: translate(locale, 'xwhmMail.outboundSpam.account') },
+                  { value: 'mailbox', label: translate(locale, 'xwhmMail.outboundSpam.mailbox') },
+                  { value: 'plan', label: translate(locale, 'xwhmMail.outboundSpam.plan') },
                 ]}
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Target identifier', 'معرف الهدف')} required>
+          <Field label={translate(locale, 'xwhmMail.outboundSpam.targetIdentifier')} required>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -685,7 +665,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Hourly limit', 'الحد الساعي')} required>
+            <Field label={translate(locale, 'xwhmMail.outboundSpam.hourlyLimit')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -698,7 +678,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Daily limit', 'الحد اليومي')} required>
+            <Field label={translate(locale, 'xwhmMail.outboundSpam.dailyLimit')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -725,24 +705,16 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
         destructive={holdAction?.action === 'delete'}
         title={
           holdAction?.action === 'release'
-            ? bi(locale, 'Release outbound hold', 'فك تعليق الصادر')
-            : bi(locale, 'Delete held messages', 'حذف الرسائل المعلقة')
+            ? translate(locale, 'xwhmMail.outboundSpam.releaseOutboundHold')
+            : translate(locale, 'xwhmMail.outboundSpam.deleteHeldMessages')
         }
         description={
           holdAction
-            ? bi(
-                locale,
-                holdAction.action === 'release'
-                  ? 'The held messages go out at once and cannot be called back.'
-                  : 'The held messages are deleted and never delivered.',
-                holdAction.action === 'release'
-                  ? 'تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.'
-                  : 'تُحذف الرسائل المعلقة ولن تُسلَّم أبدًا.',
-              )
+            ? holdAction.action === 'release' ? translate(locale, 'xwhmMail.outboundSpam.heldMessagesGoOutOnce') : translate(locale, 'xwhmMail.outboundSpam.heldMessagesDeletedNeverDelivered')
             : ''
         }
         targetLabel={holdAction?.hold.key ?? ''}
-        confirmLabel={holdAction?.action === 'release' ? bi(locale, 'Release', 'فك التعليق') : t('common.delete')}
+        confirmLabel={holdAction?.action === 'release' ? translate(locale, 'xwhmMail.outboundSpam.release') : t('common.delete')}
       />
     </div>
   );

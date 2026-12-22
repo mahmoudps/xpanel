@@ -30,7 +30,6 @@ import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   formatTimestamp,
@@ -50,6 +49,8 @@ import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
 import { TransferInbox } from './TransferInbox.tsx'
 import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface CpanelImportRecord {
   readonly id: string
@@ -136,8 +137,8 @@ export function acknowledgedUpload(
 
 export function ArchiveUploadProgress({ locale, received, total }: UploadProgress & { locale: LocaleCode }) {
   if (!Number.isSafeInteger(received) || !Number.isSafeInteger(total) || received < 0 || received >= total) return null
-  const label = bi(locale, 'Archive upload', 'رفع الأرشيف')
-  if (received === 0) return <p role="status">{bi(locale, 'Preparing archive upload…', 'جارٍ التحضير لرفع الأرشيف…')}</p>
+  const label = translate(locale, 'xwhmServer.transferTool.archiveUpload')
+  if (received === 0) return <p role="status">{translate(locale, 'xwhmServer.transferTool.preparingArchiveUpload')}</p>
   const percent = Math.floor(received * 100 / total)
   const sent = `${formatBytes(received, locale)} / ${formatBytes(total, locale)} (${percent}%)`
   return (
@@ -166,10 +167,10 @@ const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PAN
 /** Where the archive of a record came from, in the reader's words. */
 export function originLabel(locale: LocaleCode, origin: CpanelImportRecord['origin']): string {
   switch (origin) {
-    case 'upload': return bi(locale, 'Browser upload', 'رفع من المتصفح')
+    case 'upload': return translate(locale, 'xwhmServer.transferTool.browserUpload')
     case 'ssh': return 'SSH'
-    case 'inbox': return bi(locale, 'Server folder', 'مجلد على الخادم')
-    case 'account': return bi(locale, 'cPanel account', 'حساب cPanel')
+    case 'inbox': return translate(locale, 'xwhmServer.transferTool.serverFolder')
+    case 'account': return translate(locale, 'xwhmServer.transferTool.cpanelAccount')
     default: return origin
   }
 }
@@ -243,24 +244,24 @@ export function ArchiveState({ locale, state }: { locale: LocaleCode; state: Cpa
 
 function settingLabel(item: CpanelSettingItem, locale: LocaleCode): string {
   switch (item.id) {
-    case 'nameservers': return bi(locale, 'Nameservers', 'خوادم الأسماء')
-    case 'adminEmail': return bi(locale, 'Server contact email', 'بريد التواصل للخادم')
-    case 'defaultTtl': return bi(locale, 'Default DNS TTL', 'مدة TTL الافتراضية لـ DNS')
-    case 'defaultPhpVersion': return bi(locale, 'Default PHP version', 'إصدار PHP الافتراضي')
-    case 'sql.autotuneLimits': return bi(locale, 'Set open_files_limit and max_allowed_packet', 'ضبط open_files_limit وmax_allowed_packet')
-    case 'sql.innodbBufferPoolByRam': return bi(locale, 'Size the InnoDB buffer pool from server memory', 'تحديد حجم InnoDB buffer pool من ذاكرة الخادم')
+    case 'nameservers': return translate(locale, 'xwhmServer.transferTool.nameservers')
+    case 'adminEmail': return translate(locale, 'xwhmServer.transferTool.serverContactEmail')
+    case 'defaultTtl': return translate(locale, 'xwhmServer.transferTool.defaultDnsTtl')
+    case 'defaultPhpVersion': return translate(locale, 'xwhmServer.transferTool.defaultPhpVersion')
+    case 'sql.autotuneLimits': return translate(locale, 'xwhmServer.transferTool.setOpenFilesLimitMax')
+    case 'sql.innodbBufferPoolByRam': return translate(locale, 'xwhmServer.transferTool.sizeInnodbBufferPoolServer')
     default: return item.group === 'feature-list'
-      ? bi(locale, `Feature list ${item.source[0] ?? ''}`, `قائمة المزايا ${item.source[0] ?? ''}`)
+      ? translate(locale, 'xwhmServer.transferTool.featureListSource', { source: item.source[0] ?? '' })
       : item.source.join(', ')
   }
 }
 
 function settingValueText(item: CpanelSettingItem, value: SettingValue, locale: LocaleCode): string {
-  if (value === null) return item.group === 'feature-list' ? bi(locale, 'not here yet', 'غير موجودة هنا بعد') : '—'
-  if (typeof value === 'boolean') return value ? bi(locale, 'on', 'مفعّل') : bi(locale, 'off', 'متوقف')
+  if (value === null) return item.group === 'feature-list' ? translate(locale, 'xwhmServer.transferTool.notHereYet') : '—'
+  if (typeof value === 'boolean') return value ? translate(locale, 'xwhmServer.transferTool.on') : translate(locale, 'xwhmServer.transferTool.off')
   if (Array.isArray(value)) {
     return item.group === 'feature-list'
-      ? bi(locale, `${value.length} features off`, `${formatCount(value.length, locale)} من المزايا متوقفة`)
+      ? translate(locale, 'xwhmServer.transferTool.valuecountFeaturesOff', { valueCount: formatCount(value.length, locale) })
       : value.join(', ')
   }
   if (typeof value === 'object') return Object.entries(value).map(([k, v]) => `${k}=${v}`).join(', ')
@@ -269,20 +270,20 @@ function settingValueText(item: CpanelSettingItem, value: SettingValue, locale: 
 
 function settingStateBadge(item: CpanelSettingItem, locale: LocaleCode) {
   switch (item.state) {
-    case 'change': return <StatusBadge tone="info" label={bi(locale, 'Changes here', 'يتغير هنا')} />
-    case 'same': return <StatusBadge tone="ok" label={bi(locale, 'Already the same', 'مطابق بالفعل')} />
-    case 'blocked': return <StatusBadge tone="warn" label={bi(locale, 'Cannot be taken', 'لا يمكن أخذه')} />
-    default: return <StatusBadge tone="neutral" label={bi(locale, 'Not mapped', 'غير مقابل')} />
+    case 'change': return <StatusBadge tone="info" label={translate(locale, 'xwhmServer.transferTool.changesHere')} />
+    case 'same': return <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.transferTool.alreadySame')} />
+    case 'blocked': return <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.transferTool.cannotTaken')} />
+    default: return <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.transferTool.notMapped')} />
   }
 }
 
 function unmappedTag(tag: string, locale: LocaleCode): string {
   switch (tag) {
-    case 'paused': return bi(locale, 'paused', 'متوقف')
-    case 'reset': return bi(locale, 'new password', 'كلمة مرور جديدة')
-    case 'partial': return bi(locale, 'partial', 'جزئي')
-    case 'changed': return bi(locale, 'changed here', 'عُدّل هنا')
-    case 'skipped': return bi(locale, 'skipped', 'لم يُنقل')
+    case 'paused': return translate(locale, 'xwhmServer.transferTool.paused')
+    case 'reset': return translate(locale, 'xwhmServer.transferTool.newPassword')
+    case 'partial': return translate(locale, 'xwhmServer.transferTool.partial')
+    case 'changed': return translate(locale, 'xwhmServer.transferTool.changedHere')
+    case 'skipped': return translate(locale, 'xwhmServer.transferTool.skipped')
     default: return tag
   }
 }
@@ -366,8 +367,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const archiveError = (err: unknown) => {
     const info = extractErrorInfo(err, locale)
     return info.unknownOutcome || err instanceof SyntaxError || err instanceof TypeError
-      ? { title: t('states.unknownOutcomeTitle'), description: t('sourcePlan.unknownResult'), tone: 'warn' as const }
-      : { title: bi(locale, 'Archive request failed', 'تعذّر تنفيذ طلب الأرشيف'), description: info.message, tone: 'bad' as const }
+      ? { title: t('states.unknownOutcomeTitle'), description: t('xwhmServer.sourcePlan.unknownResult'), tone: 'warn' as const }
+      : { title: translate(locale, 'xwhmServer.transferTool.archiveRequestFailed'), description: info.message, tone: 'bad' as const }
   }
 
   const handleUploadArchive = async () => {
@@ -399,7 +400,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         if (offset < archiveFile.size) setUpload({ received: offset, total: archiveFile.size })
       }
       setSelectedImportId(id)
-      pushToast({ title: bi(locale, 'Upload complete. Waiting for inspection results.', 'اكتمل الرفع. بانتظار نتيجة فحص الأرشيف.'), tone: 'info' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferTool.uploadCompleteWaitingInspectionResults'), tone: 'info' })
     } catch (err) {
       pushToast(archiveError(err))
     } finally {
@@ -418,7 +419,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       const id = reply?.cpanelImport?.id
       checkArchiveReply(reply, id, 'fetching')
       setSelectedImportId(id)
-      pushToast({ title, description: bi(locale, 'Check the archive record for the result.', 'تابع النتيجة في سجل الأرشيف.'), tone: 'info' })
+      pushToast({ title, description: translate(locale, 'xwhmServer.transferTool.checkArchiveRecordResult'), tone: 'info' })
       return true
     } catch (err) {
       pushToast(archiveError(err))
@@ -435,12 +436,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       inbox: true,
       ...(cpanelTargetUser.trim() ? { targetUsername: cpanelTargetUser.trim() } : {}),
     }),
-    bi(locale, 'Taking the backup from the server folder', 'جارٍ أخذ النسخة الاحتياطية من مجلد الخادم'),
+    translate(locale, 'xwhmServer.transferTool.takingBackupServerFolder'),
   )
 
   const handleAccountFetch = (request: AccountFetch) => startFetch(
     () => apiPost<ArchiveReply>('/api/transfers/cpanel-imports/account', request),
-    bi(locale, 'Fetching the account from cPanel', 'جارٍ جلب الحساب من cPanel'),
+    translate(locale, 'xwhmServer.transferTool.fetchingAccountCpanel'),
   )
 
   const port = Number(sshPort)
@@ -531,9 +532,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         { ...sshSource(), names },
       )
       pushToast({
-        title: bi(locale, `${res.created.length} plans made`, `أُنشئت ${formatCount(res.created.length, locale)} خطة`),
+        title: translate(locale, 'xwhmServer.transferTool.createdcountPlansMade', { createdCount: formatCount(res.created.length, locale) }),
         description: res.existing.length > 0
-          ? bi(locale, `Already here: ${res.existing.join(', ')}`, `موجودة هنا: ${res.existing.join('، ')}`)
+          ? translate(locale, 'xwhmServer.transferTool.alreadyHereExisting', { existing: res.existing.join(translate(locale, 'common.listSeparator')) })
           : undefined,
         tone: 'ok',
       })
@@ -566,7 +567,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     if (submitting || !canReadCpanel || !sshSettings) return
     const items = rows.filter(r => r.state === 'change').map(r => r.id)
     if (items.length === 0) {
-      pushToast({ title: bi(locale, 'None of the selected settings changes anything here', 'لا يغيّر أي من الإعدادات المحددة شيئاً هنا'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferTool.noneSelectedSettingsChangesAnything'), tone: 'warn' })
       return
     }
     setSubmitting(true)
@@ -575,7 +576,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         '/api/transfers/cpanel-imports/ssh/settings/apply',
         { ...sshSource(), digest: sshSettings.digest, items },
       )
-      pushToast({ title: bi(locale, `${res.applied.length} settings taken`, `أُخذ ${formatCount(res.applied.length, locale)} من الإعدادات`), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferTool.appliedcountSettingsTaken', { appliedCount: formatCount(res.applied.length, locale) }), tone: 'ok' })
       setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
       loadAll()
     } catch (err) {
@@ -601,8 +602,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     try {
       await submitImport(activeImport)
       pushToast({
-        title: bi(locale, 'Import request accepted', 'قُبل طلب الاستيراد'),
-        description: bi(locale, 'Check the archive record for the result.', 'تابع النتيجة في سجل الأرشيف.'),
+        title: translate(locale, 'xwhmServer.transferTool.importRequestAccepted'),
+        description: translate(locale, 'xwhmServer.transferTool.checkArchiveRecordResult'),
         tone: 'info',
       })
     } catch (err) {
@@ -631,8 +632,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       }
     }
     pushToast({
-      title: bi(locale, `Import requests accepted: ${accepted}`, `عدد طلبات الاستيراد المقبولة: ${formatCount(accepted, locale)}`),
-      description: issues.length ? issues.join('\n') : bi(locale, 'Check the archive records for results.', 'تابع النتائج في سجلات الأرشيفات.'),
+      title: translate(locale, 'xwhmServer.transferTool.importRequestsAcceptedAccepted', { accepted: formatCount(accepted, locale) }),
+      description: issues.length ? issues.join('\n') : translate(locale, 'xwhmServer.transferTool.checkArchiveRecordsResults'),
       tone: issues.length ? 'warn' : 'info',
     })
     await loadAll()
@@ -651,12 +652,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       })
       checkArchiveReply(reply, item.id, 'syncing')
       pushToast({
-        title: bi(locale, 'Sync request accepted', 'قُبل طلب المزامنة'),
-        description: bi(
-          locale,
-          'The sync will copy files changed since the last successful transfer and reload the imported databases.',
-          'ستُنسخ الملفات التي تغيّرت منذ آخر نقل ناجح ويُعاد تحميل قواعد البيانات المستوردة.',
-        ),
+        title: translate(locale, 'xwhmServer.transferTool.syncRequestAccepted'),
+        description: translate(locale, 'xwhmServer.transferTool.syncCopyFilesChangedSince'),
         tone: 'info',
       })
     } catch (err) {
@@ -674,7 +671,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         action: 'discard',
       })
       if (reply?.discarded !== true) throw unconfirmedArchive()
-      pushToast({ title: bi(locale, 'Import discarded', 'تم تجاهل الاستيراد'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferTool.importDiscarded'), tone: 'ok' })
       setSelectedImportId(current => current === item.id ? '' : current)
       await loadAll()
     } catch (err) {
@@ -692,7 +689,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       })
       setCredLabel('')
       setCredToken('')
-      pushToast({ title: bi(locale, 'Source credential saved', 'تم حفظ بيانات اعتماد المصدر'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferTool.sourceCredentialSaved'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -719,7 +716,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         expectedRevision: res.revision,
         action: 'discover',
       })
-      pushToast({ title: bi(locale, 'Transfer session discovered', 'تم إنشاء واكتشاف جلسة النقل'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferTool.transferSessionDiscovered'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -737,8 +734,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await apiPatch(`/api/transfers/sessions/${entry.session.id}`, { action, expectedRevision: entry.revision })
       pushToast({
         title: action === 'stop'
-          ? bi(locale, 'Stop requested', 'طُلب الإيقاف')
-          : bi(locale, 'Transfer session cancelled', 'أُلغيت جلسة النقل'),
+          ? translate(locale, 'xwhmServer.common.stopRequested')
+          : translate(locale, 'xwhmServer.transferTool.transferSessionCancelled'),
         tone: 'ok',
       })
       await loadAll()
@@ -751,16 +748,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   }
 
   const limitText = (value: SourceLimit | undefined, unit: string) =>
-    value === undefined ? '—' : value === 'unlimited' ? bi(locale, 'Unlimited', 'غير محدود') : `${formatCount(value, locale)}${unit}`
+    value === undefined ? '—' : value === 'unlimited' ? translate(locale, 'xwhmServer.transferTool.unlimited') : `${formatCount(value, locale)}${unit}`
 
   const sshPackageColumns: DataTableColumn<CpanelSourcePackage>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Package', 'الحزمة'),
+      header: translate(locale, 'xwhmServer.transferTool.package'),
       cell: p => (
         <div className="space-y-1">
           <div className="font-mono font-medium"><Bdi>{p.name}</Bdi></div>
-          {p.existsHere && <StatusBadge tone="neutral" label={bi(locale, 'A plan here has this name', 'توجد هنا خطة بهذا الاسم')} />}
+          {p.existsHere && <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.transferTool.planHereHasName')} />}
         </div>
       ),
       sortValue: p => p.name,
@@ -768,27 +765,27 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'disk',
-      header: bi(locale, 'Disk', 'المساحة'),
+      header: translate(locale, 'xwhmServer.common.disk'),
       align: 'end',
       cell: p => <span className="tabular-nums"><Bdi>{limitText(p.diskQuotaMb, ' MB')}</Bdi></span>,
       mobileRole: 'metric',
     },
     {
       id: 'bandwidth',
-      header: bi(locale, 'Monthly bandwidth', 'النقل الشهري'),
+      header: translate(locale, 'xwhmServer.transferTool.monthlyBandwidth'),
       align: 'end',
       cell: p => <span className="tabular-nums"><Bdi>{limitText(p.bandwidthMbMonth, ' MB')}</Bdi></span>,
       mobileRole: 'secondary',
     },
     {
       id: 'databases',
-      header: bi(locale, 'Databases', 'قواعد البيانات'),
+      header: translate(locale, 'xwhmServer.common.databases'),
       align: 'end',
       cell: p => <span className="tabular-nums"><Bdi>{limitText(p.caps.databases, '')}</Bdi></span>,
     },
     {
       id: 'mailboxes',
-      header: bi(locale, 'Mailboxes', 'صناديق البريد'),
+      header: translate(locale, 'xwhmServer.common.mailboxes'),
       align: 'end',
       cell: p => <span className="tabular-nums"><Bdi>{limitText(p.caps.mailboxes, '')}</Bdi></span>,
     },
@@ -797,7 +794,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const settingColumns: DataTableColumn<CpanelSettingItem>[] = [
     {
       id: 'setting',
-      header: bi(locale, 'Setting', 'الإعداد'),
+      header: translate(locale, 'xwhmServer.transferTool.setting'),
       cell: item => (
         <div className="space-y-1">
           <div className="font-medium">{settingLabel(item, locale)}</div>
@@ -809,19 +806,19 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'here',
-      header: bi(locale, 'Here now', 'هنا الآن'),
+      header: translate(locale, 'xwhmServer.transferTool.hereNow'),
       cell: item => <Bdi>{settingValueText(item, item.here, locale)}</Bdi>,
       mobileRole: 'secondary',
     },
     {
       id: 'value',
-      header: bi(locale, 'From the source', 'من المصدر'),
+      header: translate(locale, 'xwhmServer.transferTool.source'),
       cell: item => (
         <div className="space-y-1">
           <Bdi>{settingValueText(item, item.value, locale)}</Bdi>
           {(item.notMapped?.length ?? 0) > 0 && (
             <div className="text-xs text-muted">
-              {bi(locale, 'Off on the source with no equivalent here: ', 'متوقفة على المصدر ولا مقابل لها هنا: ')}
+              {translate(locale, 'xwhmServer.transferTool.offSourceNoEquivalentHere')}
               <Bdi>{item.notMapped?.join(', ')}</Bdi>
             </div>
           )}
@@ -831,7 +828,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'state',
-      header: bi(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       cell: item => (
         <div className="space-y-1">
           {settingStateBadge(item, locale)}
@@ -845,20 +842,20 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const unmappedSettingColumns: DataTableColumn<CpanelSettingItem>[] = [
     {
       id: 'setting',
-      header: bi(locale, 'cPanel setting', 'إعداد cPanel'),
+      header: translate(locale, 'xwhmServer.transferTool.cpanelSetting'),
       cell: item => <span className="font-mono"><Bdi>{item.source.join(', ')}</Bdi></span>,
       sortValue: item => item.source.join(','),
       mobileRole: 'primary',
     },
     {
       id: 'value',
-      header: bi(locale, 'Value on the source', 'القيمة على المصدر'),
+      header: translate(locale, 'xwhmServer.transferTool.valueSource'),
       cell: item => <Bdi>{settingValueText(item, item.sourceValue, locale)}</Bdi>,
       mobileRole: 'secondary',
     },
     {
       id: 'reason',
-      header: bi(locale, 'Why it is not taken', 'سبب عدم أخذه'),
+      header: translate(locale, 'xwhmServer.transferTool.whyNotTaken'),
       cell: item => item.reason ?? '',
       mobileRole: 'metric',
     },
@@ -867,16 +864,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const cpanelSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'acquire',
-      title: bi(locale, 'Upload or fetch an account backup', 'رفع نسخة احتياطية لحساب أو جلبها'),
-      description: bi(
-        locale,
-        'Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel, or choose one already copied onto this server; the panel is read from the archive. A cPanel account can also be fetched by signing in to it, or over SSH.',
-        'ارفع نسخة احتياطية لحساب من cPanel أو DirectAdmin أو HestiaCP أو Plesk أو CyberPanel، أو اختر نسخة منسوخة مسبقًا إلى هذا الخادم؛ تُعرف اللوحة من الأرشيف نفسه. ويمكن أيضًا جلب حساب cPanel بتسجيل الدخول إليه أو عبر SSH.',
-      ),
+      title: translate(locale, 'xwhmServer.transferTool.uploadFetchAccountBackup'),
+      description: translate(locale, 'xwhmServer.transferTool.uploadAccountBackupCpanelDirectadmin'),
       content: (
         <div className="space-y-6">
           <div className="ds-form">
-            <Field label={<IsolatedText text={bi(locale, 'Archive file (.tar, .tar.gz, .tar.zst)', 'ملف الأرشيف (.tar أو .tar.gz أو .tar.zst)')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
+            <Field label={<IsolatedText text={translate(locale, 'xwhmServer.transferTool.archiveFileTarTarGz')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
               {({ id }) => (
                 <input
                   id={id}
@@ -888,7 +881,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Destination username (optional override)', 'اسم المستخدم المستهدف (اختياري)')}>
+            <Field label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}>
               {({ id }) => (
                 <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
               )}
@@ -901,7 +894,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 disabled={!archiveFile?.size || !workspace?.capabilities.cpanelImport || submitting}
                 onClick={() => void handleUploadArchive()}
               >
-                {bi(locale, 'Upload & inspect archive', 'رفع وفحص الأرشيف')}
+                {translate(locale, 'xwhmServer.transferTool.uploadInspectArchive')}
               </Button>
             </div>
             {upload && <ArchiveUploadProgress locale={locale} {...upload} />}
@@ -924,15 +917,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
           <div className="border-t border-line pt-4 ds-form">
             <h3 className="text-[15px] font-semibold text-text">
-              {bi(locale, 'Or fetch over SSH', 'أو الجلب عبر SSH')}
+              {translate(locale, 'xwhmServer.transferTool.fetchOverSsh')}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Remote host', 'المضيف البعيد')}>
+              <Field label={translate(locale, 'xwhmServer.transferTool.remoteHost')}>
                 {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
               </Field>
               <Field
-                label={bi(locale, 'SSH port', 'منفذ SSH')}
-                error={validPort ? null : bi(locale, 'Enter a port from 1 to 65535.', 'أدخل رقم منفذ من 1 إلى 65535.')}
+                label={translate(locale, 'xwhmServer.transferTool.sshPort')}
+                error={validPort ? null : translate(locale, 'xwhmServer.common.enterPort165535')}
               >
                 {({ id, describedBy, invalid }) => (
                   <Input
@@ -952,17 +945,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Host key fingerprint', 'بصمة مفتاح المضيف')}>
+              <Field label={translate(locale, 'xwhmServer.transferTool.hostKeyFingerprint')}>
                 {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
               </Field>
             </div>
             <p className="text-sm text-muted">
               <IsolatedText
-                text={bi(
-                  locale,
-                  'The source accepts this server through its transfer key: add the public key to /root/.ssh/authorized_keys on the source.',
-                  'يقبل المصدر هذا الخادم عبر مفتاح النقل: أضف المفتاح العام إلى /root/.ssh/authorized_keys على المصدر.',
-                )}
+                text={translate(locale, 'xwhmServer.transferTool.sourceAcceptsServerThroughTransfer')}
                 tokens={['/root/.ssh/authorized_keys']}
               />
             </p>
@@ -970,7 +959,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <div className="grid gap-2">
                 <Bdi className="font-mono text-sm break-all">{transferKey.publicKey}</Bdi>
                 <span className="text-sm text-muted">
-                  {bi(locale, 'Fingerprint', 'البصمة')}: <Bdi>{transferKey.fingerprint}</Bdi>
+                  {translate(locale, 'xwhmServer.transferTool.fingerprint')}: <Bdi>{transferKey.fingerprint}</Bdi>
                 </span>
               </div>
             )}
@@ -978,8 +967,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <div className="grid gap-2" aria-live="polite">
                 <p className="text-sm text-text">
                   {sshHostKeys.length > 0
-                    ? bi(locale, 'Compare these host keys with the source before you trust one.', 'قارن مفاتيح المضيف هذه بالمصدر قبل أن تثق بأحدها.')
-                    : bi(locale, 'The source offered no host key.', 'لم يعرض المصدر أي مفتاح مضيف.')}
+                    ? translate(locale, 'xwhmServer.transferTool.compareHostKeysSourceBefore')
+                    : translate(locale, 'xwhmServer.transferTool.sourceOfferedNoHostKey')}
                 </p>
                 <ul className="grid gap-2 p-0 list-none">
                   {sshHostKeys.map((key) => (
@@ -992,7 +981,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                         aria-pressed={sshFingerprint === key.fingerprint}
                         disabled={submitting} onClick={() => changeSource(key.fingerprint)}
                       >
-                        {bi(locale, 'Trust this key', 'الثقة بهذا المفتاح')}
+                        {translate(locale, 'xwhmServer.transferTool.trustKey')}
                       </Button>
                     </li>
                   ))}
@@ -1001,7 +990,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             )}
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={() => void handleShowTransferKey()}>
-                {bi(locale, 'Show transfer key', 'عرض مفتاح النقل')}
+                {translate(locale, 'xwhmServer.transferTool.showTransferKey')}
               </Button>
               <Button
                 variant="secondary"
@@ -1009,7 +998,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 disabled={submitting || !canScan}
                 onClick={() => void handleSshScan()}
               >
-                {bi(locale, 'Scan host keys', 'فحص مفاتيح المضيف')}
+                {translate(locale, 'xwhmServer.transferTool.scanHostKeys')}
               </Button>
               <Button
                 variant="secondary"
@@ -1017,7 +1006,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 disabled={submitting || !pinnedSource}
                 onClick={() => void handleSshAccounts()}
               >
-                {t('sourcePlan.discover')}
+                {t('xwhmServer.sourcePlan.discover')}
               </Button>
               <Button
                 variant="secondary"
@@ -1025,7 +1014,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 disabled={submitting || !canReadCpanel}
                 onClick={() => void handleSshPackages()}
               >
-                {bi(locale, 'List the source packages', 'عرض حزم المصدر')}
+                {translate(locale, 'xwhmServer.transferTool.listSourcePackages')}
               </Button>
               <Button
                 variant="secondary"
@@ -1033,7 +1022,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 disabled={submitting || !canReadCpanel}
                 onClick={() => void handleSshSettings()}
               >
-                {bi(locale, 'Review the source server settings', 'مراجعة إعدادات خادم المصدر')}
+                {translate(locale, 'xwhmServer.transferTool.reviewSourceServerSettings')}
               </Button>
             </div>
             {sshInventory && (
@@ -1058,11 +1047,11 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 searchable={sshPackages.length > 10}
                 bulkActions={[{
                   id: 'make-plans',
-                  label: bi(locale, 'Make plans from the selected packages', 'إنشاء خطط من الحزم المحددة'),
+                  label: translate(locale, 'xwhmServer.transferTool.makePlansSelectedPackages'),
                   onAction: rows => void handleImportPackages(rows.map(p => p.name)),
                 }]}
-                emptyTitle={bi(locale, 'The source has no packages', 'لا توجد حزم على المصدر')}
-                emptyDescription={bi(locale, 'A package whose name a plan here has is kept as that plan.', 'الحزمة التي تحمل خطة هنا اسمها تبقى تلك الخطة.')}
+                emptyTitle={translate(locale, 'xwhmServer.transferTool.sourceHasNoPackages')}
+                emptyDescription={translate(locale, 'xwhmServer.transferTool.packageWhoseNamePlanHere')}
               />
             )}
             {sshSettings && (
@@ -1075,11 +1064,11 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   selectable
                   bulkActions={[{
                     id: 'take-settings',
-                    label: bi(locale, 'Take the selected settings', 'أخذ الإعدادات المحددة'),
+                    label: translate(locale, 'xwhmServer.transferTool.takeSelectedSettings'),
                     onAction: rows => void handleApplySettings(rows),
                   }]}
-                  emptyTitle={bi(locale, 'No source setting has an equivalent here', 'لا مقابل هنا لأي إعداد من إعدادات المصدر')}
-                  emptyDescription={bi(locale, 'Packages become plans through the package list above.', 'تصبح الحزم خططاً من قائمة الحزم أعلاه.')}
+                  emptyTitle={translate(locale, 'xwhmServer.transferTool.noSourceSettingHasEquivalent')}
+                  emptyDescription={translate(locale, 'xwhmServer.transferTool.packagesBecomePlansThroughPackage')}
                 />
                 <DataTable
                   rows={sshSettings.items.filter(i => i.state === 'not-mapped')}
@@ -1087,8 +1076,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   getRowId={i => i.id}
                   getRowLabel={i => i.source.join(', ')}
                   searchable
-                  scrollRegionLabel={bi(locale, 'Source settings not taken', 'إعدادات المصدر التي لا تُؤخذ')}
-                  emptyTitle={bi(locale, 'Every source setting has an equivalent here', 'لكل إعداد على المصدر مقابل هنا')}
+                  scrollRegionLabel={translate(locale, 'xwhmServer.transferTool.sourceSettingsNotTaken')}
+                  emptyTitle={translate(locale, 'xwhmServer.transferTool.everySourceSettingHasEquivalent')}
                 />
               </>
             )}
@@ -1099,11 +1088,11 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'review',
       validate: () => Boolean(activeImport && mailReviewed(activeImport)),
-      title: bi(locale, 'Review & map plan', 'المراجعة وتعيين الخطة'),
-      description: bi(locale, 'Inspect unmapped warnings, name/domain conflicts, and select the local hosting plan.', 'راجع التحذيرات والتعارضات واختر خطة الاستضافة المحلية.'),
+      title: translate(locale, 'xwhmServer.transferTool.reviewMapPlan'),
+      description: translate(locale, 'xwhmServer.transferTool.inspectUnmappedWarningsNameDomain'),
       content: (
         <div className="ds-form">
-          <Field label={bi(locale, 'Archive import record', 'سجل استيراد الأرشيف')}>
+          <Field label={translate(locale, 'xwhmServer.transferTool.archiveImportRecord')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -1118,14 +1107,14 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={bi(locale, 'Target hosting plan', 'خطة الاستضافة المستهدفة')}>
+          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={selectedPlanId}
                 onValueChange={setSelectedPlanId}
                 options={[
-                  { value: SOURCE_PLAN, label: bi(locale, 'The plan the archive names (made here if missing)', 'الخطة المذكورة في الأرشيف (تُنشأ هنا إن لم توجد)') },
+                  { value: SOURCE_PLAN, label: translate(locale, 'xwhmServer.transferTool.planArchiveNamesMadeHere') },
                   ...plans.map(p => ({ value: p.id, label: p.name })),
                 ]}
               />
@@ -1135,12 +1124,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
           {readyImports.length > 1 && (
             <div className="flex flex-wrap items-center gap-4">
               <Button variant="secondary" loading={submitting} disabled={submitting || !selectedPlanId || !batchReviewed} onClick={() => void handleImportAllReady()}>
-                {bi(locale, `Import every ready archive (${readyImports.length})`, `استيراد كل الأرشيفات الجاهزة (${formatCount(readyImports.length, locale)})`)}
+                {translate(locale, 'xwhmServer.transferTool.importEveryReadyArchiveReadyimportscount', { readyImportsCount: formatCount(readyImports.length, locale) })}
               </Button>
               <span className="text-sm text-muted">
                 {batchReviewed
-                  ? bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')
-                  : bi(locale, 'Choose the mail routing of every archive before importing the group.', 'اختر توجيه البريد لكل أرشيف قبل استيراد المجموعة.')}
+                  ? translate(locale, 'xwhmServer.transferTool.archivesConflictsWaitTheirOwn')
+                  : translate(locale, 'xwhmServer.transferTool.chooseMailRoutingEveryArchive')}
               </span>
             </div>
           )}
@@ -1155,7 +1144,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   {sourcePanel(activeImport) && (
                     <StatusBadge
                       tone="neutral"
-                      label={bi(locale, `Source panel: ${sourcePanel(activeImport)}`, `لوحة المصدر: ${sourcePanel(activeImport)}`)}
+                      label={translate(locale, 'xwhmServer.transferTool.sourcePanelSourcepanel', { sourcePanel: sourcePanel(activeImport) ?? '' })}
                     />
                   )}
                   <ArchiveState locale={locale} state={activeImport.state} />
@@ -1163,7 +1152,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               </div>
               {activeImport.conflicts.length > 0 && (
                 <div className="space-y-1">
-                  <p className="text-[13px] font-semibold text-bad">{bi(locale, 'Conflicts detected', 'تم اكتشاف تعارضات')}</p>
+                  <p className="text-[13px] font-semibold text-bad">{translate(locale, 'xwhmServer.transferTool.conflictsDetected')}</p>
                   {activeImport.conflicts.map((c, idx) => (
                     <p key={idx} className="text-[12px] text-bad font-mono">
                       <Bdi>{c.kind}: {c.value}</Bdi>
@@ -1175,19 +1164,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 <div className="grid min-w-0 gap-4">
                   <dl className="grid grid-cols-2 gap-4">
                     <div className="grid content-start gap-2 min-w-0">
-                      <dt className="text-muted">{bi(locale, 'Main inbox', 'صندوق البريد الرئيسي')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xwhmServer.transferTool.mainInbox')}</dt>
                       <dd><Bdi className="font-mono wrap-anywhere">{mailbox.address}</Bdi></dd>
                     </div>
                     <div className="grid content-start gap-2">
-                      <dt className="text-muted">{bi(locale, 'Messages', 'الرسائل')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xwhmServer.common.messages')}</dt>
                       <dd><Bdi>{formatCount(mailbox.messageCount, locale)}</Bdi></dd>
                     </div>
                   </dl>
                   {mailbox.passwordResetRequired && (
-                    <p className="text-sm">{bi(locale,
-                      'This mailbox uses the plan’s default quota. Set a new mailbox password after import.',
-                      'تسري على هذا الصندوق حصة البريد الافتراضية للخطة. عيّن كلمة مرور جديدة للصندوق بعد الاستيراد.',
-                    )}</p>
+                    <p className="text-sm">{translate(locale, 'xwhmServer.transferTool.mailboxUsesPlansDefaultQuota')}</p>
                   )}
                 </div>
               )}
@@ -1214,21 +1200,17 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               {activeImport.sourceLeftover && (
                 <p className="text-sm text-warn">
                   <IsolatedText
-                    text={bi(
-                      locale,
-                      `The source server kept the backup file ${activeImport.sourceLeftover}. Remove it there in cPanel’s File Manager.`,
-                      `بقي ملف النسخة الاحتياطية ${activeImport.sourceLeftover} على الخادم المصدر. احذفه من هناك عبر مدير الملفات في cPanel.`,
-                    )}
+                    text={translate(locale, 'xwhmServer.transferTool.sourceServerKeptBackupFile', { sourceLeftover: activeImport.sourceLeftover })}
                     tokens={[activeImport.sourceLeftover]}
                   />
                 </p>
               )}
               {activeImport.result?.cleanupTrashId && (
-                <p className="text-sm">{bi(locale, 'The originals are in the account’s Trash.', 'النسخ الأصلية محفوظة في سلة مهملات الحساب.')}</p>
+                <p className="text-sm">{translate(locale, 'xwhmServer.transferTool.originalsAccountsTrash')}</p>
               )}
               {activeImport.unmapped.length > 0 && (
                 <div className="space-y-1">
-                  <p className="text-[13px] font-semibold text-warn">{bi(locale, 'Unmapped items', 'عناصر غير منقولة')}</p>
+                  <p className="text-[13px] font-semibold text-warn">{translate(locale, 'xwhmServer.transferTool.unmappedItems')}</p>
                   <ul className="ps-5 space-y-1 text-[12px] text-text-2">
                     {activeImport.unmapped.map((item, idx) => (
                       <li key={idx}>[{unmappedTag(item.tag, locale)}] {item.message}</li>
@@ -1243,16 +1225,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'import',
-      title: bi(locale, 'Execute import', 'تنفيذ الاستيراد'),
+      title: translate(locale, 'xwhmServer.transferTool.executeImport'),
       validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId && mailReviewed(activeImport)),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
-            {bi(locale, 'Selected archive:', 'الأرشيف المحدد:')}{' '}
+            {translate(locale, 'xwhmServer.transferTool.selectedArchive')}{' '}
             <strong className="font-mono text-text"><Bdi>{activeImport?.filename ?? '—'}</Bdi></strong>
           </p>
           <p>
-            {bi(locale, 'State:', 'الحالة:')}{' '}
+            {translate(locale, 'xwhmServer.transferTool.state')}{' '}
             {activeImport ? <ArchiveState locale={locale} state={activeImport.state} /> : '—'}
           </p>
         </div>
@@ -1263,13 +1245,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {
       id: 'source',
-      header: bi(locale, 'Source server', 'الخادم المصدر'),
+      header: translate(locale, 'xwhmServer.transferTool.sourceServer'),
       cell: row => <span className="font-mono font-medium"><Bdi>{row.summary.source || row.session.id}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'counts',
-      header: bi(locale, 'Accounts', 'الحسابات'),
+      header: translate(locale, 'xwhmServer.common.accounts'),
       cell: row => (
         <span className="tabular-nums text-text-2">
           {formatCount(row.summary.selectedCount, locale)} / {formatCount(row.summary.foundCount, locale)}
@@ -1285,7 +1267,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'createdAt',
-      header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+      header: translate(locale, 'xwhmServer.common.created'),
       cell: row => <span data-ds-ts="true"><Bdi>{formatTimestamp(row.session.createdAt, locale)}</Bdi></span>,
     },
     {
@@ -1296,7 +1278,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="inline-flex flex-wrap justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSelectedSessionId(row.session.id)}>
-            {bi(locale, 'Open', 'فتح')}
+            {translate(locale, 'xwhmServer.common.open')}
           </Button>
           {TRANSFER_SETUP_STATES.includes(row.session.state) && (
             <Button
@@ -1316,7 +1298,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               disabled={submitting}
               onClick={() => void handleSessionAction(row, 'stop')}
             >
-              {bi(locale, 'Stop', 'إيقاف')}
+              {translate(locale, 'xwhmServer.common.stop')}
             </Button>
           )}
           {TRANSFER_FINAL_STATES.includes(row.session.state) && (
@@ -1338,13 +1320,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const importColumns = useMemo<DataTableColumn<CpanelImportRecord>[]>(() => [
     {
       id: 'filename',
-      header: bi(locale, 'Archive', 'الأرشيف'),
+      header: translate(locale, 'xwhmServer.common.archive'),
       cell: row => <span className="font-mono font-medium"><Bdi>{row.filename}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'origin',
-      header: bi(locale, 'Origin', 'المصدر'),
+      header: translate(locale, 'xwhmServer.transferTool.origin'),
       cell: row => <StatusBadge tone="neutral" label={originLabel(locale, row.origin)} />,
       mobileRole: 'secondary',
     },
@@ -1355,13 +1337,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         <div className="space-y-1">
           <ArchiveState locale={locale} state={row.state} />
           {row.state === 'imported' && row.syncReviewRequired && (
-            <StatusBadge tone="warn" label={bi(locale, 'Sync outcome unconfirmed', 'نتيجة المزامنة غير مؤكدة')} />
+            <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.transferTool.syncOutcomeUnconfirmed')} />
           )}
           {row.syncError ? (
             <p className="wrap-anywhere text-[12px] text-bad">{row.syncError}</p>
           ) : row.lastSync ? (
             <p className="text-[12px] text-text-2">
-              {bi(locale, 'Last synced', 'آخر مزامنة')} <Bdi>{formatDateTime(row.lastSync.at, locale)}</Bdi>
+              {translate(locale, 'xwhmServer.transferTool.lastSynced')} <Bdi>{formatDateTime(row.lastSync.at, locale)}</Bdi>
             </p>
           ) : null}
         </div>
@@ -1387,8 +1369,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   : void handleSyncImport(row)}
             >
               {row.syncReviewRequired
-                ? bi(locale, 'Review before retry', 'مراجعة قبل إعادة المحاولة')
-                : bi(locale, 'Sync changes', 'مزامنة التغييرات')}
+                ? translate(locale, 'xwhmServer.transferTool.reviewBeforeRetry')
+                : translate(locale, 'xwhmServer.common.syncChanges')}
             </Button>
           )}
           <Button
@@ -1398,7 +1380,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             disabled={row.state === 'syncing' || syncPending === row.id}
             onClick={() => void handleDiscardImport(row)}
           >
-            {row.state === 'queued' ? bi(locale, 'Remove from queue', 'إزالة من الطابور') : t('common.delete')}
+            {row.state === 'queued' ? translate(locale, 'xwhmServer.transferTool.removeQueue') : t('common.delete')}
           </Button>
         </div>
       ),
@@ -1433,31 +1415,28 @@ export default function TransferToolPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'cpanel',
-              label: bi(locale, 'cPanel Archive Import', 'استيراد أرشيف cPanel'),
+              label: translate(locale, 'xwhmServer.transferTool.cpanelArchiveImport'),
               content: (
                 <div className="space-y-6">
-                  {stale && <p role="alert" className="text-warn">{bi(locale,
-                    'Could not refresh the archive list. Refresh before retrying a request.',
-                    'تعذّر تحديث قائمة الأرشيفات. حدّث القائمة قبل إعادة المحاولة.',
-                  )}</p>}
+                  {stale && <p role="alert" className="text-warn">{translate(locale, 'xwhmServer.transferTool.couldNotRefreshArchiveList')}</p>}
                   <Wizard
                     steps={cpanelSteps}
                     dryRunPlan={
                       activeImport
                         ? [
                             `${activeImport.filename} (${stateLabel(locale, activeImport.state)})`,
-                            `${bi(locale, 'Conflicts:', 'التعارضات:')} ${formatCount(activeImport.conflicts.length, locale)}`,
-                            `${bi(locale, 'Unmapped notices:', 'ملاحظات غير منقولة:')} ${formatCount(activeImport.unmapped.length, locale)}`,
+                            `${translate(locale, 'xwhmServer.transferTool.conflicts')} ${formatCount(activeImport.conflicts.length, locale)}`,
+                            `${translate(locale, 'xwhmServer.transferTool.unmappedNotices')} ${formatCount(activeImport.unmapped.length, locale)}`,
                           ]
                         : []
                     }
                     summaryItems={[
-                      { label: bi(locale, 'Adapter', 'المحول'), value: workspace?.capabilities.cpanelImport ? t('states.verified') : t('states.hostGated') },
-                      { label: bi(locale, 'Active archive', 'الأرشيف المحدد'), value: activeImport ? <Bdi>{activeImport.filename}</Bdi> : '—' },
-                      { label: bi(locale, 'Imports', 'الاستيرادات'), value: formatCount(workspace?.cpanelImports.length ?? 0, locale) },
+                      { label: translate(locale, 'xwhmServer.transferTool.adapter'), value: workspace?.capabilities.cpanelImport ? t('states.verified') : t('states.hostGated') },
+                      { label: translate(locale, 'xwhmServer.transferTool.activeArchive'), value: activeImport ? <Bdi>{activeImport.filename}</Bdi> : '—' },
+                      { label: translate(locale, 'xwhmServer.transferTool.imports'), value: formatCount(workspace?.cpanelImports.length ?? 0, locale) },
                     ]}
                     submitting={submitting}
-                    submitLabel={bi(locale, 'Start import', 'بدء الاستيراد')}
+                    submitLabel={translate(locale, 'xwhmServer.transferTool.startImport')}
                     onSubmit={handleExecuteImport}
                   />
 
@@ -1467,19 +1446,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     getRowId={r => r.id}
                     getRowLabel={r => r.filename}
                     searchable={false}
-                    emptyTitle={bi(locale, 'No cPanel imports yet', 'لا توجد عمليات استيراد بعد')}
+                    emptyTitle={translate(locale, 'xwhmServer.transferTool.noCpanelImportsYet')}
                   />
                   <ConfirmDialog
                     reversible={false}
                     open={Boolean(syncReview)}
                     onOpenChange={open => { if (!open) setReviewRevision(null) }}
-                    title={bi(locale, 'Review the interrupted sync', 'مراجعة المزامنة المتوقفة')}
-                    description={bi(locale,
-                      'Retrying from the last successful copy can duplicate messages or overwrite files and databases. Continue only after verifying the sync has stopped and reversing any partial changes, including imported mail. A retry cannot be undone.',
-                      'قد تتكرر الرسائل أو تُستبدل الملفات وقواعد البيانات عند إعادة المزامنة من آخر نسخة ناجحة. تأكد من توقف المزامنة وتراجع عن أي تغييرات جزئية، بما فيها الرسائل المستوردة، قبل المتابعة. لا يمكن التراجع عن إعادة المزامنة.',
-                    )}
+                    title={translate(locale, 'xwhmServer.transferTool.reviewInterruptedSync')}
+                    description={translate(locale, 'xwhmServer.transferTool.retryingLastSuccessfulCopyDuplicate')}
                     targetLabel={syncReview?.targetUsername || (syncReview?.filename ?? '')}
-                    confirmLabel={bi(locale, 'Retry sync', 'إعادة المزامنة')}
+                    confirmLabel={translate(locale, 'xwhmServer.transferTool.retrySync')}
                     destructive
                     onConfirm={() => syncReview && (syncReview.origin === 'account'
                       ? setSignInFor({ revision: syncReview.revision, reviewed: true })
@@ -1498,22 +1474,22 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             },
             {
               value: 'remote',
-              label: bi(locale, 'xPanel Server Transfer', 'نقل من خادم xPanel'),
+              label: translate(locale, 'xwhmServer.transferTool.xpanelServerTransfer'),
               content: (
                 <div className="space-y-6">
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <Card className="lg:col-span-6">
-                      <CardHeader title={bi(locale, 'Source API credentials', 'بيانات اعتماد الخادم المصدر')} />
+                      <CardHeader title={translate(locale, 'xwhmServer.transferTool.sourceApiCredentials')} />
                       <CardBody className="ds-form">
-                        <Field label={bi(locale, 'Label', 'التسمية')}>
+                        <Field label={translate(locale, 'xwhmServer.common.label')}>
                           {({ id }) => <Input id={id} value={credLabel} onChange={(e) => setCredLabel(e.target.value)} placeholder="prod-eu-1" />}
                         </Field>
-                        <Field label={bi(locale, 'Source root API token', 'رمز API للمصدر')}>
+                        <Field label={translate(locale, 'xwhmServer.transferTool.sourceRootApiToken')}>
                           {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={credToken} onChange={(e) => setCredToken(e.target.value)} placeholder="xp_..." />}
                         </Field>
                         <div className="flex flex-wrap items-center gap-2">
                           <Button variant="secondary" loading={submitting} disabled={!credLabel.trim() || !credToken.trim()} onClick={() => void handleSaveCredential()}>
-                            {bi(locale, 'Save credential', 'حفظ الاعتماد')}
+                            {translate(locale, 'xwhmServer.transferTool.saveCredential')}
                           </Button>
                           {credentials.items.map(c => (
                             <Button
@@ -1532,12 +1508,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     </Card>
 
                     <Card className="lg:col-span-6">
-                      <CardHeader title={bi(locale, 'Start discovery session', 'بدء جلسة اكتشاف')} />
+                      <CardHeader title={translate(locale, 'xwhmServer.transferTool.startDiscoverySession')} />
                       <CardBody className="ds-form">
-                        <Field label={bi(locale, 'Source URL (https)', 'رابط الخادم المصدر (https)')}>
+                        <Field label={translate(locale, 'xwhmServer.transferTool.sourceUrlHttps')}>
                           {({ id }) => <Input id={id} technicalLtr value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://source.example.com:2087" />}
                         </Field>
-                        <Field label={bi(locale, 'Stored credential', 'الاعتماد المحفوظ')}>
+                        <Field label={translate(locale, 'xwhmServer.transferTool.storedCredential')}>
                           {({ id }) => (
                             <Select
                               id={id}
@@ -1547,19 +1523,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'TLS SHA-256 fingerprint (optional)', 'بصمة TLS SHA-256 (اختياري)')}>
+                        <Field label={translate(locale, 'xwhmServer.transferTool.tlsSha256FingerprintOptional')}>
                           {({ id }) => <Input id={id} technicalLtr value={sourceTlsPin} onChange={(e) => setSourceTlsPin(e.target.value)} />}
                         </Field>
                         {workspace?.capabilities.live && (
                           <Switch
                             checked={liveMove}
                             onCheckedChange={setLiveMove}
-                            label={bi(locale, 'Live transfer with a short cutover', 'نقل مباشر مع تحويل قصير')}
-                            description={bi(
-                              locale,
-                              'The source must be a linked server. After the first copy each account is suspended there, synced again and cut over to this server.',
-                              'يجب أن يكون المصدر خادماً مرتبطاً. بعد النسخة الأولى يُعلَّق كل حساب هناك ويُزامن مرة أخرى ثم يُحوَّل إلى هذا الخادم.',
-                            )}
+                            label={translate(locale, 'xwhmServer.transferTool.liveTransferShortCutover')}
+                            description={translate(locale, 'xwhmServer.transferTool.sourceMustLinkedServerAfter')}
                           />
                         )}
                         <Button
@@ -1569,15 +1541,11 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                           aria-describedby={workspace?.capabilities.execute ? undefined : 'transfer-run-unavailable'}
                           onClick={() => void handleCreateSession()}
                         >
-                          {bi(locale, 'Connect & discover', 'اتصال واكتشاف')}
+                          {translate(locale, 'xwhmServer.transferTool.connectDiscover')}
                         </Button>
                         {workspace && !workspace.capabilities.execute && (
                           <p id="transfer-run-unavailable" className="text-sm text-muted">
-                            {bi(
-                              locale,
-                              'Discovery and the conflict review run here. Running the copy is not available on this server.',
-                              'يعمل الاكتشاف ومراجعة التعارضات هنا. تشغيل النسخ غير متاح على هذا الخادم.',
-                            )}
+                            {translate(locale, 'xwhmServer.transferTool.discoveryConflictReviewRunHere')}
                           </p>
                         )}
                       </CardBody>
@@ -1589,7 +1557,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     columns={sessionColumns}
                     getRowId={r => r.session.id}
                     getRowLabel={r => r.summary.source || r.session.id}
-                    emptyTitle={bi(locale, 'No transfer sessions', 'لا توجد جلسات نقل')}
+                    emptyTitle={translate(locale, 'xwhmServer.transferTool.noTransferSessions')}
                   />
 
                   {activeSession && TRANSFER_SETUP_STATES.includes(activeSession.session.state) && (
@@ -1612,8 +1580,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     reversible={false}
                     open={removeSession !== null}
                     onOpenChange={(open) => { if (!open) setRemoveSession(null) }}
-                    title={bi(locale, 'Remove transfer session', 'حذف جلسة النقل')}
-                    description={bi(locale, 'The session and its results are deleted. Copied accounts stay on this server.', 'تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم.')}
+                    title={translate(locale, 'xwhmServer.transferTool.removeTransferSession')}
+                    description={translate(locale, 'xwhmServer.transferTool.sessionResultsDeletedCopiedAccounts')}
                     targetLabel={removeSession?.summary.source || (removeSession?.session.id ?? '')}
                     confirmLabel={t('common.delete')}
                     destructive
@@ -1621,7 +1589,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                       if (!removeSession) return
                       try {
                         await apiDelete(`/api/transfers/sessions/${removeSession.session.id}`, { expectedRevision: removeSession.revision })
-                        pushToast({ title: bi(locale, 'Transfer session removed', 'تم حذف جلسة النقل'), tone: 'ok' })
+                        pushToast({ title: translate(locale, 'xwhmServer.transferTool.transferSessionRemoved'), tone: 'ok' })
                         await loadAll()
                       } catch (err) {
                         const info = extractErrorInfo(err, locale)

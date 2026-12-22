@@ -20,7 +20,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
@@ -35,32 +35,27 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
 import { BundlePackages, type ReviewChange } from './package-jobs.tsx'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { PluginsSection } from './plugins-section.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { PearPackages } from './PearPackages.tsx'
+import './messages.ts'
 
 /** Catalog categories as the server codes them; runtimes keep their product names. */
-const CATEGORY_LABELS: Record<string, readonly [string, string]> = {
-  cache: ['Caching', 'التخزين المؤقت'],
-  developer: ['Developer tools', 'أدوات المطورين'],
-  go: ['Go', 'Go'],
-  java: ['Java', 'Java'],
-  media: ['Media', 'الوسائط'],
-  nodejs: ['Node.js', 'Node.js'],
-  perl: ['Perl', 'Perl'],
-  php: ['PHP', 'PHP'],
-  python: ['Python', 'Python'],
-  security: ['Security', 'الأمان'],
-  utilities: ['Utilities', 'أدوات مساعدة'],
+const CATEGORY_LABELS: Record<string, string> = {
+  cache: 'xwhmSoftware.softwareCenter.categoryLabels.cache',
+  developer: 'xwhmSoftware.softwareCenter.categoryLabels.developer',
+  media: 'xwhmSoftware.softwareCenter.categoryLabels.media',
+  security: 'xwhmSoftware.softwareCenter.categoryLabels.security',
+  utilities: 'xwhmSoftware.softwareCenter.categoryLabels.utilities',
 }
+const RUNTIME_NAMES: Record<string, string> = { go: 'Go', java: 'Java', nodejs: 'Node.js', perl: 'Perl', php: 'PHP', python: 'Python' }
 
 function categoryLabel(locale: 'en' | 'ar', code: string): string {
-  const label = CATEGORY_LABELS[code]
-  return label ? bi(locale, label[0], label[1]) : stateLabel(locale, code)
+  const key = CATEGORY_LABELS[code]
+  return key ? translate(locale, key) : RUNTIME_NAMES[code] ?? stateLabel(locale, code)
 }
 
 const CATALOG_FILTER_CATEGORIES = ['cache', 'media', 'security', 'developer', 'utilities'] as const
@@ -223,7 +218,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     },
     feedback: (
       <>
-        {stale && <ErrorState message={t('softwareCenter.stale')} onRetry={() => void reload()} />}
+        {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />}
         {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
         {run.job && <JobProgress job={run.job} />}
         <RunningJobs kindPrefix="packages." except={run.job?.id} />
@@ -253,7 +248,7 @@ function ComponentTable({
   const columns = useMemo<DataTableColumn<SoftwareComponentRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Component', 'المكوّن'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.component'),
       cell: r => (
         <div className="space-y-0.5">
           <div className="font-medium text-text">{r.name}</div>
@@ -270,14 +265,14 @@ function ComponentTable({
     },
     {
       id: 'category',
-      header: bi(locale, 'Category', 'الفئة'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.category'),
       cell: r => (r.phpVersion ? <Tech>{`PHP ${r.phpVersion}`}</Tech> : categoryLabel(locale, r.category)),
       sortValue: r => r.category,
       mobileRole: 'secondary',
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       cell: r => r.activeJob ? <StatusBadge label={t('progress.status.running')} tone="info" /> :
         pendingId === r.id ? <StatusBadge label={t('common.pending')} tone="info" /> :
         <ServiceStateBadge state={r.state} locale={locale} />,
@@ -286,7 +281,7 @@ function ComponentTable({
     },
     {
       id: 'estimate',
-      header: bi(locale, 'Footprint', 'الاستهلاك المقدر'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.footprint'),
       align: 'end',
       className: 'max-sm:col-start-2 max-sm:row-start-1',
       cell: r => (
@@ -297,7 +292,7 @@ function ComponentTable({
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => {
@@ -316,7 +311,7 @@ function ComponentTable({
                 disabled={busy || !canManage}
                 onClick={() => onAction('install', r.id)}
               >
-                {bi(locale, 'Install', 'تثبيت')}
+                {translate(locale, 'xwhmSoftware.common.install')}
               </Button>
             )}
             {canRemove && (
@@ -326,7 +321,7 @@ function ComponentTable({
                 disabled={busy || !canManage}
                 onClick={() => onAction('remove', r.id)}
               >
-                {bi(locale, 'Remove', 'إزالة')}
+                {translate(locale, 'xwhmSoftware.common.remove')}
               </Button>
             )}
           </div>
@@ -373,18 +368,18 @@ function PreviewChangeDialog({
       onOpenChange={open => {
         if (!open && !busy) onClose()
       }}
-      title={bi(locale, 'Package change preview', 'معاينة تغييرات الحزم')}
+      title={translate(locale, 'xwhmSoftware.softwareCenter.packageChangePreview')}
       description={
         preview?.state === 'ready'
-          ? bi(locale, 'Review the package transaction before submitting the host job.', 'راجع معاملة الحزم قبل إرسال مهمة الخادم.')
-          : biTpl(locale, 'Transaction refused: {reason}', 'تم رفض المعاملة: {reason}', {
+          ? translate(locale, 'xwhmSoftware.softwareCenter.reviewPackageTransactionBeforeSubmitting')
+          : translate(locale, 'xwhmSoftware.softwareCenter.transactionRefusedReason', {
               reason: preview?.message ?? preview?.reason ?? 'unavailable',
             })
       }
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>
-            {bi(locale, 'Cancel', 'إلغاء')}
+            {translate(locale, 'common.cancel')}
           </Button>
           <Button
             variant={preview?.action === 'remove' ? 'danger' : 'primary'}
@@ -392,34 +387,34 @@ function PreviewChangeDialog({
             disabled={busy || stale || preview?.state !== 'ready'}
             onClick={onConfirm}
           >
-            {preview?.action === 'remove' ? t('softwareCenter.remove') : t('softwareCenter.install')}
+            {preview?.action === 'remove' ? t('xwhmSoftware.softwareCenter.remove') : t('xwhmSoftware.softwareCenter.install')}
           </Button>
         </>
       }
     >
       {preview && (
         <div className="space-y-6">
-          {stale && <ErrorState message={t('softwareCenter.stale')} />}
+          {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} />}
           <FactGrid
             columns={2}
             items={[
               {
                 id: 'mem',
-                label: bi(locale, 'Estimated memory', 'الذاكرة المقدرة'),
+                label: translate(locale, 'xwhmSoftware.softwareCenter.estimatedMemory'),
                 value: formatBytes(preview.estimate.memoryMb * 1048576, locale),
               },
               {
                 id: 'disk',
-                label: bi(locale, 'Estimated disk', 'المساحة المقدرة'),
+                label: translate(locale, 'xwhmSoftware.softwareCenter.estimatedDisk'),
                 value: formatBytes(preview.estimate.diskMb * 1048576, locale),
               },
             ]}
           />
 
-          <p className="wrap-anywhere">{t('softwareCenter.reviewed')} <Tech>{preview.packageNames.join(', ')}</Tech></p>
+          <p className="wrap-anywhere">{t('xwhmSoftware.softwareCenter.reviewed')} <Tech>{preview.packageNames.join(', ')}</Tech></p>
           {preview.packages.upgrade.length > 0 && (
             <div className="space-y-2">
-              <p className="text-[13px] font-semibold text-text">{t('softwareCenter.upgrades')}</p>
+              <p className="text-[13px] font-semibold text-text">{t('xwhmSoftware.softwareCenter.upgrades')}</p>
               <ul className="ps-5 text-[13px] text-text-2">
                 {preview.packages.upgrade.map(p => (
                   <li key={p.name}><Tech>{`${p.name} ${p.from ?? '—'} → ${p.to ?? '—'}`}</Tech></li>
@@ -430,7 +425,7 @@ function PreviewChangeDialog({
 
           {preview.packages.install.length > 0 && (
             <div className="space-y-1">
-              <p className="text-[13px] font-semibold text-text">{bi(locale, 'Packages to install', 'حزم للتثبيت')}</p>
+              <p className="text-[13px] font-semibold text-text">{translate(locale, 'xwhmSoftware.softwareCenter.packagesInstall')}</p>
               <ul className="ps-5 text-[13px] text-text-2">
                 {preview.packages.install.map(p => (
                   <li key={p.name}><Tech>{`${p.name} ${p.to ?? ''}`}</Tech></li>
@@ -441,7 +436,7 @@ function PreviewChangeDialog({
 
           {preview.packages.remove.length > 0 && (
             <div className="space-y-1">
-              <p className="text-[13px] font-semibold text-text">{bi(locale, 'Packages to remove', 'حزم للإزالة')}</p>
+              <p className="text-[13px] font-semibold text-text">{translate(locale, 'xwhmSoftware.softwareCenter.packagesRemove')}</p>
               <ul className="ps-5 text-[13px] text-text-2">
                 {preview.packages.remove.map(p => (
                   <li key={p.name}><Tech>{p.name}</Tech></li>
@@ -453,7 +448,7 @@ function PreviewChangeDialog({
           {preview.extraRemovals.length > 0 && (
             <div className="rounded-control border border-warn-line bg-warn-soft p-3 space-y-2">
               <p className="text-[13px] font-semibold text-text">
-                {bi(locale, 'Additional packages will also be removed:', 'ستُزال حزم إضافية أيضاً:')}
+                {translate(locale, 'xwhmSoftware.softwareCenter.additionalPackagesAlsoRemoved')}
               </p>
               <p className="text-[13px] font-mono text-text-2">
                 <Tech>{preview.extraRemovals.join(', ')}</Tech>
@@ -489,7 +484,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capState} />}
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: sc.loading || sc.busy,
           onClick: () => void sc.load(),
@@ -506,7 +501,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'catalog',
-              label: bi(locale, 'Software center', 'مركز البرمجيات'),
+              label: translate(locale, 'xwhmSoftware.common.softwareCenter'),
               content: (
                 <ComponentTable
                   rows={filteredCatalog}
@@ -514,12 +509,12 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
                   {...sc.table}
                   toolbarExtra={
                     <Select
-                      ariaLabel={bi(locale, 'Category', 'الفئة')}
+                      ariaLabel={translate(locale, 'xwhmSoftware.softwareCenter.category')}
                       value={categoryFilter}
                       onValueChange={setCategoryFilter}
                       className="w-44"
                       options={[
-                        { value: '', label: bi(locale, 'All categories', 'جميع الفئات') },
+                        { value: '', label: translate(locale, 'xwhmSoftware.softwareCenter.allCategories') },
                         ...CATALOG_FILTER_CATEGORIES.map(value => ({ value, label: categoryLabel(locale, value) })),
                       ]}
                     />
@@ -529,7 +524,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
             },
             {
               value: 'distro',
-              label: bi(locale, 'OS distribution packages', 'حزم توزيعة النظام'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.osDistributionPackages'),
               content: (
                 <ComponentTable
                   rows={distroRows}
@@ -537,15 +532,15 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
                   {...sc.table}
                   toolbarExtra={
                     <Select
-                      ariaLabel={bi(locale, 'Scope', 'النطاق')}
+                      ariaLabel={translate(locale, 'xwhmSoftware.softwareCenter.scope')}
                       value={distroPageFilter}
                       onValueChange={setDistroPageFilter}
                       className="w-44"
                       options={[
-                        { value: '', label: bi(locale, 'All scopes', 'جميع النطاقات') },
-                        { value: 'catalog', label: bi(locale, 'Catalog', 'الدليل') },
-                        { value: 'runtime', label: bi(locale, 'Runtimes', 'بيئات التشغيل') },
-                        { value: 'module', label: bi(locale, 'Modules', 'الوحدات') },
+                        { value: '', label: translate(locale, 'xwhmSoftware.softwareCenter.allScopes') },
+                        { value: 'catalog', label: translate(locale, 'xwhmSoftware.softwareCenter.catalog') },
+                        { value: 'runtime', label: translate(locale, 'xwhmSoftware.softwareCenter.runtimes') },
+                        { value: 'module', label: translate(locale, 'xwhmSoftware.softwareCenter.modules') },
                       ]}
                     />
                   }
@@ -554,7 +549,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
             },
             {
               value: 'plugin',
-              label: bi(locale, 'Panel plugins', 'إضافات اللوحة'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.panelPlugins'),
               content: <PluginsSection />,
             },
           ]}
@@ -608,32 +603,32 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
   const envColumns = useMemo<DataTableColumn<{ name: string; account: string; version: string; state: string; revision: string }>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Environment', 'البيئة'),
+      header: translate(locale, 'xwhmSoftware.common.environment'),
       cell: r => <Tech>{r.name}</Tech>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: r => <Tech>{r.account}</Tech>,
       sortValue: r => r.account,
       mobileRole: 'secondary',
     },
     {
       id: 'version',
-      header: bi(locale, 'Python', 'إصدار Python'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.python'),
       cell: r => <Tech>{`Python ${r.version}`}</Tech>,
       mobileRole: 'metric',
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       cell: r => <ServiceStateBadge state={r.state === 'failed' ? 'failed' : r.state === 'running' ? 'queued' : 'ready'} locale={locale} />,
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -659,7 +654,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capState} />}
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: sc.loading || sc.busy,
           onClick: () => {
@@ -679,7 +674,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'runtimes',
-              label: bi(locale, 'System runtimes', 'بيئات تشغيل النظام'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.systemRuntimes'),
               content: (
                 <ComponentTable
                   rows={filtered}
@@ -687,12 +682,12 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                   {...sc.table}
                   toolbarExtra={
                     <Select
-                      ariaLabel={bi(locale, 'Runtime family', 'عائلة التشغيل')}
+                      ariaLabel={translate(locale, 'xwhmSoftware.softwareCenter.runtimeFamily')}
                       value={runtimeFilter}
                       onValueChange={setRuntimeFilter}
                       className="w-40"
                       options={[
-                        { value: '', label: bi(locale, 'All runtimes', 'الكل') },
+                        { value: '', label: translate(locale, 'xwhmSoftware.softwareCenter.allRuntimes') },
                         { value: 'nodejs', label: 'Node.js' },
                         { value: 'python', label: 'Python' },
                         { value: 'go', label: 'Go' },
@@ -705,7 +700,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
             },
             {
               value: 'python-envs',
-              label: bi(locale, 'Python virtual environments', 'بيئات Python الافتراضية'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.pythonVirtualEnvironments'),
               content: pyError ? (
                 <ErrorState
                   tone="warn"
@@ -717,9 +712,9 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
               ) : (
                 <div className="space-y-4">
                   <Card>
-                    <CardHeader title={bi(locale, 'Create Python environment', 'إنشاء بيئة Python')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.createPythonEnvironment')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={bi(locale, 'Account', 'الحساب')} className="min-w-[180px]">
+                      <Field label={translate(locale, 'xwhmSoftware.common.account')} className="min-w-[180px]">
                         {({ id }) => (
                           <Select
                             id={id}
@@ -730,7 +725,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Python version', 'إصدار Python')} className="w-40">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.pythonVersion')} className="w-40">
                         {({ id }) => (
                           <Select
                             id={id}
@@ -741,7 +736,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Environment name', 'اسم البيئة')} className="min-w-[200px]">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.environmentName')} className="min-w-[200px]">
                         {({ id }) => (
                           <Input
                             id={id}
@@ -773,7 +768,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                               },
                             })
                             setPyName('')
-                            pushToast({ title: bi(locale, 'Python environment created.', 'تم إنشاء بيئة Python.'), tone: 'ok' })
+                            pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.pythonEnvironmentCreated'), tone: 'ok' })
                             await loadPython()
                           } catch (err) {
                             sc.setError(parseApiFailure(err, locale))
@@ -782,7 +777,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                           }
                         }}
                       >
-                        {bi(locale, 'Create environment', 'إنشاء البيئة')}
+                        {translate(locale, 'xwhmSoftware.softwareCenter.createEnvironment')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -792,7 +787,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                     columns={envColumns}
                     getRowId={r => `${r.account}/${r.name}`}
                     getRowLabel={r => r.name}
-                    emptyTitle={bi(locale, 'No virtual environments', 'لا توجد بيئات افتراضية')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noVirtualEnvironments')}
                   />
                 </div>
               ),
@@ -816,8 +811,8 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setConfirmRemoveEnv(null)
         }}
-        title={bi(locale, 'Remove Python environment?', 'إزالة بيئة Python؟')}
-        description={bi(locale, 'The environment folder and its installed packages are deleted from the account.', 'يُحذف مجلد البيئة والحزم المثبتة فيه من الحساب.')}
+        title={translate(locale, 'xwhmSoftware.softwareCenter.removePythonEnvironment')}
+        description={translate(locale, 'xwhmSoftware.softwareCenter.environmentFolderInstalledPackagesDeleted')}
         targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : ''}
         destructive
         onConfirm={async () => {
@@ -830,7 +825,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
               name: confirmRemoveEnv.name,
             },
           })
-          pushToast({ title: bi(locale, 'Environment removed.', 'تمت إزالة البيئة.'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.environmentRemoved'), tone: 'ok' })
           await loadPython()
         }}
       />
@@ -860,7 +855,7 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capState} />}
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: sc.loading || sc.busy,
           onClick: () => void sc.load(),
@@ -875,7 +870,7 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'modules',
-            label: bi(locale, 'Modules', 'الوحدات'),
+            label: translate(locale, 'xwhmSoftware.softwareCenter.modules'),
             content: sc.loading && !sc.view ? (
                 <TableSkeleton rows={6} columns={5} />
               ) : (
@@ -885,14 +880,14 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
                   {...sc.table}
                   toolbarExtra={
                     <Select
-                      ariaLabel={bi(locale, 'Module group', 'مجموعة الوحدات')}
+                      ariaLabel={translate(locale, 'xwhmSoftware.softwareCenter.moduleGroup')}
                       value={groupFilter}
                       onValueChange={setGroupFilter}
                       className="w-44"
                       options={[
-                        { value: '', label: bi(locale, 'All modules', 'جميع الوحدات') },
+                        { value: '', label: translate(locale, 'xwhmSoftware.softwareCenter.allModules') },
                         ...(sc.view?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
-                        { value: 'perl', label: bi(locale, 'Perl modules', 'وحدات Perl') },
+                        { value: 'perl', label: translate(locale, 'xwhmSoftware.softwareCenter.perlModules') },
                       ]}
                     />
                   }
@@ -1038,7 +1033,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         expectedRevision: siteView.offer.revision,
       })
       await reload()
-      pushToast({ title: bi(locale, 'Catalog offer updated.', 'تم تحديث عروض الدليل.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.catalogOfferUpdated'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -1061,8 +1056,8 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       pushToast({
         title:
           res.import?.outcome === 'imported'
-            ? bi(locale, 'Signed catalog imported.', 'تم استيراد الدليل الموقع.')
-            : biTpl(locale, 'Catalog import refused: {reason}', 'تم رفض استيراد الدليل: {reason}', {
+            ? translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogImported')
+            : translate(locale, 'xwhmSoftware.softwareCenter.catalogImportRefusedReason', {
                 reason: res.import?.reason ?? 'invalid',
               }),
         tone: res.import?.outcome === 'imported' ? 'ok' : 'bad',
@@ -1097,7 +1092,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         setUploadProgress(Math.min(100, Math.round(((offset + bytes.length) / releaseFile.size) * 100)))
       }
       setReleaseFile(null)
-      pushToast({ title: bi(locale, 'Release artifact verified and stored.', 'تم التحقق من حزمة الإصدار وحفظها.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.releaseArtifactVerifiedStored'), tone: 'ok' })
       await load()
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -1117,7 +1112,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         `/api/server/software/one-click?domainId=${encodeURIComponent(deployDomainId)}${deployPath.trim() ? `&path=${encodeURIComponent(deployPath.trim())}` : ''}`,
       )
       if (!targetInfo.target.revision || !targetInfo.target.writesAvailable) {
-        throw new Error(bi(locale, 'Target domain is not ready for deployment.', 'النطاق المحدد غير جاهز للنشر.'))
+        throw new Error(translate(locale, 'xwhmSoftware.softwareCenter.targetDomainNotReadyDeployment'))
       }
       const res = await apiPost<{ job: { id: string } }>('/api/server/software/one-click/deploy', {
         domainId: deployDomainId,
@@ -1128,7 +1123,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         expectedCatalogRevision: catalogRev,
       })
       setJobReceipt(res.job)
-      pushToast({ title: bi(locale, 'One-click deployment job submitted.', 'تم إرسال مهمة النشر السريع.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.oneclickDeploymentJobSubmitted'), tone: 'ok' })
       await load()
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -1140,7 +1135,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
   const catalogColumns = useMemo<DataTableColumn<SiteCatalogApp>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Application', 'التطبيق'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.application'),
       cell: r => (
         <div>
           <div className="font-medium text-text">{r.name}</div>
@@ -1152,7 +1147,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
     },
     {
       id: 'versions',
-      header: bi(locale, 'Versions (stored)', 'الإصدارات (المخزنة)'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.versionsStored'),
       cell: r => (
         <div className="flex flex-wrap gap-1.5">
           {r.versions.map(v => (
@@ -1168,14 +1163,14 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
     },
     {
       id: 'offered',
-      header: bi(locale, 'Offered to accounts', 'متاح للحسابات'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.offeredAccounts'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
         <Switch
           checked={offeredSet.has(r.id)}
           disabled={busy || siteView?.host?.catalog.state !== 'read'}
-          label={offeredSet.has(r.id) ? bi(locale, 'Offered', 'معروض') : bi(locale, 'Hidden', 'مخفي')}
+          label={offeredSet.has(r.id) ? translate(locale, 'xwhmSoftware.softwareCenter.offered') : translate(locale, 'xwhmSoftware.softwareCenter.hidden')}
           onCheckedChange={val => void toggleOffer(r.id, val)}
         />
       ),
@@ -1185,37 +1180,37 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
   const instanceColumns = useMemo<DataTableColumn<SiteInstanceRow>[]>(() => [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: r => <Tech>{r.username}</Tech>,
       sortValue: r => r.username,
       mobileRole: 'secondary',
     },
     {
       id: 'site',
-      header: bi(locale, 'Site', 'الموقع'),
+      header: translate(locale, 'xwhmSoftware.common.site'),
       cell: r => <Tech>{r.path ? `${r.domain}/${r.path}` : r.domain}</Tech>,
       sortValue: r => r.domain,
       mobileRole: 'primary',
     },
     {
       id: 'app',
-      header: bi(locale, 'Application', 'التطبيق'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.application'),
       cell: r => apps.find(a => a.id === r.appId)?.name ?? r.appId,
     },
     {
       id: 'version',
-      header: bi(locale, 'Version', 'الإصدار'),
+      header: translate(locale, 'xwhmSoftware.common.version'),
       cell: r => <Tech>{r.version}</Tech>,
       mobileRole: 'metric',
     },
     {
       id: 'updated',
-      header: bi(locale, 'Updated', 'التحديث'),
+      header: translate(locale, 'xwhmSoftware.softwareCenter.updated'),
       cell: r => <TimestampCell value={r.updatedAt} locale={locale} />,
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => {
@@ -1230,7 +1225,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                 disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
                 onClick={() => setConfirmInstance({ row: r, action: 'update', nextVersion: latest })}
               >
-                {biTpl(locale, 'Update to {v}', 'ترقية إلى {v}', { v: latest })}
+                {translate(locale, 'xwhmSoftware.softwareCenter.updateV', { v: latest })}
               </Button>
             )}
             <Button
@@ -1239,7 +1234,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
               disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
               onClick={() => setConfirmInstance({ row: r, action: 'remove' })}
             >
-              {bi(locale, 'Uninstall', 'إلغاء التثبيت')}
+              {translate(locale, 'xwhmSoftware.softwareCenter.uninstall')}
             </Button>
           </div>
         )
@@ -1252,7 +1247,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       apps.flatMap(app =>
         app.versions.map(ver => ({
           value: `${app.id}|${ver}`,
-          label: `${app.name} ${ver}${app.stored.includes(ver) ? ` (${bi(locale, 'Stored', 'مخزن')})` : ''}`,
+          label: `${app.name} ${ver}${app.stored.includes(ver) ? ` (${translate(locale, 'xwhmSoftware.softwareCenter.stored')})` : ''}`,
         })),
       ),
     [apps, locale],
@@ -1271,7 +1266,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -1288,7 +1283,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
           items={[
             {
               value: 'catalog',
-              label: bi(locale, 'Catalog & offers', 'الدليل والعروض'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.catalogOffers'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -1296,7 +1291,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     columns={catalogColumns}
                     getRowId={r => r.id}
                     getRowLabel={r => r.name}
-                    emptyTitle={bi(locale, 'No signed catalog loaded', 'لم يتم تحميل دليل موقع')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noSignedCatalogLoaded')}
                   />
 
                   <Card>
@@ -1306,25 +1301,25 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         items={[
                           {
                             id: 'trust',
-                            label: bi(locale, 'Signing trust', 'ثقة التوقيع'),
+                            label: translate(locale, 'xwhmSoftware.softwareCenter.signingTrust'),
                             value: <ServiceStateBadge state={siteView?.host?.trust.state ?? 'unavailable'} locale={locale} />,
                           },
                           {
                             id: 'keys',
-                            label: bi(locale, 'Key IDs', 'معرفات المفاتيح'),
+                            label: translate(locale, 'xwhmSoftware.softwareCenter.keyIds'),
                             value: siteView?.host?.trust.keyIds.join(', ') || '—',
                             technical: true,
                           },
                           {
                             id: 'seq',
-                            label: bi(locale, 'Catalog sequence', 'تسلسل الدليل'),
+                            label: translate(locale, 'xwhmSoftware.softwareCenter.catalogSequence'),
                             value: siteView?.host?.catalog.sequence !== null && siteView?.host?.catalog.sequence !== undefined
                               ? formatNumber(siteView.host.catalog.sequence, locale)
                               : '—',
                           },
                           {
                             id: 'expires',
-                            label: bi(locale, 'Expires', 'تاريخ الانتهاء'),
+                            label: translate(locale, 'xwhmSoftware.softwareCenter.expires'),
                             value: <TimestampCell value={siteView?.host?.catalog.expiresAt} locale={locale} />,
                           },
                         ]}
@@ -1333,15 +1328,11 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                   </Card>
 
                   <Card>
-                    <CardHeader title={bi(locale, 'Import signed catalog envelope', 'استيراد ملف الدليل الموقع')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />
                     <CardBody className="flex flex-wrap items-center gap-4">
                       {siteView && !siteView.actions.importCatalog && (
                         <p role="note" className="w-full text-sm text-muted">
-                          {bi(
-                            locale,
-                            'This server has no catalog trust key, so it cannot import catalogs, upload releases or install applications.',
-                            'لا يملك هذا الخادم مفتاح ثقة للدليل، لذا لا يستطيع استيراد الأدلة أو رفع الإصدارات أو تثبيت التطبيقات.',
-                          )}
+                          {translate(locale, 'xwhmSoftware.softwareCenter.serverHasNoCatalogTrust')}
                         </p>
                       )}
                       <input
@@ -1349,11 +1340,11 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         accept="application/json,.json"
                         disabled={busy}
                         onChange={e => setCatalogFile(e.target.files?.[0] ?? null)}
-                        aria-label={bi(locale, 'Signed catalog file', 'ملف الدليل الموقع')}
+                        aria-label={translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogFile')}
                         className="ds-input max-w-md"
                       />
                       <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.importCatalog || !catalogFile} onClick={() => void importCatalog()}>
-                        {bi(locale, 'Import catalog', 'استيراد الدليل')}
+                        {translate(locale, 'xwhmSoftware.softwareCenter.importCatalog')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -1362,7 +1353,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             },
             {
               value: 'instances',
-              label: bi(locale, 'Installed copies & releases', 'النسخ المثبتة والإصدارات'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.installedCopiesReleases'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -1370,13 +1361,13 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     columns={instanceColumns}
                     getRowId={r => r.revision}
                     getRowLabel={r => `${r.username} ${r.domain}`}
-                    emptyTitle={bi(locale, 'No installed applications', 'لا توجد تطبيقات مثبتة')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noInstalledApplications')}
                   />
 
                   <Card>
-                    <CardHeader title={bi(locale, 'Upload signed release archive', 'رفع أرشيف إصدار موقع')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.uploadSignedReleaseArchive')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={bi(locale, 'Release', 'الإصدار')} className="min-w-[240px]">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.release')} className="min-w-[240px]">
                         {({ id }) => (
                           <Select
                             id={id}
@@ -1391,13 +1382,13 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         type="file"
                         disabled={busy}
                         onChange={e => setReleaseFile(e.target.files?.[0] ?? null)}
-                        aria-label={bi(locale, 'Release file', 'ملف الإصدار')}
+                        aria-label={translate(locale, 'xwhmSoftware.softwareCenter.releaseFile')}
                         className="ds-input max-w-md"
                       />
                       <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.uploadRelease || !releaseKey || !releaseFile} onClick={() => void uploadRelease()}>
                         {uploadProgress !== null
-                          ? biTpl(locale, 'Uploading {pct}%', 'جارٍ الرفع {pct}%', { pct: uploadProgress })
-                          : bi(locale, 'Upload release', 'رفع الإصدار')}
+                          ? translate(locale, 'xwhmSoftware.common.uploadingPct', { pct: uploadProgress })
+                          : translate(locale, 'xwhmSoftware.softwareCenter.uploadRelease')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -1406,7 +1397,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             },
             {
               value: 'deploy',
-              label: bi(locale, 'One-click deploy', 'النشر بنقرة واحدة'),
+              label: translate(locale, 'xwhmSoftware.softwareCenter.oneclickDeploy'),
               content: oneClickError ? (
                 <ErrorState
                   tone="warn"
@@ -1418,16 +1409,12 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
               ) : (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Deploy signed application onto domain', 'نشر تطبيق موقع على نطاق')}
-                    subtitle={bi(
-                      locale,
-                      'Select an active domain, offered application, and optional subdirectory.',
-                      'اختر نطاقاً نشطاً وتطبيقاً معروضاً ومساراً فرعياً اختيارياً.',
-                    )}
+                    title={translate(locale, 'xwhmSoftware.softwareCenter.deploySignedApplicationOntoDomain')}
+                    subtitle={translate(locale, 'xwhmSoftware.softwareCenter.selectActiveDomainOfferedApplication')}
                   />
                   <CardBody className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                      <Field label={bi(locale, 'Target domain', 'النطاق المستهدف')}>
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.targetDomain')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -1441,7 +1428,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Application', 'التطبيق')}>
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.application')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -1456,7 +1443,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Version', 'الإصدار')}>
+                      <Field label={translate(locale, 'xwhmSoftware.common.version')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -1468,7 +1455,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         )}
                       </Field>
                       <FolderPathField
-                        label={bi(locale, 'Subdirectory (optional)', 'المجلد الفرعي (اختياري)')}
+                        label={translate(locale, 'xwhmSoftware.softwareCenter.subdirectoryOptional')}
                         value={deployPath}
                         onChange={setDeployPath}
                         expect="any"
@@ -1480,11 +1467,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     </div>
                     {oneClick && !oneClick.actions.deploy && (
                       <p role="note" className="text-sm text-muted">
-                        {bi(
-                          locale,
-                          'This server cannot deploy applications: it has no verified release to install.',
-                          'لا يستطيع هذا الخادم نشر التطبيقات: لا يوجد لديه إصدار موثّق للتثبيت.',
-                        )}
+                        {translate(locale, 'xwhmSoftware.softwareCenter.serverCannotDeployApplicationsHas')}
                       </p>
                     )}
                     <Button
@@ -1494,7 +1477,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                       disabled={busy || !oneClick?.actions.deploy || !deployDomainId || !deployAppId || !deployVersion}
                       onClick={() => void deployOneClick()}
                     >
-                      {bi(locale, 'Deploy application', 'نشر التطبيق')}
+                      {translate(locale, 'xwhmSoftware.softwareCenter.deployApplication')}
                     </Button>
                   </CardBody>
                 </Card>
@@ -1512,13 +1495,13 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         }}
         title={
           confirmInstance?.action === 'update'
-            ? bi(locale, 'Update installed application?', 'تحديث التطبيق المثبت؟')
-            : bi(locale, 'Uninstall application?', 'إلغاء تثبيت التطبيق؟')
+            ? translate(locale, 'xwhmSoftware.softwareCenter.updateInstalledApplication')
+            : translate(locale, 'xwhmSoftware.softwareCenter.uninstallApplication')
         }
         description={
           confirmInstance?.action === 'update'
-            ? bi(locale, 'The application files are replaced with the new version, and the site may be unavailable meanwhile. A recovery copy is made first. This page has no undo.', 'تُستبدل ملفات التطبيق بالإصدار الجديد، وقد لا يعمل الموقع خلال ذلك. تُنشأ نسخة استرداد أولًا. لا يوجد تراجع من هذه الصفحة.')
-            : bi(locale, 'The application files are deleted. Its database moves to the trash, where you can restore it.', 'تُحذف ملفات التطبيق. تنتقل قاعدة بياناته إلى السلة ويمكنك استعادتها منها.')
+            ? translate(locale, 'xwhmSoftware.softwareCenter.applicationFilesReplacedNewVersion')
+            : translate(locale, 'xwhmSoftware.softwareCenter.applicationFilesDeletedCannotUndone')
         }
         targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : ''}
         destructive={confirmInstance?.action === 'remove'}
@@ -1534,7 +1517,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             ...(action === 'update' && nextVersion ? { version: nextVersion } : {}),
           })
           setJobReceipt(res.job)
-          pushToast({ title: bi(locale, 'Application job submitted.', 'تم إرسال مهمة التطبيق.'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.applicationJobSubmitted'), tone: 'ok' })
           await load()
         }}
       />

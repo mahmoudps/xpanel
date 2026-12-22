@@ -1,6 +1,6 @@
 import { Bdi, IsolatedText } from '../../../components/index.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
-import { bi } from './shared.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface CleanupRow {
   readonly kind: 'file' | 'dns-record' | 'htaccess-block'
@@ -23,17 +23,14 @@ export function TransferCleanup({ rows, selected, disabled, onChange }: Props) {
   const { locale } = useI18n()
   const chosen = cleanupIndices(rows, selected)
   const labels = {
-    file: bi(locale, 'Move to Trash', 'نقل إلى سلة المهملات'),
-    'dns-record': bi(locale, 'Exclude record', 'استبعاد السجل'),
-    'htaccess-block': bi(locale, 'Remove the old PHP handler', 'إزالة معالج PHP السابق'),
+    file: translate(locale, 'xwhmServer.transferCleanup.moveTrash'),
+    'dns-record': translate(locale, 'xwhmServer.transferCleanup.excludeRecord'),
+    'htaccess-block': translate(locale, 'xwhmServer.transferCleanup.removeOldPhpHandler'),
   }
   return <fieldset disabled={disabled} className="grid min-w-0 gap-4">
-    <legend className="font-semibold mb-2">{bi(locale, 'Clean up after transfer', 'تنظيف ما بعد النقل')}</legend>
+    <legend className="font-semibold mb-2">{translate(locale, 'xwhmServer.transferCleanup.cleanUpAfterTransfer')}</legend>
     <p className="text-sm text-muted">
-      <IsolatedText text={bi(locale,
-        'Clear an item to keep it. Selected files, original .htaccess files and excluded DNS records are saved together in the account’s Trash.',
-        'أزل علامة الاختيار للاحتفاظ بالعنصر. تُحفظ الملفات المحددة ونسخ ملفات .htaccess الأصلية وسجلات DNS المستبعدة معًا في سلة مهملات الحساب.',
-      )} tokens={['.htaccess', 'DNS']} />
+      <IsolatedText text={translate(locale, 'xwhmServer.transferCleanup.clearItemKeepSelectedFiles')} tokens={['.htaccess', 'DNS']} />
     </p>
     <div className="grid gap-4 md:grid-cols-2">
       {rows.map((row, index) => <label key={index} className="flex items-start gap-2 min-w-0 min-h-[44px]">

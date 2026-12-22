@@ -4,12 +4,13 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { passwordStrength } from '../../../lib/password-strength.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
+import './messages.ts'
 
 const ROUTE = '/api/server/root-password'
 
 /** Sets the password root signs in with over SSH and on the console, not the xWHM password. */
 export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }) {
-  const { locale, t, text, formatNum } = useSecurityText()
+  const { locale, t, formatNum } = useSecurityText()
   const { pushToast } = useToast()
   const { data, error: loadError } = useLiveResource(signal =>
     apiGet<{ readonly canChange: boolean; readonly requiredStrength: number; readonly secondFactor: boolean }>(ROUTE, { signal }))
@@ -25,7 +26,7 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
   const weak = password.length < 8
     ? t('auth.passwordMinLength')
     : strength < required
-      ? text('Strength {strength} of the required {required}.', 'القوة {strength} والمطلوب {required}.', {
+      ? t('xwhmSecurity.rootPasswordDialog.strengthStrengthRequiredRequired', {
           strength: formatNum(strength),
           required: formatNum(required),
         })
@@ -41,7 +42,7 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
         { currentPassword: current, password, ...(data?.secondFactor && { totpCode: code.trim() }) },
         { silentAuth: true },
       )
-      pushToast({ tone: 'ok', title: text('Root password changed', 'تم تغيير كلمة مرور root') })
+      pushToast({ tone: 'ok', title: t('xwhmSecurity.rootPasswordDialog.rootPasswordChanged') })
       onClose()
     } catch (err) {
       setCurrent('')
@@ -57,11 +58,8 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
       open
       onOpenChange={open => { if (!open) onClose() }}
       busy={busy}
-      title={text('Change root password', 'تغيير كلمة مرور root')}
-      description={text(
-        'The password root uses over SSH and on the server console. Your xWHM sign-in password does not change.',
-        'كلمة المرور التي يستخدمها root عبر SSH ومن وحدة تحكم الخادم. لا تتغير كلمة مرور دخولك إلى xWHM.',
-      )}
+      title={t('xwhmSecurity.common.changeRootPassword')}
+      description={t('xwhmSecurity.rootPasswordDialog.passwordRootUsesOverSsh')}
       footer={
         <>
           <Button variant="secondary" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
@@ -71,7 +69,7 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
             disabled={!data?.canChange || !current || (data.secondFactor && !code.trim()) || weak !== null || mismatch !== null}
             onClick={() => void save()}
           >
-            {text('Change password', 'تغيير كلمة المرور')}
+            {t('xwhmSecurity.rootPasswordDialog.changePassword')}
           </Button>
         </>
       }
@@ -84,9 +82,9 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
           />
         )}
         {data && !data.canChange && (
-          <ErrorState tone="warn" message={text('Sign in to xWHM directly as root to change it.', 'سجّل الدخول إلى xWHM مباشرة بحساب root لتغييرها.')} />
+          <ErrorState tone="warn" message={t('xwhmSecurity.rootPasswordDialog.signXwhmDirectlyRootChange')} />
         )}
-        <Field label={text('Your xWHM password', 'كلمة مرورك في xWHM')} required>
+        <Field label={t('xwhmSecurity.rootPasswordDialog.xwhmPassword')} required>
           {({ id }) => (
             <Input id={id} type="password" value={current} autoComplete="current-password" allowPasswordToggle required
               data-dialog-initial onChange={e => setCurrent(e.target.value)} />
@@ -100,7 +98,7 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
             )}
           </Field>
         )}
-        <Field label={text('New root password', 'كلمة مرور root الجديدة')} error={password ? weak : null} required>
+        <Field label={t('xwhmSecurity.rootPasswordDialog.newRootPassword')} error={password ? weak : null} required>
           {({ id, describedBy, invalid }) => (
             <Input id={id} type="password" value={password} autoComplete="new-password" required
               aria-describedby={describedBy} aria-invalid={invalid || undefined} onChange={e => setPassword(e.target.value)}

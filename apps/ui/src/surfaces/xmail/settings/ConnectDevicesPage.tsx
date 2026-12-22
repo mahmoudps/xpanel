@@ -14,7 +14,6 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import {
-  bi,
   CopyButton,
   formatApiError,
   KeyValueRow,
@@ -24,6 +23,8 @@ import {
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface MailClientEndpoint {
   readonly protocol: string
@@ -85,7 +86,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
   const [sendError, setSendError] = useState<string | null>(null)
 
   const notifyCopied = () => {
-    pushToast({ title: bi(locale, 'Copied to clipboard', 'تم النسخ إلى الحافظة'), tone: 'ok' })
+    pushToast({ title: translate(locale, 'xmailSettings.connectDevices.copiedClipboard'), tone: 'ok' })
   }
 
   const handleSendInstructions = async (e: FormEvent) => {
@@ -93,14 +94,14 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
     if (sending || targetForm.changedUnderneath) return
     const trimmed = targetEmail.trim()
     if (!trimmed) {
-      setSendError(bi(locale, 'Enter a recipient email address.', 'أدخل عنوان بريد إلكتروني مستلم.'))
+      setSendError(translate(locale, 'xmailSettings.connectDevices.enterRecipientEmailAddress'))
       return
     }
     setSending(true)
     setSendError(null)
     try {
       await apiPost('/api/webmail/connect-devices/send-instructions', { email: trimmed })
-      pushToast({ title: bi(locale, 'Setup instructions sent', 'تم إرسال تعليمات الإعداد'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.connectDevices.setupInstructionsSent'), tone: 'ok' })
     } catch (err) {
       setSendError(formatApiError(err, locale).message)
     } finally {
@@ -127,13 +128,13 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
               label={
                 mailSetup.hostname
                   ? mailSetup.hostname
-                  : bi(locale, 'Server hostname unavailable', 'اسم مضيف الخادم غير متاح')
+                  : translate(locale, 'xmailSettings.connectDevices.serverHostnameUnavailable')
               }
             />
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Download setup file', 'تنزيل ملف الإعداد'),
+          label: translate(locale, 'xmailSettings.connectDevices.downloadSetupFile'),
           icon: <Download className="size-4" />,
           disabled: loading || Boolean(loadError) || !primaryDownload,
           onClick: () => {
@@ -145,7 +146,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
             ? [
                 {
                   id: 'download-autoconfig',
-                  label: bi(locale, 'Download Thunderbird XML', 'تنزيل ملف Thunderbird XML'),
+                  label: translate(locale, 'xmailSettings.connectDevices.downloadThunderbirdXml'),
                   icon: <Download className="size-4" />,
                   onSelect: () => triggerDownload(autoconfigDownload.path),
                 },
@@ -155,7 +156,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
             ? [
                 {
                   id: 'download-dav-profile',
-                  label: bi(locale, 'Download CalDAV/CardDAV profile', 'تنزيل ملف CalDAV/CardDAV'),
+                  label: translate(locale, 'xmailSettings.connectDevices.downloadCaldavCarddavProfile'),
                   icon: <CalendarDays className="size-4" />,
                   onSelect: () => {
                     if (davSetup.profile) triggerDownload(davSetup.profile)
@@ -175,59 +176,55 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'mail',
-              label: bi(locale, 'IMAP & SMTP Mail', 'البريد (IMAP وSMTP)'),
+              label: translate(locale, 'xmailSettings.connectDevices.imapSmtpMail'),
               content: (
                 <div className="space-y-6">
                   {!mailSetup.hostname && (
                     <ErrorState
-                      title={bi(locale, 'Server hostname not configured', 'اسم مضيف الخادم غير مُعد')}
-                      message={bi(
-                        locale,
-                        'Ask the server administrator to save the server hostname before downloading device profiles.',
-                        'اطلب من مسؤول الخادم حفظ اسم المضيف قبل تنزيل ملفات إعداد الأجهزة.',
-                      )}
+                      title={translate(locale, 'xmailSettings.connectDevices.serverHostnameNotConfigured')}
+                      message={translate(locale, 'xmailSettings.connectDevices.askServerAdministratorSaveServer')}
                     />
                   )}
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <Card>
                       <CardHeader
-                        title={bi(locale, 'Connection credentials', 'بيانات الاتصال')}
+                        title={translate(locale, 'xmailSettings.connectDevices.connectionCredentials')}
                         actions={<Mail className="size-5 text-accent" aria-hidden="true" />}
                       />
                       <CardBody>
                         <KeyValueRow
-                          label={bi(locale, 'Username', 'اسم المستخدم')}
+                          label={translate(locale, 'xmailSettings.connectDevices.username')}
                           value={<TechnicalValue value={mailSetup.username} />}
-                          actions={<CopyButton value={mailSetup.username} label={bi(locale, 'Copy username', 'نسخ اسم المستخدم')} onCopied={notifyCopied} />}
+                          actions={<CopyButton value={mailSetup.username} label={translate(locale, 'xmailSettings.connectDevices.copyUsername')} onCopied={notifyCopied} />}
                         />
                         <KeyValueRow
-                          label={bi(locale, 'Mail server hostname', 'اسم خادم البريد')}
+                          label={translate(locale, 'xmailSettings.connectDevices.mailServerHostname')}
                           value={<TechnicalValue value={mailSetup.hostname} />}
                           actions={
                             mailSetup.hostname ? (
-                              <CopyButton value={mailSetup.hostname} label={bi(locale, 'Copy hostname', 'نسخ اسم المضيف')} onCopied={notifyCopied} />
+                              <CopyButton value={mailSetup.hostname} label={translate(locale, 'xmailSettings.connectDevices.copyHostname')} onCopied={notifyCopied} />
                             ) : undefined
                           }
                         />
                         <KeyValueRow
-                          label={bi(locale, 'Authentication', 'المصادقة')}
-                          value={bi(locale, 'Normal password (mailbox password)', 'كلمة مرور عادية (كلمة مرور صندوق البريد)')}
+                          label={translate(locale, 'xmailSettings.connectDevices.authentication')}
+                          value={translate(locale, 'xmailSettings.connectDevices.normalPasswordMailboxPassword')}
                         />
                         <KeyValueRow
                           label="POP3"
-                          value={bi(locale, 'Not offered (use IMAP)', 'غير متاح (استخدم IMAP)')}
+                          value={translate(locale, 'xmailSettings.connectDevices.notOfferedUseImap')}
                         />
                       </CardBody>
                     </Card>
 
                     <Card>
-                      <CardHeader title={bi(locale, 'Ports & encryption', 'المنافذ والتشفير')} />
+                      <CardHeader title={translate(locale, 'xmailSettings.connectDevices.portsEncryption')} />
                       <CardBody>
                         {mailSetup.incoming.map((ep, idx) => (
                           <KeyValueRow
                             key={`in-${idx}`}
-                            label={bi(locale, 'Incoming (IMAP)', 'البريد الوارد (IMAP)')}
+                            label={translate(locale, 'xmailSettings.connectDevices.incomingImap')}
                             value={
                               <div className="flex flex-wrap items-center gap-2">
                                 <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${formatNumber(ep.port, locale)}`} />
@@ -242,7 +239,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                         {mailSetup.outgoing.map((ep, idx) => (
                           <KeyValueRow
                             key={`out-${idx}`}
-                            label={bi(locale, 'Outgoing (SMTP)', 'البريد الصادر (SMTP)')}
+                            label={translate(locale, 'xmailSettings.connectDevices.outgoingSmtp')}
                             value={
                               <div className="flex flex-wrap items-center gap-2">
                                 <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${formatNumber(ep.port, locale)}`} />
@@ -260,12 +257,8 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
 
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Email setup instructions', 'إرسال تعليمات الإعداد بالبريد')}
-                      subtitle={bi(
-                        locale,
-                        'Send server settings (without passwords) to an email address.',
-                        'أرسل إعدادات الخادم (دون كلمة المرور) إلى عنوان بريد إلكتروني.',
-                      )}
+                      title={translate(locale, 'xmailSettings.connectDevices.emailSetupInstructions')}
+                      subtitle={translate(locale, 'xmailSettings.connectDevices.sendServerSettingsWithoutPasswords')}
                     />
                     <CardBody>
                       <form className="ds-form" onSubmit={(e) => { void handleSendInstructions(e) }} noValidate>
@@ -273,7 +266,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                         {sendError && <ErrorState message={sendError} />}
                         <div className="flex flex-wrap items-end gap-3">
                           <div className="min-w-0 grow basis-56">
-                            <Field label={bi(locale, 'Recipient email', 'البريد المستلم')} required>
+                            <Field label={translate(locale, 'xmailSettings.connectDevices.recipientEmail')} required>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -293,7 +286,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             loading={sending}
                             disabled={sending || targetForm.changedUnderneath || !mailSetup.hostname}
                           >
-                            {bi(locale, 'Send instructions', 'إرسال التعليمات')}
+                            {translate(locale, 'xmailSettings.connectDevices.sendInstructions')}
                           </Button>
                         </div>
                       </form>
@@ -304,11 +297,11 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
             },
             {
               value: 'dav',
-              label: bi(locale, 'CalDAV & CardDAV', 'التقويم وجهات الاتصال (DAV)'),
+              label: translate(locale, 'xmailSettings.connectDevices.caldavCarddav'),
               content: davSetup ? (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Calendar & contacts sync', 'مزامنة التقويم وجهات الاتصال')}
+                    title={translate(locale, 'xmailSettings.connectDevices.calendarContactsSync')}
                     actions={
                       davSetup.profile ? (
                         <Button
@@ -319,7 +312,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             if (davSetup.profile) triggerDownload(davSetup.profile)
                           }}
                         >
-                          {bi(locale, 'Download Apple profile', 'تنزيل ملف Apple')}
+                          {translate(locale, 'xmailSettings.connectDevices.downloadAppleProfile')}
                         </Button>
                       ) : undefined
                     }
@@ -327,37 +320,33 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                   <CardBody>
                     {!davSetup.server ? (
                       <ErrorState
-                        title={bi(locale, 'No HTTPS certificate covers this domain', 'لا توجد شهادة HTTPS تغطي هذا النطاق')}
-                        message={bi(
-                          locale,
-                          'Install an SSL/TLS certificate for your domain to enable CalDAV and CardDAV endpoints.',
-                          'ثبّت شهادة SSL/TLS لنطاقك لتفعيل روابط CalDAV وCardDAV.',
-                        )}
+                        title={translate(locale, 'xmailSettings.connectDevices.noHttpsCertificateCoversDomain')}
+                        message={translate(locale, 'xmailSettings.connectDevices.installSslTlsCertificateDomain')}
                       />
                     ) : (
                       <>
                         <KeyValueRow
-                          label={bi(locale, 'Login', 'اسم الدخول')}
+                          label={translate(locale, 'xmailSettings.connectDevices.login')}
                           value={<TechnicalValue value={davSetup.login} />}
-                          actions={<CopyButton value={davSetup.login} label={bi(locale, 'Copy login', 'نسخ اسم الدخول')} onCopied={notifyCopied} />}
+                          actions={<CopyButton value={davSetup.login} label={translate(locale, 'xmailSettings.connectDevices.copyLogin')} onCopied={notifyCopied} />}
                         />
                         <KeyValueRow
-                          label={bi(locale, 'Server URL', 'رابط الخادم')}
+                          label={translate(locale, 'xmailSettings.connectDevices.serverUrl')}
                           value={<TechnicalValue value={davSetup.server} />}
-                          actions={<CopyButton value={davSetup.server} label={bi(locale, 'Copy server URL', 'نسخ رابط الخادم')} onCopied={notifyCopied} />}
+                          actions={<CopyButton value={davSetup.server} label={translate(locale, 'xmailSettings.connectDevices.copyServerUrl')} onCopied={notifyCopied} />}
                         />
                         {davSetup.calendar && (
                           <KeyValueRow
-                            label={bi(locale, 'CalDAV calendar URL', 'رابط تقويم CalDAV')}
+                            label={translate(locale, 'xmailSettings.connectDevices.caldavCalendarUrl')}
                             value={<TechnicalValue value={davSetup.calendar} />}
-                            actions={<CopyButton value={davSetup.calendar} label={bi(locale, 'Copy CalDAV URL', 'نسخ رابط CalDAV')} onCopied={notifyCopied} />}
+                            actions={<CopyButton value={davSetup.calendar} label={translate(locale, 'xmailSettings.connectDevices.copyCaldavUrl')} onCopied={notifyCopied} />}
                           />
                         )}
                         {davSetup.addressBook && (
                           <KeyValueRow
-                            label={bi(locale, 'CardDAV address book URL', 'رابط جهات اتصال CardDAV')}
+                            label={translate(locale, 'xmailSettings.connectDevices.carddavAddressBookUrl')}
                             value={<TechnicalValue value={davSetup.addressBook} />}
-                            actions={<CopyButton value={davSetup.addressBook} label={bi(locale, 'Copy CardDAV URL', 'نسخ رابط CardDAV')} onCopied={notifyCopied} />}
+                            actions={<CopyButton value={davSetup.addressBook} label={translate(locale, 'xmailSettings.connectDevices.copyCarddavUrl')} onCopied={notifyCopied} />}
                           />
                         )}
                       </>
@@ -367,7 +356,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
               ) : (
                 <ErrorState
                   tone="warn"
-                  title={bi(locale, 'CalDAV and CardDAV details are unavailable for this mailbox.', 'بيانات CalDAV وCardDAV غير متاحة لهذا الصندوق.')}
+                  title={translate(locale, 'xmailSettings.connectDevices.caldavCarddavDetailsUnavailableMailbox')}
                   message={davError?.message ?? ''}
                   unknownOutcome={davError?.unknownOutcome}
                   hostGated={davError?.hostGated}

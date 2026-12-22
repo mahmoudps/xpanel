@@ -1,3 +1,4 @@
+import { translate } from './i18n.tsx'
 import type { LocaleCode } from './types.ts'
 
 const ARABIC_INDIC_DIGIT_RE = /[\u0660-\u0669]/g
@@ -55,28 +56,15 @@ export function formatRate(bytesPerSec: number, locale: LocaleCode, mode: 'iec' 
 }
 
 export function formatDuration(totalSeconds: number, locale: LocaleCode): string {
-  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return locale === 'ar' ? '0 ث' : '0s'
-  const rounded = Math.floor(totalSeconds)
-  const days = Math.floor(rounded / 86_400)
-  const hours = Math.floor((rounded % 86_400) / 3600)
-  const minutes = Math.floor((rounded % 3600) / 60)
-  const seconds = rounded % 60
-
-  if (locale === 'ar') {
-    const parts: string[] = []
-    if (days > 0) parts.push(`${days} ي`)
-    if (hours > 0) parts.push(`${hours} س`)
-    if (minutes > 0) parts.push(`${minutes} د`)
-    if (seconds > 0 || parts.length === 0) parts.push(`${seconds} ث`)
-    return toAsciiDigits(parts.slice(0, 2).join(' '))
-  }
-
-  const parts: string[] = []
-  if (days > 0) parts.push(`${days}d`)
-  if (hours > 0) parts.push(`${hours}h`)
-  if (minutes > 0) parts.push(`${minutes}m`)
-  if (seconds > 0 || parts.length === 0) parts.push(`${seconds}s`)
-  return parts.slice(0, 2).join(' ')
+  const rounded = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0
+  const units = [
+    ['days', Math.floor(rounded / 86_400)],
+    ['hours', Math.floor((rounded % 86_400) / 3600)],
+    ['minutes', Math.floor((rounded % 3600) / 60)],
+    ['seconds', rounded % 60],
+  ] as const
+  const shown = units.filter(([unit, count]) => count > 0 || (unit === 'seconds' && rounded === 0))
+  return shown.slice(0, 2).map(([unit, count]) => translate(locale, `common.duration.${unit}`, { count })).join(' ')
 }
 
 /** Owner format `YYYY-MM-DD HH:mm <zone>` with ASCII digits in every locale. No zone means UTC;

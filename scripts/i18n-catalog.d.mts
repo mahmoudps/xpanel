@@ -1,23 +1,16 @@
-export const WEB_CATALOG_DIR: string
-export const SOURCE_ROOTS: readonly string[]
-export interface ScannedCall { id: string; context?: string; line: number }
-export function scanSource(src: string): { calls: ScannedCall[]; literals: Set<string> }
-export function sourceFiles(root?: string): string[]
-export function collectMessages(root?: string): {
-  used: Map<string, { id: string; context?: string; files: Set<string> }>
-  literals: Set<string>
+export const UI_LOCALES_DIR: string
+export const UI_SOURCE_DIR: string
+export function flattenLocaleMessages(tree: unknown, prefix?: string, out?: Record<string, unknown>): Record<string, unknown>
+export function extractStaticTranslationKeys(source: string): Set<string>
+export function extractNamespaceKeyReferences(source: string, namespaces: ReadonlySet<string>): { keys: Set<string>; prefixes: Set<string> }
+export function findArabicInCode(source: string): { text: string; line: number }[]
+export function findLocaleTextBranches(source: string): { text: string; line: number }[]
+export function checkCatalogPair(enFlat: Record<string, unknown>, arFlat: Record<string, unknown>): string[]
+export function checkI18nCatalog(root?: string): {
+  passed: boolean
+  namespaceCount?: number
+  enKeyCount?: number
+  arKeyCount?: number
+  usedKeyCount?: number
+  errors: string[]
 }
-
-export interface JavaScriptSourceToken {
-  type: 'str' | 'tpl' | 'regex' | 'ident' | 'num' | 'punct'
-  start: number
-  end: number
-  text: string
-  exprs?: readonly { start: number; end: number; tokens: JavaScriptSourceToken[] }[]
-}
-export function lexJavaScriptSource(source: string, start?: number, end?: number, interpolation?: boolean): { tokens: JavaScriptSourceToken[]; end: number }
-export function sourceLiteral(token?: JavaScriptSourceToken): string | undefined
-export function cookedJavaScriptTemplate(source: string, token: JavaScriptSourceToken): string
-export function splitMessageCalls(file: string, calls: readonly ScannedCall[]): { core: ScannedCall[]; theme: ScannedCall[]; themeId?: string }
-export function collectThemeMessages(themeId: string, root?: string): ReturnType<typeof collectMessages>
-export function themeCatalogDirectories(root?: string): { id: string; directory: string }[]

@@ -21,6 +21,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import { stateLabel as sharedStateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface HostServiceRow {
   readonly id: string
@@ -64,7 +65,7 @@ type PendingAction =
   | { readonly kind: 'reboot' }
 
 export function ServicesPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'core' | 'units' | 'daemons' | 'watchdog'>('core')
@@ -108,18 +109,18 @@ export function ServicesPage(props: WorkspacePageProps) {
     (state: HostServiceRow['state']): string => {
       switch (state) {
         case 'active':
-          return text('Active', 'نشط')
+          return t('common.active')
         case 'inactive':
-          return text('Inactive', 'متوقف')
+          return t('xwhmSecurity.common.inactive')
         case 'failed':
-          return text('Failed', 'فشل')
+          return t('common.failed')
         case 'not-installed':
-          return text('Not installed', 'غير مثبّت')
+          return t('xwhmSecurity.common.notInstalled')
         default:
-          return text('Unavailable', 'غير متاح')
+          return t('common.unavailable')
       }
     },
-    [text],
+    [t],
   )
 
   const unitTone = (active: string | null): StatusTone => {
@@ -131,16 +132,16 @@ export function ServicesPage(props: WorkspacePageProps) {
 
   const runUnitAction = useCallback(async (action: 'restart' | 'enable' | 'disable', unit: string) => {
     if (!manager?.revision) {
-      throw new Error(text('Service inventory revision is unavailable.', 'مراجعة قائمة الخدمات غير متوفرة.'))
+      throw new Error(t('xwhmSecurity.services.serviceInventoryRevisionUnavailable'))
     }
     await apiPost('/api/server/service-manager/action', { action, unit, expectedRevision: manager.revision })
     pushToast({
       tone: 'ok',
-      title: text('Service action submitted', 'تم إرسال إجراء الخدمة'),
+      title: t('xwhmSecurity.services.serviceActionSubmitted'),
       description: unit,
     })
     await loadData()
-  }, [loadData, manager?.revision, pushToast, text])
+  }, [loadData, manager?.revision, pushToast, t])
 
   const enableOnBoot = useCallback(async (unit: string) => {
     try {
@@ -149,11 +150,11 @@ export function ServicesPage(props: WorkspacePageProps) {
       const info = describeApiError(err, locale)
       pushToast({
         tone: info.unknownOutcome ? 'warn' : 'bad',
-        title: text('Could not enable the service', 'تعذر تفعيل الخدمة'),
+        title: t('xwhmSecurity.services.couldNotEnableService'),
         description: info.message,
       })
     }
-  }, [locale, pushToast, runUnitAction, text])
+  }, [locale, pushToast, runUnitAction, t])
 
   const executePending = async () => {
     if (!pendingAction) return
@@ -161,7 +162,7 @@ export function ServicesPage(props: WorkspacePageProps) {
       await apiPost(`/api/server/services/${encodeURIComponent(pendingAction.id)}/restart`, {})
       pushToast({
         tone: 'ok',
-        title: text('Service restarted', 'تمت إعادة تشغيل الخدمة'),
+        title: t('xwhmSecurity.services.serviceRestarted'),
         description: pendingAction.label,
       })
       await loadData()
@@ -169,7 +170,7 @@ export function ServicesPage(props: WorkspacePageProps) {
     }
     if (pendingAction.kind === 'reboot') {
       if (!manager?.revision) {
-        throw new Error(text('Service inventory revision is unavailable.', 'مراجعة قائمة الخدمات غير متوفرة.'))
+        throw new Error(t('xwhmSecurity.services.serviceInventoryRevisionUnavailable'))
       }
       await apiPost('/api/server/service-manager/action', {
         action: 'reboot',
@@ -177,8 +178,8 @@ export function ServicesPage(props: WorkspacePageProps) {
       })
       pushToast({
         tone: 'warn',
-        title: text('Server reboot requested', 'تم طلب إعادة تشغيل الخادم'),
-        description: text('Confirm boot time after reconnection.', 'تحقق من وقت الإقلاع بعد إعادة الاتصال.'),
+        title: t('xwhmSecurity.services.serverRebootRequested'),
+        description: t('xwhmSecurity.services.confirmBootTimeAfterReconnection'),
       })
       return
     }
@@ -189,7 +190,7 @@ export function ServicesPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'label',
-        header: text('Service', 'الخدمة'),
+        header: t('xwhmSecurity.services.service'),
         sortValue: (row) => row.label,
         mobileRole: 'primary',
         cell: (row) => (
@@ -197,7 +198,7 @@ export function ServicesPage(props: WorkspacePageProps) {
             <span className="font-semibold text-text">{row.label}</span>
             {row.fpm && (
               <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                {text('{running}/{masters} pools active', '{running}/{masters} تجمع نشط', {
+                {t('xwhmSecurity.services.runningMastersPoolsActive', {
                   running: formatNum(row.fpm.running),
                   masters: formatNum(row.fpm.masters),
                 })}
@@ -208,7 +209,7 @@ export function ServicesPage(props: WorkspacePageProps) {
       },
       {
         id: 'unit',
-        header: text('Systemd unit', 'وحدة النظام'),
+        header: t('xwhmSecurity.services.systemdUnit'),
         sortValue: (row) => row.unit ?? '',
         mobileRole: 'secondary',
         cell: (row) =>
@@ -222,14 +223,14 @@ export function ServicesPage(props: WorkspacePageProps) {
       },
       {
         id: 'state',
-        header: text('Status', 'الحالة'),
+        header: t('common.status'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
         cell: (row) => <StatusBadge tone={stateTone(row.state)} label={stateLabel(row.state)} />,
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => {
@@ -243,21 +244,21 @@ export function ServicesPage(props: WorkspacePageProps) {
                 leadingIcon={<RotateCcw className="size-3.5" aria-hidden="true" />}
                 onClick={() => setPendingAction({ kind: 'core-restart', id: row.id, label: row.label })}
               >
-                {text('Restart', 'إعادة تشغيل')}
+                {t('xwhmSecurity.services.restart')}
               </Button>
             </div>
           )
         },
       },
     ],
-    [text, formatNum, stateLabel],
+    [t, formatNum, stateLabel],
   )
 
   const unitColumns = useMemo<DataTableColumn<ServiceManagerUnit>[]>(
     () => [
       {
         id: 'unit',
-        header: text('Unit', 'الوحدة'),
+        header: t('xwhmSecurity.services.unit'),
         sortValue: (row) => row.unit,
         mobileRole: 'primary',
         cell: (row) => (
@@ -268,19 +269,19 @@ export function ServicesPage(props: WorkspacePageProps) {
       },
       {
         id: 'active',
-        header: text('Runtime state', 'حالة التشغيل'),
+        header: t('xwhmSecurity.services.runtimeState'),
         sortValue: (row) => row.active ?? '',
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={unitTone(row.active)}
-            label={row.active ? `${sharedStateLabel(locale, row.active)}${row.sub ? ` (${sharedStateLabel(locale, row.sub)})` : ''}` : text('Unloaded', 'غير محمّل')}
+            label={row.active ? `${sharedStateLabel(locale, row.active)}${row.sub ? ` (${sharedStateLabel(locale, row.sub)})` : ''}` : t('xwhmSecurity.services.unloaded')}
           />
         ),
       },
       {
         id: 'boot',
-        header: text('Boot state', 'عند الإقلاع'),
+        header: t('xwhmSecurity.services.bootState'),
         sortValue: (row) => row.boot ?? '',
         mobileRole: 'secondary',
         cell: (row) => (
@@ -292,7 +293,7 @@ export function ServicesPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => {
@@ -302,7 +303,7 @@ export function ServicesPage(props: WorkspacePageProps) {
               ? [
                   {
                     id: 'restart',
-                    label: text('Restart unit', 'إعادة تشغيل الوحدة'),
+                    label: t('xwhmSecurity.services.restartUnit'),
                     disabled: !canManage,
                     onSelect: () => setPendingAction({ kind: 'unit', action: 'restart', unit: row.unit }),
                   },
@@ -312,7 +313,7 @@ export function ServicesPage(props: WorkspacePageProps) {
               ? [
                   {
                     id: 'enable',
-                    label: text('Enable on boot', 'تفعيل عند الإقلاع'),
+                    label: t('xwhmSecurity.services.enableBoot'),
                     disabled: !canManage,
                     onSelect: () => void enableOnBoot(row.unit),
                   },
@@ -322,7 +323,7 @@ export function ServicesPage(props: WorkspacePageProps) {
               ? [
                   {
                     id: 'disable',
-                    label: text('Disable on boot', 'تعطيل عند الإقلاع'),
+                    label: t('xwhmSecurity.services.disableBoot'),
                     disabled: !canManage,
                     destructive: true,
                     onSelect: () => setPendingAction({ kind: 'unit', action: 'disable', unit: row.unit }),
@@ -335,60 +336,51 @@ export function ServicesPage(props: WorkspacePageProps) {
               <ActionMenu items={items} />
             </div>
           ) : (
-            <span className="text-[12px] text-muted">{text('Protected', 'محمي')}</span>
+            <span className="text-[12px] text-muted">{t('xwhmSecurity.common.protected')}</span>
           )
         },
       },
     ],
-    [enableOnBoot, text, manager?.manage],
+    [enableOnBoot, t, manager?.manage],
   )
 
   const confirmCopy = useMemo(() => {
     if (!pendingAction) return null
     if (pendingAction.kind === 'core-restart') {
       return {
-        title: text('Restart {label}', 'إعادة تشغيل {label}', { label: pendingAction.label }),
-        description: text(
-          'Whoever uses the service is disconnected for a few seconds. Its settings are tested first, and a service with wrong settings is not restarted.',
-          'ينقطع من يستخدم الخدمة ثواني قليلة. تُفحص إعداداتها أولًا، ولا يُعاد تشغيل خدمة إعداداتها خاطئة.',
-        ),
+        title: t('xwhmSecurity.services.restartLabel', { label: pendingAction.label }),
+        description: t('xwhmSecurity.services.whoeverUsesServiceDisconnectedFew'),
         target: pendingAction.label,
         reversible: false,
         destructive: false,
-        confirmLabel: text('Restart', 'إعادة تشغيل'),
+        confirmLabel: t('xwhmSecurity.services.restart'),
       }
     }
     if (pendingAction.kind === 'reboot') {
       return {
-        title: text('Reboot server', 'إعادة تشغيل الخادم'),
-        description: text(
-          'Every site, mailbox and connection stops until the server is back. A reboot that has started cannot be stopped.',
-          'تتوقف كل المواقع والبريد والاتصالات حتى يعود الخادم. لا يمكن إيقاف إعادة التشغيل بعد بدئها.',
-        ),
+        title: t('xwhmSecurity.services.rebootServer'),
+        description: t('xwhmSecurity.services.everySiteMailboxConnectionStops'),
         // The server this panel runs on.
         target: window.location.hostname,
         reversible: false,
         destructive: true,
-        confirmLabel: text('Reboot server', 'إعادة تشغيل الخادم'),
+        confirmLabel: t('xwhmSecurity.services.rebootServer'),
       }
     }
     const actionName = pendingAction.action === 'restart'
-      ? text('Restart', 'إعادة تشغيل')
-      : text('Disable on boot', 'تعطيل عند الإقلاع')
+      ? t('xwhmSecurity.services.restart')
+      : t('xwhmSecurity.services.disableBoot')
     return {
       title: `${actionName}: ${pendingAction.unit}`,
       description: pendingAction.action === 'restart'
-        ? text('Whoever uses the service is disconnected until it starts again.', 'ينقطع من يستخدم الخدمة حتى تعمل من جديد.')
-        : text(
-            'The service keeps running now but does not start after the next reboot. You can enable it again.',
-            'تستمر الخدمة في العمل الآن لكنها لا تبدأ بعد إعادة التشغيل القادمة. يمكنك تفعيلها من جديد.',
-          ),
+        ? t('xwhmSecurity.services.whoeverUsesServiceDisconnectedUntil')
+        : t('xwhmSecurity.services.serviceKeepsRunningNowBut'),
       target: pendingAction.unit,
       reversible: pendingAction.action === 'disable',
       destructive: pendingAction.action === 'disable',
       confirmLabel: actionName,
     }
-  }, [pendingAction, text])
+  }, [pendingAction, t])
 
   return (
     <SecurityPageShell
@@ -397,7 +389,7 @@ export function ServicesPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Refresh', 'تحديث'),
+        label: t('common.refresh'),
         icon: <RefreshCw className="size-4" aria-hidden="true" />,
         onClick: () => void loadData(),
       }}
@@ -406,7 +398,7 @@ export function ServicesPage(props: WorkspacePageProps) {
           ? [
               {
                 id: 'reboot',
-                label: text('Reboot server', 'إعادة تشغيل الخادم'),
+                label: t('xwhmSecurity.services.rebootServer'),
                 icon: <Power className="size-4" aria-hidden="true" />,
                 destructive: true,
                 onSelect: () => setPendingAction({ kind: 'reboot' }),
@@ -421,7 +413,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'core',
-            label: text('Core services ({count})', 'الخدمات الأساسية ({count})', {
+            label: t('xwhmSecurity.services.coreServicesCount', {
               count: formatNum(coreServices.length),
             }),
             content: (
@@ -430,7 +422,7 @@ export function ServicesPage(props: WorkspacePageProps) {
                 columns={coreColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.label}
-                searchPlaceholder={text('Search core services...', 'ابحث في الخدمات الأساسية...')}
+                searchPlaceholder={t('xwhmSecurity.services.searchCoreServices')}
                 searchMatcher={(row, q) =>
                   row.label.toLowerCase().includes(q) || (row.unit?.toLowerCase().includes(q) ?? false)
                 }
@@ -438,13 +430,13 @@ export function ServicesPage(props: WorkspacePageProps) {
                   <Select
                     value={stateFilter}
                     onValueChange={setStateFilter}
-                    ariaLabel={text('Filter by state', 'تصفية حسب الحالة')}
+                    ariaLabel={t('xwhmSecurity.services.filterState')}
                     options={[
-                      { value: 'all', label: text('All states', 'جميع الحالات') },
-                      { value: 'active', label: text('Active', 'نشط') },
-                      { value: 'inactive', label: text('Inactive', 'متوقف') },
-                      { value: 'failed', label: text('Failed', 'فشل') },
-                      { value: 'not-installed', label: text('Not installed', 'غير مثبّت') },
+                      { value: 'all', label: t('xwhmSecurity.services.allStates') },
+                      { value: 'active', label: t('common.active') },
+                      { value: 'inactive', label: t('xwhmSecurity.common.inactive') },
+                      { value: 'failed', label: t('common.failed') },
+                      { value: 'not-installed', label: t('xwhmSecurity.common.notInstalled') },
                     ]}
                   />
                 }
@@ -453,7 +445,7 @@ export function ServicesPage(props: WorkspacePageProps) {
           },
           {
             value: 'units',
-            label: text('Systemd units ({count})', 'وحدات النظام ({count})', {
+            label: t('xwhmSecurity.services.systemdUnitsCount', {
               count: formatNum(manager?.units.length ?? 0),
             }),
             content:
@@ -461,11 +453,11 @@ export function ServicesPage(props: WorkspacePageProps) {
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] leading-[20px] text-muted">
                     <span data-ds-ts="true">
-                      {text('Observed:', 'آخر رصد:')} <Bdi>{formatTs(manager.observedAt)}</Bdi>
+                      {t('xwhmSecurity.services.observed')} <Bdi>{formatTs(manager.observedAt)}</Bdi>
                     </span>
                     {manager.bootTime !== null && (
                       <span>
-                        {text('Boot time:', 'وقت الإقلاع:')} <Bdi>{formatTs(manager.bootTime * 1000)}</Bdi>
+                        {t('xwhmSecurity.services.bootTime')} <Bdi>{formatTs(manager.bootTime * 1000)}</Bdi>
                       </span>
                     )}
                   </div>
@@ -474,19 +466,16 @@ export function ServicesPage(props: WorkspacePageProps) {
                     columns={unitColumns}
                     getRowId={(row) => row.unit}
                     getRowLabel={(row) => row.unit}
-                    searchPlaceholder={text('Search systemd units...', 'ابحث في وحدات النظام...')}
+                    searchPlaceholder={t('xwhmSecurity.services.searchSystemdUnits')}
                     searchMatcher={(row, q) => row.unit.toLowerCase().includes(q)}
                   />
                 </div>
               ) : (
                 <HostNoticeCard
-                  title={text('Systemd unit inventory unavailable', 'جرد وحدات النظام غير متاح')}
+                  title={t('xwhmSecurity.services.systemdUnitInventoryUnavailable')}
                   message={
                     managerUnavailable ??
-                    text(
-                      'Connect the host agent to inspect and manage all systemd units.',
-                      'قم بتوصيل وكيل المضيف لفحص وإدارة جميع وحدات النظام.',
-                    )
+                    t('xwhmSecurity.services.connectHostAgentInspectManage')
                   }
                   onRefresh={() => void loadData()}
                 />
@@ -494,10 +483,10 @@ export function ServicesPage(props: WorkspacePageProps) {
           },
           {
             value: 'daemons',
-            label: text('Your daemons', 'خدماتك الخاصة'),
+            label: t('xwhmSecurity.services.daemons'),
             content: <DaemonList />,
           },
-          { value: 'watchdog', label: text('Watchdog', 'المراقبة'), content: <ServiceWatchdog /> },
+          { value: 'watchdog', label: t('xwhmSecurity.services.watchdog'), content: <ServiceWatchdog /> },
         ]}
       />
 

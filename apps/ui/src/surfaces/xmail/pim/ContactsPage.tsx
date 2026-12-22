@@ -43,12 +43,13 @@ import {
   type PimContact,
   type PimContactGroupsSnapshot,
 } from './pim-api.ts'
-import { usePimI18n } from './pim-i18n.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const navigate = useNavigate()
   const { mailbox: authMailbox } = useAuth()
-  const { locale, t, tPage, tSection, pt } = usePimI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
   const pageTitle = tPage(surface, page.id, page.name)
@@ -68,7 +69,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const describeFailure = (err: unknown): { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } =>
     err instanceof ApiError
       ? {
-          message: err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message,
+          message: err.reason === 'dav_store_too_large' ? t('xmailPim.pim.tooLargeError') : err.message,
           unknownOutcome: err.unknownOutcome,
           hostGated: err.hostGated,
         }
@@ -118,14 +119,14 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   }, [contacts, scopeFilter, isOwnedContact])
 
   const filterOptions = useMemo(() => [
-    { value: '__all__', label: pt('contacts.filterAll') },
-    { value: '__owned__', label: pt('contacts.filterOwned') },
-    { value: '__shared__', label: pt('contacts.filterShared') },
+    { value: '__all__', label: t('xmailPim.contacts.filterAll') },
+    { value: '__owned__', label: t('xmailPim.contacts.filterOwned') },
+    { value: '__shared__', label: t('xmailPim.contacts.filterShared') },
     ...groupNames.map(name => ({
       value: `group:${name}`,
-      label: pt('contacts.filterGroupPrefix', { name }),
+      label: t('xmailPim.contacts.filterGroupPrefix', { name }),
     })),
-  ], [pt, groupNames])
+  ], [t, groupNames])
 
   const openCreateContact = () => {
     setEditingContact(null)
@@ -143,7 +144,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       const slug = contact.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'contact'
       downloadTextFile(`${slug}.vcf`, res.vcard, 'text/vcard;charset=utf-8')
       pushToast({
-        title: pt('contacts.exportedCount', { count: formatNumber(1, locale) }),
+        title: t('xmailPim.contacts.exportedCount', { count: formatNumber(1, locale) }),
         description: contact.fullName,
         tone: 'ok',
       })
@@ -161,7 +162,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       const res = await exportAllContactsVcard()
       downloadTextFile('contacts.vcf', res.vcard, 'text/vcard;charset=utf-8')
       pushToast({
-        title: pt('contacts.exportedCount', { count: formatNumber(res.count, locale) }),
+        title: t('xmailPim.contacts.exportedCount', { count: formatNumber(res.count, locale) }),
         tone: 'ok',
       })
     } catch (err) {
@@ -176,7 +177,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const handleImportSubmit = async () => {
     if (importing) return
     if (!importVcardText.trim()) {
-      setImportError(pt('contacts.importRequired'))
+      setImportError(t('xmailPim.contacts.importRequired'))
       return
     }
     setImporting(true)
@@ -186,7 +187,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       setImportOpen(false)
       setImportVcardText('')
       pushToast({
-        title: pt('contacts.importedCount', { count: formatNumber(res.importedCount, locale) }),
+        title: t('xmailPim.contacts.importedCount', { count: formatNumber(res.importedCount, locale) }),
         tone: 'ok',
       })
       await loadDirectory()
@@ -200,7 +201,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const columns = useMemo<DataTableColumn<PimContact>[]>(() => [
     {
       id: 'fullName',
-      header: pt('contacts.colName'),
+      header: t('xmailPim.contacts.colName'),
       mobileRole: 'primary',
       sortValue: row => row.fullName,
       cell: row => (
@@ -220,7 +221,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'email',
-      header: pt('contacts.colEmail'),
+      header: t('xmailPim.contacts.colEmail'),
       mobileRole: 'secondary',
       sortValue: row => row.email,
       cell: row => (
@@ -231,7 +232,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'phone',
-      header: pt('contacts.colPhone'),
+      header: t('xmailPim.contacts.colPhone'),
       sortValue: row => row.phone,
       cell: row => (
         row.phone
@@ -241,7 +242,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'organization',
-      header: pt('contacts.colOrg'),
+      header: t('xmailPim.contacts.colOrg'),
       sortValue: row => row.organization,
       cell: row => (
         row.organization
@@ -251,7 +252,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'groups',
-      header: pt('contacts.colGroups'),
+      header: t('xmailPim.contacts.colGroups'),
       cell: row => (
         row.groups.length > 0 ? (
           <div className="flex flex-wrap gap-1">
@@ -269,24 +270,24 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'access',
-      header: pt('contacts.colAccess'),
+      header: t('xmailPim.contacts.colAccess'),
       mobileRole: 'metric',
       sortValue: row => (isOwnedContact(row) ? 0 : 1),
       cell: row => (
         isOwnedContact(row)
-          ? <StatusBadge tone="ok" label={pt('pim.owner')} />
-          : <StatusBadge tone="info" label={pt('pim.shared')} />
+          ? <StatusBadge tone="ok" label={t('xmailPim.pim.owner')} />
+          : <StatusBadge tone="info" label={t('xmailPim.pim.shared')} />
       ),
     },
     {
       id: 'actions',
-      header: pt('contacts.colActions'),
+      header: t('xmailPim.contacts.colActions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
         <div className="inline-flex items-center justify-end gap-1">
           <ActionMenu
-            label={`${pt('contacts.colActions')}: ${row.fullName}`}
+            label={`${t('xmailPim.contacts.colActions')}: ${row.fullName}`}
             items={[
               {
                 id: 'edit',
@@ -295,7 +296,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
               },
               {
                 id: 'export',
-                label: pt('contacts.exportOne'),
+                label: t('xmailPim.contacts.exportOne'),
                 icon: <Download className="size-4" />,
                 onSelect: () => {
                   void handleExportOne(row)
@@ -304,7 +305,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
               ...(isOwnedContact(row)
                 ? [{
                     id: 'share',
-                    label: pt('contacts.shareAction'),
+                    label: t('xmailPim.contacts.shareAction'),
                     icon: <Share2 className="size-4" />,
                     onSelect: () => setShareContactId(row.id),
                   }, {
@@ -320,17 +321,17 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         </div>
       ),
     },
-  ], [pt, t, locale, isOwnedContact])
+  ], [t, locale, isOwnedContact])
 
   const bulkActions = useMemo<DataTableBulkAction<PimContact>[]>(() => [
     {
       id: 'bulk-export',
-      label: pt('contacts.exportSelected'),
+      label: t('xmailPim.contacts.exportSelected'),
       onAction: (selectedRows) => {
         const vcard = selectedRows.map(c => c.vcard).join('\r\n')
         downloadTextFile('contacts-selected.vcf', vcard, 'text/vcard;charset=utf-8')
         pushToast({
-          title: pt('contacts.exportedCount', { count: formatNumber(selectedRows.length, locale) }),
+          title: t('xmailPim.contacts.exportedCount', { count: formatNumber(selectedRows.length, locale) }),
           tone: 'ok',
         })
       },
@@ -345,7 +346,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         setBulkDeleteRows(owned)
       },
     },
-  ], [pt, t, locale, pushToast, isOwnedContact])
+  ], [t, locale, pushToast, isOwnedContact])
 
   const directoryUnavailable = loading || stale || Boolean(loadError)
   const secondaryActions = useMemo(() => [
@@ -359,7 +360,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'import',
-      label: pt('contacts.importVcard'),
+      label: t('xmailPim.contacts.importVcard'),
       disabled: directoryUnavailable,
       icon: <Upload className="size-4" />,
       onSelect: () => {
@@ -370,7 +371,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'export-all',
-      label: pt('contacts.exportAll'),
+      label: t('xmailPim.contacts.exportAll'),
       icon: <Download className="size-4" />,
       disabled: directoryUnavailable || contacts.length === 0,
       onSelect: () => {
@@ -379,13 +380,13 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'manage-groups',
-      label: pt('contacts.manageGroups'),
+      label: t('xmailPim.contacts.manageGroups'),
       icon: <FolderPlus className="size-4" />,
       onSelect: () => {
         void navigate('/mail/settings/calendars')
       },
     },
-  ], [t, pt, loadDirectory, contacts.length, navigate, directoryUnavailable])
+  ], [t, loadDirectory, contacts.length, navigate, directoryUnavailable])
 
   const readFailure = loadError ?? groupsError
   const capabilityState = readFailure ? (readFailure.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
@@ -397,7 +398,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={!loading && <LiveReadState state={stale ? 'unavailable' : capabilityState} detail={stale ? t('states.stale') : undefined} />}
         primaryAction={{
-          label: pt('contacts.addContact'),
+          label: t('xmailPim.contacts.addContact'),
           icon: <Plus className="size-4" />,
           disabled: directoryUnavailable,
           onClick: openCreateContact,
@@ -438,7 +439,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
             selectable
             bulkActions={bulkActions}
             searchable
-            searchPlaceholder={pt('contacts.searchPlaceholder')}
+            searchPlaceholder={t('xmailPim.contacts.searchPlaceholder')}
             searchMatcher={(row, q) =>
               row.fullName.toLowerCase().includes(q)
               || row.email.toLowerCase().includes(q)
@@ -452,14 +453,14 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
                 <Select
                   value={scopeFilter}
                   onValueChange={setScopeFilter}
-                  ariaLabel={pt('contacts.filterLabel')}
+                  ariaLabel={t('xmailPim.contacts.filterLabel')}
                   options={filterOptions}
                 />
               </div>
             }
             pageSize={25}
-            emptyTitle={pt('contacts.emptyTitle')}
-            emptyDescription={pt('contacts.emptyBody')}
+            emptyTitle={t('xmailPim.contacts.emptyTitle')}
+            emptyDescription={t('xmailPim.contacts.emptyBody')}
             emptyAction={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
@@ -468,7 +469,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
                   leadingIcon={<Users className="size-4" />}
                   onClick={openCreateContact}
                 >
-                  {pt('contacts.addContact')}
+                  {t('xmailPim.contacts.addContact')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -480,7 +481,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
                     setImportOpen(true)
                   }}
                 >
-                  {pt('contacts.importVcard')}
+                  {t('xmailPim.contacts.importVcard')}
                 </Button>
               </div>
             }
@@ -510,8 +511,8 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         onOpenChange={(next) => {
           if (!importing) setImportOpen(next)
         }}
-        title={pt('contacts.importTitle')}
-        description={pt('contacts.importDesc')}
+        title={t('xmailPim.contacts.importTitle')}
+        description={t('xmailPim.contacts.importDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setImportOpen(false)} disabled={importing}>
@@ -525,7 +526,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
                 void handleImportSubmit()
               }}
             >
-              {pt('pim.import')}
+              {t('xmailPim.pim.import')}
             </Button>
           </>
         }
@@ -533,7 +534,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         <div className="ds-form">
           {importError && <ErrorState message={importError} />}
 
-          <Field label={pt('contacts.importFileLabel')}>
+          <Field label={t('xmailPim.contacts.importFileLabel')}>
             {({ id }) => (
               <input
                 id={id}
@@ -550,7 +551,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
             )}
           </Field>
 
-          <Field label={pt('contacts.importTextLabel')} required>
+          <Field label={t('xmailPim.contacts.importTextLabel')} required>
             {({ id }) => (
               <textarea
                 id={id}
@@ -558,7 +559,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
                 dir="ltr"
                 value={importVcardText}
                 onChange={(e) => setImportVcardText(e.target.value)}
-                placeholder={pt('contacts.importPlaceholder')}
+                placeholder={t('xmailPim.contacts.importPlaceholder')}
                 disabled={importing}
                 className="ds-input font-mono min-h-[140px] py-2 resize-y"
               />
@@ -574,15 +575,15 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
           onOpenChange={(next) => {
             if (!next) setDeleteTarget(null)
           }}
-          title={pt('contacts.deleteTitle')}
-          description={pt('contacts.deleteBody')}
+          title={t('xmailPim.contacts.deleteTitle')}
+          description={t('xmailPim.contacts.deleteBody')}
           targetLabel={deleteTarget.fullName}
           confirmLabel={t('common.delete')}
           destructive
           onConfirm={async () => {
             await deleteContact(deleteTarget.id, deleteTarget.revision)
             pushToast({
-              title: pt('contacts.deleted'),
+              title: t('xmailPim.contacts.deleted'),
               description: deleteTarget.fullName,
               tone: 'ok',
             })
@@ -600,8 +601,8 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
           onOpenChange={(next) => {
             if (!next) setBulkDeleteRows(null)
           }}
-          title={pt('contacts.bulkDeleteTitle')}
-          description={pt('contacts.bulkDeleteBody', { count: formatNumber(bulkDeleteRows.length, locale) })}
+          title={t('xmailPim.contacts.bulkDeleteTitle')}
+          description={t('xmailPim.contacts.bulkDeleteBody', { count: formatNumber(bulkDeleteRows.length, locale) })}
           confirmLabel={t('common.delete')}
           destructive
           onConfirm={async () => {
@@ -611,7 +612,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
               deletedCount++
             }
             pushToast({
-              title: pt('contacts.bulkDeleted', { count: formatNumber(deletedCount, locale) }),
+              title: t('xmailPim.contacts.bulkDeleted', { count: formatNumber(deletedCount, locale) }),
               tone: 'ok',
             })
             setBulkDeleteRows(null)

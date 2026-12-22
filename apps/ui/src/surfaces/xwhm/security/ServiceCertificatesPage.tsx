@@ -26,6 +26,7 @@ import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ServiceCertificate {
   readonly subject: string
@@ -78,7 +79,7 @@ interface CertificateWorkspaceResp {
 }
 
 export function ServiceCertificatesPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'endpoints' | 'tls'>('endpoints')
@@ -139,14 +140,14 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
 
   const tlsStatus = (view: WebdiskTlsView): { readonly tone: StatusTone; readonly label: string } => {
     if (view.state === 'invalid') {
-      return { tone: 'warn', label: text('The saved policy is not valid; the default is in use', 'السياسة المحفوظة غير صالحة والافتراضية هي المستخدمة') }
+      return { tone: 'warn', label: t('xwhmSecurity.serviceCertificates.savedPolicyNotValidDefault') }
     }
     if (view.observation.application === 'applied') {
-      return { tone: 'ok', label: text('Applied on the host', 'مطبّقة على الخادم') }
+      return { tone: 'ok', label: t('xwhmSecurity.serviceCertificates.appliedHost') }
     }
     return view.observation.application === 'no_listener'
-      ? { tone: 'neutral', label: text('No Web Disk or calendar listener', 'لا يوجد منفذ للقرص الشبكي أو التقويم') }
-      : { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+      ? { tone: 'neutral', label: t('xwhmSecurity.serviceCertificates.noWebDiskCalendarListener') }
+      : { tone: 'warn', label: t('xwhmSecurity.common.hostDiffersPolicy') }
   }
 
   const handleSaveTls = async () => {
@@ -155,7 +156,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     if (tls12) protocols.push('TLSv1.2')
     if (tls13) protocols.push('TLSv1.3')
     if (!protocols.length) {
-      pushToast({ tone: 'bad', title: text('Select at least one TLS protocol', 'اختر بروتوكول TLS واحدًا على الأقل') })
+      pushToast({ tone: 'bad', title: t('xwhmSecurity.common.selectLeastOneTlsProtocol') })
       return
     }
     setSaving(true)
@@ -165,12 +166,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
         policy: { protocols, ciphers: ciphers.trim() },
       })
       tlsForm.markSaved()
-      pushToast({ tone: 'ok', title: text('Web Disk TLS policy applied', 'طُبّقت سياسة TLS للقرص الشبكي') })
+      pushToast({ tone: 'ok', title: t('xwhmSecurity.serviceCertificates.webDiskTlsPolicyApplied') })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -183,7 +184,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     const domainObj = workspace.domains.find((d) => d.name === selectedDomain)
     const accountObj = domainObj ? workspace.accounts.find((a) => a.id === domainObj.accountId) : null
     if (!domainObj || !accountObj) {
-      pushToast({ tone: 'bad', title: text('Select a domain first', 'اختر نطاقًا أولًا') })
+      pushToast({ tone: 'bad', title: t('xwhmSecurity.serviceCertificates.selectDomainFirst') })
       return
     }
     setSaving(true)
@@ -197,7 +198,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       })
       pushToast({
         tone: 'ok',
-        title: text('Certificate installed', 'تم تثبيت الشهادة'),
+        title: t('xwhmSecurity.serviceCertificates.certificateInstalled'),
         description: domainObj.name,
       })
       setInstallOpen(false)
@@ -207,7 +208,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Certificate installation failed', 'فشل تثبيت الشهادة'),
+        title: t('xwhmSecurity.serviceCertificates.certificateInstallationFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -221,13 +222,13 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       await apiPost('/api/server/ssl/autossl/run', {})
       pushToast({
         tone: 'ok',
-        title: text('AutoSSL check triggered', 'تم تشغيل فحص AutoSSL'),
+        title: t('xwhmSecurity.serviceCertificates.autosslCheckTriggered'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('AutoSSL failed', 'فشل تشغيل AutoSSL'),
+        title: t('xwhmSecurity.serviceCertificates.autosslFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -239,7 +240,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'endpoint',
-        header: text('Service endpoint', 'نقطة الخدمة'),
+        header: t('xwhmSecurity.serviceCertificates.serviceEndpoint'),
         sortValue: (row) => row.id,
         mobileRole: 'primary',
         cell: (row) => (
@@ -257,7 +258,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       },
       {
         id: 'names',
-        header: text('Covered names', 'الأسماء المشمولة'),
+        header: t('xwhmSecurity.serviceCertificates.coveredNames'),
         mobileRole: 'secondary',
         cell: (row) =>
           row.certificate ? (
@@ -270,7 +271,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       },
       {
         id: 'expires',
-        header: text('Valid until', 'صالحة حتى'),
+        header: t('xwhmSecurity.serviceCertificates.validUntil'),
         sortValue: (row) => row.certificate?.daysLeft ?? -999,
         cell: (row) =>
           row.certificate ? (
@@ -279,7 +280,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
                 <Bdi>{formatTs(row.certificate.notAfter)}</Bdi>
               </span>
               <span className="text-[12px] text-muted tabular-nums">
-                {text('{days} days remaining', '{days} يوم متبقٍ', { days: formatNum(row.certificate.daysLeft) })}
+                {t('xwhmSecurity.serviceCertificates.daysDaysRemaining', { days: formatNum(row.certificate.daysLeft) })}
               </span>
             </div>
           ) : (
@@ -288,7 +289,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       },
       {
         id: 'state',
-        header: text('Status', 'الحالة'),
+        header: t('common.status'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
         cell: (row) => {
@@ -305,13 +306,13 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
             row.state === 'observed'
               ? hasWarn
                 ? stateLabel(locale, row.warnings[0]!)
-                : text('Valid', 'صالحة')
+                : t('xwhmSecurity.serviceCertificates.valid')
               : stateLabel(locale, row.state)
           return <StatusBadge tone={tone} label={label} />
         },
       },
     ],
-    [locale, text, formatTs, formatNum],
+    [locale, t, formatTs, formatNum],
   )
 
   return (
@@ -321,7 +322,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Install certificate', 'تثبيت شهادة'),
+        label: t('xwhmSecurity.serviceCertificates.installCertificate'),
         icon: <KeyRound className="size-4" aria-hidden="true" />,
         disabled: !workspace?.capabilities.install || (workspace?.domains.length ?? 0) === 0,
         onClick: () => setInstallOpen(true),
@@ -329,13 +330,13 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'autossl',
-          label: text('Run AutoSSL', 'تشغيل AutoSSL'),
+          label: t('xwhmSecurity.serviceCertificates.runAutossl'),
           icon: <ShieldCheck className="size-4" aria-hidden="true" />,
           onSelect: () => void handleRunAutoSsl(),
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -347,14 +348,14 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'endpoints',
-            label: text('Service TLS endpoints', 'نقاط TLS للخدمات'),
+            label: t('xwhmSecurity.serviceCertificates.serviceTlsEndpoints'),
             content: certsDetail ? (
               <DataTable
                 rows={certsDetail.endpoints}
                 columns={columns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.id}
-                searchPlaceholder={text('Search endpoints...', 'ابحث في نقاط الخدمة...')}
+                searchPlaceholder={t('xwhmSecurity.serviceCertificates.searchEndpoints')}
                 searchMatcher={(row, q) =>
                   row.id.toLowerCase().includes(q) ||
                   (row.certificate?.names.some((n) => n.toLowerCase().includes(q)) ?? false)
@@ -362,26 +363,20 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               />
             ) : (
               <HostNoticeCard
-                title={text('Service certificate observation unavailable', 'ملاحظة شهادات الخدمات غير متاحة')}
-                message={text(
-                  'Connect the host agent to inspect live certificates on panel, mail, and FTP listeners.',
-                  'قم بتوصيل وكيل المضيف لفحص الشهادات الحية على منافذ اللوحة والبريد وFTP.',
-                )}
+                title={t('xwhmSecurity.serviceCertificates.serviceCertificateObservationUnavailable')}
+                message={t('xwhmSecurity.serviceCertificates.connectHostAgentInspectLive')}
                 onRefresh={() => void loadData()}
               />
             ),
           },
           {
             value: 'tls',
-            label: text('TLS protocol & cipher policy', 'سياسة بروتوكولات وتشفير TLS'),
+            label: t('xwhmSecurity.serviceCertificates.tlsProtocolCipherPolicy'),
             content: (
               <Card>
                 <CardHeader
-                  title={text('Web Disk and calendar TLS policy', 'سياسة TLS للقرص الشبكي والتقويم')}
-                  subtitle={text(
-                    'TLS versions and OpenSSL ciphers of ports 2078 and 2080. The panel ports have their own policy.',
-                    'إصدارات TLS وتشفيرات OpenSSL للمنفذين 2078 و2080. لمنافذ اللوحة سياسة مستقلة.',
-                  )}
+                  title={t('xwhmSecurity.serviceCertificates.webDiskCalendarTlsPolicy')}
+                  subtitle={t('xwhmSecurity.serviceCertificates.tlsVersionsOpensslCiphersPorts')}
                   actions={webdiskTls && <StatusBadge {...tlsStatus(webdiskTls)} />}
                 />
                 <CardBody>
@@ -389,7 +384,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
                     <LiveFormNotice form={tlsForm} />
                     <Switch checked={tls12} onCheckedChange={setTls12} label="TLSv1.2" />
                     <Switch checked={tls13} onCheckedChange={setTls13} label="TLSv1.3" />
-                    <Field label={text('OpenSSL cipher list', 'قائمة تشفير OpenSSL')}>
+                    <Field label={t('xwhmSecurity.serviceCertificates.opensslCipherList')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -403,7 +398,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSaveTls()}>
-                    {text('Save policy', 'حفظ السياسة')}
+                    {t('xwhmSecurity.common.savePolicy')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -415,24 +410,21 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       <Drawer
         open={installOpen}
         onOpenChange={setInstallOpen}
-        title={text('Install certificate', 'تثبيت شهادة')}
-        description={text(
-          'Upload a PEM fullchain certificate and matching private key for a managed domain.',
-          'رفع سلسلة الشهادة الكاملة PEM والمفتاح الخاص المطابق لنطاق مُدار.',
-        )}
+        title={t('xwhmSecurity.serviceCertificates.installCertificate')}
+        description={t('xwhmSecurity.serviceCertificates.uploadPemFullchainCertificateMatching')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setInstallOpen(false)} disabled={saving}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void handleInstall()}>
-              {text('Install certificate', 'تثبيت الشهادة')}
+              {t('xwhmSecurity.serviceCertificates.installCertificateButton')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={text('Target domain', 'النطاق المستهدف')}>
+          <Field label={t('xwhmSecurity.serviceCertificates.targetDomain')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -442,7 +434,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Fullchain PEM (certificate + chain)', 'سلسلة الشهادة PEM')}>
+          <Field label={t('xwhmSecurity.serviceCertificates.fullchainPemCertificateChain')}>
             {({ id }) => (
               <textarea
                 id={id}
@@ -455,14 +447,14 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Private key PEM', 'المفتاح الخاص PEM')}>
+          <Field label={t('xwhmSecurity.serviceCertificates.privateKeyPem')}>
             {({ id }) => (
               <textarea
                 id={id}
                 rows={6}
                 value={privateKeyPem}
                 onChange={(e) => setPrivateKeyPem(e.target.value)}
-                placeholder={text('Paste PEM private key (PKCS#8 / RSA)', 'ألصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)')}
+                placeholder={t('xwhmSecurity.serviceCertificates.pastePemPrivateKeyPkcs')}
                 dir="ltr"
                 className="ds-input font-mono py-2"
               />

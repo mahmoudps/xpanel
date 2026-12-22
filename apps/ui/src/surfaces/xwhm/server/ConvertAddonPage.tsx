@@ -21,13 +21,14 @@ import { useWizardReview } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   formatTimestamp,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface AddonCandidate {
   readonly domainId: string
@@ -89,7 +90,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
 
   const runPreflight = useCallback(async (signal: AbortSignal) => {
     if (!domainId || !planId || !/^[a-z0-9]{1,32}$/.test(username.trim())) {
-      return { ok: false, message: bi(locale, 'Enter a valid lowercase username', 'أدخل اسم مستخدم صالحاً بأحرف صغيرة') }
+      return { ok: false, message: translate(locale, 'xwhmServer.convertAddon.enterValidLowercaseUsername') }
     }
     const res = await apiPost<{ plan: ConvertAddonPlan; revision: string }>('/api/transfers/convert-addon/preview', {
       domainId,
@@ -103,7 +104,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       ok: res.plan.conflicts.length === 0,
       message: res.plan.conflicts.length === 0
         ? t('wizard.preflightPassed')
-        : bi(locale, `${formatCount(res.plan.conflicts.length, locale)} conflicts found`, `تم العثور على ${formatCount(res.plan.conflicts.length, locale)} تعارضات`),
+        : translate(locale, 'xwhmServer.convertAddon.conflictscountConflictsFound', { conflictsCount: formatCount(res.plan.conflicts.length, locale) }),
     }
   }, [domainId, planId, username, locale, t, publish])
 
@@ -117,7 +118,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
         planId,
         expectedRevision: preview.revision,
       })
-      pushToast({ title: bi(locale, 'Addon domain converted', 'تم تحويل النطاق الإضافي'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.convertAddon.addonDomainConverted'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -131,18 +132,18 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'select',
-      title: bi(locale, 'Select addon domain & target', 'اختيار النطاق الإضافي والهدف'),
+      title: translate(locale, 'xwhmServer.convertAddon.selectAddonDomainTarget'),
       validate: () => Boolean(domainId && planId && /^[a-z0-9]{1,32}$/.test(username.trim())),
       content: (
         <div className="ds-form">
-          <Field label={bi(locale, 'Addon domain', 'النطاق الإضافي')} required>
+          <Field label={translate(locale, 'xwhmServer.convertAddon.addonDomain')} required>
             {({ id }) => (
               <Select
                 id={id}
                 value={domainId}
                 onValueChange={setDomainId}
                 disabled={(data?.candidates.length ?? 0) === 0}
-                placeholder={bi(locale, 'No addon domains available', 'لا توجد نطاقات إضافية متاحة')}
+                placeholder={translate(locale, 'xwhmServer.convertAddon.noAddonDomainsAvailable')}
                 options={(data?.candidates ?? []).map(c => ({
                   value: c.domainId,
                   label: `${c.domain} (${c.account.username})`,
@@ -152,8 +153,8 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
           </Field>
 
           <Field
-            label={bi(locale, 'New account username', 'اسم المستخدم للحساب الجديد')}
-            hint={bi(locale, 'Lowercase ASCII letters and digits only (1-32 characters).', 'أحرف إنجليزية صغيرة وأرقام فقط (1-32 حرفاً).')}
+            label={translate(locale, 'xwhmServer.convertAddon.newAccountUsername')}
+            hint={translate(locale, 'xwhmServer.convertAddon.lowercaseAsciiLettersDigitsOnly')}
             required
           >
             {({ id }) => (
@@ -161,7 +162,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={bi(locale, 'Target hosting plan', 'خطة الاستضافة المستهدفة')} required>
+          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -176,16 +177,16 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     },
     {
       id: 'preview',
-      title: bi(locale, 'Impact & conflict check', 'فحص الأثر والتعارضات'),
+      title: translate(locale, 'xwhmServer.convertAddon.impactConflictCheck'),
       blockedReason: preview && !preview.plan.conflicts.length ? undefined
-        : bi(locale, 'Review and resolve conflicts before continuing.', 'راجع التعارضات وعالجها قبل المتابعة.'),
+        : translate(locale, 'xwhmServer.convertAddon.reviewResolveConflictsBeforeContinuing'),
       content: !preview ? (
         <div className="space-y-3">
           <p className="text-[14px] text-text-2">
-            {bi(locale, 'Run a dry-run preview to inspect domains, mailboxes, DNS zones, and conflicts.', 'راجع النطاقات وصناديق البريد ومناطق DNS والتعارضات قبل التحويل.')}
+            {translate(locale, 'xwhmServer.convertAddon.runDryrunPreviewInspectDomains')}
           </p>
           <Button variant="secondary" onClick={refresh}>
-            {bi(locale, 'Run preview', 'تشغيل المعاينة')}
+            {translate(locale, 'xwhmServer.convertAddon.runPreview')}
           </Button>
         </div>
       ) : (
@@ -193,20 +194,20 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
           {preview.plan.conflicts.length > 0 && (
             <ErrorState
               message={preview.plan.conflicts.map(c => `${c.kind}: ${c.value}`).join(' · ')}
-              title={bi(locale, 'Blocking conflicts detected', 'تعارضات تمنع التحويل')}
+              title={translate(locale, 'xwhmServer.convertAddon.blockingConflictsDetected')}
             />
           )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
             <div className="rounded-control border border-line bg-subtle p-3">
-              <div className="text-muted">{bi(locale, 'Moved domains', 'النطاقات المنقولة')}</div>
+              <div className="text-muted">{translate(locale, 'xwhmServer.convertAddon.movedDomains')}</div>
               <div className="text-[20px] font-bold tabular-nums">{formatCount(preview.plan.domains.length, locale)}</div>
             </div>
             <div className="rounded-control border border-line bg-subtle p-3">
-              <div className="text-muted">{bi(locale, 'Mailboxes', 'صناديق البريد')}</div>
+              <div className="text-muted">{translate(locale, 'xwhmServer.common.mailboxes')}</div>
               <div className="text-[20px] font-bold tabular-nums">{formatCount(preview.plan.mail.mailboxes.length, locale)}</div>
             </div>
             <div className="rounded-control border border-line bg-subtle p-3">
-              <div className="text-muted">{bi(locale, 'DNS zones', 'مناطق DNS')}</div>
+              <div className="text-muted">{translate(locale, 'xwhmServer.common.dnsZones')}</div>
               <div className="text-[20px] font-bold tabular-nums">{formatCount(preview.plan.dns.length, locale)}</div>
             </div>
           </div>
@@ -215,18 +216,14 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     },
     {
       id: 'confirm',
-      title: bi(locale, 'Convert', 'التحويل'),
+      title: translate(locale, 'xwhmServer.convertAddon.convert'),
       content: (
         <div className="ds-form">
           {!data?.capabilities.apply && (
-            <ErrorState message={bi(locale, 'Host agent is disconnected; apply is unavailable.', 'وكيل الخادم غير متصل؛ التنفيذ غير متاح حالياً.')} />
+            <ErrorState message={translate(locale, 'xwhmServer.convertAddon.hostAgentDisconnectedApplyUnavailable')} />
           )}
           <p className="text-[14px] text-text-2">
-            {bi(
-              locale,
-              'The domain, its files, mailboxes and DNS records move to the new account. The old copies go to the trash of the current account. There is no automatic way back.',
-              'ينتقل النطاق وملفاته وصناديق بريده وسجلات DNS إلى الحساب الجديد، وتذهب النسخ القديمة إلى سلة مهملات الحساب الحالي. لا توجد عودة تلقائية.',
-            )}
+            {translate(locale, 'xwhmServer.convertAddon.domainFilesMailboxesDnsRecords')}
           </p>
         </div>
       ),
@@ -236,13 +233,13 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
   const journalColumns = useMemo<DataTableColumn<JournalEntry>[]>(() => [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmServer.common.domain'),
       cell: row => <span className="font-mono font-medium"><Bdi>{row.domain ?? '—'}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'accounts',
-      header: bi(locale, 'Transfer', 'النقل'),
+      header: translate(locale, 'xwhmServer.convertAddon.transfer'),
       cell: row => (
         <span className="font-mono text-[13px] text-text-2">
           <Bdi>{row.sourceUsername ?? '—'} → {row.targetUsername ?? '—'}</Bdi>
@@ -258,7 +255,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     },
     {
       id: 'startedAt',
-      header: bi(locale, 'Started', 'الوقت'),
+      header: translate(locale, 'xwhmServer.convertAddon.started'),
       cell: row => <span data-ds-ts="true"><Bdi>{formatTimestamp(row.startedAt, locale)}</Bdi></span>,
     },
   ], [locale, t])
@@ -296,17 +293,17 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
               preview
                 ? [
                     `${preview.plan.source.domain} -> ${preview.plan.target.username}`,
-                    `${bi(locale, 'Document root:', 'المجلد الجذري:')} ${preview.plan.target.documentRoot ?? '—'}`,
+                    `${translate(locale, 'xwhmServer.convertAddon.documentRoot')} ${preview.plan.target.documentRoot ?? '—'}`,
                   ]
                 : []
             }
             summaryItems={[
-              { label: bi(locale, 'Source domain', 'النطاق المصدر'), value: selectedCandidate ? <Bdi>{selectedCandidate.domain}</Bdi> : '—' },
-              { label: bi(locale, 'Target account', 'الحساب المستهدف'), value: username ? <Bdi>{username}</Bdi> : '—' },
-              { label: bi(locale, 'Apply status', 'حالة التنفيذ'), value: data?.capabilities.apply ? t('states.verified') : t('states.hostGated') },
+              { label: translate(locale, 'xwhmServer.convertAddon.sourceDomain'), value: selectedCandidate ? <Bdi>{selectedCandidate.domain}</Bdi> : '—' },
+              { label: translate(locale, 'xwhmServer.convertAddon.targetAccount'), value: username ? <Bdi>{username}</Bdi> : '—' },
+              { label: translate(locale, 'xwhmServer.convertAddon.applyStatus'), value: data?.capabilities.apply ? t('states.verified') : t('states.hostGated') },
             ]}
             submitting={submitting}
-            submitLabel={bi(locale, 'Convert addon domain', 'تحويل النطاق الإضافي')}
+            submitLabel={translate(locale, 'xwhmServer.convertAddon.convertAddonDomain')}
             onSubmit={handleApply}
           />
 
@@ -315,7 +312,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
             columns={journalColumns}
             getRowId={(r, ) => `${r.id ?? r.domain ?? 'entry'}-${r.startedAt ?? ''}`}
             searchable={false}
-            emptyTitle={bi(locale, 'No conversion history', 'لا يوجد سجل تحويلات')}
+            emptyTitle={translate(locale, 'xwhmServer.convertAddon.noConversionHistory')}
           />
         </div>
       )}

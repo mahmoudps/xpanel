@@ -10,9 +10,10 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorMessage } from './shared.tsx'
+import { extractErrorMessage } from './shared.tsx'
+import './messages.ts'
 
 interface DemoAccount {
   readonly id: string
@@ -52,7 +53,7 @@ export function DemoModeSection() {
     try {
       const saved = await write(data, on, accounts)
       pushToast({
-        title: bi(locale, 'Demo mode updated', 'تم تحديث الوضع التجريبي'),
+        title: translate(locale, 'xwhmAccounts.demoModeSection.demoModeUpdated'),
         description: accounts.map(account => account.username).join(', '),
         tone: 'ok',
         onUndo: async () => {
@@ -74,7 +75,7 @@ export function DemoModeSection() {
   const columns = useMemo<DataTableColumn<DemoAccount>[]>(() => [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmAccounts.common.account'),
       sortValue: row => row.username,
       mobileRole: 'primary',
       cell: row => (
@@ -86,13 +87,13 @@ export function DemoModeSection() {
     },
     {
       id: 'demo',
-      header: bi(locale, 'Demo mode', 'الوضع التجريبي'),
+      header: translate(locale, 'xwhmAccounts.demoModeSection.demoMode'),
       sortValue: row => (demo.has(row.id) ? 0 : 1),
       mobileRole: 'metric',
       cell: row => (
         <StatusBadge
           tone={demo.has(row.id) ? 'info' : 'neutral'}
-          label={demo.has(row.id) ? bi(locale, 'On, read only', 'مفعّل، للقراءة فقط') : bi(locale, 'Off', 'متوقف')}
+          label={demo.has(row.id) ? translate(locale, 'xwhmAccounts.demoModeSection.readOnly') : translate(locale, 'xwhmAccounts.demoModeSection.off')}
         />
       ),
     },
@@ -103,7 +104,7 @@ export function DemoModeSection() {
       mobileRole: 'actions',
       cell: (row) => {
         const on = !demo.has(row.id)
-        const label = on ? bi(locale, 'Turn on', 'تفعيل') : bi(locale, 'Turn off', 'إيقاف')
+        const label = on ? translate(locale, 'xwhmAccounts.demoModeSection.turn') : translate(locale, 'xwhmAccounts.demoModeSection.turnOff')
         return (
           <Button size="sm" variant="secondary" aria-label={`${label}: ${row.username}`} onClick={() => void change(on, [row])}>
             {label}
@@ -121,7 +122,7 @@ export function DemoModeSection() {
   if (data?.state === 'invalid') {
     return (
       <ErrorState
-        message={bi(locale, 'The saved demo mode list is damaged. It needs a review on the server before it can change.', 'قائمة الوضع التجريبي المحفوظة تالفة، وتحتاج إلى مراجعة على الخادم قبل تعديلها.')}
+        message={translate(locale, 'xwhmAccounts.demoModeSection.savedDemoModeListDamaged')}
         onRetry={() => void reload()}
       />
     )
@@ -136,11 +137,11 @@ export function DemoModeSection() {
       searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
       selectable
       bulkActions={[
-        { id: 'demo-on', label: bi(locale, 'Turn on demo mode', 'تفعيل الوضع التجريبي'), onAction: accounts => { void change(true, accounts) } },
-        { id: 'demo-off', label: bi(locale, 'Turn off demo mode', 'إيقاف الوضع التجريبي'), onAction: accounts => { void change(false, accounts) } },
+        { id: 'demo-on', label: translate(locale, 'xwhmAccounts.demoModeSection.turnDemoMode'), onAction: accounts => { void change(true, accounts) } },
+        { id: 'demo-off', label: translate(locale, 'xwhmAccounts.demoModeSection.turnOffDemoMode'), onAction: accounts => { void change(false, accounts) } },
       ]}
-      emptyTitle={bi(locale, 'No accounts', 'لا توجد حسابات')}
-      emptyDescription={bi(locale, 'Create a hosting account first.', 'أنشئ حساب استضافة أولًا.')}
+      emptyTitle={translate(locale, 'xwhmAccounts.demoModeSection.noAccounts')}
+      emptyDescription={translate(locale, 'xwhmAccounts.demoModeSection.createHostingAccountFirst')}
     />
   )
 }

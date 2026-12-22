@@ -20,15 +20,15 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { DemoModeSection } from './DemoModeSection.tsx'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 type HealthState = 'ok' | 'problem' | 'unavailable'
 
@@ -75,26 +75,26 @@ interface HealthReport {
   readonly truncated: boolean
 }
 
-const CHECK_LABELS: Readonly<Record<string, { readonly en: string; readonly ar: string }>> = {
-  status: { en: 'Account status', ar: 'حالة الحساب' },
-  plan: { en: 'Plan assignment', ar: 'تعيين الخطة' },
-  disk: { en: 'Disk usage & quota', ar: 'استخدام القرص والحصة' },
-  'system-user': { en: 'System user', ar: 'مستخدم النظام' },
-  home: { en: 'Home directory', ar: 'المجلد الرئيسي' },
-  mailboxes: { en: 'Mailboxes', ar: 'صناديق البريد' },
-  certificates: { en: 'Certificates', ar: 'الشهادات' },
-  dns: { en: 'DNS zones', ar: 'مناطق DNS' },
-  php: { en: 'PHP version & handler', ar: 'إصدار ومعالج PHP' },
+const CHECK_LABELS: Readonly<Record<string, string>> = {
+  status: 'xwhmAccounts.accountHealth.checkLabels.status',
+  plan: 'xwhmAccounts.accountHealth.checkLabels.plan',
+  disk: 'xwhmAccounts.accountHealth.checkLabels.disk',
+  'system-user': 'xwhmAccounts.accountHealth.checkLabels.systemUser',
+  home: 'xwhmAccounts.accountHealth.checkLabels.home',
+  mailboxes: 'xwhmAccounts.accountHealth.checkLabels.mailboxes',
+  certificates: 'xwhmAccounts.accountHealth.checkLabels.certificates',
+  dns: 'xwhmAccounts.accountHealth.checkLabels.dns',
+  php: 'xwhmAccounts.accountHealth.checkLabels.php',
 }
 
-const FIX_LINKS: Readonly<Record<string, { readonly to: string; readonly en: string; readonly ar: string }>> = {
-  suspended: { to: '/whm/accounts', en: 'Review in Accounts', ar: 'مراجعة في الحسابات' },
-  plan_missing: { to: '/whm/plans', en: 'Review Plans', ar: 'مراجعة الخطط' },
-  feature_list_missing: { to: '/whm/plans/features', en: 'Review Feature lists', ar: 'مراجعة قوائم المزايا' },
-  over_quota: { to: '/whm/plans', en: 'Review quota', ar: 'مراجعة الحصة' },
-  certificates: { to: '/whm/ssl', en: 'Manage SSL/TLS', ar: 'إدارة الشهادات' },
-  dns: { to: '/whm/dns', en: 'Manage DNS zones', ar: 'إدارة مناطق DNS' },
-  php: { to: '/whm/software/php', en: 'Review PHP versions', ar: 'مراجعة إصدارات PHP' },
+const FIX_LINKS: Readonly<Record<string, { readonly to: string; readonly label: string }>> = {
+  suspended: { to: '/whm/accounts', label: 'xwhmAccounts.accountHealth.fixLinks.suspended' },
+  plan_missing: { to: '/whm/plans', label: 'xwhmAccounts.accountHealth.fixLinks.planMissing' },
+  feature_list_missing: { to: '/whm/plans/features', label: 'xwhmAccounts.accountHealth.fixLinks.featureListMissing' },
+  over_quota: { to: '/whm/plans', label: 'xwhmAccounts.accountHealth.fixLinks.overQuota' },
+  certificates: { to: '/whm/ssl', label: 'xwhmAccounts.accountHealth.fixLinks.certificates' },
+  dns: { to: '/whm/dns', label: 'xwhmAccounts.accountHealth.fixLinks.dns' },
+  php: { to: '/whm/software/php', label: 'xwhmAccounts.accountHealth.fixLinks.php' },
 }
 
 export default function AccountHealthPage({ surface, section, page }: WorkspacePageProps) {
@@ -189,7 +189,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Repair preview unavailable', 'تعذر معاينة الإصلاح'),
+        title: translate(locale, 'xwhmAccounts.accountHealth.repairPreviewUnavailable'),
         description: info.message,
         tone: 'warn',
       })
@@ -207,10 +207,10 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
       const res = await apiPost<RepairRun>('/api/accounts/repair/run', { accounts: repairAccounts, fixes })
       pushToast({
         title: res.job
-          ? bi(locale, 'Ownership repair queued', 'تمت جدولة إصلاح الملكية')
-          : bi(locale, 'Configuration re-rendered', 'تمت إعادة توليد الإعدادات'),
+          ? translate(locale, 'xwhmAccounts.accountHealth.ownershipRepairQueued')
+          : translate(locale, 'xwhmAccounts.accountHealth.configurationRerendered'),
         description: res.job
-          ? bi(locale, `Job ${res.job.id} checks ownership again when it ends.`, `تتحقق المهمة ${res.job.id} من الملكية مجدداً عند انتهائها.`)
+          ? translate(locale, 'xwhmAccounts.accountHealth.jobIdChecksOwnershipAgain', { id: res.job.id })
           : repairAccounts.join(', '),
         tone: 'ok',
       })
@@ -219,7 +219,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Repair failed', 'تعذر تشغيل الإصلاح'),
+        title: translate(locale, 'xwhmAccounts.accountHealth.repairFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -231,7 +231,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
   const columns = useMemo<DataTableColumn<AccountHealthRow>[]>(() => [
     {
       id: 'username',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmAccounts.common.account'),
       sortValue: row => row.username,
       mobileRole: 'primary',
       cell: row => (
@@ -246,14 +246,14 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
     },
     {
       id: 'domain',
-      header: bi(locale, 'Primary domain', 'النطاق الرئيسي'),
+      header: translate(locale, 'xwhmAccounts.common.primaryDomain'),
       sortValue: row => row.primaryDomain,
       mobileRole: 'secondary',
       cell: row => <span className="font-mono text-[13px]"><Bdi>{row.primaryDomain}</Bdi></span>,
     },
     {
       id: 'problems',
-      header: bi(locale, 'Problems', 'المشكلات'),
+      header: translate(locale, 'xwhmAccounts.accountHealth.problems'),
       sortValue: row => row.problems,
       numeric: true,
       mobileRole: 'metric',
@@ -262,10 +262,10 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
           tone={row.problems > 0 ? 'bad' : row.unavailable > 0 ? 'warn' : 'ok'}
           label={
             row.problems > 0
-              ? bi(locale, `${formatNumber(row.problems, locale)} problems`, `${formatNumber(row.problems, locale)} مشكلات`)
+              ? translate(locale, 'xwhmAccounts.accountHealth.problemsProblems', { problems: formatNumber(row.problems, locale) })
               : row.unavailable > 0
-                ? bi(locale, `${formatNumber(row.unavailable, locale)} unverified`, `${formatNumber(row.unavailable, locale)} غير متحقق`)
-                : bi(locale, 'Healthy', 'سليم')
+                ? translate(locale, 'xwhmAccounts.accountHealth.unavailableUnverified', { unavailable: formatNumber(row.unavailable, locale) })
+                : translate(locale, 'xwhmAccounts.accountHealth.healthy')
           }
         />
       ),
@@ -277,7 +277,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
       cell: row => (
         <StatusBadge
           tone={row.status === 'active' ? 'ok' : 'warn'}
-          label={row.status === 'active' ? t('common.active') : bi(locale, 'Suspended', 'معلّق')}
+          label={row.status === 'active' ? t('common.active') : translate(locale, 'xwhmAccounts.common.suspended')}
         />
       ),
     },
@@ -297,7 +297,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
             onClick={() => { void runHealthCheck([row.username]) }}
             disabled={checking}
           >
-            {bi(locale, 'Recheck', 'إعادة فحص')}
+            {translate(locale, 'xwhmAccounts.accountHealth.recheck')}
           </Button>
         </div>
       ),
@@ -307,13 +307,13 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
   const bulkActions = useMemo<DataTableBulkAction<AccountHealthRow>[]>(() => [
     {
       id: 'recheck',
-      label: bi(locale, 'Recheck selected', 'إعادة فحص المحدد'),
+      label: translate(locale, 'xwhmAccounts.accountHealth.recheckSelected'),
       variant: 'secondary',
       onAction: (selected) => { void runHealthCheck(selected.map(s => s.username)) },
     },
     {
       id: 'repair',
-      label: bi(locale, 'Repair selected', 'إصلاح المحدد'),
+      label: translate(locale, 'xwhmAccounts.accountHealth.repairSelected'),
       variant: 'secondary',
       onAction: (selected) => { void openRepairPreview(selected) },
     },
@@ -337,7 +337,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
           selectable
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={bi(locale, 'Search account or domain...', 'ابحث بالحساب أو النطاق...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.common.searchAccountDomain')}
           searchMatcher={(row, q) =>
             row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
           toolbarExtra={
@@ -353,17 +353,17 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                   value={filter}
                   onValueChange={v => setFilter(v as typeof filter)}
                   options={[
-                    { value: 'all', label: bi(locale, 'All accounts', 'كل الحسابات') },
-                    { value: 'problem', label: bi(locale, 'With problems', 'بها مشكلات') },
-                    { value: 'unavailable', label: bi(locale, 'Unverified checks', 'فحوصات غير متحققة') },
-                    { value: 'ok', label: bi(locale, 'Healthy', 'سليمة') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
+                    { value: 'problem', label: translate(locale, 'xwhmAccounts.accountHealth.problemsLabel') },
+                    { value: 'unavailable', label: translate(locale, 'xwhmAccounts.accountHealth.unverifiedChecks') },
+                    { value: 'ok', label: translate(locale, 'xwhmAccounts.accountHealth.healthyLabel') },
                   ]}
                 />
               </div>
             </div>
           }
-          emptyTitle={bi(locale, 'No accounts checked', 'لا توجد حسابات مفحوصة')}
-          emptyDescription={bi(locale, 'Run a read-only check to inspect account health.', 'شغّل الفحص للقراءة فقط لفحص صحة الحسابات.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.accountHealth.noAccountsChecked')}
+          emptyDescription={translate(locale, 'xwhmAccounts.accountHealth.runReadonlyCheckInspectAccount')}
         />
       )}
     </div>
@@ -376,7 +376,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={hostState === 'unavailable' ? 'host-gated' : (page.disposition ?? 'verified')} />}
         primaryAction={{
-          label: bi(locale, 'Check again', 'فحص مجددًا'),
+          label: translate(locale, 'xwhmAccounts.accountHealth.checkAgain'),
           icon: <RefreshCw className="size-4" />,
           disabled: checking,
           onClick: () => { void runHealthCheck() },
@@ -386,8 +386,8 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
       <Tabs
         defaultValue="health"
         items={[
-          { value: 'health', label: bi(locale, 'Health', 'السلامة'), content: health },
-          { value: 'demo', label: bi(locale, 'Demo accounts', 'الحسابات التجريبية'), content: <DemoModeSection /> },
+          { value: 'health', label: translate(locale, 'xwhmAccounts.accountHealth.health'), content: health },
+          { value: 'demo', label: translate(locale, 'xwhmAccounts.accountHealth.demoAccounts'), content: <DemoModeSection /> },
         ]}
       />
 
@@ -408,7 +408,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                   void openRepairPreview([target])
                 }}
               >
-                {bi(locale, 'Repair account', 'إصلاح الحساب')}
+                {translate(locale, 'xwhmAccounts.accountHealth.repairAccount')}
               </Button>
               <Button variant="primary" onClick={() => setSelectedAccount(null)}>
                 {t('common.close')}
@@ -426,16 +426,16 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                 <div key={check.id} className="rounded-control border border-line bg-subtle p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-[16px] leading-[24px] font-semibold text-text">
-                      {label ? bi(locale, label.en, label.ar) : check.id}
+                      {label ? translate(locale, label) : check.id}
                     </h2>
                     <StatusBadge
                       tone={check.state === 'ok' ? 'ok' : check.state === 'problem' ? 'bad' : 'warn'}
                       label={
                         check.state === 'ok'
-                          ? bi(locale, 'Healthy', 'سليم')
+                          ? translate(locale, 'xwhmAccounts.accountHealth.healthy')
                           : check.state === 'problem'
-                            ? bi(locale, 'Problem', 'مشكلة')
-                            : bi(locale, 'Unverified', 'غير متحقق')
+                            ? translate(locale, 'xwhmAccounts.accountHealth.problem')
+                            : translate(locale, 'xwhmAccounts.accountHealth.unverified')
                       }
                     />
                   </div>
@@ -463,7 +463,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                   {fix && (
                     <div>
                       <Link to={fix.to} className="text-[13px] font-semibold text-accent hover:underline">
-                        {bi(locale, fix.en, fix.ar)}
+                        {translate(locale, fix.label)}
                       </Link>
                     </div>
                   )}
@@ -477,7 +477,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
       <Dialog
         open={repairAccounts !== null}
         onOpenChange={(open) => { if (!open && !repairing) setRepairAccounts(null) }}
-        title={bi(locale, 'Account repair', 'إصلاح الحسابات')}
+        title={translate(locale, 'xwhmAccounts.accountHealth.accountRepair')}
         description={repairAccounts?.join(', ')}
         footer={
           <>
@@ -490,7 +490,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
               disabled={!fixOwnership && !fixRerender}
               onClick={() => void runRepair()}
             >
-              {bi(locale, 'Run repair', 'تشغيل الإصلاح')}
+              {translate(locale, 'xwhmAccounts.accountHealth.runRepair')}
             </Button>
           </>
         }
@@ -505,10 +505,10 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                     tone={row.ownership === 'ok' ? 'ok' : 'warn'}
                     label={
                       row.ownership === 'ok'
-                        ? bi(locale, 'Ownership correct', 'الملكية سليمة')
+                        ? translate(locale, 'xwhmAccounts.accountHealth.ownershipCorrect')
                         : row.ownership === 'problem'
-                          ? bi(locale, 'Wrong owner found', 'توجد ملكية خاطئة')
-                          : bi(locale, 'Could not check', 'تعذر الفحص')
+                          ? translate(locale, 'xwhmAccounts.accountHealth.wrongOwnerFound')
+                          : translate(locale, 'xwhmAccounts.accountHealth.couldNotCheck')
                     }
                   />
                   {row.sample && <Bdi className="font-mono text-[12px] text-muted break-all">{row.sample}</Bdi>}
@@ -523,7 +523,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
               onChange={e => setFixOwnership(e.target.checked)}
               className="size-4 accent-accent cursor-pointer"
             />
-            <span>{bi(locale, 'Repair file and home directory ownership', 'إصلاح ملكية الملفات والمجلد الرئيسي')}</span>
+            <span>{translate(locale, 'xwhmAccounts.accountHealth.repairFileHomeDirectoryOwnership')}</span>
           </label>
           <label className="flex items-center gap-3 min-h-[44px] sm:min-h-0 cursor-pointer text-[14px] leading-[22px]">
             <input
@@ -532,7 +532,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
               onChange={e => setFixRerender(e.target.checked)}
               className="size-4 accent-accent cursor-pointer"
             />
-            <span>{bi(locale, 'Re-render web, PHP, quota, and cgroup configuration for the whole server', 'إعادة توليد إعدادات الويب وPHP والحصص والموارد للخادم كله')}</span>
+            <span>{translate(locale, 'xwhmAccounts.accountHealth.rerenderWebPhpQuotaCgroup')}</span>
           </label>
         </div>
       </Dialog>

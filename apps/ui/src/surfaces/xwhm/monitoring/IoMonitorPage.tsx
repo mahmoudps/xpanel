@@ -10,13 +10,13 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { IoWorkspaceView, MonitoringHistoryRingResponse, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export default function IoMonitorPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -57,14 +57,14 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
     return [
       {
         id: 'io-rate',
-        label: pick(locale, 'Aggregate account I/O', 'إجمالي الإدخال والإخراج'),
+        label: translate(locale, 'xwhmMonitoring.ioMonitor.aggregateAccountIO'),
         value: view && view.state !== 'unavailable' ? formatRate(totalRead + totalWrite, locale) : '—',
         helper: view ? `${formatRate(totalRead, locale)} R · ${formatRate(totalWrite, locale)} W` : undefined,
         sparkline: ioThroughputSeries,
       },
       {
         id: 'await',
-        label: pick(locale, 'Disk await latency', 'زمن انتظار القرص'),
+        label: translate(locale, 'xwhmMonitoring.ioMonitor.diskAwaitLatency'),
         value: view?.disk.awaitMs !== null && view?.disk.awaitMs !== undefined
           ? `${formatNumber(view.disk.awaitMs, locale, { maximumFractionDigits: 1 })} ms`
           : '—',
@@ -75,7 +75,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       },
       {
         id: 'cpu',
-        label: pick(locale, 'Host CPU busy', 'انشغال المعالج'),
+        label: translate(locale, 'xwhmMonitoring.ioMonitor.hostCpuBusy'),
         value: h?.cpuPercent !== null && h?.cpuPercent !== undefined ? formatPercent(h.cpuPercent, locale, 1) : '—',
         helper: h?.loadAvg1m !== null && h?.loadAvg1m !== undefined
           ? `load1 ${formatNumber(h.loadAvg1m, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -83,7 +83,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       },
       {
         id: 'mem',
-        label: pick(locale, 'Host memory', 'ذاكرة الخادم'),
+        label: translate(locale, 'xwhmMonitoring.ioMonitor.hostMemory'),
         value: memPct !== null ? formatPercent(memPct, locale, 1) : '—',
         helper:
           h?.memoryUsedBytes !== null && h?.memoryUsedBytes !== undefined && h?.memoryTotalBytes
@@ -96,7 +96,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
   const accountColumns = useMemo<DataTableColumn<IoWorkspaceView['accounts'][number]>[]>(() => [
     {
       id: 'username',
-      header: pick(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMonitoring.common.account'),
       cell: (row) => (
         <div>
           <div className="font-mono font-semibold text-text"><Bdi>{row.username}</Bdi></div>
@@ -108,7 +108,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'ioRate',
-      header: pick(locale, 'Read / Write rate', 'معدل القراءة / الكتابة'),
+      header: translate(locale, 'xwhmMonitoring.ioMonitor.readWriteRate'),
       numeric: true,
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
@@ -132,7 +132,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'cpuMem',
-      header: pick(locale, 'CPU / RAM', 'المعالج / الذاكرة'),
+      header: translate(locale, 'xwhmMonitoring.ioMonitor.cpuRam'),
       numeric: true,
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
@@ -159,14 +159,14 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
   const deviceColumns = useMemo<DataTableColumn<IoWorkspaceView['disk']['devices'][number]>[]>(() => [
     {
       id: 'name',
-      header: pick(locale, 'Block device', 'جهاز التخزين'),
+      header: translate(locale, 'xwhmMonitoring.ioMonitor.blockDevice'),
       cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.name}</Bdi></span>,
       sortValue: (row) => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'readAwait',
-      header: pick(locale, 'Read await (ms)', 'انتظار القراءة (ms)'),
+      header: translate(locale, 'xwhmMonitoring.ioMonitor.readAwaitMs'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
@@ -177,7 +177,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'writeAwait',
-      header: pick(locale, 'Write await (ms)', 'انتظار الكتابة (ms)'),
+      header: translate(locale, 'xwhmMonitoring.ioMonitor.writeAwaitMs'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
@@ -187,7 +187,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'util',
-      header: pick(locale, 'Utilization', 'الاستغلال'),
+      header: translate(locale, 'xwhmMonitoring.ioMonitor.utilization'),
       numeric: true,
       cell: (row) => (
         <div className="min-w-28 space-y-1">
@@ -259,7 +259,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'accounts',
-                label: pick(locale, 'Per-account I/O', 'إدخال وإخراج الحسابات'),
+                label: translate(locale, 'xwhmMonitoring.ioMonitor.peraccountIO'),
                 content: (
                   <DataTable
                     rows={view?.accounts ?? []}
@@ -270,19 +270,19 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
                       view && view.unmeasuredAccounts > 0 ? (
                         <StatusBadge
                           tone="warn"
-                          label={pick(locale, '{n} unmeasured accounts', '{n} حسابات غير مقاسة').replace('{n}', formatNumber(view.unmeasuredAccounts, locale))}
+                          label={translate(locale, 'xwhmMonitoring.ioMonitor.nUnmeasuredAccounts').replace('{n}', formatNumber(view.unmeasuredAccounts, locale))}
                         />
                       ) : undefined
                     }
-                    emptyTitle={pick(locale, 'No cgroup I/O samples yet', 'لا توجد عينات I/O بعد')}
-                    emptyDescription={pick(locale, 'Account cgroup v2 slices appear once the resource sampler completes a cycle.', 'تظهر قياسات cgroup v2 للحسابات بعد اكتمال دورة الرصد.')}
+                    emptyTitle={translate(locale, 'xwhmMonitoring.ioMonitor.noCgroupIOSamples')}
+                    emptyDescription={translate(locale, 'xwhmMonitoring.ioMonitor.accountCgroupV2SlicesAppear')}
                     pageSize={25}
                   />
                 ),
               },
               {
                 value: 'devices',
-                label: pick(locale, 'Block devices', 'أقراص التخزين'),
+                label: translate(locale, 'xwhmMonitoring.ioMonitor.blockDevices'),
                 content: (
                   <DataTable
                     rows={view?.disk.devices ?? []}

@@ -22,14 +22,14 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
+import './messages.ts';
 
 type QueueBucket = 'maildrop' | 'incoming' | 'active' | 'deferred' | 'hold';
 type MutableQueueBucket = 'incoming' | 'active' | 'deferred' | 'hold';
@@ -108,30 +108,30 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
   const queueLabel = (bucket: QueueBucket): string => {
     switch (bucket) {
       case 'maildrop':
-        return bi(locale, 'Maildrop', 'مُسقط');
+        return translate(locale, 'xwhmMail.mailQueue.maildrop');
       case 'incoming':
-        return bi(locale, 'Incoming', 'وارد');
+        return translate(locale, 'xwhmMail.mailQueue.incoming');
       case 'active':
-        return bi(locale, 'Active', 'نشط');
+        return translate(locale, 'common.active');
       case 'deferred':
-        return bi(locale, 'Deferred', 'مؤجل');
+        return translate(locale, 'xwhmMail.common.deferred');
       case 'hold':
-        return bi(locale, 'Hold', 'موقوف');
+        return translate(locale, 'xwhmMail.mailQueue.hold');
     }
   };
 
   const actionLabel = (action: QueueAction): string => {
     switch (action) {
       case 'deliver':
-        return bi(locale, 'Flush / deliver now', 'إرسال فوري');
+        return translate(locale, 'xwhmMail.mailQueue.flushDeliverNow');
       case 'requeue':
-        return bi(locale, 'Requeue', 'إعادة جدولة');
+        return translate(locale, 'xwhmMail.mailQueue.requeue');
       case 'hold':
-        return bi(locale, 'Hold', 'تعليق');
+        return translate(locale, 'xwhmMail.mailQueue.holdAction');
       case 'release':
-        return bi(locale, 'Release hold', 'فك التعليق');
+        return translate(locale, 'xwhmMail.mailQueue.releaseHold');
       case 'delete':
-        return bi(locale, 'Delete from queue', 'حذف من الطابور');
+        return translate(locale, 'xwhmMail.mailQueue.deleteQueue');
     }
   };
 
@@ -140,12 +140,8 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     if (actionable.length === 0) {
       pushToast({
         tone: 'warn',
-        title: bi(locale, 'No actionable messages selected', 'لا توجد رسائل قابلة للتنفيذ'),
-        description: bi(
-          locale,
-          'Messages in maildrop are read-only until Postfix picks them up.',
-          'الرسائل في طابور maildrop للقراءة فقط حتى يستلمها Postfix.',
-        ),
+        title: translate(locale, 'xwhmMail.mailQueue.noActionableMessagesSelected'),
+        description: translate(locale, 'xwhmMail.mailQueue.messagesMaildropReadonlyUntilPostfix'),
       });
       setPendingAction(null);
       return;
@@ -154,8 +150,8 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     if (!data?.revision) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Missing queue revision', 'مراجعة الطابور مفقودة'),
-        description: bi(locale, 'Refresh the queue and try again.', 'حدّث الطابور وحاول مجدداً.'),
+        title: translate(locale, 'xwhmMail.mailQueue.missingQueueRevision'),
+        description: translate(locale, 'xwhmMail.mailQueue.refreshQueueTryAgain'),
       });
       setPendingAction(null);
       return;
@@ -192,28 +188,20 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     if (lastError) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Queue operation stopped', 'توقفت عملية الطابور'),
+        title: translate(locale, 'xwhmMail.mailQueue.queueOperationStopped'),
         description: lastError,
       });
     } else if (unknownCount > 0) {
       pushToast({
         tone: 'warn',
-        title: bi(locale, 'Queue action verification required', 'يتطلب التحقق من إجراء الطابور'),
-        description: bi(
-          locale,
-          `${succeeded} confirmed, ${unknownCount} require refresh verification.`,
-          `تم تأكيد ${succeeded}، ويتطلب ${unknownCount} تحديث التحقق.`,
-        ),
+        title: translate(locale, 'xwhmMail.mailQueue.queueActionVerificationRequired'),
+        description: translate(locale, 'xwhmMail.mailQueue.succeededConfirmedUnknowncountRequireRefresh', { succeeded, unknownCount }),
       });
     } else {
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Queue action completed', 'اكتمل إجراء الطابور'),
-        description: bi(
-          locale,
-          `Processed ${formatNumber(succeeded, locale)} message(s).`,
-          `تمت معالجة ${formatNumber(succeeded, locale)} رسالة.`,
-        ),
+        title: translate(locale, 'xwhmMail.mailQueue.queueActionCompleted'),
+        description: translate(locale, 'xwhmMail.mailQueue.processedSucceededMessageS', { succeeded: formatNumber(succeeded, locale) }),
       });
     }
 
@@ -229,25 +217,25 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
   const columns: DataTableColumn<MailQueueMessage>[] = [
     {
       id: 'queueId',
-      header: bi(locale, 'Queue ID', 'معرف الطابور'),
+      header: translate(locale, 'xwhmMail.mailQueue.queueId'),
       sortValue: (r) => r.queueId,
       cell: (r) => <Bdi>{r.queueId}</Bdi>,
     },
     {
       id: 'queue',
-      header: bi(locale, 'Queue', 'الطابور'),
+      header: translate(locale, 'xwhmMail.mailQueue.queue'),
       sortValue: (r) => r.queue,
       cell: (r) => <StatusBadge tone={queueTone(r.queue)} label={queueLabel(r.queue)} />,
     },
     {
       id: 'sender',
-      header: bi(locale, 'Sender', 'المرسل'),
+      header: translate(locale, 'xwhmMail.common.sender'),
       sortValue: (r) => r.sender,
       cell: (r) => <Bdi>{r.sender || '<>'}</Bdi>,
     },
     {
       id: 'recipients',
-      header: bi(locale, 'Recipients', 'المستلمون'),
+      header: translate(locale, 'xwhmMail.common.recipients'),
       cell: (r) => {
         const first = r.recipients[0];
         const extra = r.recipientCount - 1;
@@ -268,7 +256,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmMail.common.size'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.sizeBytes,
@@ -276,7 +264,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'arrival',
-      header: bi(locale, 'Arrived', 'وقت الوصول'),
+      header: translate(locale, 'xwhmMail.mailQueue.arrived'),
       sortValue: (r) => r.arrivalTime,
       cell: (r) => formatTimestamp(r.arrivalTime, locale),
     },
@@ -289,11 +277,11 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         return (
           <div className="flex flex-wrap items-center gap-2 justify-end">
             <Button size="sm" variant="ghost" onClick={() => setSelectedRow(r)}>
-              {bi(locale, 'Details', 'التفاصيل')}
+              {translate(locale, 'common.details')}
             </Button>
             {!isMaildrop ? (
               <ActionMenu
-                label={bi(locale, `Actions for ${r.queueId}`, `إجراءات ${r.queueId}`)}
+                label={translate(locale, 'xwhmMail.mailQueue.actionsQueueid', { queueId: r.queueId })}
                 items={[
                   ...(r.queue === 'deferred'
                     ? [
@@ -347,11 +335,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Inspect Postfix queue buckets and flush, requeue, hold, release, or delete messages.',
-          'فحص طوابير Postfix وتنفيذ الإرسال الفوري وإعادة الجدولة والتعليق والفك والحذف.',
-        )}
+        subtitle={translate(locale, 'xwhmMail.mailQueue.inspectPostfixQueueBucketsFlush')}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (
@@ -359,12 +343,8 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
               tone={data.state === 'read' ? 'ok' : 'warn'}
               label={
                 data.state === 'read'
-                  ? bi(
-                      locale,
-                      `${formatNumber(data.messages.length, locale)} queued`,
-                      `${formatNumber(data.messages.length, locale)} في الطابور`,
-                    )
-                  : bi(locale, 'Queue unavailable', 'الطابور غير متاح')
+                  ? translate(locale, 'xwhmMail.mailQueue.messagescountQueued', { messagesCount: formatNumber(data.messages.length, locale) })
+                  : translate(locale, 'xwhmMail.mailQueue.queueUnavailable')
               }
             />
           ) : undefined
@@ -380,7 +360,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             ? [
                 {
                   id: 'flush-deferred',
-                  label: bi(locale, 'Flush deferred', 'إرسال المؤجل'),
+                  label: translate(locale, 'xwhmMail.mailQueue.flushDeferred'),
                   onSelect: () => startAction('deliver', flushableRows),
                 },
               ]
@@ -390,7 +370,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load mail queue', 'تعذر تحميل طابور البريد')}
+          title={translate(locale, 'xwhmMail.mailQueue.unableLoadMailQueue')}
           message={error}
           onRetry={() => void loadQueue()}
         />
@@ -400,10 +380,10 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         <Card>
           <CardBody>
             <EmptyState
-              title={bi(locale, 'Mail queue unavailable', 'طابور البريد غير متاح')}
+              title={translate(locale, 'xwhmMail.mailQueue.mailQueueUnavailable')}
               description={
                 data.reason ??
-                bi(locale, 'Postfix queue observation is currently unavailable.', 'قراءة طابور Postfix غير متاحة حالياً.')
+                translate(locale, 'xwhmMail.mailQueue.postfixQueueObservationCurrentlyUnavailable')
               }
               action={<LiveReadState state="unavailable" detail={formatTimestamp(data.observedAt, locale)} />}
             />
@@ -417,7 +397,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
           getRowLabel={(r) => r.queueId}
           selectable
           searchable
-          searchPlaceholder={bi(locale, 'Filter by queue ID, sender, or recipient', 'تصفية بمعرف الطابور أو المرسل أو المستلم')}
+          searchPlaceholder={translate(locale, 'xwhmMail.mailQueue.filterQueueIdSenderRecipient')}
           searchMatcher={(r, q) =>
             r.queueId.toLowerCase().includes(q) ||
             r.sender.toLowerCase().includes(q) ||
@@ -425,57 +405,33 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
           }
           toolbarExtra={
             <Select
-              ariaLabel={bi(locale, 'Filter by queue bucket', 'تصفية حسب حالة الطابور')}
+              ariaLabel={translate(locale, 'xwhmMail.mailQueue.filterQueueBucket')}
               value={queueFilter}
               onValueChange={(val) => setQueueFilter(val as 'all' | QueueBucket)}
               options={[
                 {
                   value: 'all',
-                  label: bi(
-                    locale,
-                    `All queues (${formatNumber(data?.messages.length ?? 0, locale)})`,
-                    `كل الطوابير (${formatNumber(data?.messages.length ?? 0, locale)})`,
-                  ),
+                  label: translate(locale, 'xwhmMail.mailQueue.allQueuesMessagescount', { messagesCount: formatNumber(data?.messages.length ?? 0, locale) }),
                 },
                 {
                   value: 'deferred',
-                  label: bi(
-                    locale,
-                    `Deferred (${formatNumber(data?.counts.deferred ?? 0, locale)})`,
-                    `المؤجل (${formatNumber(data?.counts.deferred ?? 0, locale)})`,
-                  ),
+                  label: translate(locale, 'xwhmMail.mailQueue.deferredDeferred', { deferred: formatNumber(data?.counts.deferred ?? 0, locale) }),
                 },
                 {
                   value: 'active',
-                  label: bi(
-                    locale,
-                    `Active (${formatNumber(data?.counts.active ?? 0, locale)})`,
-                    `النشط (${formatNumber(data?.counts.active ?? 0, locale)})`,
-                  ),
+                  label: translate(locale, 'xwhmMail.mailQueue.activeActive', { active: formatNumber(data?.counts.active ?? 0, locale) }),
                 },
                 {
                   value: 'hold',
-                  label: bi(
-                    locale,
-                    `Hold (${formatNumber(data?.counts.hold ?? 0, locale)})`,
-                    `الموقوف (${formatNumber(data?.counts.hold ?? 0, locale)})`,
-                  ),
+                  label: translate(locale, 'xwhmMail.mailQueue.holdHold', { hold: formatNumber(data?.counts.hold ?? 0, locale) }),
                 },
                 {
                   value: 'incoming',
-                  label: bi(
-                    locale,
-                    `Incoming (${formatNumber(data?.counts.incoming ?? 0, locale)})`,
-                    `الوارد (${formatNumber(data?.counts.incoming ?? 0, locale)})`,
-                  ),
+                  label: translate(locale, 'xwhmMail.mailQueue.incomingIncoming', { incoming: formatNumber(data?.counts.incoming ?? 0, locale) }),
                 },
                 {
                   value: 'maildrop',
-                  label: bi(
-                    locale,
-                    `Maildrop (${formatNumber(data?.counts.maildrop ?? 0, locale)})`,
-                    `المُسقط (${formatNumber(data?.counts.maildrop ?? 0, locale)})`,
-                  ),
+                  label: translate(locale, 'xwhmMail.mailQueue.maildropMaildrop', { maildrop: formatNumber(data?.counts.maildrop ?? 0, locale) }),
                 },
               ]}
             />
@@ -483,37 +439,33 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
           bulkActions={[
             {
               id: 'deliver',
-              label: bi(locale, 'Flush selected', 'إرسال المحدد'),
+              label: translate(locale, 'xwhmMail.mailQueue.flushSelected'),
               onAction: (rows) => startAction('deliver', rows.filter((r) => r.queue === 'deferred')),
             },
             {
               id: 'requeue',
-              label: bi(locale, 'Requeue selected', 'إعادة جدولة المحدد'),
+              label: translate(locale, 'xwhmMail.mailQueue.requeueSelected'),
               onAction: (rows) => startAction('requeue', rows),
             },
             {
               id: 'hold',
-              label: bi(locale, 'Hold selected', 'تعليق المحدد'),
+              label: translate(locale, 'xwhmMail.mailQueue.holdSelected'),
               onAction: (rows) => startAction('hold', rows.filter((r) => r.queue !== 'hold')),
             },
             {
               id: 'release',
-              label: bi(locale, 'Release selected', 'فك تعليق المحدد'),
+              label: translate(locale, 'xwhmMail.mailQueue.releaseSelected'),
               onAction: (rows) => startAction('release', rows.filter((r) => r.queue === 'hold')),
             },
             {
               id: 'delete',
-              label: bi(locale, 'Delete selected', 'حذف المحدد'),
+              label: translate(locale, 'xwhmMail.mailQueue.deleteSelected'),
               variant: 'danger',
               onAction: (rows) => startAction('delete', rows),
             },
           ]}
-          emptyTitle={bi(locale, 'Queue is empty', 'طابور البريد فارغ')}
-          emptyDescription={bi(
-            locale,
-            'No queued messages matched the selected bucket.',
-            'لا توجد رسائل في الطابور تطابق التصفية المحددة.',
-          )}
+          emptyTitle={translate(locale, 'xwhmMail.mailQueue.queueEmpty')}
+          emptyDescription={translate(locale, 'xwhmMail.mailQueue.noQueuedMessagesMatchedSelected')}
         />
       )}
 
@@ -532,23 +484,23 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         {selectedRow ? (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Sender', 'المرسل')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.common.sender')}</span>
               <Bdi>{selectedRow.sender || '<>'}</Bdi>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Message size', 'حجم الرسالة')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.mailQueue.messageSize')}</span>
               <span>{formatBytes(selectedRow.sizeBytes, locale)}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Forced expire', 'انتهاء قسري')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.mailQueue.forcedExpire')}</span>
               <StatusBadge
                 tone={selectedRow.forcedExpire ? 'warn' : 'neutral'}
-                label={selectedRow.forcedExpire ? bi(locale, 'Yes', 'نعم') : bi(locale, 'No', 'لا')}
+                label={selectedRow.forcedExpire ? translate(locale, 'common.yes') : translate(locale, 'common.no')}
               />
             </div>
 
             <div className="space-y-2">
-              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Recipients', 'المستلمون')}</h3>
+              <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.common.recipients')}</h3>
               {selectedRow.recipients.map((rec, idx) => (
                 <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
                   <Bdi>{rec.address}</Bdi>
@@ -578,15 +530,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         title={pendingAction ? actionLabel(pendingAction.action) : ''}
         description={
           pendingAction
-            ? bi(
-                locale,
-                pendingAction.action === 'delete'
-                  ? 'These messages are deleted and never delivered.'
-                  : 'Held messages go out at once and cannot be called back.',
-                pendingAction.action === 'delete'
-                  ? 'تُحذف هذه الرسائل ولن تُسلَّم أبدًا.'
-                  : 'تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.',
-              )
+            ? pendingAction.action === 'delete' ? translate(locale, 'xwhmMail.mailQueue.messagesDeletedNeverDeliveredCannot') : translate(locale, 'xwhmMail.mailQueue.heldMessagesGoOutOnce')
             : ''
         }
         targetLabel={pendingAction?.rows.map((r) => r.queueId).join(', ') ?? ''}

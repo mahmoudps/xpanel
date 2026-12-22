@@ -59,7 +59,6 @@ import { FolderPathField, folderAccepted, type FolderCheck } from './FolderPathF
 import {
   ARCHIVE_FILE_RE,
   base64ToBytes,
-  bi,
   bytesToBase64,
   detectEditorLanguage,
   DIR_MAX_MODE,
@@ -84,6 +83,8 @@ import {
   type AccountContextPayload,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 /** Why the chosen folder cannot take these items, or null. The server never replaces an existing item. */
 export function relocateProblem(
@@ -93,12 +94,12 @@ export function relocateProblem(
   check: FolderCheck,
 ): string | null {
   if (mode === 'move' && entries.some(item => item.kind === 'directory' && `${check.path}/`.startsWith(`${item.path}/`))) {
-    return bi(locale, 'A folder cannot move into itself', 'لا يمكن نقل المجلد إلى داخل نفسه')
+    return translate(locale, 'xpanelFiles.fileManager.folderCannotMoveItself')
   }
   const taken = entries.filter(item => check.children.some(child => child.name === item.name)).map(item => item.name)
   if (taken.length === 0) return null
   const names = taken.slice(0, 3).join(', ') + (taken.length > 3 ? ` +${taken.length - 3}` : '')
-  return bi(locale, `Already in this folder: ${names}`, `موجود في هذا المجلد: ${names}`)
+  return translate(locale, 'xpanelFiles.fileManager.alreadyFolderNames', { names })
 }
 
 export interface FileEntry {
@@ -306,14 +307,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
   const callFilesApi = useCallback(async <T,>(body: Record<string, unknown>): Promise<T> => {
     if (!validUsername) {
-      throw new Error(bi(locale, 'Account username is unavailable.', 'اسم مستخدم الحساب غير متاح.'))
+      throw new Error(translate(locale, 'xpanelFiles.common.accountUsernameUnavailable'))
     }
     return apiPost<T>(filesEndpoint, body)
   }, [validUsername, filesEndpoint, locale])
 
   const { data: listing, loading, error: rawLoadError, reload: loadDirectory } = useLiveResource(async () => {
     if (!validUsername) {
-      throw new Error(bi(locale, 'File manager requires an active hosting account context.', 'يتطلب مدير الملفات سياق حساب استضافة نشط.'))
+      throw new Error(translate(locale, 'xpanelFiles.fileManager.fileManagerRequiresActiveHosting'))
     }
     const res = await callFilesApi<{ entries: FileEntry[] }>({
       op: 'list',
@@ -396,11 +397,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     for (let i = 0; i < bytes.length; i++) {
       if ((bytes[i] ?? 0) > maxCode) {
         throw new Error(
-          bi(
-            locale,
-            `File contains bytes outside ${charset}. Choose UTF-8 or another character set.`,
-            `يحتوي الملف على بايتات خارج ترميز ${charset}. اختر UTF-8 أو ترميزاً آخر.`,
-          ),
+          translate(locale, 'xpanelFiles.fileManager.fileContainsBytesOutsideCharset', { charset }),
         )
       }
     }
@@ -417,8 +414,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
     if (entry.kind !== 'file') return
     if (entry.sizeBytes > FILE_MAX_EDIT_BYTES) {
       pushToast({
-        title: bi(locale, 'File exceeds editor limit', 'الملف يتجاوز حد المحرر'),
-        description: bi(locale, 'Text editing supports files up to 1.0 MiB.', 'يدعم المحرر النصي الملفات حتى 1.0 MiB.'),
+        title: translate(locale, 'xpanelFiles.fileManager.fileExceedsEditorLimit'),
+        description: translate(locale, 'xpanelFiles.fileManager.textEditingSupportsFilesUp'),
         tone: 'warn',
       })
       return
@@ -468,18 +465,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const handleSaveEditor = useCallback(async () => {
     if (!editorBaseline || !editorDirty || editorSaving || editorLoading) return
     if (editorDraftBytes > FILE_MAX_EDIT_BYTES) {
-      setEditorError(bi(locale, 'Content exceeds the 1.0 MiB UTF-8 editor limit.', 'المحتوى يتجاوز حد 1.0 MiB بترميز UTF-8.'))
+      setEditorError(translate(locale, 'xpanelFiles.fileManager.contentExceeds10Mib'))
       return
     }
     // Non-UTF-8 text is written as its own bytes; text outside the charset is refused before anything is written.
     const singleByte = editorCharset === 'UTF-8' ? null : encodeSingleByteText(editorDraft, editorCharset)
     if (editorCharset !== 'UTF-8' && !singleByte && !editorFallbackUtf8) {
       setEditorError(
-        bi(
-          locale,
-          `The text has characters outside ${editorCharset}. Turn on Fallback UTF-8 or choose UTF-8; nothing was saved.`,
-          `يحتوي النص على أحرف خارج ترميز ${editorCharset}. فعّل احتياط UTF-8 أو اختر UTF-8؛ لم يُحفظ شيء.`,
-        ),
+        translate(locale, 'xpanelFiles.fileManager.textHasCharactersOutsideEditorcharset', { editorCharset }),
       )
       return
     }
@@ -492,11 +485,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       const latest = await readFileTextForCharset(editorBaseline.path, editorCharset)
       if (!matchesEditorRead(editorBaseline.path, latest, editorBaseline.content) || latest.mtime !== editorBaseline.mtime) {
         setEditorConflict(
-          bi(
-            locale,
-            'This file changed on disk since you opened it. Your draft is preserved—reload to inspect server changes before saving.',
-            'تم تعديل هذا الملف على القرص منذ فتحه. تم الاحتفاظ بمسودتك — أعد التحميل لمراجعة التغييرات قبل الحفظ.',
-          ),
+          translate(locale, 'xpanelFiles.fileManager.fileChangedDiskSinceOpened'),
         )
         return
       }
@@ -514,7 +503,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       setEditorBaseline(verified)
       setEditorDraft(verified.content)
       pushToast({
-        title: bi(locale, 'File saved', 'تم حفظ الملف'),
+        title: translate(locale, 'xpanelFiles.fileManager.fileSaved'),
         description: leafName(editorBaseline.path),
         tone: 'ok',
       })
@@ -547,8 +536,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
     if (entry.kind !== 'file') return
     if (entry.sizeBytes > FILE_MAX_BINARY_BYTES) {
       pushToast({
-        title: bi(locale, 'Download exceeds 2.0 MiB direct limit', 'يتجاوز الملف حد التنزيل المباشر 2.0 MiB'),
-        description: bi(locale, 'Use Backup or FTP/Web Disk for files larger than 2.0 MiB.', 'استخدم النسخ الاحتياطي أو FTP/القرص السحابي للملفات الأكبر من 2.0 MiB.'),
+        title: translate(locale, 'xpanelFiles.fileManager.downloadExceeds20Mib'),
+        description: translate(locale, 'xpanelFiles.fileManager.useBackupFtpWebDisk'),
         tone: 'warn',
       })
       return
@@ -561,7 +550,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       downloadBlob(new Blob([copyBuffer], { type: 'application/octet-stream' }), entry.name)
     } catch (err) {
       pushToast({
-        title: bi(locale, 'Download failed', 'فشل التنزيل'),
+        title: translate(locale, 'xpanelFiles.fileManager.downloadFailed'),
         description: formatApiError(err, locale).message,
         tone: 'bad',
       })
@@ -582,15 +571,15 @@ export function FileManagerPage(props: WorkspacePageProps) {
       }
       pushToast({
         title: clipboard.mode === 'cut'
-          ? bi(locale, 'Moved to current folder', 'تم النقل إلى المجلد الحالي')
-          : bi(locale, 'Copied to current folder', 'تم النسخ إلى المجلد الحالي'),
+          ? translate(locale, 'xpanelFiles.fileManager.movedCurrentFolder')
+          : translate(locale, 'xpanelFiles.fileManager.copiedCurrentFolder'),
         tone: 'ok',
       })
       if (clipboard.mode === 'cut') setClipboard(null)
       await loadDirectory()
     } catch (err) {
       pushToast({
-        title: bi(locale, 'Paste failed', 'فشل اللصق'),
+        title: translate(locale, 'xpanelFiles.fileManager.pasteFailed'),
         description: formatApiError(err, locale).message,
         tone: 'bad',
       })
@@ -646,7 +635,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     try {
       if (modal.kind === 'new-file') {
         const clean = normalizeAccountPath(joinAccountPath(currentDir, inputValue))
-        if (!clean) throw new Error(bi(locale, 'Enter a valid file name.', 'أدخل اسم ملف صالحاً.'))
+        if (!clean) throw new Error(translate(locale, 'xpanelFiles.fileManager.enterValidFileName'))
         await callFilesApi<FileEntry>({
           op: 'write',
           path: clean,
@@ -656,10 +645,10 @@ export function FileManagerPage(props: WorkspacePageProps) {
         })
         setModal({ kind: 'none' })
         await loadDirectory()
-        pushToast({ title: bi(locale, 'File created', 'تم إنشاء الملف'), description: leafName(clean), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.fileCreated'), description: leafName(clean), tone: 'ok' })
       } else if (modal.kind === 'new-folder') {
         const clean = normalizeAccountPath(joinAccountPath(currentDir, inputValue))
-        if (!clean) throw new Error(bi(locale, 'Enter a valid folder name.', 'أدخل اسم مجلد صالحاً.'))
+        if (!clean) throw new Error(translate(locale, 'xpanelFiles.fileManager.enterValidFolderName'))
         await callFilesApi<FileEntry>({
           op: 'mkdir',
           path: clean,
@@ -667,7 +656,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         })
         setModal({ kind: 'none' })
         await loadDirectory()
-        pushToast({ title: bi(locale, 'Folder created', 'تم إنشاء المجلد'), description: leafName(clean), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.folderCreated'), description: leafName(clean), tone: 'ok' })
       } else if (modal.kind === 'go-path') {
         const target = normalizeAccountPath(inputValue)
         setModal({ kind: 'none' })
@@ -675,7 +664,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       } else if (modal.kind === 'rename') {
         const newLeaf = inputValue.trim()
         if (!newLeaf || newLeaf.includes('/') || newLeaf === '.' || newLeaf === '..') {
-          throw new Error(bi(locale, 'Enter a valid single item name.', 'أدخل اسماً صالحاً بدون شُرط مائلة.'))
+          throw new Error(translate(locale, 'xpanelFiles.fileManager.enterValidSingleItemName'))
         }
         const dest = joinAccountPath(parentAccountPath(modal.entry.path), newLeaf)
         await callFilesApi<FileEntry>({
@@ -685,7 +674,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         })
         setModal({ kind: 'none' })
         await loadDirectory()
-        pushToast({ title: bi(locale, 'Renamed', 'تمت إعادة التسمية'), description: newLeaf, tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.renamed'), description: newLeaf, tone: 'ok' })
       } else if (modal.kind === 'relocate') {
         const destFolder = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
         for (const entry of modal.entries) {
@@ -700,8 +689,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
         await loadDirectory()
         pushToast({
           title: modal.mode === 'move'
-            ? bi(locale, 'Moved selected items', 'تم نقل العناصر المحددة')
-            : bi(locale, 'Copied selected items', 'تم نسخ العناصر المحددة'),
+            ? translate(locale, 'xpanelFiles.fileManager.movedSelectedItems')
+            : translate(locale, 'xpanelFiles.fileManager.copiedSelectedItems'),
           tone: 'ok',
         })
       } else if (modal.kind === 'chmod') {
@@ -709,7 +698,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           const entryCeiling = entry.kind === 'directory' ? DIR_MAX_MODE : FILE_MAX_MODE
           const safeMode = chmodMode & entryCeiling
           if (safeMode <= 0) {
-            throw new Error(bi(locale, 'Select at least one permission bit.', 'اختر صلاحية واحدة على الأقل.'))
+            throw new Error(translate(locale, 'xpanelFiles.fileManager.selectLeastOnePermissionBit'))
           }
           await callFilesApi<FileEntry>({
             op: 'chmod',
@@ -719,10 +708,10 @@ export function FileManagerPage(props: WorkspacePageProps) {
         }
         setModal({ kind: 'none' })
         await loadDirectory()
-        pushToast({ title: bi(locale, 'Permissions updated', 'تم تحديث الصلاحيات'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.permissionsUpdated'), tone: 'ok' })
       } else if (modal.kind === 'compress') {
         const cleanBase = inputValue.trim().replace(/^\/+/, '').replace(/\/+$/, '')
-        if (!cleanBase) throw new Error(bi(locale, 'Enter an archive name.', 'أدخل اسم الأرشيف.'))
+        if (!cleanBase) throw new Error(translate(locale, 'xpanelFiles.fileManager.enterArchiveName'))
         const fileName = ARCHIVE_FILE_RE.test(cleanBase) ? cleanBase : `${cleanBase}${archiveFormat}`
         const destination = normalizeAccountPath(joinAccountPath(currentDir, fileName))
         await callFilesApi<FileEntry>({
@@ -732,7 +721,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         })
         setModal({ kind: 'none' })
         await loadDirectory()
-        pushToast({ title: bi(locale, 'Archive created', 'تم إنشاء الأرشيف'), description: leafName(destination), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.archiveCreated'), description: leafName(destination), tone: 'ok' })
       } else if (modal.kind === 'extract') {
         const dest = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
         const res = await callFilesApi<ArchiveExtractionPayload>({
@@ -743,12 +732,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
         setModal({ kind: 'none' })
         await loadDirectory()
         pushToast({
-          title: bi(locale, 'Archive extracted', 'تم فك ضغط الأرشيف'),
-          description: bi(
-            locale,
-            `${formatNumber(res.entries, locale)} items (${formatBytes(res.bytes, locale)})`,
-            `${formatNumber(res.entries, locale)} عنصر (${formatBytes(res.bytes, locale)})`,
-          ),
+          title: translate(locale, 'xpanelFiles.fileManager.archiveExtracted'),
+          description: translate(locale, 'xpanelFiles.fileManager.entriesItemsBytes', { entries: formatNumber(res.entries, locale), bytes: formatBytes(res.bytes, locale) }),
           tone: 'ok',
         })
       } else if (modal.kind === 'share') {
@@ -763,11 +748,11 @@ export function FileManagerPage(props: WorkspacePageProps) {
         })
         const createdPath = created?.path ?? created?.link?.path
         if (!createdPath) {
-          throw new Error(bi(locale, 'Share link could not be generated.', 'تعذر إنشاء رابط المشاركة.'))
+          throw new Error(translate(locale, 'xpanelFiles.fileManager.shareLinkCouldNotGenerated'))
         }
         const absolute = new URL(createdPath, window.location.origin).href
         setShareResultUrl(absolute)
-        pushToast({ title: bi(locale, 'Share link created', 'تم إنشاء رابط المشاركة'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.shareLinkCreated'), tone: 'ok' })
       }
     } catch (err) {
       setModalError(formatApiError(err, locale).message)
@@ -785,7 +770,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       sizeBytes: file.size,
       status: file.size > FILE_MAX_BINARY_BYTES ? 'error' : 'queued',
       message: file.size > FILE_MAX_BINARY_BYTES
-        ? bi(locale, 'Exceeds 2.0 MiB upload limit', 'يتجاوز حد الرفع 2.0 MiB')
+        ? translate(locale, 'xpanelFiles.fileManager.exceeds20MibUpload')
         : undefined,
     }))
     setUploadQueue(initial)
@@ -811,7 +796,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         uploadedAny = true
         setUploadQueue(prev => prev.map(row => (
           row.id === item.id
-            ? { ...row, status: 'done', message: bi(locale, 'Uploaded', 'تم الرفع') }
+            ? { ...row, status: 'done', message: translate(locale, 'xpanelFiles.fileManager.uploaded') }
             : row
         )))
       } catch (err) {
@@ -837,7 +822,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       }
     } catch (err) {
       pushToast({
-        title: bi(locale, 'Could not move to Trash', 'تعذر النقل إلى سلة المحذوفات'),
+        title: translate(locale, 'xpanelFiles.fileManager.couldNotMoveTrash'),
         description: `${entries[trashedIds.length]!.name}: ${formatApiError(err, locale).message}`,
         tone: 'bad',
       })
@@ -845,17 +830,17 @@ export function FileManagerPage(props: WorkspacePageProps) {
     await loadDirectory()
     if (trashedIds.length === 0) return
     pushToast({
-      title: bi(locale, 'Moved to Trash', 'تم النقل إلى سلة المحذوفات'),
+      title: translate(locale, 'xpanelFiles.fileManager.movedTrash'),
       description: trashedIds.length === 1
         ? entries[0]!.name
-        : bi(locale, `${formatNumber(trashedIds.length, locale)} items`, `${formatNumber(trashedIds.length, locale)} عناصر`),
+        : translate(locale, 'xpanelFiles.fileManager.trashedidscountItems', { trashedIdsCount: formatNumber(trashedIds.length, locale) }),
       tone: 'ok',
       onUndo: async () => {
         for (const trashId of trashedIds) {
           await callFilesApi<FileEntry>({ op: 'restore', trashId, overwrite: false })
         }
         await loadDirectory()
-        pushToast({ title: bi(locale, 'Restored from Trash', 'تمت الاستعادة من سلة المحذوفات'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.restoredTrash'), tone: 'ok' })
       },
     })
   }, [callFilesApi, loadDirectory, locale, pushToast])
@@ -865,7 +850,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     if (entry.kind === 'directory') {
       items.push({
         id: 'open',
-        label: bi(locale, 'Open folder', 'فتح المجلد'),
+        label: translate(locale, 'xpanelFiles.fileManager.openFolder'),
         icon: <FolderOpen className="size-4" />,
         onSelect: () => navigateTo(entry.path),
       })
@@ -874,7 +859,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       if (editable && entry.sizeBytes <= FILE_MAX_EDIT_BYTES) {
         items.push({
           id: 'edit',
-          label: bi(locale, 'Edit in code editor', 'تحرير في محرر الشيفرة'),
+          label: translate(locale, 'xpanelFiles.fileManager.editCodeEditor'),
           icon: <FileCode className="size-4" />,
           onSelect: () => {
             void openCodeEditor(entry)
@@ -884,7 +869,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       if (entry.sizeBytes <= FILE_MAX_BINARY_BYTES) {
         items.push({
           id: 'download',
-          label: bi(locale, 'Download', 'تنزيل'),
+          label: translate(locale, 'xpanelFiles.common.download'),
           icon: <Download className="size-4" />,
           onSelect: () => {
             void handleDownloadEntry(entry)
@@ -894,14 +879,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
       if (SINGLE_COMPRESSED_RE.test(entry.name)) {
         items.push({
           id: 'extract',
-          label: bi(locale, 'Extract archive', 'فك ضغط الأرشيف'),
+          label: translate(locale, 'xpanelFiles.fileManager.extractArchive'),
           icon: <PackageOpen className="size-4" />,
           onSelect: () => openModal({ kind: 'extract', entry }),
         })
       }
       items.push({
         id: 'share',
-        label: bi(locale, 'Create share link', 'إنشاء رابط مشاركة'),
+        label: translate(locale, 'xpanelFiles.fileManager.createShareLink'),
         icon: <Share2 className="size-4" />,
         onSelect: () => openModal({ kind: 'share', entry }),
       })
@@ -910,7 +895,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     if (imagesVisible && (entry.kind === 'directory' || (entry.kind === 'file' && isImageName(entry.name)))) {
       items.push({
         id: 'images',
-        label: bi(locale, 'Image tools', 'أدوات الصور'),
+        label: translate(locale, 'xpanelFiles.common.imageTools'),
         icon: <FileImage className="size-4" />,
         onSelect: () => setImageTarget(entry),
       })
@@ -919,37 +904,37 @@ export function FileManagerPage(props: WorkspacePageProps) {
     items.push(
       {
         id: 'rename',
-        label: bi(locale, 'Rename', 'إعادة تسمية'),
+        label: translate(locale, 'xpanelFiles.fileManager.rename'),
         icon: <Pencil className="size-4" />,
         onSelect: () => openModal({ kind: 'rename', entry }),
       },
       {
         id: 'copy',
-        label: bi(locale, 'Copy to...', 'نسخ إلى...'),
+        label: translate(locale, 'xpanelFiles.fileManager.copy'),
         icon: <Copy className="size-4" />,
         onSelect: () => openModal({ kind: 'relocate', mode: 'copy', entries: [entry] }),
       },
       {
         id: 'move',
-        label: bi(locale, 'Move to...', 'نقل إلى...'),
+        label: translate(locale, 'xpanelFiles.fileManager.move'),
         icon: <Scissors className="size-4" />,
         onSelect: () => openModal({ kind: 'relocate', mode: 'move', entries: [entry] }),
       },
       {
         id: 'compress',
-        label: bi(locale, 'Compress', 'ضغط'),
+        label: translate(locale, 'xpanelFiles.fileManager.compress'),
         icon: <Archive className="size-4" />,
         onSelect: () => openModal({ kind: 'compress', entries: [entry] }),
       },
       {
         id: 'chmod',
-        label: bi(locale, 'Change permissions', 'تغيير الصلاحيات'),
+        label: translate(locale, 'xpanelFiles.fileManager.changePermissions'),
         icon: <Lock className="size-4" />,
         onSelect: () => openModal({ kind: 'chmod', entries: [entry] }),
       },
       {
         id: 'trash',
-        label: bi(locale, 'Move to Trash', 'نقل إلى سلة المحذوفات'),
+        label: translate(locale, 'xpanelFiles.fileManager.moveTrash'),
         icon: <Trash2 className="size-4" />,
         destructive: true,
         onSelect: () => { void handleMoveToTrash([entry]) },
@@ -961,7 +946,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<FileEntry>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Name', 'الاسم'),
+      header: translate(locale, 'xpanelFiles.common.name'),
       sortValue: row => `${row.kind === 'directory' ? '0' : '1'}:${row.name}`,
       mobileRole: 'primary',
       cell: row => (
@@ -993,7 +978,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelFiles.common.size'),
       sortValue: row => row.sizeBytes,
       align: 'end',
       numeric: true,
@@ -1006,7 +991,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     },
     {
       id: 'modified',
-      header: bi(locale, 'Modified', 'آخر تعديل'),
+      header: translate(locale, 'xpanelFiles.fileManager.modified'),
       sortValue: row => row.mtime,
       mobileRole: 'secondary',
       cell: row => (
@@ -1017,7 +1002,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     },
     {
       id: 'mode',
-      header: bi(locale, 'Permissions', 'الصلاحيات'),
+      header: translate(locale, 'xpanelFiles.fileManager.permissions'),
       sortValue: row => row.mode,
       cell: row => (
         <Bdi className="font-mono text-[12px] leading-[18px] text-text-2 tabular-nums">
@@ -1052,37 +1037,37 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const bulkActions = useMemo<DataTableBulkAction<FileEntry>[]>(() => [
     {
       id: 'copy',
-      label: bi(locale, 'Copy', 'نسخ'),
+      label: translate(locale, 'xpanelFiles.common.copy'),
       onAction: rows => openModal({ kind: 'relocate', mode: 'copy', entries: rows }),
     },
     {
       id: 'move',
-      label: bi(locale, 'Move', 'نقل'),
+      label: translate(locale, 'xpanelFiles.fileManager.moveLabel'),
       onAction: rows => openModal({ kind: 'relocate', mode: 'move', entries: rows }),
     },
     {
       id: 'clip-copy',
-      label: bi(locale, 'Clipboard copy', 'نسخ للحافظة'),
+      label: translate(locale, 'xpanelFiles.fileManager.clipboardCopy'),
       onAction: rows => setClipboard({ mode: 'copy', entries: rows }),
     },
     {
       id: 'clip-cut',
-      label: bi(locale, 'Cut', 'قص'),
+      label: translate(locale, 'xpanelFiles.fileManager.cut'),
       onAction: rows => setClipboard({ mode: 'cut', entries: rows }),
     },
     {
       id: 'compress',
-      label: bi(locale, 'Compress', 'ضغط'),
+      label: translate(locale, 'xpanelFiles.fileManager.compress'),
       onAction: rows => openModal({ kind: 'compress', entries: rows }),
     },
     {
       id: 'chmod',
-      label: bi(locale, 'Permissions', 'الصلاحيات'),
+      label: translate(locale, 'xpanelFiles.fileManager.permissions'),
       onAction: rows => openModal({ kind: 'chmod', entries: rows }),
     },
     {
       id: 'trash',
-      label: bi(locale, 'Trash', 'نقل للسلة'),
+      label: translate(locale, 'xpanelFiles.fileManager.trash'),
       variant: 'danger',
       onAction: rows => { void handleMoveToTrash(rows) },
     },
@@ -1107,8 +1092,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     void toggleTreeExpand(child.path)
                   }}
                   aria-label={isExpanded
-                    ? bi(locale, `Collapse ${child.name}`, `طي ${child.name}`)
-                    : bi(locale, `Expand ${child.name}`, `توسيع ${child.name}`)}
+                    ? translate(locale, 'xpanelFiles.fileManager.collapseName', { name: child.name })
+                    : translate(locale, 'xpanelFiles.fileManager.expandName', { name: child.name })}
                   className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] rounded-control text-muted hover:text-text cursor-pointer shrink-0"
                 >
                   {isExpanded ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />}
@@ -1136,29 +1121,29 @@ export function FileManagerPage(props: WorkspacePageProps) {
   }
 
   const permissionBits = [
-    { label: bi(locale, 'Owner', 'المالك'), shift: 6 },
-    { label: bi(locale, 'Group', 'المجموعة'), shift: 3 },
-    { label: bi(locale, 'World', 'الجميع'), shift: 0 },
+    { label: translate(locale, 'xpanelFiles.fileManager.owner'), shift: 6 },
+    { label: translate(locale, 'xpanelFiles.fileManager.group'), shift: 3 },
+    { label: translate(locale, 'xpanelFiles.fileManager.world'), shift: 0 },
   ] as const
 
   const secondaryActions: ActionMenuItem[] = [
     {
       id: 'new-file',
-      label: bi(locale, 'New file', 'ملف جديد'),
+      label: translate(locale, 'xpanelFiles.fileManager.newFile'),
       icon: <FilePlus className="size-4" />,
       onSelect: () => openModal({ kind: 'new-file' }),
     },
     {
       id: 'new-folder',
-      label: bi(locale, 'New folder', 'مجلد جديد'),
+      label: translate(locale, 'xpanelFiles.fileManager.newFolder'),
       icon: <FolderPlus className="size-4" />,
       onSelect: () => openModal({ kind: 'new-folder' }),
     },
     {
       id: 'toggle-hidden',
       label: showHidden
-        ? bi(locale, 'Hide dot-files', 'إخفاء الملفات المخفية')
-        : bi(locale, 'Show hidden files', 'إظهار الملفات المخفية'),
+        ? translate(locale, 'xpanelFiles.fileManager.hideDotfiles')
+        : translate(locale, 'xpanelFiles.fileManager.showHiddenFiles'),
       onSelect: () => setShowHidden(prev => !prev),
     },
     {
@@ -1196,7 +1181,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Upload', 'رفع ملفات'),
+          label: translate(locale, 'xpanelFiles.fileManager.upload'),
           icon: <Upload className="size-4" />,
           disabled: !validUsername,
           onClick: () => openModal({ kind: 'upload' }),
@@ -1228,12 +1213,12 @@ export function FileManagerPage(props: WorkspacePageProps) {
               size="sm"
               iconOnly
               disabled={!currentDir}
-              aria-label={bi(locale, 'Parent directory', 'المجلد الأعلى')}
+              aria-label={translate(locale, 'xpanelFiles.fileManager.parentDirectory')}
               onClick={() => navigateTo(parentAccountPath(currentDir))}
             >
               <ArrowUp className="size-4" />
             </Button>
-            <nav aria-label={bi(locale, 'Current directory', 'المسار الحالي')} className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
+            <nav aria-label={translate(locale, 'xpanelFiles.fileManager.currentDirectory')} className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
               <button
                 type="button"
                 onClick={() => navigateTo('')}
@@ -1284,7 +1269,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
               leadingIcon={<FilePlus className="size-3.5" />}
               onClick={() => openModal({ kind: 'new-file' })}
             >
-              {bi(locale, 'New file', 'ملف جديد')}
+              {translate(locale, 'xpanelFiles.fileManager.newFile')}
             </Button>
             <Button
               variant="secondary"
@@ -1292,18 +1277,18 @@ export function FileManagerPage(props: WorkspacePageProps) {
               leadingIcon={<FolderPlus className="size-3.5" />}
               onClick={() => openModal({ kind: 'new-folder' })}
             >
-              {bi(locale, 'New folder', 'مجلد جديد')}
+              {translate(locale, 'xpanelFiles.fileManager.newFolder')}
             </Button>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => openModal({ kind: 'go-path' })}
             >
-              {bi(locale, 'Go to path', 'الانتقال لمسار')}
+              {translate(locale, 'xpanelFiles.fileManager.goPath')}
             </Button>
             <Link to="/files/trash" className="ds-btn ds-btn--ghost ds-btn--sm">
               <Trash2 className="size-3.5" aria-hidden="true" />
-              <span>{bi(locale, 'Trash', 'سلة المحذوفات')}</span>
+              <span>{translate(locale, 'xpanelFiles.fileManager.trashSpan')}</span>
             </Link>
           </div>
         </div>
@@ -1312,17 +1297,17 @@ export function FileManagerPage(props: WorkspacePageProps) {
       {clipboard && (
         <div
           role="region"
-          aria-label={bi(locale, 'Clipboard', 'الحافظة')}
+          aria-label={translate(locale, 'xpanelFiles.fileManager.clipboard')}
           className="rounded-card border border-accent-line bg-accent-soft px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
         >
           <span className="text-[13px] leading-[20px] font-medium text-accent">
             {clipboard.mode === 'cut'
-              ? bi(locale, `${formatNumber(clipboard.entries.length, locale)} item(s) ready to move`, `${formatNumber(clipboard.entries.length, locale)} عنصر جاهز للنقل`)
-              : bi(locale, `${formatNumber(clipboard.entries.length, locale)} item(s) ready to copy`, `${formatNumber(clipboard.entries.length, locale)} عنصر جاهز للنسخ`)}
+              ? translate(locale, 'xpanelFiles.fileManager.entriescountItemSReadyMove', { entriesCount: formatNumber(clipboard.entries.length, locale) })
+              : translate(locale, 'xpanelFiles.fileManager.entriescountItemSReadyCopy', { entriesCount: formatNumber(clipboard.entries.length, locale) })}
           </span>
           <div className="flex items-center gap-2">
             <Button variant="primary" size="sm" loading={modalBusy} onClick={() => { void handlePasteClipboard() }}>
-              {bi(locale, 'Paste here', 'لصق هنا')}
+              {translate(locale, 'xpanelFiles.fileManager.pasteHere')}
             </Button>
             <Button variant="ghost" size="sm" onClick={() => setClipboard(null)}>
               {t('common.clear')}
@@ -1337,7 +1322,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           <Card className="p-3">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
               <h2 className="text-[14px] leading-[22px] font-semibold text-text">
-                {bi(locale, 'Folders', 'المجلدات')}
+                {translate(locale, 'xpanelFiles.common.folders')}
               </h2>
               <Button
                 variant="ghost"
@@ -1346,11 +1331,11 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 aria-expanded={treeOpenMobile}
                 onClick={() => setTreeOpenMobile(prev => !prev)}
               >
-                {treeOpenMobile ? t('common.close') : bi(locale, 'Browse', 'تصفح')}
+                {treeOpenMobile ? t('common.close') : translate(locale, 'xpanelFiles.fileManager.browse')}
               </Button>
             </div>
             <nav
-              aria-label={bi(locale, 'Folder tree', 'شجرة المجلدات')}
+              aria-label={translate(locale, 'xpanelFiles.fileManager.folderTree')}
               className={`${treeOpenMobile ? 'block' : 'hidden'} lg:block pt-2 max-h-[520px] overflow-y-auto`}
             >
               <div className="flex items-center gap-1">
@@ -1360,8 +1345,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     void toggleTreeExpand('')
                   }}
                   aria-label={expandedDirs.has('')
-                    ? bi(locale, 'Collapse home folder', 'طي مجلد البداية')
-                    : bi(locale, 'Expand home folder', 'توسيع مجلد البداية')}
+                    ? translate(locale, 'xpanelFiles.fileManager.collapseHomeFolder')
+                    : translate(locale, 'xpanelFiles.fileManager.expandHomeFolder')}
                   className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] rounded-control text-muted hover:text-text cursor-pointer shrink-0"
                 >
                   {expandedDirs.has('') ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />}
@@ -1399,22 +1384,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
               selectable
               bulkActions={bulkActions}
               searchable
-              searchPlaceholder={bi(locale, 'Filter files in folder...', 'تصفية الملفات في المجلد...')}
+              searchPlaceholder={translate(locale, 'xpanelFiles.fileManager.filterFilesFolder')}
               searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
               pageSize={25}
-              emptyTitle={bi(locale, 'This directory is empty', 'هذا المجلد فارغ')}
-              emptyDescription={bi(
-                locale,
-                'Upload files or create a new file or folder in this directory.',
-                'ارفع ملفات أو أنشئ ملفاً أو مجلداً جديداً في هذا المسار.',
-              )}
+              emptyTitle={translate(locale, 'xpanelFiles.fileManager.directoryEmpty')}
+              emptyDescription={translate(locale, 'xpanelFiles.fileManager.uploadFilesCreateNewFile')}
               toolbarExtra={
                 <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                  {bi(
-                    locale,
-                    `${formatNumber(entries.length, locale)} items`,
-                    `${formatNumber(entries.length, locale)} عنصر`,
-                  )}
+                  {translate(locale, 'xpanelFiles.fileManager.entriescountItems', { entriesCount: formatNumber(entries.length, locale) })}
                 </span>
               }
             />
@@ -1429,16 +1406,16 @@ export function FileManagerPage(props: WorkspacePageProps) {
           if (!open && !modalBusy) setModal({ kind: 'none' })
         }}
         title={
-          modal.kind === 'new-file' ? bi(locale, 'Create new file', 'إنشاء ملف جديد')
-            : modal.kind === 'new-folder' ? bi(locale, 'Create new folder', 'إنشاء مجلد جديد')
-            : modal.kind === 'go-path' ? bi(locale, 'Go to folder path', 'الانتقال إلى مسار')
-            : modal.kind === 'rename' ? bi(locale, 'Rename item', 'إعادة تسمية العنصر')
-            : modal.kind === 'relocate' ? (modal.mode === 'move' ? bi(locale, 'Move items', 'نقل العناصر') : bi(locale, 'Copy items', 'نسخ العناصر'))
-            : modal.kind === 'chmod' ? bi(locale, 'Change permissions', 'تغيير الصلاحيات')
-            : modal.kind === 'compress' ? bi(locale, 'Compress items', 'ضغط العناصر')
-            : modal.kind === 'extract' ? bi(locale, 'Extract archive', 'فك ضغط الأرشيف')
-            : modal.kind === 'upload' ? bi(locale, 'Upload files', 'رفع ملفات')
-            : modal.kind === 'share' ? bi(locale, 'Create temporary share link', 'إنشاء رابط مشاركة مؤقت')
+          modal.kind === 'new-file' ? translate(locale, 'xpanelFiles.fileManager.createNewFile')
+            : modal.kind === 'new-folder' ? translate(locale, 'xpanelFiles.fileManager.createNewFolder')
+            : modal.kind === 'go-path' ? translate(locale, 'xpanelFiles.fileManager.goFolderPath')
+            : modal.kind === 'rename' ? translate(locale, 'xpanelFiles.fileManager.renameItem')
+            : modal.kind === 'relocate' ? (modal.mode === 'move' ? translate(locale, 'xpanelFiles.fileManager.moveItems') : translate(locale, 'xpanelFiles.fileManager.copyItems'))
+            : modal.kind === 'chmod' ? translate(locale, 'xpanelFiles.fileManager.changePermissions')
+            : modal.kind === 'compress' ? translate(locale, 'xpanelFiles.fileManager.compressItems')
+            : modal.kind === 'extract' ? translate(locale, 'xpanelFiles.fileManager.extractArchive')
+            : modal.kind === 'upload' ? translate(locale, 'xpanelFiles.fileManager.uploadFiles')
+            : modal.kind === 'share' ? translate(locale, 'xpanelFiles.fileManager.createTemporaryShareLink')
             : ''
         }
         footer={
@@ -1457,13 +1434,13 @@ export function FileManagerPage(props: WorkspacePageProps) {
               </Button>
               <Button variant="primary" loading={modalBusy} disabled={folderRefused} onClick={() => { void handleModalSubmit() }}>
                 {modal.kind === 'go-path'
-                  ? bi(locale, 'Open', 'فتح')
+                  ? translate(locale, 'xpanelFiles.fileManager.open')
                   : modal.kind === 'compress'
-                    ? bi(locale, 'Compress', 'ضغط')
+                    ? translate(locale, 'xpanelFiles.fileManager.compress')
                     : modal.kind === 'extract'
-                      ? bi(locale, 'Extract', 'فك الضغط')
+                      ? translate(locale, 'xpanelFiles.fileManager.extract')
                       : modal.kind === 'share'
-                        ? bi(locale, 'Create link', 'إنشاء الرابط')
+                        ? translate(locale, 'xpanelFiles.fileManager.createLink')
                         : t('common.apply')}
               </Button>
             </>
@@ -1475,13 +1452,13 @@ export function FileManagerPage(props: WorkspacePageProps) {
             <Field
               label={
                 modal.kind === 'new-file'
-                  ? bi(locale, 'File name', 'اسم الملف')
+                  ? translate(locale, 'xpanelFiles.fileManager.fileName')
                   : modal.kind === 'new-folder'
-                    ? bi(locale, 'Folder name', 'اسم المجلد')
-                    : bi(locale, 'New name', 'الاسم الجديد')
+                    ? translate(locale, 'xpanelFiles.fileManager.folderName')
+                    : translate(locale, 'xpanelFiles.fileManager.newName')
               }
               required
-              hint={bi(locale, `Inside ${currentDir || '/'}`, `داخل ${currentDir || '/'}`)}
+              hint={translate(locale, 'xpanelFiles.fileManager.insideCurrentdir', { currentDir: currentDir || '/' })}
             >
               {({ id, invalid, describedBy }) => (
                 <Input
@@ -1501,7 +1478,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           {(modal.kind === 'go-path' || modal.kind === 'relocate' || modal.kind === 'extract') && (
             <FolderPathField
               key={modal.kind}
-              label={bi(locale, 'Account-relative folder path', 'المسار النسبي داخل الحساب')}
+              label={translate(locale, 'xpanelFiles.fileManager.accountrelativeFolderPath')}
               value={inputValue}
               onChange={setInputValue}
               home={accountHome}
@@ -1515,7 +1492,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
           {modal.kind === 'compress' && (
             <div className="space-y-4">
-              <Field label={bi(locale, 'Archive name', 'اسم الأرشيف')} required>
+              <Field label={translate(locale, 'xpanelFiles.fileManager.archiveName')} required>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -1526,7 +1503,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Format', 'الصيغة')}>
+              <Field label={translate(locale, 'xpanelFiles.fileManager.format')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -1548,20 +1525,16 @@ export function FileManagerPage(props: WorkspacePageProps) {
           {modal.kind === 'chmod' && (
             <div className="space-y-4">
               <p className="text-[13px] leading-[20px] text-muted">
-                {bi(
-                  locale,
-                  `Maximum allowed mode: ${formatOctalMode(chmodCeiling)} (world-writable modes are refused).`,
-                  `الحد الأقصى المسموح به: ${formatOctalMode(chmodCeiling)} (تُرفض صلاحيات الكتابة للجميع).`,
-                )}
+                {translate(locale, 'xpanelFiles.fileManager.maximumAllowedModeChmodceilingWorldwritable', { chmodCeiling: formatOctalMode(chmodCeiling) })}
               </p>
               <div className="rounded-card border border-line overflow-hidden">
                 <table className="ds-table">
                   <thead>
                     <tr>
-                      <th scope="col">{bi(locale, 'Scope', 'النطاق')}</th>
-                      <th scope="col">{bi(locale, 'Read (4)', 'قراءة (4)')}</th>
-                      <th scope="col">{bi(locale, 'Write (2)', 'كتابة (2)')}</th>
-                      <th scope="col">{bi(locale, 'Execute (1)', 'تنفيذ (1)')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.fileManager.scope')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.fileManager.read4')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.fileManager.write2')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.fileManager.execute1')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1594,7 +1567,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   </tbody>
                 </table>
               </div>
-              <Field label={bi(locale, 'Octal mode', 'الوضع الثماني')}>
+              <Field label={translate(locale, 'xpanelFiles.fileManager.octalMode')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -1610,7 +1583,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
               </Field>
               {secondaryValue && parseOctalMode(secondaryValue, chmodCeiling) === null && (
                 <p className="text-[12px] leading-[18px] text-muted">
-                  {bi(locale, 'Enter 3 or 4 octal digits within the allowed ceiling.', 'أدخل 3 أو 4 أرقام ثمانية ضمن الحد المسموح.')}
+                  {translate(locale, 'xpanelFiles.fileManager.enter34OctalDigits')}
                 </p>
               )}
             </div>
@@ -1636,17 +1609,17 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 <Upload className="size-6 mx-auto text-accent" aria-hidden="true" />
                 <div className="space-y-1">
                   <p className="text-[14px] leading-[22px] font-semibold text-text">
-                    {bi(locale, 'Drop files here to upload', 'أسقط الملفات هنا لرفعها')}
+                    {translate(locale, 'xpanelFiles.fileManager.dropFilesHereUpload')}
                   </p>
                   <p className="text-[13px] leading-[20px] text-muted">
-                    {bi(locale, 'Up to 2.0 MiB per file into the current folder.', 'حتى 2.0 MiB لكل ملف داخل المجلد الحالي.')}
+                    {translate(locale, 'xpanelFiles.fileManager.up20MibPer')}
                   </p>
                 </div>
                 <input
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  aria-label={bi(locale, 'Select files to upload', 'اختر ملفات للرفع')}
+                  aria-label={translate(locale, 'xpanelFiles.fileManager.selectFilesUpload')}
                   className="sr-only"
                   onChange={(e) => {
                     void handleUploadFiles(e.target.files)
@@ -1658,14 +1631,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   size="sm"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  {bi(locale, 'Choose files', 'اختيار ملفات')}
+                  {translate(locale, 'xpanelFiles.fileManager.chooseFiles')}
                 </Button>
               </div>
 
               <Switch
                 checked={uploadOverwrite}
                 onCheckedChange={setUploadOverwrite}
-                label={bi(locale, 'Overwrite existing files', 'استبدال الملفات الموجودة')}
+                label={translate(locale, 'xpanelFiles.fileManager.overwriteExistingFiles')}
               />
 
               {uploadQueue.length > 0 && (
@@ -1690,9 +1663,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
                             : 'neutral'
                         }
                         label={
-                          item.status === 'done' ? bi(locale, 'Done', 'تم')
+                          item.status === 'done' ? translate(locale, 'xpanelFiles.fileManager.done')
                             : item.status === 'error' ? t('common.failed')
-                            : item.status === 'uploading' ? bi(locale, 'Uploading', 'جارٍ الرفع')
+                            : item.status === 'uploading' ? translate(locale, 'xpanelFiles.fileManager.uploading')
                             : t('common.pending')
                         }
                       />
@@ -1711,35 +1684,35 @@ export function FileManagerPage(props: WorkspacePageProps) {
               {shareResultUrl ? (
                 <div className="space-y-3">
                   <p className="text-[13px] leading-[20px] text-ok font-medium">
-                    {bi(locale, 'Copy this share link now. The secret token is shown only once.', 'انسخ رابط المشاركة الآن. يظهر الرمز السري مرة واحدة فقط.')}
+                    {translate(locale, 'xpanelFiles.fileManager.copyShareLinkNowSecret')}
                   </p>
                   <div className="flex items-center gap-2">
-                    <Input value={shareResultUrl} readOnly technicalLtr aria-label={bi(locale, 'Share link URL', 'رابط المشاركة')} />
+                    <Input value={shareResultUrl} readOnly technicalLtr aria-label={translate(locale, 'xpanelFiles.fileManager.shareLinkUrl')} />
                     <Button
                       variant="secondary"
                       size="sm"
                       onClick={() => {
                         void navigator.clipboard?.writeText(shareResultUrl)
-                        pushToast({ title: bi(locale, 'Copied to clipboard', 'تم النسخ إلى الحافظة'), tone: 'ok' })
+                        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.copiedClipboard'), tone: 'ok' })
                       }}
                     >
-                      {bi(locale, 'Copy', 'نسخ')}
+                      {translate(locale, 'xpanelFiles.common.copy')}
                     </Button>
                   </div>
                 </div>
               ) : (
-                <Field label={bi(locale, 'Link expiry', 'صلاحية الرابط')}>
+                <Field label={translate(locale, 'xpanelFiles.fileManager.linkExpiry')}>
                   {({ id }) => (
                     <Select
                       id={id}
                       value={shareHours}
                       onValueChange={setShareHours}
                       options={[
-                        { value: '1', label: bi(locale, '1 hour', 'ساعة واحدة') },
-                        { value: '12', label: bi(locale, '12 hours', '12 ساعة') },
-                        { value: '24', label: bi(locale, '24 hours', '24 ساعة') },
-                        { value: '72', label: bi(locale, '72 hours', '72 ساعة') },
-                        { value: '168', label: bi(locale, '7 days', '7 أيام') },
+                        { value: '1', label: translate(locale, 'xpanelFiles.fileManager.1Hour') },
+                        { value: '12', label: translate(locale, 'xpanelFiles.fileManager.12Hours') },
+                        { value: '24', label: translate(locale, 'xpanelFiles.fileManager.24Hours') },
+                        { value: '72', label: translate(locale, 'xpanelFiles.fileManager.72Hours') },
+                        { value: '168', label: translate(locale, 'xpanelFiles.fileManager.7Days') },
                       ]}
                     />
                   )}
@@ -1769,17 +1742,17 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     <Bdi className="font-mono">{editorEntry?.path ?? ''}</Bdi>
                   </DialogPrimitive.Title>
                   <StatusBadge tone="info" label={editorLang} />
-                  {editorDirty && <StatusBadge tone="warn" label={bi(locale, 'Unsaved', 'غير محفوظ')} />}
+                  {editorDirty && <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.fileManager.unsaved')} />}
                 </div>
                 <DialogPrimitive.Description className="text-[12px] leading-[18px] text-muted tabular-nums">
                   {editorBaseline ? (
                     <>
-                      {bi(locale, 'Modified:', 'آخر تعديل:')}{' '}
+                      {translate(locale, 'xpanelFiles.fileManager.modifiedLabel')}{' '}
                       <Bdi data-ds-ts="true">{formatDateTime(editorBaseline.mtime, locale)}</Bdi>
                       {' · '}
                       <Bdi>{formatBytes(editorDraftBytes, locale)} / 1.0 MiB</Bdi>
                       {' · '}
-                      {bi(locale, `Ln ${formatNumber(cursorLineCol.line, locale)}, Col ${formatNumber(cursorLineCol.col, locale)}`, `السطر ${formatNumber(cursorLineCol.line, locale)}، العمود ${formatNumber(cursorLineCol.col, locale)}`)}
+                      {translate(locale, 'xpanelFiles.fileManager.lnLineColCol', { line: formatNumber(cursorLineCol.line, locale), col: formatNumber(cursorLineCol.col, locale) })}
                     </>
                   ) : editorLoading ? t('common.loading') : t('common.unavailable')}
                 </DialogPrimitive.Description>
@@ -1807,7 +1780,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   disabled={!editorBaseline || editorLoading}
                   onClick={() => setFindOpen(prev => !prev)}
                 >
-                  {bi(locale, 'Find & replace', 'بحث واستبدال')}
+                  {translate(locale, 'xpanelFiles.fileManager.findReplace')}
                 </Button>
                 <Button
                   variant={editorWrap ? 'primary' : 'secondary'}
@@ -1817,7 +1790,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   disabled={!editorBaseline || editorLoading}
                   onClick={() => setEditorWrap(prev => !prev)}
                 >
-                  {bi(locale, 'Wrap', 'التفاف')}
+                  {translate(locale, 'xpanelFiles.fileManager.wrap')}
                 </Button>
                 <Button
                   variant={editorPreviewMode ? 'primary' : 'secondary'}
@@ -1825,14 +1798,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   disabled={!editorBaseline || editorLoading}
                   onClick={() => setEditorPreviewMode(prev => !prev)}
                 >
-                  {editorPreviewMode ? bi(locale, 'Edit', 'تحرير') : bi(locale, 'Highlight view', 'عرض ملوّن')}
+                  {editorPreviewMode ? translate(locale, 'xpanelFiles.fileManager.edit') : translate(locale, 'xpanelFiles.fileManager.highlightView')}
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="w-32">
                   <Select
                     value={editorCharset}
-                    ariaLabel={bi(locale, 'Character set', 'الترميز')}
+                    ariaLabel={translate(locale, 'xpanelFiles.fileManager.characterSet')}
                     disabled={editorLoading || editorSaving}
                     onValueChange={next => void changeEditor(next as EditorCharset)}
                     options={[
@@ -1850,7 +1823,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                       onChange={e => setEditorFallbackUtf8(e.target.checked)}
                       className="size-4 accent-accent"
                     />
-                    <span>{bi(locale, 'Fallback UTF-8', 'احتياط UTF-8')}</span>
+                    <span>{translate(locale, 'xpanelFiles.fileManager.fallbackUtf8')}</span>
                   </label>
                 )}
               </div>
@@ -1862,8 +1835,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   <Input
                     value={findQuery}
                     onChange={e => setFindQuery(e.target.value)}
-                    placeholder={bi(locale, 'Find...', 'بحث...')}
-                    aria-label={bi(locale, 'Find in file', 'بحث في الملف')}
+                    placeholder={translate(locale, 'xpanelFiles.fileManager.find')}
+                    aria-label={translate(locale, 'xpanelFiles.fileManager.findFile')}
                     technicalLtr
                   />
                 </div>
@@ -1874,8 +1847,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   <Input
                     value={replaceQuery}
                     onChange={e => setReplaceQuery(e.target.value)}
-                    placeholder={bi(locale, 'Replace with...', 'استبدال بـ...')}
-                    aria-label={bi(locale, 'Replace with', 'استبدال بـ')}
+                    placeholder={translate(locale, 'xpanelFiles.fileManager.replace')}
+                    aria-label={translate(locale, 'xpanelFiles.fileManager.replaceArialabel')}
                     technicalLtr
                   />
                 </div>
@@ -1890,7 +1863,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     setEditorDraft(prev => prev.replace(new RegExp(escaped, 'gi'), () => replaceQuery))
                   }}
                 >
-                  {bi(locale, 'Replace all', 'استبدال الكل')}
+                  {translate(locale, 'xpanelFiles.fileManager.replaceAll')}
                 </Button>
               </div>
             )}
@@ -1898,10 +1871,10 @@ export function FileManagerPage(props: WorkspacePageProps) {
             {editorConflict && (
               <div className="mt-3">
                 <ErrorState
-                  title={bi(locale, 'File modified on disk', 'تم تعديل الملف على القرص')}
+                  title={translate(locale, 'xpanelFiles.fileManager.fileModifiedDisk')}
                   message={editorConflict}
                   onRetry={() => changeEditor(editorCharset)}
-                  retryLabel={bi(locale, 'Reload server copy', 'إعادة تحميل نسخة الخادم')}
+                  retryLabel={translate(locale, 'xpanelFiles.fileManager.reloadServerCopy')}
                 />
               </div>
             )}
@@ -1935,7 +1908,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   </pre>
                   <textarea
                     ref={editorTextareaRef}
-                    aria-label={bi(locale, 'File contents', 'محتوى الملف')}
+                    aria-label={translate(locale, 'xpanelFiles.fileManager.fileContents')}
                     value={editorDraft}
                     readOnly={editorSaving}
                     dir="ltr"
@@ -1972,7 +1945,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 disabled={editorLoading || editorSaving}
                 onClick={() => void changeEditor(editorCharset)}
               >
-                {bi(locale, 'Reload', 'إعادة تحميل')}
+                {translate(locale, 'xpanelFiles.fileManager.reload')}
               </Button>
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" onClick={() => void changeEditor('close')} disabled={editorSaving}>
@@ -1999,7 +1972,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         open={discardChange !== null}
         onOpenChange={open => { if (!open) setDiscardChange(null) }}
         title={t('states.discardEdits')}
-        description={bi(locale, 'Your changes to this file are lost.', 'تضيع تعديلاتك على هذا الملف.')}
+        description={translate(locale, 'xpanelFiles.fileManager.changesFileLostCannotUndone')}
         targetLabel={editorEntry?.path ?? ''}
         confirmLabel={t('common.discard')}
         destructive

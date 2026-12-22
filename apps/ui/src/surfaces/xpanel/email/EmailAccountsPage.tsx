@@ -44,9 +44,9 @@ import {
   launchXmailHandoff,
   LtrCode,
   QuotaBar,
-  useEmailTx,
 } from './shared.tsx'
 import type { DomainItem, ServiceUserItem, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface MailEndpoint {
   readonly protocol: string
@@ -83,8 +83,7 @@ interface DiskUsageResponse {
 }
 
 export function EmailAccountsPage(props: WorkspacePageProps) {
-  const { t, tPage } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t, tPage } = useI18n()
   const { pushToast } = useToast()
   const { me } = useAuth()
   const canReadDomains = me?.disabledFeatures?.includes('domains') === false
@@ -172,20 +171,14 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
     setHandoffBusyLogin(null)
     if (result.ok) {
       pushToast({
-        title: tx('Webmail opened in a new tab', 'تم فتح البريد الإلكتروني في تبويب جديد'),
-        description: tx(
-          'A one-time xMail handoff link was used.',
-          'تم استخدام رابط دخول مؤقت لمرة واحدة إلى xMail.',
-        ),
+        title: t('xpanelEmail.emailAccounts.webmailOpenedNewTab'),
+        description: t('xpanelEmail.emailAccounts.onetimeXmailHandoffLinkUsed'),
         tone: 'ok',
       })
     } else {
       pushToast({
-        title: tx('Could not open Webmail', 'تعذر فتح البريد الإلكتروني'),
-        description: result.message ?? tx(
-          'Check that xMail is configured and the mailbox is active.',
-          'تأكد من إعداد xMail وأن صندوق البريد نشط.',
-        ),
+        title: t('xpanelEmail.emailAccounts.couldNotOpenWebmail'),
+        description: result.message ?? t('xpanelEmail.emailAccounts.checkXmailConfiguredMailboxActive'),
         tone: 'bad',
       })
     }
@@ -196,16 +189,16 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
     if (createPending) return
     const local = createLocalPart.trim().toLowerCase()
     if (!local || !createDomainId) {
-      setCreateError(tx('Enter a mailbox name and choose a domain.', 'أدخل اسم البريد واختر النطاق.'))
+      setCreateError(t('xpanelEmail.emailAccounts.enterMailboxNameChooseDomain'))
       return
     }
     if (createPassword.length < 8) {
-      setCreateError(tx('Password must be at least 8 characters.', 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.'))
+      setCreateError(t('xpanelEmail.emailAccounts.passwordMustLeast8Characters'))
       return
     }
     const selectedDomainName = domains.find(d => d.id === createDomainId)?.name ?? ''
     if (!selectedDomainName) {
-      setCreateError(tx('Choose a valid domain.', 'اختر نطاقاً صالحاً.'))
+      setCreateError(t('xpanelEmail.emailAccounts.chooseValidDomain'))
       return
     }
     const quotaValue = createUnlimited ? 'unlimited' : Math.max(1, Math.round(Number(createQuotaMb) || 1024))
@@ -221,7 +214,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         mailboxQuotaMb: quotaValue,
       })
       pushToast({
-        title: tx('Mailbox created', 'تم إنشاء صندوق البريد'),
+        title: t('xpanelEmail.emailAccounts.mailboxCreated'),
         description: `${local}@${selectedDomainName}`,
         tone: 'ok',
       })
@@ -259,13 +252,13 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           mailboxQuotaMb: nextQuota,
         })
         pushToast({
-          title: tx('Quota updated', 'تم تحديث الحصة التخزينية'),
+          title: t('xpanelEmail.emailAccounts.quotaUpdated'),
           description: editUser.login,
           tone: 'ok',
         })
       } else {
         if (editPassword.length < 8) {
-          setEditError(tx('Password must be at least 8 characters.', 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.'))
+          setEditError(t('xpanelEmail.emailAccounts.passwordMustLeast8Characters'))
           setEditPending(false)
           return
         }
@@ -273,7 +266,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           password: editPassword,
         })
         pushToast({
-          title: tx('Mailbox password updated', 'تم تحديث كلمة مرور صندوق البريد'),
+          title: t('xpanelEmail.emailAccounts.mailboxPasswordUpdated'),
           description: editUser.login,
           tone: 'ok',
         })
@@ -294,15 +287,15 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       })
       pushToast({
         title: enable
-          ? tx('Mailbox resumed', 'تم استئناف صندوق البريد')
-          : tx('Mailbox suspended', 'تم إيقاف صندوق البريد'),
+          ? t('xpanelEmail.emailAccounts.mailboxResumed')
+          : t('xpanelEmail.emailAccounts.mailboxSuspended'),
         description: user.login,
         tone: 'ok',
       })
       await loadData()
     } catch (err) {
       pushToast({
-        title: tx('Could not update mailbox state', 'تعذر تحديث حالة صندوق البريد'),
+        title: t('xpanelEmail.emailAccounts.couldNotUpdateMailboxState'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -337,14 +330,14 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         email: sendToEmail.trim(),
       })
       pushToast({
-        title: tx('Setup instructions sent', 'تم إرسال تعليمات الإعداد'),
+        title: t('xpanelEmail.emailAccounts.setupInstructionsSent'),
         description: sendToEmail.trim(),
         tone: 'ok',
       })
       setSendToEmail('')
     } catch (err) {
       pushToast({
-        title: tx('Could not send instructions', 'تعذر إرسال التعليمات'),
+        title: t('xpanelEmail.emailAccounts.couldNotSendInstructions'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -368,7 +361,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       }
     } catch (err) {
       setDiskError({
-        message: getErrorDetail(err, tx('Disk usage requires an active host agent.', 'تتطلب قراءة استخدام القرص وكيل خادم متصل.')).message,
+        message: getErrorDetail(err, t('xpanelEmail.emailAccounts.diskUsageRequiresActiveHost')).message,
         hostGated: err instanceof ApiError && err.hostGated,
       })
     } finally {
@@ -385,7 +378,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         preset: cleanupPreset,
       })
       pushToast({
-        title: tx('Mailbox cleanup completed', 'تم تنظيف صندوق البريد'),
+        title: t('xpanelEmail.emailAccounts.mailboxCleanupCompleted'),
         description: diskLogin,
         tone: 'ok',
       })
@@ -400,7 +393,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   const bulkActions = useMemo<DataTableBulkAction<ServiceUserItem>[]>(() => [
     {
       id: 'suspend',
-      label: tx('Suspend email', 'تعليق البريد'),
+      label: t('xpanelEmail.emailAccounts.suspendEmail'),
       onAction: (selected) => {
         void (async () => {
           for (const row of selected) {
@@ -413,7 +406,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
     },
     {
       id: 'resume',
-      label: tx('Resume email', 'استئناف البريد'),
+      label: t('xpanelEmail.emailAccounts.resumeEmail'),
       onAction: (selected) => {
         void (async () => {
           for (const row of selected) {
@@ -424,12 +417,12 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         })()
       },
     },
-  ], [tx])
+  ], [t])
 
   const columns = useMemo<DataTableColumn<ServiceUserItem>[]>(() => [
     {
       id: 'login',
-      header: tx('Mailbox', 'صندوق البريد'),
+      header: t('xpanelEmail.common.mailbox'),
       sortValue: row => row.login,
       mobileRole: 'primary',
       cell: row => (
@@ -438,23 +431,23 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             <LtrCode>{row.login}</LtrCode>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {row.services.email && <StatusBadge tone="info" label={tx('Email', 'البريد')} />}
+            {row.services.email && <StatusBadge tone="info" label={t('xpanelEmail.emailAccounts.email')} />}
             {row.services.ftp && <StatusBadge tone="neutral" label="FTP" />}
-            {row.services.webdisk && <StatusBadge tone="neutral" label={tx('Web Disk', 'قرص الويب (Web Disk)')} />}
+            {row.services.webdisk && <StatusBadge tone="neutral" label={t('xpanelEmail.emailAccounts.webDisk')} />}
           </div>
         </div>
       ),
     },
     {
       id: 'quota',
-      header: tx('Quota', 'الحصة التخزينية'),
+      header: t('xpanelEmail.emailAccounts.quota'),
       sortValue: row => (row.mailboxQuotaMb === 'unlimited' ? Number.MAX_SAFE_INTEGER : row.mailboxQuotaMb),
       mobileRole: 'metric',
       cell: row => (
         <QuotaBar
           usedMb={usageByLogin[row.login] ?? null}
           quotaMb={row.mailboxQuotaMb}
-          label={tx(`Quota for ${row.login}`, `حصة ${row.login}`)}
+          label={t('xpanelEmail.emailAccounts.quotaLogin', { login: row.login })}
         />
       ),
     },
@@ -466,7 +459,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       cell: row => (
         <StatusBadge
           tone={row.services.email ? 'ok' : 'warn'}
-          label={row.services.email ? tx('Active', 'نشط') : tx('Suspended', 'معلّق')}
+          label={row.services.email ? t('common.active') : t('xpanelEmail.emailAccounts.suspended')}
         />
       ),
     },
@@ -482,13 +475,13 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             size="sm"
             leadingIcon={<ExternalLink className="size-3.5" />}
             disabled={!row.services.email || handedOff}
-            title={handedOff ? tx('Webmail opens only when the account owner signs in. A session opened from xWHM cannot open it.', 'يفتح البريد فقط عند دخول صاحب الحساب بنفسه، ولا يمكن فتحه من جلسة مفتوحة من xWHM.') : undefined}
+            title={handedOff ? t('xpanelEmail.emailAccounts.webmailOpensOnlyWhenAccount') : undefined}
             loading={handoffBusyLogin === row.login}
             onClick={() => {
               void handleOpenWebmail(row.login)
             }}
           >
-            {tx('Open Webmail', 'فتح البريد')}
+            {t('xpanelEmail.emailAccounts.openWebmail')}
           </Button>
           {canConnectDevices && (
             <Button
@@ -500,26 +493,26 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                 void openClientSetup(row.login)
               }}
             >
-              {tx('Devices', 'الأجهزة')}
+              {t('xpanelEmail.emailAccounts.devices')}
             </Button>
           )}
           <ActionMenu
             items={[
               {
                 id: 'quota',
-                label: tx('Edit quota', 'تعديل الحصة'),
+                label: t('xpanelEmail.emailAccounts.editQuota'),
                 icon: <SlidersHorizontal className="size-4" />,
                 onSelect: () => openEditDrawer(row, 'quota'),
               },
               {
                 id: 'password',
-                label: tx('Change password', 'تغيير كلمة المرور'),
+                label: t('xpanelEmail.emailAccounts.changePassword'),
                 icon: <KeyRound className="size-4" />,
                 onSelect: () => openEditDrawer(row, 'password'),
               },
               {
                 id: 'toggle',
-                label: row.services.email ? tx('Suspend email', 'تعليق البريد') : tx('Resume email', 'استئناف البريد'),
+                label: row.services.email ? t('xpanelEmail.emailAccounts.suspendEmail') : t('xpanelEmail.emailAccounts.resumeEmail'),
                 icon: row.services.email ? <PauseCircle className="size-4" /> : <PlayCircle className="size-4" />,
                 onSelect: () => {
                   void handleToggleEmailService(row, !row.services.email)
@@ -527,7 +520,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               },
               {
                 id: 'disk',
-                label: tx('Disk usage & cleanup', 'استخدام القرص والتنظيف'),
+                label: t('xpanelEmail.emailAccounts.diskUsageCleanup'),
                 icon: <HardDrive className="size-4" />,
                 disabled: !row.services.email,
                 onSelect: () => {
@@ -546,21 +539,21 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [t, tx, usageByLogin, handoffBusyLogin, handedOff, canConnectDevices, canReadUsage])
+  ], [t, usageByLogin, handoffBusyLogin, handedOff, canConnectDevices, canReadUsage])
 
   const domainOptions = useMemo(
     () => [
-      { value: 'all', label: tx('All domains', 'جميع النطاقات') },
+      { value: 'all', label: t('xpanelEmail.emailAccounts.allDomains') },
       ...domains.map(d => ({ value: d.name, label: d.name })),
     ],
-    [domains, tx],
+    [domains, t],
   )
 
   return (
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: tx('Create mailbox', 'إنشاء بريد'),
+        label: t('xpanelEmail.emailAccounts.createMailbox'),
         icon: <Plus className="size-4" />,
         disabled: domains.length === 0,
         onClick: () => {
@@ -571,7 +564,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'import',
-          label: tx('Import addresses', 'استيراد العناوين'),
+          label: t('xpanelEmail.common.importAddresses'),
           icon: <Upload className="size-4" />,
           disabled: domains.length === 0,
           onSelect: () => setImportOpen(true),
@@ -603,14 +596,11 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           selectable
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={tx('Search mailboxes...', 'ابحث عن صناديق البريد...')}
+          searchPlaceholder={t('xpanelEmail.emailAccounts.searchMailboxes')}
           searchMatcher={(row, q) => row.login.toLowerCase().includes(q)}
           scrollRegionLabel={tPage(props.surface, props.page.id, props.page.name)}
-          emptyTitle={tx('No email accounts yet', 'لا توجد حسابات بريد بعد')}
-          emptyDescription={tx(
-            'Create your first mailbox to receive mail and access xMail.',
-            'أنشئ أول صندوق بريد لاستقبال الرسائل والدخول إلى xMail.',
-          )}
+          emptyTitle={t('xpanelEmail.emailAccounts.noEmailAccountsYet')}
+          emptyDescription={t('xpanelEmail.emailAccounts.createFirstMailboxReceiveMail')}
           emptyAction={
             <Button
               variant="primary"
@@ -619,25 +609,25 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               disabled={domains.length === 0}
               onClick={() => setCreateOpen(true)}
             >
-              {tx('Create mailbox', 'إنشاء بريد')}
+              {t('xpanelEmail.emailAccounts.createMailbox')}
             </Button>
           }
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               <Select
-                ariaLabel={tx('Filter by domain', 'تصفية حسب النطاق')}
+                ariaLabel={t('xpanelEmail.emailAccounts.filterDomain')}
                 value={domainFilter}
                 onValueChange={setDomainFilter}
                 options={domainOptions}
                 className="min-w-[160px]"
               />
               <Select
-                ariaLabel={tx('Filter by status', 'تصفية حسب الحالة')}
+                ariaLabel={t('xpanelEmail.emailAccounts.filterStatus')}
                 value={statusFilter}
                 onValueChange={setStatusFilter}
                 options={[
-                  { value: 'email', label: tx('Active email', 'بريد نشط') },
-                  { value: 'paused', label: tx('Suspended / other', 'معلّق / أخرى') },
+                  { value: 'email', label: t('xpanelEmail.emailAccounts.activeEmail') },
+                  { value: 'paused', label: t('xpanelEmail.emailAccounts.suspendedOther') },
                   { value: 'all', label: t('common.all') },
                 ]}
                 className="min-w-[150px]"
@@ -651,11 +641,8 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       <Drawer
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title={tx('Create mailbox', 'إنشاء صندوق بريد')}
-        description={tx(
-          'Create an email address under one of your account domains.',
-          'أنشئ عنوان بريد إلكتروني على أحد نطاقات حسابك.',
-        )}
+        title={t('xpanelEmail.emailAccounts.createMailboxTitle')}
+        description={t('xpanelEmail.emailAccounts.createEmailAddressUnderOne')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={createPending}>
@@ -668,13 +655,13 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               loading={createPending}
               disabled={domains.length === 0}
             >
-              {tx('Create mailbox', 'إنشاء صندوق البريد')}
+              {t('xpanelEmail.emailAccounts.createMailboxButton')}
             </Button>
           </>
         }
       >
         <form id="create-mailbox-form" className="ds-form" onSubmit={e => { void handleCreateMailbox(e) }}>
-          <Field label={tx('Username', 'اسم المستخدم')} required>
+          <Field label={t('xpanelEmail.emailAccounts.username')} required>
             {({ id, invalid }) => (
               <Input
                 id={id}
@@ -688,22 +675,22 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Domain', 'النطاق')} required>
+          <Field label={t('xpanelEmail.common.domain')} required>
             {({ id }) => (
               <Select
                 id={id}
                 value={createDomainId}
                 onValueChange={setCreateDomainId}
                 options={domains.map(d => ({ value: d.id, label: d.name }))}
-                placeholder={tx('Select a domain', 'اختر نطاقاً')}
+                placeholder={t('xpanelEmail.emailAccounts.selectDomain')}
               />
             )}
           </Field>
 
           <Field
-            label={tx('Password', 'كلمة المرور')}
+            label={t('xpanelEmail.emailAccounts.password')}
             required
-            hint={tx('Minimum 8 characters. Keep a strong unique password.', '8 أحرف على الأقل. استخدم كلمة مرور قوية وفريدة.')}
+            hint={t('xpanelEmail.emailAccounts.minimum8CharactersKeepStrong')}
           >
             {({ id }) => (
               <Input
@@ -723,12 +710,12 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           <Switch
             checked={createUnlimited}
             onCheckedChange={setCreateUnlimited}
-            label={tx('Unlimited quota', 'حصة تخزين غير محدودة')}
-            description={tx('Still bounded by overall account disk quota.', 'تظل مقيّدة بالمساحة الإجمالية للحساب.')}
+            label={t('xpanelEmail.emailAccounts.unlimitedQuota')}
+            description={t('xpanelEmail.emailAccounts.stillBoundedOverallAccountDisk')}
           />
 
           {!createUnlimited && (
-            <Field label={tx('Mailbox quota (MiB)', 'حصة صندوق البريد (MiB)')} required>
+            <Field label={t('xpanelEmail.emailAccounts.mailboxQuotaMib')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -756,8 +743,8 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         }}
         title={
           editMode === 'quota'
-            ? tx('Edit mailbox quota', 'تعديل حصة صندوق البريد')
-            : tx('Change mailbox password', 'تغيير كلمة مرور صندوق البريد')
+            ? t('xpanelEmail.emailAccounts.editMailboxQuota')
+            : t('xpanelEmail.emailAccounts.changeMailboxPassword')
         }
         description={editUser?.login}
         footer={
@@ -777,10 +764,10 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               <Switch
                 checked={editUnlimited}
                 onCheckedChange={setEditUnlimited}
-                label={tx('Unlimited quota', 'حصة غير محدودة')}
+                label={t('xpanelEmail.emailAccounts.unlimitedQuotaLabel')}
               />
               {!editUnlimited && (
-                <Field label={tx('Mailbox quota (MiB)', 'الحصة التخزينية (MiB)')} required>
+                <Field label={t('xpanelEmail.emailAccounts.mailboxQuotaMibLabel')} required>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -797,7 +784,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               )}
             </>
           ) : (
-            <Field label={tx('New password', 'كلمة المرور الجديدة')} required>
+            <Field label={t('xpanelEmail.emailAccounts.newPassword')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -823,7 +810,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setSetupLogin(null)
         }}
-        title={tx('Mail client settings (IMAP / SMTP)', 'إعدادات تطبيقات البريد (IMAP / SMTP)')}
+        title={t('xpanelEmail.emailAccounts.mailClientSettingsImapSmtp')}
         description={setupLogin ?? undefined}
       >
         {setupLoading ? (
@@ -834,28 +821,28 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           <div className="space-y-6">
             <Card className="space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] text-muted">{tx('Username', 'اسم المستخدم')}</span>
+                <span className="text-[13px] text-muted">{t('xpanelEmail.emailAccounts.username')}</span>
                 <div className="flex items-center gap-1">
                   <LtrCode>{setupData.username ?? setupLogin}</LtrCode>
                   <CopyButton value={setupData.username ?? setupLogin ?? ''} />
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] text-muted">{tx('Mail server hostname', 'اسم مضيف الخادم')}</span>
+                <span className="text-[13px] text-muted">{t('xpanelEmail.emailAccounts.mailServerHostname')}</span>
                 <div className="flex items-center gap-1">
-                  <LtrCode>{setupData.hostname ?? tx('Not configured', 'غير مُعد')}</LtrCode>
+                  <LtrCode>{setupData.hostname ?? t('xpanelEmail.common.notConfigured')}</LtrCode>
                   {setupData.hostname && <CopyButton value={setupData.hostname} />}
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] text-muted">{tx('Authentication', 'المصادقة')}</span>
-                <span className="text-[13px] font-medium text-text">{tx('Normal password (TLS)', 'كلمة المرور (TLS)')}</span>
+                <span className="text-[13px] text-muted">{t('xpanelEmail.emailAccounts.authentication')}</span>
+                <span className="text-[13px] font-medium text-text">{t('xpanelEmail.emailAccounts.normalPasswordTls')}</span>
               </div>
             </Card>
 
             <div className="space-y-3">
               <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                {tx('Incoming (IMAP)', 'البريد الوارد (IMAP)')}
+                {t('xpanelEmail.emailAccounts.incomingImap')}
               </h3>
               <div className="space-y-2">
                 {setupData.incoming.map(ep => (
@@ -875,7 +862,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
 
             <div className="space-y-3">
               <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                {tx('Outgoing (SMTP)', 'البريد الصادر (SMTP)')}
+                {t('xpanelEmail.emailAccounts.outgoingSmtp')}
               </h3>
               <div className="space-y-2">
                 {setupData.outgoing.map(ep => (
@@ -896,7 +883,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             {setupData.downloads.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                  {tx('Configuration profiles', 'ملفات الإعداد التلقائي')}
+                  {t('xpanelEmail.emailAccounts.configurationProfiles')}
                 </h3>
                 <div className="flex flex-wrap gap-2">
                   {setupData.downloads.map(dl => (
@@ -907,8 +894,8 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                       className="ds-btn ds-btn--secondary ds-btn--sm"
                     >
                       {dl.kind === 'apple'
-                        ? tx('Apple Mail profile (.mobileconfig)', 'ملف Apple Mail (.mobileconfig)')
-                        : tx('Thunderbird autoconfig (XML)', 'ملف Thunderbird (XML)')}
+                        ? t('xpanelEmail.emailAccounts.appleMailProfileMobileconfig')
+                        : t('xpanelEmail.emailAccounts.thunderbirdAutoconfigXml')}
                     </a>
                   ))}
                 </div>
@@ -916,7 +903,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             )}
 
             <form className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSendInstructions(e) }}>
-              <Field label={tx('Email instructions to', 'إرسال التعليمات إلى البريد')}>
+              <Field label={t('xpanelEmail.emailAccounts.emailInstructions')}>
                 {({ id }) => (
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
@@ -929,7 +916,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                       className="flex-1 min-w-[200px]"
                     />
                     <Button type="submit" variant="primary" size="md" leadingIcon={<Send className="size-4" />} loading={sendPending}>
-                      {tx('Send', 'إرسال')}
+                      {t('xpanelEmail.emailAccounts.send')}
                     </Button>
                   </div>
                 )}
@@ -937,7 +924,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             </form>
           </div>
         ) : (
-          <EmptyState title={tx('No client settings available', 'لا توجد إعدادات متاحة')} />
+          <EmptyState title={t('xpanelEmail.emailAccounts.noClientSettingsAvailable')} />
         )}
       </Drawer>
 
@@ -947,7 +934,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDiskLogin(null)
         }}
-        title={tx('Mailbox disk usage & cleanup', 'استخدام مساحة صندوق البريد')}
+        title={t('xpanelEmail.emailAccounts.mailboxDiskUsageCleanup')}
         description={diskLogin ?? undefined}
       >
         {diskLoading ? (
@@ -958,7 +945,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           <div className="space-y-4">
             {typeof diskData.totalBytes === 'number' && (
               <div className="flex items-center justify-between rounded-control border border-line bg-subtle px-4 py-3">
-                <span className="text-[13px] text-text-2">{tx('Total used', 'إجمالي المساحة المستخدمة')}</span>
+                <span className="text-[13px] text-text-2">{t('xpanelEmail.emailAccounts.totalUsed')}</span>
                 <span className="font-semibold text-text tabular-nums">
                   <Bdi>{formatBytes(diskData.totalBytes, locale)}</Bdi>
                 </span>
@@ -973,34 +960,34 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                       <LtrCode>{folder.name}</LtrCode>
                     </div>
                     <div className="flex items-center gap-4 tabular-nums text-text-2">
-                      <span>{formatNumber(folder.messages, locale)} {tx('msgs', 'رسالة')}</span>
+                      <span>{formatNumber(folder.messages, locale)} {t('xpanelEmail.emailAccounts.msgs')}</span>
                       <span className="font-medium text-text"><Bdi>{formatBytes(folder.bytes, locale)}</Bdi></span>
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
-              <EmptyState title={tx('No folders reported', 'لم يتم الإبلاغ عن مجلدات')} />
+              <EmptyState title={t('xpanelEmail.emailAccounts.noFoldersReported')} />
             )}
 
             <div className="pt-4 border-t border-line space-y-3">
-              <Field label={tx('Cleanup preset', 'خيار التنظيف')}>
+              <Field label={t('xpanelEmail.emailAccounts.cleanupPreset')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={cleanupPreset}
                     onValueChange={setCleanupPreset}
                     options={[
-                      { value: 'trash_30d', label: tx('Purge Trash older than 30 days', 'حذف المهملات الأقدم من 30 يوماً') },
-                      { value: 'spam_30d', label: tx('Purge Spam older than 30 days', 'حذف البريد المزعج الأقدم من 30 يوماً') },
-                      { value: 'trash_all', label: tx('Empty Trash', 'إفراغ سلة المهملات') },
-                      { value: 'spam_all', label: tx('Empty Spam folder', 'إفراغ مجلد البريد المزعج') },
+                      { value: 'trash_30d', label: t('xpanelEmail.emailAccounts.purgeTrashOlder30Days') },
+                      { value: 'spam_30d', label: t('xpanelEmail.emailAccounts.purgeSpamOlder30Days') },
+                      { value: 'trash_all', label: t('xpanelEmail.emailAccounts.emptyTrash') },
+                      { value: 'spam_all', label: t('xpanelEmail.emailAccounts.emptySpamFolder') },
                     ]}
                   />
                 )}
               </Field>
               <Button variant="danger" size="sm" loading={cleanupPending} onClick={() => { void handleRunCleanup() }}>
-                {tx('Run cleanup', 'تنفيذ التنظيف')}
+                {t('xpanelEmail.emailAccounts.runCleanup')}
               </Button>
             </div>
           </div>
@@ -1016,11 +1003,8 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={tx('Delete email account', 'حذف حساب البريد')}
-        description={tx(
-          'The mailbox and all its messages on this server are deleted, and its owner can no longer sign in.',
-          'يُحذف صندوق البريد وجميع رسائله على هذا الخادم، ولن يتمكن صاحبه من الدخول.',
-        )}
+        title={t('xpanelEmail.emailAccounts.deleteEmailAccount')}
+        description={t('xpanelEmail.emailAccounts.mailboxAllMessagesServerDeleted')}
         targetLabel={deleteTarget?.login ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -1028,7 +1012,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           if (!deleteTarget) return
           await apiDelete(`/api/service-users/${encodeURIComponent(deleteTarget.id)}`)
           pushToast({
-            title: tx('Mailbox deleted', 'تم حذف صندوق البريد'),
+            title: t('xpanelEmail.emailAccounts.mailboxDeleted'),
             description: deleteTarget.login,
             tone: 'ok',
           })

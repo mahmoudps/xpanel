@@ -2,10 +2,11 @@ import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, Drawer, ErrorState, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { RecordInput, type RecordField, type RecordValues } from '../server/RecordList.tsx'
-import { bi, extractErrorInfo } from '../server/shared.tsx'
+import { extractErrorInfo } from '../server/shared.tsx'
+import './messages.ts'
 
 interface ProviderRecord {
   readonly recordId: string
@@ -46,13 +47,13 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
 
   const canProxy = (values: RecordValues) => ['A', 'AAAA', 'CNAME'].includes(String(values.type))
   const fields: readonly RecordField[] = [
-    { id: 'type', kind: 'select', initial: 'A', label: bi(locale, 'Type', 'النوع'), options: TYPES.map(type => ({ value: type, label: type, technical: true })) },
-    { id: 'host', kind: 'technical', initial: domain, required: true, label: bi(locale, 'Full name', 'الاسم الكامل'), hint: bi(locale, `The domain itself or a name that ends in .${domain}`, `النطاق نفسه أو اسم ينتهي بـ ‎.${domain}`) },
-    { id: 'content', kind: 'technical', initial: '', required: true, label: bi(locale, 'Value', 'القيمة') },
-    { id: 'priority', kind: 'number', initial: 10, min: 0, max: 65535, label: bi(locale, 'Priority', 'الأولوية'), when: (values) => values.type === 'MX' },
-    { id: 'proxied', kind: 'switch', initial: false, label: bi(locale, 'Proxy through Cloudflare', 'التمرير عبر Cloudflare'), when: canProxy },
-    { id: 'ttl', kind: 'number', initial: 1, min: 1, max: 86400, label: bi(locale, 'TTL (s)', 'مدة الصلاحية TTL (ث)'), hint: bi(locale, '1 is automatic; otherwise 60 to 86400.', 'القيمة 1 تلقائية، وإلا فمن 60 إلى 86400.'), when: (values) => !(canProxy(values) && values.proxied === true) },
-    { id: 'comment', kind: 'text', initial: '', label: bi(locale, 'Remark', 'ملاحظة') },
+    { id: 'type', kind: 'select', initial: 'A', label: translate(locale, 'xwhmMail.common.type'), options: TYPES.map(type => ({ value: type, label: type, technical: true })) },
+    { id: 'host', kind: 'technical', initial: domain, required: true, label: translate(locale, 'xwhmMail.providerRecords.fullName'), hint: translate(locale, 'xwhmMail.providerRecords.domainItselfNameEndsDomain', { domain }) },
+    { id: 'content', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmMail.providerRecords.value') },
+    { id: 'priority', kind: 'number', initial: 10, min: 0, max: 65535, label: translate(locale, 'xwhmMail.common.priority'), when: (values) => values.type === 'MX' },
+    { id: 'proxied', kind: 'switch', initial: false, label: translate(locale, 'xwhmMail.providerRecords.proxyThroughCloudflare'), when: canProxy },
+    { id: 'ttl', kind: 'number', initial: 1, min: 1, max: 86400, label: translate(locale, 'xwhmMail.providerRecords.ttlS'), hint: translate(locale, 'xwhmMail.providerRecords.1AutomaticOtherwise6086400'), when: (values) => !(canProxy(values) && values.proxied === true) },
+    { id: 'comment', kind: 'text', initial: '', label: translate(locale, 'xwhmMail.providerRecords.remark') },
   ]
   const shown = form ? fields.filter(field => field.when?.(form.values) ?? true) : []
   const name = (record: ProviderRecord) => `${record.host} ${record.type}`
@@ -78,7 +79,7 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
         proxied: canProxy(values) && values.proxied === true,
       })
       setForm(null)
-      pushToast({ tone: 'ok', title: bi(locale, 'Saved at Cloudflare', 'حُفظ لدى Cloudflare') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmMail.providerRecords.savedCloudflare') })
       await reload()
     } catch (err) {
       setRefused(extractErrorInfo(err, locale).message)
@@ -99,23 +100,23 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
         toolbarExtra={domain && (
           <div className="flex flex-wrap items-center gap-2">
             <Select
-              ariaLabel={bi(locale, 'Linked domain', 'النطاق المرتبط')}
+              ariaLabel={translate(locale, 'xwhmMail.common.linkedDomain')}
               value={domain}
               onValueChange={setChosen}
               options={domains.map(value => ({ value, label: value, technical: true }))}
             />
-            {data.truncated && <StatusBadge tone="warn" label={bi(locale, 'Only the first 500 records', 'أول 500 سجل فقط')} />}
-            <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open(null)}>{bi(locale, 'Add record', 'إضافة سجل')}</Button>
+            {data.truncated && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.providerRecords.onlyFirst500Records')} />}
+            <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open(null)}>{translate(locale, 'xwhmMail.common.addRecord')}</Button>
           </div>
         )}
-        emptyTitle={domain ? bi(locale, 'No records', 'لا توجد سجلات') : bi(locale, 'No linked domains', 'لا توجد نطاقات مرتبطة')}
-        emptyDescription={domain ? undefined : bi(locale, 'Link a domain to a provider account first.', 'اربط نطاقًا بحساب مزوّد أولًا.')}
+        emptyTitle={domain ? translate(locale, 'xwhmMail.providerRecords.noRecords') : translate(locale, 'xwhmMail.providerRecords.noLinkedDomains')}
+        emptyDescription={domain ? undefined : translate(locale, 'xwhmMail.providerRecords.linkDomainProviderAccountFirst')}
         columns={[
-          { id: 'host', header: bi(locale, 'Name', 'الاسم'), mobileRole: 'primary', sortValue: (row) => row.host, cell: (row) => <Bdi className="font-mono text-text">{row.host}</Bdi> },
-          { id: 'type', header: bi(locale, 'Type', 'النوع'), mobileRole: 'metric', sortValue: (row) => row.type, cell: (row) => <StatusBadge tone="neutral" label={row.type} /> },
-          { id: 'content', header: bi(locale, 'Value', 'القيمة'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono text-[13px] wrap-anywhere">{row.priority === null ? row.content : `${row.priority} ${row.content}`}</Bdi> },
-          { id: 'ttl', header: 'TTL', numeric: true, cell: (row) => row.ttl === 1 ? bi(locale, 'Automatic', 'تلقائي') : <Bdi>{row.ttl}</Bdi> },
-          { id: 'proxied', header: bi(locale, 'Proxy', 'الوكيل'), cell: (row) => row.proxied ? t('common.enabled') : t('common.disabled') },
+          { id: 'host', header: translate(locale, 'xwhmMail.common.name'), mobileRole: 'primary', sortValue: (row) => row.host, cell: (row) => <Bdi className="font-mono text-text">{row.host}</Bdi> },
+          { id: 'type', header: translate(locale, 'xwhmMail.common.type'), mobileRole: 'metric', sortValue: (row) => row.type, cell: (row) => <StatusBadge tone="neutral" label={row.type} /> },
+          { id: 'content', header: translate(locale, 'xwhmMail.providerRecords.value'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono text-[13px] wrap-anywhere">{row.priority === null ? row.content : `${row.priority} ${row.content}`}</Bdi> },
+          { id: 'ttl', header: 'TTL', numeric: true, cell: (row) => row.ttl === 1 ? translate(locale, 'xwhmMail.providerRecords.automatic') : <Bdi>{row.ttl}</Bdi> },
+          { id: 'proxied', header: translate(locale, 'xwhmMail.providerRecords.proxy'), cell: (row) => row.proxied ? t('common.enabled') : t('common.disabled') },
           {
             id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
             cell: (row) => (
@@ -134,7 +135,7 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
       <Drawer
         open={form !== null}
         onOpenChange={(next) => { if (!next) setForm(null) }}
-        title={form?.record ? name(form.record) : bi(locale, 'Add record', 'إضافة سجل')}
+        title={form?.record ? name(form.record) : translate(locale, 'xwhmMail.common.addRecord')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setForm(null)}>{t('common.cancel')}</Button>
@@ -161,8 +162,8 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
         reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
-        title={bi(locale, 'Delete this record at Cloudflare?', 'حذف هذا السجل لدى Cloudflare؟')}
-        description={bi(locale, 'Whatever depends on this record stops being found as soon as Cloudflare applies the change.', 'يتعذر الوصول إلى ما يعتمد على هذا السجل فور تطبيق Cloudflare للتغيير.')}
+        title={translate(locale, 'xwhmMail.providerRecords.deleteRecordCloudflare')}
+        description={translate(locale, 'xwhmMail.providerRecords.whateverDependsRecordStopsBeing')}
         targetLabel={removing ? name(removing) : ''}
         confirmLabel={t('common.delete')}
         destructive

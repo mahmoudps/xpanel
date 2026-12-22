@@ -21,19 +21,18 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  ALL_RESELLER_ACLS,
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
-  RESELLER_ACL_GROUPS,
   type ResellerAclKey,
   type ResellerAclListRecord,
   type ResellerRecord,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { ALL_RESELLER_ACLS, RESELLER_ACL_GROUPS } from './reseller-acls.ts'
+import './messages.ts'
 
 export default function ResellerPrivilegesPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -106,7 +105,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         await apiPatch(`/api/resellers/${id}`, { acl })
       }
       pushToast({
-        title: bi(locale, 'Reseller privileges saved', 'تم حفظ صلاحيات الموزعين'),
+        title: translate(locale, 'xwhmAccounts.resellerPrivileges.resellerPrivilegesSaved'),
         description: formatNumber(dirtyResellerIds.length, locale),
         tone: 'ok',
       })
@@ -114,7 +113,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Save failed', 'تعذر الحفظ'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.common.saveFailed'), description: info.message, tone: 'bad' })
     } finally {
       setSavingMatrix(false)
     }
@@ -126,11 +125,11 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
     try {
       await apiPut(`/api/resellers/acl-lists/${encodeURIComponent(listName.trim())}`, { acl: listAcl })
       setListDialogOpen(false)
-      pushToast({ title: bi(locale, 'Privilege list saved', 'تم حفظ قائمة الصلاحيات'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellerPrivileges.privilegeListSaved'), tone: 'ok' })
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Save failed', 'تعذر الحفظ'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.common.saveFailed'), description: info.message, tone: 'bad' })
     } finally {
       setSavingList(false)
     }
@@ -145,14 +144,14 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       })
       setApplyDialogOpen(false)
       pushToast({
-        title: bi(locale, 'Privilege list applied', 'تم تطبيق قائمة الصلاحيات'),
+        title: translate(locale, 'xwhmAccounts.resellerPrivileges.privilegeListApplied'),
         description: applyListName,
         tone: 'ok',
       })
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Apply failed', 'تعذر التطبيق'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellerPrivileges.applyFailed'), description: info.message, tone: 'bad' })
     } finally {
       setApplying(false)
     }
@@ -161,17 +160,17 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
   const listColumns = useMemo<DataTableColumn<ResellerAclListRecord>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'List name', 'اسم القائمة'),
+      header: translate(locale, 'xwhmAccounts.common.listName'),
       sortValue: r => r.name,
       mobileRole: 'primary',
       cell: r => <span className="font-mono font-semibold text-text"><Bdi>{r.name}</Bdi></span>,
     },
     {
       id: 'acls',
-      header: bi(locale, 'Privileges', 'الصلاحيات'),
+      header: translate(locale, 'xwhmAccounts.resellerPrivileges.privileges'),
       mobileRole: 'secondary',
       cell: (r) => {
-        const map = new Map(ALL_RESELLER_ACLS.map(a => [a.key, bi(locale, a.en, a.ar)]))
+        const map = new Map(ALL_RESELLER_ACLS.map(a => [a.key, translate(locale, a.label)]))
         return (
           <span className="text-[13px] text-text-2">
             {r.acl.length > 0 ? r.acl.map(k => map.get(k) ?? k).join(', ') : t('common.none')}
@@ -195,7 +194,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
               setApplyDialogOpen(true)
             }}
           >
-            {bi(locale, 'Apply', 'تطبيق')}
+            {translate(locale, 'common.apply')}
           </Button>
           <Button
             variant="ghost"
@@ -228,7 +227,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         secondaryActions={[
           {
             id: 'new-list',
-            label: bi(locale, 'Save privilege list', 'حفظ قائمة صلاحيات'),
+            label: translate(locale, 'xwhmAccounts.resellerPrivileges.savePrivilegeList'),
             icon: <Plus className="size-4" />,
             onSelect: () => {
               setListName('')
@@ -238,7 +237,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
           },
           {
             id: 'apply-list',
-            label: bi(locale, 'Reset resellers from list', 'إعادة ضبط الموزعين من قائمة'),
+            label: translate(locale, 'xwhmAccounts.resellerPrivileges.resetResellersList'),
             icon: <CheckSquare className="size-4" />,
             disabled: aclLists.length === 0 || resellers.length === 0,
             onSelect: () => {
@@ -262,12 +261,12 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
           items={[
             {
               value: 'matrix',
-              label: bi(locale, 'Privilege matrix', 'مصفوفة الصلاحيات'),
+              label: translate(locale, 'xwhmAccounts.resellerPrivileges.privilegeMatrix'),
               content: resellers.length === 0 ? (
                 <div className="ds-card">
                   <EmptyState
-                    title={bi(locale, 'No resellers yet', 'لا يوجد موزعون بعد')}
-                    description={bi(locale, 'Create a reseller first to configure their privileges.', 'أنشئ موزعًا أولًا لضبط صلاحياته.')}
+                    title={translate(locale, 'xwhmAccounts.common.noResellersYet')}
+                    description={translate(locale, 'xwhmAccounts.resellerPrivileges.createResellerFirstConfigureTheir')}
                   />
                 </div>
               ) : (
@@ -276,7 +275,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                     <table className="ds-table">
                       <thead>
                         <tr>
-                          <th scope="col">{bi(locale, 'Privilege', 'الصلاحية')}</th>
+                          <th scope="col">{translate(locale, 'xwhmAccounts.resellerPrivileges.privilege')}</th>
                           {resellers.map(r => (
                             <th key={r.id} scope="col" className="text-center">
                               <Bdi>{r.username}</Bdi>
@@ -288,13 +287,13 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                         <tbody key={group.id}>
                           <tr>
                             <th scope="rowgroup" colSpan={1 + resellers.length} className="bg-subtle px-4 py-2 text-[12px] font-semibold text-text-2 text-start">
-                              {bi(locale, group.en, group.ar)}
+                              {translate(locale, group.label)}
                             </th>
                           </tr>
                           {group.items.map(item => (
                             <tr key={item.key}>
                               <th scope="row" className="px-4 py-3 text-start font-medium text-text">
-                                <div>{bi(locale, item.en, item.ar)}</div>
+                                <div>{translate(locale, item.label)}</div>
                                 <div className="font-mono text-[12px] text-muted">
                                   <Bdi>{item.key}</Bdi>
                                 </div>
@@ -308,7 +307,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                                         type="checkbox"
                                         checked={checked}
                                         onChange={e => toggleResellerAcl(r.id, item.key, e.target.checked)}
-                                        aria-label={bi(locale, `${item.en} for ${r.username}`, `${item.ar} للموزع ${r.username}`)}
+                                        aria-label={translate(locale, 'xwhmAccounts.resellerPrivileges.aclForReseller', { acl: translate(locale, item.label), reseller: r.username })}
                                         className="size-4 accent-accent cursor-pointer"
                                       />
                                     </label>
@@ -326,7 +325,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
             },
             {
               value: 'lists',
-              label: bi(locale, 'Saved privilege lists', 'قوائم الصلاحيات المحفوظة'),
+              label: translate(locale, 'xwhmAccounts.resellerPrivileges.savedPrivilegeLists'),
               content: (
                 <DataTable
                   rows={aclLists}
@@ -345,10 +344,10 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                         setListDialogOpen(true)
                       }}
                     >
-                      {bi(locale, 'New list', 'قائمة جديدة')}
+                      {translate(locale, 'xwhmAccounts.resellerPrivileges.newList')}
                     </Button>
                   }
-                  emptyTitle={bi(locale, 'No saved privilege lists', 'لا توجد قوائم صلاحيات محفوظة')}
+                  emptyTitle={translate(locale, 'xwhmAccounts.resellerPrivileges.noSavedPrivilegeLists')}
                 />
               ),
             },
@@ -359,7 +358,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       <Dialog
         open={listDialogOpen}
         onOpenChange={(open) => { if (!open && !savingList) setListDialogOpen(false) }}
-        title={bi(locale, 'Save privilege list', 'حفظ قائمة صلاحيات')}
+        title={translate(locale, 'xwhmAccounts.resellerPrivileges.savePrivilegeList')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setListDialogOpen(false)} disabled={savingList}>
@@ -372,11 +371,11 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'List name', 'اسم القائمة')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.listName')} required>
             {({ id }) => <Input id={id} technicalLtr maxLength={64} value={listName} onChange={e => setListName(e.target.value)} />}
           </Field>
           <fieldset className="border border-line rounded-control p-3 space-y-2">
-            <legend className="px-1 text-[13px] font-semibold text-text">{bi(locale, 'Privileges', 'الصلاحيات')}</legend>
+            <legend className="px-1 text-[13px] font-semibold text-text">{translate(locale, 'xwhmAccounts.resellerPrivileges.privileges')}</legend>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {ALL_RESELLER_ACLS.map(item => (
                 <label key={item.key} className="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[28px] text-[13px] cursor-pointer">
@@ -388,7 +387,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                     }}
                     className="size-4 accent-accent cursor-pointer"
                   />
-                  <span>{bi(locale, item.en, item.ar)}</span>
+                  <span>{translate(locale, item.label)}</span>
                 </label>
               ))}
             </div>
@@ -399,8 +398,8 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       <Dialog
         open={applyDialogOpen}
         onOpenChange={(open) => { if (!open && !applying) setApplyDialogOpen(false) }}
-        title={bi(locale, 'Reset resellers from privilege list', 'إعادة ضبط الموزعين من قائمة الصلاحيات')}
-        description={bi(locale, 'Selected resellers will receive the exact privileges in the chosen list.', 'سيحصل الموزعون المحددون على الصلاحيات المحددة في القائمة المختارة.')}
+        title={translate(locale, 'xwhmAccounts.resellerPrivileges.resetResellersPrivilegeList')}
+        description={translate(locale, 'xwhmAccounts.resellerPrivileges.selectedResellersReceiveExactPrivileges')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setApplyDialogOpen(false)} disabled={applying}>
@@ -413,7 +412,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Privilege list', 'قائمة الصلاحيات')}>
+          <Field label={translate(locale, 'xwhmAccounts.resellerPrivileges.privilegeList')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -424,7 +423,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
             )}
           </Field>
           <fieldset className="border border-line rounded-control p-3 space-y-2">
-            <legend className="px-1 text-[13px] font-semibold text-text">{bi(locale, 'Resellers', 'الموزعون')}</legend>
+            <legend className="px-1 text-[13px] font-semibold text-text">{translate(locale, 'xwhmAccounts.resellerPrivileges.resellers')}</legend>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {resellers.map(r => (
                 <label key={r.id} className="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[28px] text-[13px] cursor-pointer">
@@ -448,15 +447,15 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         reversible={false}
         open={deleteListTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteListTarget(null) }}
-        title={bi(locale, 'Delete privilege list', 'حذف قائمة الصلاحيات')}
-        description={bi(locale, 'The list is deleted. Resellers keep their current privileges.', 'تُحذف القائمة. يحتفظ الموزعون بصلاحياتهم الحالية.')}
+        title={translate(locale, 'xwhmAccounts.resellerPrivileges.deletePrivilegeList')}
+        description={translate(locale, 'xwhmAccounts.resellerPrivileges.listDeletedCannotUndoneResellers')}
         targetLabel={deleteListTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteListTarget) return
           await apiDelete(`/api/resellers/acl-lists/${encodeURIComponent(deleteListTarget.name)}`)
-          pushToast({ title: bi(locale, 'Privilege list deleted', 'تم حذف قائمة الصلاحيات'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.resellerPrivileges.privilegeListDeleted'), tone: 'ok' })
           await load()
         }}
       />

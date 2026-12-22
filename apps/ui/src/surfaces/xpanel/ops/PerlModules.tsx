@@ -15,9 +15,10 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { formatApiError, TechnicalCode, tr } from './shared.tsx'
+import { formatApiError, TechnicalCode } from './shared.tsx'
+import './messages.ts'
 
 interface PerlView {
   readonly library: string
@@ -57,7 +58,7 @@ export function PerlModules() {
   const run = async (action: PerlAction, module: string) => {
     await apiPost(ROUTE, { action, module })
     await reload()
-    pushToast({ tone: 'info', title: tr(locale, 'Started in the background', 'بدأت العملية في الخلفية'), description: module })
+    pushToast({ tone: 'info', title: translate(locale, 'xpanelOps.perlModules.startedBackground'), description: module })
   }
   const start = async (key: string, task: () => Promise<void>) => {
     if (busy) return
@@ -82,7 +83,7 @@ export function PerlModules() {
   const foundColumns: readonly DataTableColumn<CpanModule>[] = [
     {
       id: 'name',
-      header: tr(locale, 'Available module', 'الوحدة المتاحة'),
+      header: translate(locale, 'xpanelOps.perlModules.availableModule'),
       mobileRole: 'primary',
       cell: row => (
         <div className="min-w-0">
@@ -91,20 +92,20 @@ export function PerlModules() {
         </div>
       ),
     },
-    { id: 'version', header: tr(locale, 'Version', 'الإصدار'), mobileRole: 'metric', cell: row => <Bdi>{row.version ?? '—'}</Bdi> },
+    { id: 'version', header: translate(locale, 'xpanelOps.common.version'), mobileRole: 'metric', cell: row => <Bdi>{row.version ?? '—'}</Bdi> },
     {
       id: 'actions',
       header: t('common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => installed.has(row.name)
-        ? <StatusBadge tone="ok" label={tr(locale, 'Installed', 'مثبّتة')} />
-        : <Button size="sm" variant="primary" disabled={locked} loading={busy === row.name} leadingIcon={<Download className="size-4" />} onClick={() => void start(row.name, () => run('install', row.name))}>{tr(locale, 'Install', 'تثبيت')}</Button>,
+        ? <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.perlModules.installed')} />
+        : <Button size="sm" variant="primary" disabled={locked} loading={busy === row.name} leadingIcon={<Download className="size-4" />} onClick={() => void start(row.name, () => run('install', row.name))}>{translate(locale, 'xpanelOps.common.install')}</Button>,
     },
   ]
   const installedColumns: readonly DataTableColumn<PerlView['modules'][number]>[] = [
-    { id: 'name', header: tr(locale, 'Module', 'الوحدة'), mobileRole: 'primary', sortValue: row => row.name, cell: row => <TechnicalCode>{row.name}</TechnicalCode> },
-    { id: 'version', header: tr(locale, 'Version', 'الإصدار'), mobileRole: 'metric', cell: row => <Bdi>{toAsciiDigits(row.version || '—')}</Bdi> },
+    { id: 'name', header: translate(locale, 'xpanelOps.perlModules.module'), mobileRole: 'primary', sortValue: row => row.name, cell: row => <TechnicalCode>{row.name}</TechnicalCode> },
+    { id: 'version', header: translate(locale, 'xpanelOps.common.version'), mobileRole: 'metric', cell: row => <Bdi>{toAsciiDigits(row.version || '—')}</Bdi> },
     {
       id: 'actions',
       header: t('common.actions'),
@@ -112,8 +113,8 @@ export function PerlModules() {
       mobileRole: 'actions',
       cell: row => (
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="secondary" disabled={locked} loading={busy === row.name} onClick={() => void start(row.name, () => run('install', row.name))}>{tr(locale, 'Update', 'تحديث')}</Button>
-          <Button size="sm" variant="secondary" iconOnly disabled={locked} aria-label={`${tr(locale, 'Reinstall', 'إعادة تثبيت')} ${row.name}`} onClick={() => void start(row.name, () => run('reinstall', row.name))}><RefreshCw className="size-4" aria-hidden="true" /></Button>
+          <Button size="sm" variant="secondary" disabled={locked} loading={busy === row.name} onClick={() => void start(row.name, () => run('install', row.name))}>{translate(locale, 'xpanelOps.common.update')}</Button>
+          <Button size="sm" variant="secondary" iconOnly disabled={locked} aria-label={`${translate(locale, 'xpanelOps.perlModules.reinstall')} ${row.name}`} onClick={() => void start(row.name, () => run('reinstall', row.name))}><RefreshCw className="size-4" aria-hidden="true" /></Button>
           <Button size="sm" variant="danger" iconOnly disabled={locked} aria-label={`${t('common.delete')} ${row.name}`} onClick={() => setRemoving(row.name)}><Trash2 className="size-4" aria-hidden="true" /></Button>
         </div>
       ),
@@ -123,21 +124,21 @@ export function PerlModules() {
   return (
     <div className="space-y-6">
       {!data.engine && (
-        <ErrorState tone="warn" title={t('common.unavailable')} message={tr(locale, 'The CPAN client (cpanminus) or make is not installed on this server.', 'عميل CPAN ‏(cpanminus) أو make غير مثبّت على هذا الخادم.')} />
+        <ErrorState tone="warn" title={t('common.unavailable')} message={translate(locale, 'xpanelOps.perlModules.cpanClientCpanminusMakeNot')} />
       )}
       <Card>
         <CardHeader
-          title={tr(locale, 'Module library', 'مكتبة الوحدات')}
+          title={translate(locale, 'xpanelOps.perlModules.moduleLibrary')}
           actions={
             <div className="flex items-center gap-2">
-              {data.job === 'running' && <StatusBadge tone="info" label={tr(locale, 'Running', 'قيد التنفيذ')} />}
-              {data.job === 'failed' && <StatusBadge tone="bad" label={tr(locale, 'Last operation failed', 'فشلت آخر عملية')} />}
-              <Button size="sm" variant="secondary" loading={busy === 'log'} onClick={() => void start('log', async () => setLog((await apiGet<{ lines: string[] }>(`${ROUTE}/log`)).lines))}>{tr(locale, 'Operation log', 'سجل العمليات')}</Button>
+              {data.job === 'running' && <StatusBadge tone="info" label={translate(locale, 'xpanelOps.perlModules.running')} />}
+              {data.job === 'failed' && <StatusBadge tone="bad" label={translate(locale, 'xpanelOps.perlModules.lastOperationFailed')} />}
+              <Button size="sm" variant="secondary" loading={busy === 'log'} onClick={() => void start('log', async () => setLog((await apiGet<{ lines: string[] }>(`${ROUTE}/log`)).lines))}>{translate(locale, 'xpanelOps.perlModules.operationLog')}</Button>
             </div>
           }
         />
         <CardBody className="space-y-4">
-          <CodeBlock title={tr(locale, 'Add to your scripts', 'أضفه إلى سكربتاتك')} language="Perl" code={data.useLine} />
+          <CodeBlock title={translate(locale, 'xpanelOps.perlModules.addScripts')} language="Perl" code={data.useLine} />
           <form
             className="flex flex-wrap items-end gap-4"
             onSubmit={(event: FormEvent) => {
@@ -146,7 +147,7 @@ export function PerlModules() {
             }}
           >
             <div className="min-w-[220px] flex-1">
-              <Field label={tr(locale, 'Search CPAN', 'بحث في CPAN')}>
+              <Field label={translate(locale, 'xpanelOps.perlModules.searchCpan')}>
                 {({ id }) => <Input id={id} technicalLtr maxLength={100} placeholder="JSON::Tiny" value={query} onChange={event => setQuery(event.target.value)} />}
               </Field>
             </div>
@@ -160,8 +161,8 @@ export function PerlModules() {
           columns={foundColumns}
           getRowId={row => row.name}
           getRowLabel={row => row.name}
-          emptyTitle={tr(locale, 'No modules match this search', 'لا توجد وحدات مطابقة')}
-          emptyDescription={tr(locale, 'Try another word or the full module name.', 'جرّب كلمة أخرى أو اسم الوحدة كاملًا.')}
+          emptyTitle={translate(locale, 'xpanelOps.perlModules.noModulesMatchSearch')}
+          emptyDescription={translate(locale, 'xpanelOps.perlModules.tryAnotherWordFullModule')}
         />
       )}
       <DataTable
@@ -169,21 +170,21 @@ export function PerlModules() {
         columns={installedColumns}
         getRowId={row => row.name}
         getRowLabel={row => row.name}
-        emptyTitle={tr(locale, 'No Perl modules installed', 'لا توجد وحدات Perl مثبّتة')}
-        emptyDescription={tr(locale, 'Search CPAN and install the module your program needs.', 'ابحث في CPAN وثبّت الوحدة التي يحتاجها برنامجك.')}
+        emptyTitle={translate(locale, 'xpanelOps.perlModules.noPerlModulesInstalled')}
+        emptyDescription={translate(locale, 'xpanelOps.perlModules.searchCpanInstallModuleProgram')}
       />
       <ConfirmDialog
         reversible
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
-        title={tr(locale, 'Remove module', 'إزالة الوحدة')}
-        description={tr(locale, 'Scripts that use this module stop working. You can install it again.', 'ستتوقف السكربتات التي تستخدم هذه الوحدة. يمكنك تثبيتها من جديد.')}
+        title={translate(locale, 'xpanelOps.perlModules.removeModule')}
+        description={translate(locale, 'xpanelOps.perlModules.scriptsUseModuleStopWorking')}
         targetLabel={removing ?? ''}
         destructive
         onConfirm={async () => { if (removing) await run('uninstall', removing) }}
       />
-      <Dialog open={log !== null} onOpenChange={(open) => { if (!open) setLog(null) }} title={tr(locale, 'Operation log', 'سجل العمليات')}>
-        <CodeBlock title="cpanm" language="log" code={log?.join('\n') || tr(locale, 'The log is empty.', 'السجل فارغ.')} />
+      <Dialog open={log !== null} onOpenChange={(open) => { if (!open) setLog(null) }} title={translate(locale, 'xpanelOps.perlModules.operationLog')}>
+        <CodeBlock title="cpanm" language="log" code={log?.join('\n') || translate(locale, 'xpanelOps.perlModules.logEmpty')} />
       </Dialog>
     </div>
   )

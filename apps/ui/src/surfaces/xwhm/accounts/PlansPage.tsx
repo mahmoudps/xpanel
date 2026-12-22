@@ -23,10 +23,9 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatLimitValue,
@@ -42,6 +41,7 @@ import {
   type ResourceLimitsData,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 type ResourceDraft = Record<keyof ResourceLimitsData, LimitValue>
 type CapDraft = Record<keyof PlanCapsData, LimitValue>
@@ -150,7 +150,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
   const handleSave = async () => {
     if (saving) return
     if (!editingPlan && !planName.trim()) {
-      pushToast({ title: bi(locale, 'Plan name is required', 'اسم الخطة مطلوب'), tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.plans.planNameRequired'), tone: 'bad' })
       return
     }
     setSaving(true)
@@ -164,7 +164,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
           resources,
           caps,
         })
-        pushToast({ title: bi(locale, 'Plan updated', 'تم تحديث الخطة'), description: editingPlan.name, tone: 'ok' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.plans.planUpdated'), description: editingPlan.name, tone: 'ok' })
       } else {
         await apiPost('/api/plans', {
           name: planName.trim(),
@@ -176,14 +176,14 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
           resources,
           caps,
         })
-        pushToast({ title: bi(locale, 'Plan created', 'تم إنشاء الخطة'), description: planName.trim(), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.plans.planCreated'), description: planName.trim(), tone: 'ok' })
       }
       setEditorOpen(false)
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not save plan', 'تعذر حفظ الخطة'),
+        title: translate(locale, 'xwhmAccounts.plans.couldNotSavePlan'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -203,14 +203,14 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
   const columns = useMemo<DataTableColumn<PlanRecord>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Plan', 'الخطة'),
+      header: translate(locale, 'xwhmAccounts.common.plan'),
       sortValue: r => r.name,
       mobileRole: 'primary',
       cell: r => (
         <div className="min-w-0">
           <div className="font-semibold text-text">{r.name}</div>
           <div className="text-[12px] leading-[18px] text-muted">
-            {bi(locale, 'Owner', 'المالك')}: <Bdi>{r.ownerId ? (resellersById.get(r.ownerId)?.username ?? r.ownerId.slice(0, 8)) : 'root'}</Bdi>
+            {translate(locale, 'xwhmAccounts.common.owner')}: <Bdi>{r.ownerId ? (resellersById.get(r.ownerId)?.username ?? r.ownerId.slice(0, 8)) : 'root'}</Bdi>
             {r.updatedAt ? <> · <Bdi>{formatDateTime(r.updatedAt, locale)}</Bdi></> : null}
           </div>
         </div>
@@ -218,20 +218,20 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'disk',
-      header: bi(locale, 'Disk', 'القرص'),
+      header: translate(locale, 'xwhmAccounts.common.disk'),
       sortValue: r => (r.resources.diskMb === 'unlimited' ? Number.MAX_SAFE_INTEGER : r.resources.diskMb),
       mobileRole: 'secondary',
       cell: r => <span className="tabular-nums"><Bdi>{formatMibLimit(r.resources.diskMb, locale)}</Bdi></span>,
     },
     {
       id: 'bandwidth',
-      header: bi(locale, 'Bandwidth / mo', 'النطاق / شهر'),
+      header: translate(locale, 'xwhmAccounts.plans.bandwidthMo'),
       sortValue: r => (r.resources.bandwidthMbMonth === 'unlimited' ? Number.MAX_SAFE_INTEGER : r.resources.bandwidthMbMonth),
       cell: r => <span className="tabular-nums"><Bdi>{formatMibLimit(r.resources.bandwidthMbMonth, locale)}</Bdi></span>,
     },
     {
       id: 'compute',
-      header: bi(locale, 'Memory & CPU', 'الذاكرة والمعالج'),
+      header: translate(locale, 'xwhmAccounts.plans.memoryCpu'),
       cell: r => (
         <span className="tabular-nums text-[13px]">
           <Bdi>{formatMibLimit(r.resources.memoryMb, locale)}</Bdi> · <Bdi>{formatLimitValue(r.resources.cpuPercent, locale, '%')}</Bdi>
@@ -240,12 +240,12 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'features',
-      header: bi(locale, 'Feature list', 'قائمة المزايا'),
+      header: translate(locale, 'xwhmAccounts.common.featureList'),
       cell: r => listsById.get(r.featureListId)?.name ?? '—',
     },
     {
       id: 'accounts',
-      header: bi(locale, 'Accounts', 'الحسابات'),
+      header: translate(locale, 'xwhmAccounts.common.accounts'),
       numeric: true,
       sortValue: r => accountCountByPlan.get(r.id) ?? 0,
       mobileRole: 'metric',
@@ -280,7 +280,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
             ]}
           />
         ) : (
-          <StatusBadge tone="neutral" label={bi(locale, 'Read only', 'للقراءة فقط')} />
+          <StatusBadge tone="neutral" label={translate(locale, 'xwhmAccounts.common.readOnly')} />
         )
       ),
     },
@@ -326,7 +326,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
               onChange={e => onChange(e.target.checked ? 'unlimited' : min)}
               className="size-4 accent-accent cursor-pointer"
             />
-            <span>{bi(locale, 'Unlimited', 'غير محدود')}</span>
+            <span>{translate(locale, 'xwhmAccounts.common.unlimited')}</span>
           </label>
         )}
       </div>
@@ -343,7 +343,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
         primaryAction={{
-          label: bi(locale, 'Create plan', 'إنشاء خطة'),
+          label: translate(locale, 'xwhmAccounts.plans.createPlan'),
           icon: <Plus className="size-4" />,
           onClick: openCreate,
         }}
@@ -360,18 +360,18 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
           getRowId={r => r.id}
           getRowLabel={r => r.name}
           searchable
-          searchPlaceholder={bi(locale, 'Search plans...', 'ابحث في الخطط...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.plans.searchPlans')}
           searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
           toolbarExtra={
             <Button variant="secondary" size="sm" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void load()}>
               {t('common.refresh')}
             </Button>
           }
-          emptyTitle={bi(locale, 'No plans yet', 'لا توجد خطط بعد')}
-          emptyDescription={bi(locale, 'Create a hosting plan to define disk, bandwidth, CPU, and feature limits.', 'أنشئ خطة استضافة لتحديد حدود القرص والنطاق الترددي والمعالج والمزايا.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.plans.noPlansYet')}
+          emptyDescription={translate(locale, 'xwhmAccounts.plans.createHostingPlanDefineDisk')}
           emptyAction={
             <Button variant="primary" size="sm" onClick={openCreate}>
-              {bi(locale, 'Create plan', 'إنشاء خطة')}
+              {translate(locale, 'xwhmAccounts.plans.createPlan')}
             </Button>
           }
         />
@@ -380,7 +380,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
       <Dialog
         open={editorOpen}
         onOpenChange={(open) => { if (!open && !saving) setEditorOpen(false) }}
-        title={editingPlan ? bi(locale, `Edit plan: ${editingPlan.name}`, `تعديل الخطة: ${editingPlan.name}`) : bi(locale, 'Create plan', 'إنشاء خطة')}
+        title={editingPlan ? translate(locale, 'xwhmAccounts.plans.editPlanName', { name: editingPlan.name }) : translate(locale, 'xwhmAccounts.plans.createPlan')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={saving}>
@@ -393,7 +393,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Plan name', 'اسم الخطة')} required>
+          <Field label={translate(locale, 'xwhmAccounts.plans.planName')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -410,14 +410,14 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
             items={[
               {
                 value: 'resources',
-                label: bi(locale, 'Resources', 'الموارد'),
+                label: translate(locale, 'xwhmAccounts.plans.resources'),
                 content: (
                   <div className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {PLAN_RESOURCE_FIELDS.map(f => (
                         <div key={f.key}>
                           {renderLimitInput(
-                            bi(locale, f.en, f.ar),
+                            translate(locale, f.label),
                             resources[f.key],
                             next => setResources(prev => ({ ...prev, [f.key]: next })),
                             f.min,
@@ -431,25 +431,25 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                       checked={dedicatedIp}
                       onCheckedChange={setDedicatedIp}
                       disabled={editingPlan !== null}
-                      label={bi(locale, 'Require dedicated IPv4', 'يتطلب عنوان IPv4 مخصصًا')}
+                      label={translate(locale, 'xwhmAccounts.plans.requireDedicatedIpv4')}
                     />
                     <Switch
                       checked={enforceBandwidth}
                       onCheckedChange={setEnforceBandwidth}
-                      label={bi(locale, 'Enforce monthly bandwidth limit', 'تطبيق حد النطاق الترددي الشهري')}
+                      label={translate(locale, 'xwhmAccounts.plans.enforceMonthlyBandwidthLimit')}
                     />
                   </div>
                 ),
               },
               {
                 value: 'caps',
-                label: bi(locale, 'Service limits', 'حدود الخدمات'),
+                label: translate(locale, 'xwhmAccounts.plans.serviceLimits'),
                 content: (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {PLAN_CAP_FIELDS.map(f => (
                       <div key={f.key}>
                         {renderLimitInput(
-                          bi(locale, f.en, f.ar),
+                          translate(locale, f.label),
                           caps[f.key],
                           next => setCaps(prev => ({ ...prev, [f.key]: next })),
                           f.min,
@@ -459,7 +459,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                     ))}
                     <div>
                       {renderLimitInput(
-                        bi(locale, 'Default mailbox quota (MiB)', 'حصة صندوق البريد الافتراضية (MiB)'),
+                        translate(locale, 'xwhmAccounts.plans.defaultMailboxQuotaMib'),
                         defaultMailboxQuotaMb,
                         setDefaultMailboxQuotaMb,
                         1,
@@ -471,29 +471,29 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
               },
               {
                 value: 'access',
-                label: bi(locale, 'Features & shell', 'المزايا والصدفة'),
+                label: translate(locale, 'xwhmAccounts.plans.featuresShell'),
                 content: (
                   <div className="ds-form">
-                    <Field label={bi(locale, 'Feature list', 'قائمة المزايا')}>
+                    <Field label={translate(locale, 'xwhmAccounts.common.featureList')}>
                       {({ id }) => (
                         <Select
                           id={id}
                           value={featureListId}
                           onValueChange={setFeatureListId}
                           options={featureLists.map(fl => ({ value: fl.id, label: fl.name }))}
-                          placeholder={bi(locale, 'Default', 'الافتراضية')}
+                          placeholder={translate(locale, 'xwhmAccounts.plans.default')}
                         />
                       )}
                     </Field>
-                    <Field label={bi(locale, 'Shell access', 'صلاحية الصدفة')}>
+                    <Field label={translate(locale, 'xwhmAccounts.common.shellAccess')}>
                       {({ id }) => (
                         <Select
                           id={id}
                           value={shell}
                           onValueChange={v => setShell(v as 'none' | 'jailed')}
                           options={[
-                            { value: 'jailed', label: bi(locale, 'Jailed shell', 'صدفة معزولة (Jailed)') },
-                            { value: 'none', label: bi(locale, 'Disabled', 'معطّلة') },
+                            { value: 'jailed', label: translate(locale, 'xwhmAccounts.common.jailedShell') },
+                            { value: 'none', label: translate(locale, 'xwhmAccounts.common.disabled') },
                           ]}
                         />
                       )}
@@ -510,15 +510,15 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
-        title={bi(locale, 'Delete plan', 'حذف الخطة')}
-        description={bi(locale, 'The plan is deleted. A plan that accounts use is refused until they move to another plan.', 'تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.')}
+        title={translate(locale, 'xwhmAccounts.plans.deletePlan')}
+        description={translate(locale, 'xwhmAccounts.plans.planDeletedPlanAccountsUse')}
         targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTarget) return
           await apiDelete(`/api/plans/${deleteTarget.id}`)
-          pushToast({ title: bi(locale, 'Plan deleted', 'تم حذف الخطة'), description: deleteTarget.name, tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.plans.planDeleted'), description: deleteTarget.name, tone: 'ok' })
           await load()
         }}
       />

@@ -14,7 +14,6 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   formatApiError,
   RoutingBadge,
   SettingsLoadError,
@@ -23,6 +22,8 @@ import {
   type MailRoutingRecordState,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface VacationConfig {
   readonly mailbox: string
@@ -74,8 +75,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
     const vac = view.vacation
     return {
       enabled: vac ? vac.enabled : false,
-      subject: vac ? vac.subject : bi(locale, 'Out of Office', 'خارج المكتب'),
-      body: vac ? vac.body : bi(locale, 'I am currently away from my email.', 'أنا خارج المكتب حاليًا ولا أتابع بريدي الإلكتروني.'),
+      subject: vac ? vac.subject : translate(locale, 'xmailSettings.autoresponder.outOffice'),
+      body: vac ? vac.body : translate(locale, 'xmailSettings.autoresponder.iAmCurrentlyAwayMy'),
       htmlBody: vac ? vac.htmlBody : '',
       startLocal: vac ? isoToLocalInput(vac.startDate) : '',
       endLocal: vac ? isoToLocalInput(vac.endDate) : '',
@@ -85,8 +86,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
   }, [view, locale])
   const vacationForm = useLiveForm(savedVacation, {
     enabled: false,
-    subject: bi(locale, 'Out of Office', 'خارج المكتب'),
-    body: bi(locale, 'I am currently away from my email.', 'أنا خارج المكتب حاليًا ولا أتابع بريدي الإلكتروني.'),
+    subject: translate(locale, 'xmailSettings.autoresponder.outOffice'),
+    body: translate(locale, 'xmailSettings.autoresponder.iAmCurrentlyAwayMy'),
     htmlBody: '',
     startLocal: '',
     endLocal: '',
@@ -114,11 +115,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
     const trimmedSubject = subject.trim()
     if (enabled && (!trimmedSubject || (!body.trim() && !htmlBody.trim()))) {
       setSaveError({
-        message: bi(
-          locale,
-          'An enabled autoresponder requires both a subject and a message body.',
-          'يتطلب تفعيل الرد التلقائي إدخال الموضوع ونص الرسالة.',
-        ),
+        message: translate(locale, 'xmailSettings.autoresponder.enabledAutoresponderRequiresBothSubject'),
         unknownOutcome: false,
       })
       return
@@ -127,11 +124,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
     const interval = Number(replyIntervalHours.trim())
     if (!Number.isInteger(interval) || interval < 1 || interval > 8760) {
       setSaveError({
-        message: bi(
-          locale,
-          'Reply interval must be a whole number between 1 and 8760 hours.',
-          'يجب أن تكون فترة تكرار الرد عددًا صحيحًا بين 1 و 8760 ساعة.',
-        ),
+        message: translate(locale, 'xmailSettings.autoresponder.replyIntervalMustWholeNumber'),
         unknownOutcome: false,
       })
       return
@@ -140,16 +133,16 @@ export function AutoresponderPage(props: WorkspacePageProps) {
     const startDate = localInputToUtcIso(startLocal)
     const endDate = localInputToUtcIso(endLocal)
     if (startLocal.trim() && !startDate) {
-      setSaveError({ message: bi(locale, 'Start date is invalid.', 'تاريخ البدء غير صالح.'), unknownOutcome: false })
+      setSaveError({ message: translate(locale, 'xmailSettings.autoresponder.startDateInvalid'), unknownOutcome: false })
       return
     }
     if (endLocal.trim() && !endDate) {
-      setSaveError({ message: bi(locale, 'End date is invalid.', 'تاريخ الانتهاء غير صالح.'), unknownOutcome: false })
+      setSaveError({ message: translate(locale, 'xmailSettings.autoresponder.endDateInvalid'), unknownOutcome: false })
       return
     }
     if (startDate && endDate && endDate <= startDate) {
       setSaveError({
-        message: bi(locale, 'End date must be later than start date.', 'يجب أن يكون تاريخ الانتهاء بعد تاريخ البدء.'),
+        message: translate(locale, 'xmailSettings.autoresponder.endDateMustLaterStart'),
         unknownOutcome: false,
       })
       return
@@ -169,7 +162,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
       })
       vacationForm.markSaved()
       await loadVacation()
-      pushToast({ title: bi(locale, 'Autoresponder saved', 'تم حفظ الرد التلقائي'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.autoresponder.autoresponderSaved'), tone: 'ok' })
     } catch (err) {
       setSaveError(formatApiError(err, locale))
     } finally {
@@ -196,7 +189,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
             ? [
                 {
                   id: 'view-vacation-sieve',
-                  label: bi(locale, 'View compiled Sieve', 'عرض نص Sieve المجمّع'),
+                  label: translate(locale, 'xmailSettings.common.viewCompiledSieve'),
                   icon: <Code2 className="size-4" />,
                   onSelect: () => setSieveOpen(true),
                 },
@@ -212,7 +205,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
       ) : (
         <Card>
           <CardHeader
-            title={bi(locale, 'Vacation reply schedule & message', 'جدول ورسالة الرد التلقائي')}
+            title={translate(locale, 'xmailSettings.autoresponder.vacationReplyScheduleMessage')}
             subtitle={view?.application.reason ?? undefined}
           />
           <CardBody>
@@ -221,19 +214,15 @@ export function AutoresponderPage(props: WorkspacePageProps) {
               {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
               <Switch
-                label={bi(locale, 'Enable vacation autoresponder', 'تفعيل الرد التلقائي أثناء الإجازة')}
-                description={bi(
-                  locale,
-                  'Automatically replies once per interval to incoming messages.',
-                  'يرسل ردًا تلقائيًا مرة واحدة لكل فترة زمنية للرسائل الواردة.',
-                )}
+                label={translate(locale, 'xmailSettings.autoresponder.enableVacationAutoresponder')}
+                description={translate(locale, 'xmailSettings.autoresponder.automaticallyRepliesOncePerInterval')}
                 checked={enabled}
                 onCheckedChange={setEnabled}
                 disabled={saving}
               />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Reply subject', 'موضوع الرد')} required={enabled}>
+                <Field label={translate(locale, 'xmailSettings.autoresponder.replySubject')} required={enabled}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -246,8 +235,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                 </Field>
 
                 <Field
-                  label={bi(locale, 'Minimum hours between replies', 'الحد الأدنى للساعات بين الردود')}
-                  hint={bi(locale, 'Between 1 and 8760 hours (e.g. 24).', 'بين 1 و 8760 ساعة (مثل 24).')}
+                  label={translate(locale, 'xmailSettings.autoresponder.minimumHoursBetweenReplies')}
+                  hint={translate(locale, 'xmailSettings.autoresponder.between18760HoursE')}
                   required
                 >
                   {({ id }) => (
@@ -268,8 +257,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field
-                  label={bi(locale, 'Start date & time (optional)', 'تاريخ ووقت البدء (اختياري)')}
-                  hint={bi(locale, 'Leave empty to start immediately when enabled.', 'اتركه فارغًا للبدء فورًا عند التفعيل.')}
+                  label={translate(locale, 'xmailSettings.autoresponder.startDateTimeOptional')}
+                  hint={translate(locale, 'xmailSettings.autoresponder.leaveEmptyStartImmediatelyWhen')}
                 >
                   {({ id }) => (
                     <div className="flex items-center gap-2">
@@ -291,8 +280,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                 </Field>
 
                 <Field
-                  label={bi(locale, 'End date & time (optional)', 'تاريخ ووقت الانتهاء (اختياري)')}
-                  hint={bi(locale, 'Leave empty to keep active until turned off.', 'اتركه فارغًا للاستمرار حتى إيقافه يدويًا.')}
+                  label={translate(locale, 'xmailSettings.autoresponder.endDateTimeOptional')}
+                  hint={translate(locale, 'xmailSettings.autoresponder.leaveEmptyKeepActiveUntil')}
                 >
                   {({ id }) => (
                     <div className="flex items-center gap-2">
@@ -314,7 +303,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                 </Field>
               </div>
 
-              <Field label={bi(locale, 'Plain text message', 'الرسالة النصية')} required={enabled && !htmlBody.trim()}>
+              <Field label={translate(locale, 'xmailSettings.autoresponder.plainTextMessage')} required={enabled && !htmlBody.trim()}>
                 {({ id }) => (
                   <textarea
                     id={id}
@@ -327,8 +316,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
               </Field>
 
               <Field
-                label={bi(locale, 'HTML message (optional)', 'رسالة HTML (اختياري)')}
-                hint={bi(locale, 'Optional multipart/alternative HTML body.', 'محتوى HTML بديل اختياري.')}
+                label={translate(locale, 'xmailSettings.autoresponder.htmlMessageOptional')}
+                hint={translate(locale, 'xmailSettings.autoresponder.optionalMultipartAlternativeHtmlBody')}
               >
                 {({ id }) => (
                   <textarea
@@ -349,14 +338,14 @@ export function AutoresponderPage(props: WorkspacePageProps) {
       <Dialog
         open={sieveOpen}
         onOpenChange={setSieveOpen}
-        title={bi(locale, 'Compiled Sieve vacation script', 'نص Sieve المجمّع للرد التلقائي')}
+        title={translate(locale, 'xmailSettings.autoresponder.compiledSieveVacationScript')}
         footer={
           <Button variant="secondary" onClick={() => setSieveOpen(false)}>
             {t('common.close')}
           </Button>
         }
       >
-        <CodeBlock title={bi(locale, 'Automatic reply', 'الرد التلقائي')} language="Sieve" code={view?.vacation?.compiledSieve ?? ''} />
+        <CodeBlock title={translate(locale, 'xmailSettings.autoresponder.automaticReply')} language="Sieve" code={view?.vacation?.compiledSieve ?? ''} />
       </Dialog>
     </div>
   )

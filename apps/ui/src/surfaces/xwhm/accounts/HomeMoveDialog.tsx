@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { Bdi, Button, Dialog, ErrorState, Field, Select, Skeleton, useToast } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorMessage, type AccountRecord } from './shared.tsx'
+import { extractErrorMessage, type AccountRecord } from './shared.tsx'
+import './messages.ts'
 
 export interface HomeMoveView {
   readonly home: string
@@ -47,13 +48,13 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
   }
   const move = () => run(async () => {
     await apiPost(route, { root })
-    return bi(locale, 'The move started', 'بدأ النقل')
+    return translate(locale, 'xwhmAccounts.homeMoveDialog.moveStarted')
   })
   const settle = () => run(async () => {
     const { outcome } = await apiDelete<{ outcome: 'finished' | 'cancelled' }>(route)
     return outcome === 'finished'
-      ? bi(locale, 'The move is finished', 'اكتمل النقل')
-      : bi(locale, 'The account is back in its old home', 'عاد الحساب إلى مجلده السابق')
+      ? translate(locale, 'xwhmAccounts.homeMoveDialog.moveFinished')
+      : translate(locale, 'xwhmAccounts.homeMoveDialog.accountBackOldHome')
   })
 
   const problem = error ?? (loadError && !data ? extractErrorMessage(loadError, locale) : null)
@@ -62,20 +63,16 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
       open
       onOpenChange={(open) => { if (!open) onClose() }}
       busy={busy}
-      title={bi(locale, 'Move home directory', 'نقل مجلد الحساب')}
-      description={bi(
-        locale,
-        'The account is suspended and its mail waits until every file has moved. It then returns to its current state.',
-        'يُعلَّق الحساب وينتظر بريده حتى تُنقل جميع الملفات، ثم يعود إلى حالته الحالية.',
-      )}
+      title={translate(locale, 'xwhmAccounts.common.moveHomeDirectory')}
+      description={translate(locale, 'xwhmAccounts.homeMoveDialog.accountSuspendedMailWaitsUntil')}
       footer={
         <>
           <Button variant="secondary" disabled={busy} onClick={onClose}>{t('common.close')}</Button>
           {interrupted ? (
-            <Button variant="primary" loading={busy} onClick={() => void settle()}>{bi(locale, 'Settle the move', 'إنهاء النقل')}</Button>
+            <Button variant="primary" loading={busy} onClick={() => void settle()}>{translate(locale, 'xwhmAccounts.homeMoveDialog.settleMove')}</Button>
           ) : !data?.movingTo && !finishing && others.length > 0 && (
             <Button variant="primary" loading={busy} disabled={!root} onClick={() => void move()}>
-              {bi(locale, 'Move', 'نقل')}
+              {translate(locale, 'xwhmAccounts.homeMoveDialog.move')}
             </Button>
           )}
         </>
@@ -86,39 +83,39 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
         {!data && !problem && <Skeleton heightClass="h-24" />}
         {data && (
           <p className="text-[14px] leading-(--ds-lh-14) text-text">
-            {bi(locale, 'Current home', 'المجلد الحالي')}: <Bdi className="font-mono">{data.home}</Bdi>
+            {translate(locale, 'xwhmAccounts.homeMoveDialog.currentHome')}: <Bdi className="font-mono">{data.home}</Bdi>
           </p>
         )}
         {data?.movingTo ? (
           <p role="status" className="text-[14px] leading-(--ds-lh-14) text-text">
             {interrupted
-              ? bi(locale, 'A move was interrupted. Settle it to finish it or to bring the account back, depending on what reached', 'توقف نقل سابق. أنهِه ليكتمل أو ليعود الحساب إلى مكانه، بحسب ما وصل إلى')
-              : bi(locale, 'Moving to', 'يجري النقل إلى')}{' '}
+              ? translate(locale, 'xwhmAccounts.homeMoveDialog.moveInterruptedSettleFinishBring')
+              : translate(locale, 'xwhmAccounts.homeMoveDialog.moving')}{' '}
             <Bdi className="font-mono">{data.movingTo}</Bdi>
           </p>
         ) : finishing ? (
           <p role="status" className="text-[14px] leading-(--ds-lh-14) text-text">
-            {bi(locale, 'The last move is finishing. Another move can start when it ends.', 'يكتمل النقل السابق الآن. يمكن بدء نقل آخر عند انتهائه.')}
+            {translate(locale, 'xwhmAccounts.homeMoveDialog.lastMoveFinishingAnotherMove')}
           </p>
         ) : data && (others.length === 0 ? (
           <p className="text-[14px] leading-(--ds-lh-14) text-muted">
-            {bi(locale, 'This server has no other home root. Mount one as', 'لا يوجد على هذا الخادم مسار آخر للمجلدات. اربط قرصًا على')} <Bdi className="font-mono">/home2</Bdi>.
+            {translate(locale, 'xwhmAccounts.homeMoveDialog.serverHasNoOtherHome')} <Bdi className="font-mono">/home2</Bdi>.
           </p>
         ) : (
           <>
-            <Field label={bi(locale, 'Move to', 'النقل إلى')} required>
+            <Field label={translate(locale, 'xwhmAccounts.homeMoveDialog.moveLabel')} required>
               {({ id }) => (
                 <Select
                   id={id}
                   value={root}
                   onValueChange={setRoot}
                   options={[
-                    { value: '', label: bi(locale, 'Choose a home root', 'اختر مسارًا') },
+                    { value: '', label: translate(locale, 'xwhmAccounts.homeMoveDialog.chooseHomeRoot') },
                     ...others.map(item => ({
                       value: item.path,
                       label: toAsciiDigits(item.availableKb === null
                         ? item.path
-                        : `${item.path} (${formatBytes(item.availableKb * 1024, locale)} ${bi(locale, 'free', 'متاحة')})`),
+                        : `${item.path} (${formatBytes(item.availableKb * 1024, locale)} ${translate(locale, 'xwhmAccounts.homeMoveDialog.free')})`),
                     })),
                   ]}
                 />

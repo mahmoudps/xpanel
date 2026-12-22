@@ -10,7 +10,6 @@ import { apiGet } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import {
-  bi,
   formatApiError,
   formatMegabytesLabel,
   KeyValueRow,
@@ -21,6 +20,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import type { WebmailContextPayload } from '../mail/types.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 
 function CheckValue({ value, yes, no }: { readonly value: boolean | null; readonly yes: string; readonly no: string }) {
@@ -86,9 +87,9 @@ export function OverviewPage(props: WorkspacePageProps) {
     return [
       {
         id: 'quota',
-        label: bi(locale, 'Mailbox storage', 'مساحة صندوق البريد'),
+        label: translate(locale, 'xmailSettings.overview.mailboxStorage'),
         value: usedText,
-        helper: bi(locale, `Limit: ${limitText}`, `الحد الأقصى: ${limitText}`),
+        helper: translate(locale, 'xmailSettings.overview.limitLimittext', { limitText }),
         badge: quotaPct !== null
           ? {
               tone: quotaPct >= 90 ? 'bad' : quotaPct >= 75 ? 'warn' : 'ok',
@@ -98,27 +99,23 @@ export function OverviewPage(props: WorkspacePageProps) {
       },
       {
         id: 'unread',
-        label: bi(locale, 'Unread messages', 'الرسائل غير المقروءة'),
+        label: translate(locale, 'xmailSettings.overview.unreadMessages'),
         value: totalUnread !== null ? formatNumber(totalUnread, locale) : '—',
         helper: context.folderCounts && !context.mailListFailed
-          ? bi(
-              locale,
-              `Across ${formatNumber(context.folderCounts.length, locale)} folders`,
-              `في ${formatNumber(context.folderCounts.length, locale)} مجلدات`,
-            )
-          : bi(locale, 'Folder counts unavailable', 'عدادات المجلدات غير متاحة'),
+          ? translate(locale, 'xmailSettings.overview.acrossFoldercountscountFolders', { folderCountsCount: formatNumber(context.folderCounts.length, locale) })
+          : translate(locale, 'xmailSettings.overview.folderCountsUnavailable'),
       },
       {
         id: 'filters',
-        label: bi(locale, 'Active Sieve rules', 'قواعد Sieve النشطة'),
+        label: translate(locale, 'xmailSettings.overview.activeSieveRules'),
         value: activeRules !== null && totalRules !== null
           ? `${formatNumber(activeRules, locale)} / ${formatNumber(totalRules, locale)}`
           : '—',
-        helper: bi(locale, 'Incoming mail rules', 'قواعد البريد الوارد'),
+        helper: translate(locale, 'xmailSettings.overview.incomingMailRules'),
       },
       {
         id: 'autoresponder',
-        label: bi(locale, 'Autoresponder', 'الرد التلقائي'),
+        label: translate(locale, 'xmailSettings.overview.autoresponder'),
         value: context.vacationEnabled === null
           ? t('common.unknown')
           : context.vacationEnabled
@@ -162,24 +159,24 @@ export function OverviewPage(props: WorkspacePageProps) {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card>
               <CardHeader
-                title={bi(locale, 'Authentication & limits', 'التحقق وحدود الإرسال')}
+                title={translate(locale, 'xmailSettings.overview.authenticationLimits')}
                 actions={<ShieldCheck className="size-5 text-accent" aria-hidden="true" />}
               />
               <CardBody>
                 <KeyValueRow
-                  label={bi(locale, 'Mailbox address', 'عنوان صندوق البريد')}
+                  label={translate(locale, 'xmailSettings.overview.mailboxAddress')}
                   value={<TechnicalValue value={context.mailbox} />}
                 />
                 <KeyValueRow
-                  label={bi(locale, 'DKIM signing', 'توقيع DKIM')}
-                  value={<CheckValue value={context.identityDkim} yes={bi(locale, 'Signed', 'موقّعة')} no={bi(locale, 'Not signed', 'غير موقّعة')} />}
+                  label={translate(locale, 'xmailSettings.overview.dkimSigning')}
+                  value={<CheckValue value={context.identityDkim} yes={translate(locale, 'xmailSettings.overview.signed')} no={translate(locale, 'xmailSettings.overview.notSigned')} />}
                 />
                 <KeyValueRow
-                  label={bi(locale, 'SPF & DMARC DNS', 'سجلات SPF وDMARC')}
-                  value={<CheckValue value={context.identitySpf} yes={bi(locale, 'Published', 'منشورة')} no={bi(locale, 'Not published', 'غير منشورة')} />}
+                  label={translate(locale, 'xmailSettings.overview.spfDmarcDns')}
+                  value={<CheckValue value={context.identitySpf} yes={translate(locale, 'xmailSettings.overview.published')} no={translate(locale, 'xmailSettings.overview.notPublished')} />}
                 />
                 <KeyValueRow
-                  label={bi(locale, 'Maximum message size', 'الحد الأقصى لحجم الرسالة')}
+                  label={translate(locale, 'xmailSettings.overview.maximumMessageSize')}
                   value={context.identitySizeBytes === null ? '—' : <Bdi>{formatBytes(context.identitySizeBytes, locale)}</Bdi>}
                 />
               </CardBody>
@@ -187,10 +184,10 @@ export function OverviewPage(props: WorkspacePageProps) {
 
             <Card>
               <CardHeader
-                title={bi(locale, 'Folders & recent inbox', 'المجلدات وآخر الرسائل')}
+                title={translate(locale, 'xmailSettings.overview.foldersRecentInbox')}
                 actions={
                   <Link to="/mail/inbox" className="ds-btn ds-btn--secondary ds-btn--sm">
-                    <span>{bi(locale, 'Open inbox', 'فتح الوارد')}</span>
+                    <span>{translate(locale, 'xmailSettings.overview.openInbox')}</span>
                     <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
                   </Link>
                 }
@@ -218,21 +215,21 @@ export function OverviewPage(props: WorkspacePageProps) {
                     </div>
                   ) : (
                     <p className="text-[13px] leading-[20px] text-muted">
-                      {bi(locale, 'Folder counts are currently unavailable for this session.', 'عدادات المجلدات غير متاحة لهذه الجلسة حاليًا.')}
+                      {translate(locale, 'xmailSettings.overview.folderCountsCurrentlyUnavailableSession')}
                     </p>
                   )}
 
                   <div className="pt-3 border-t border-line space-y-2">
                     <div className="text-[13px] leading-[20px] font-semibold text-text-2">
-                      {bi(locale, 'Recent inbox messages', 'أحدث رسائل البريد الوارد')}
+                      {translate(locale, 'xmailSettings.overview.recentInboxMessages')}
                     </div>
                     {recentMessages === null ? (
                       <p className="text-[13px] leading-[20px] text-muted">
-                        {bi(locale, 'Recent message list is unavailable in this session.', 'قائمة الرسائل الحديثة غير متاحة في هذه الجلسة.')}
+                        {translate(locale, 'xmailSettings.overview.recentMessageListUnavailableSession')}
                       </p>
                     ) : recentMessages.length === 0 ? (
                       <p className="text-[13px] leading-[20px] text-muted">
-                        {bi(locale, 'No messages in Inbox.', 'لا توجد رسائل في البريد الوارد.')}
+                        {translate(locale, 'xmailSettings.overview.noMessagesInbox')}
                       </p>
                     ) : (
                       <ul className="p-0 list-none divide-y divide-line">
@@ -242,7 +239,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                               <div className="flex items-center gap-2">
                                 <Mail className="size-3.5 text-muted shrink-0" aria-hidden="true" />
                                 <span className={`text-[13px] leading-[20px] wrap-anywhere ${msg.unread ? 'font-semibold text-text' : 'text-text-2'}`}>
-                                  {msg.subject || bi(locale, '(No subject)', '(بدون موضوع)')}
+                                  {msg.subject || translate(locale, 'xmailSettings.overview.noSubject')}
                                 </span>
                               </div>
                               <div className="text-[12px] leading-[18px] text-muted wrap-anywhere">

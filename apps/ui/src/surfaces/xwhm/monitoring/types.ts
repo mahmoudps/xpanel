@@ -592,3 +592,7 @@ export interface BenchmarkView {
   readonly limits: { readonly cpuSeconds: 5; readonly diskBytes: 67108864; readonly maxRuntimeSeconds: 60 }
   readonly network: 'not_measured'
 }
+
+export const STATISTICS_ENGINES = ['awstats', 'webalizer', 'analog'] as const
+export type StatisticsEngine = (typeof STATISTICS_ENGINES)[number]
+export const ENGINE_NAMES: Readonly<Record<StatisticsEngine, string>> = { awstats: 'AWStats', webalizer: 'Webalizer', analog: 'Analog' }

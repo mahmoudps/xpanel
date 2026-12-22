@@ -17,13 +17,14 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
 import {
-  bi,
   formatApiError,
   SettingsLoadError,
   SettingsLoadingCard,
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface MailboxSecurityView {
   readonly mailbox: string
@@ -87,7 +88,7 @@ export function SecurityPage(props: WorkspacePageProps) {
     setPasswordError(null)
 
     if (!currentPassword) {
-      setPasswordError({ message: bi(locale, 'Current password is required.', 'كلمة المرور الحالية مطلوبة.'), unknownOutcome: false })
+      setPasswordError({ message: translate(locale, 'xmailSettings.security.currentPasswordRequired'), unknownOutcome: false })
       return
     }
     if (newPassword.length < 8) {
@@ -96,7 +97,7 @@ export function SecurityPage(props: WorkspacePageProps) {
     }
     if (newPassword === currentPassword) {
       setPasswordError({
-        message: bi(locale, 'New password must differ from current password.', 'يجب أن تختلف كلمة المرور الجديدة عن الحالية.'),
+        message: translate(locale, 'xmailSettings.security.newPasswordMustDifferCurrent'),
         unknownOutcome: false,
       })
       return
@@ -116,7 +117,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       setNewPassword('')
       setConfirmPassword('')
       pushToast({
-        title: bi(locale, 'Mailbox password updated. Please sign in again.', 'تم تحديث كلمة مرور الصندوق. يُرجى تسجيل الدخول مجددًا.'),
+        title: translate(locale, 'xmailSettings.security.mailboxPasswordUpdatedPleaseSign'),
         tone: 'ok',
       })
       await logout()
@@ -136,7 +137,7 @@ export function SecurityPage(props: WorkspacePageProps) {
     if (mfaBusy) return
     setMfaError(null)
     if (!setupPassword) {
-      setMfaError({ message: bi(locale, 'Enter your current password to start setup.', 'أدخل كلمة المرور الحالية لبدء الإعداد.'), unknownOutcome: false })
+      setMfaError({ message: translate(locale, 'xmailSettings.security.enterCurrentPasswordStartSetup'), unknownOutcome: false })
       return
     }
     setMfaBusy(true)
@@ -156,7 +157,7 @@ export function SecurityPage(props: WorkspacePageProps) {
     if (mfaBusy) return
     setMfaError(null)
     if (!enableCode.trim()) {
-      setMfaError({ message: bi(locale, 'Enter the 6-digit authenticator code.', 'أدخل رمز المصادقة المكون من 6 أرقام.'), unknownOutcome: false })
+      setMfaError({ message: translate(locale, 'xmailSettings.security.enter6digitAuthenticatorCode'), unknownOutcome: false })
       return
     }
     setMfaBusy(true)
@@ -165,7 +166,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       setSetupOpen(false)
       setSetupData(null)
       setEnableCode('')
-      pushToast({ title: bi(locale, 'Two-factor authentication enabled', 'تم تفعيل التحقق بخطوتين'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.security.twofactorAuthenticationEnabled'), tone: 'ok' })
       await Promise.all([loadSecurity(), refreshSession()])
     } catch (err) {
       setMfaError(formatApiError(err, locale))
@@ -180,11 +181,7 @@ export function SecurityPage(props: WorkspacePageProps) {
     setMfaError(null)
     if (!disablePassword || (!disableCode.trim() && !disableRecovery.trim())) {
       setMfaError({
-        message: bi(
-          locale,
-          'Current password and either an authenticator code or recovery code are required.',
-          'كلمة المرور الحالية ورمز المصادقة أو رمز الاسترداد مطلوبان.',
-        ),
+        message: translate(locale, 'xmailSettings.security.currentPasswordEitherAuthenticatorCode'),
         unknownOutcome: false,
       })
       return
@@ -199,7 +196,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       setDisablePassword('')
       setDisableCode('')
       setDisableRecovery('')
-      pushToast({ title: bi(locale, 'Two-factor authentication disabled', 'تم تعطيل التحقق بخطوتين'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.security.twofactorAuthenticationDisabled'), tone: 'ok' })
       await Promise.all([loadSecurity(), refreshSession()])
     } catch (err) {
       setMfaError(formatApiError(err, locale))
@@ -217,8 +214,8 @@ export function SecurityPage(props: WorkspacePageProps) {
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
             <Bdi className="min-w-0 font-mono wrap-anywhere">{view.mailbox}</Bdi>
             <span>{isImpersonating
-              ? bi(locale, 'Handoff session', 'دخول عبر لوحة التحكم')
-              : bi(locale, 'Direct sign-in', 'دخول مباشر')}</span>
+              ? translate(locale, 'xmailSettings.security.handoffSession')
+              : translate(locale, 'xmailSettings.security.directSignin')}</span>
           </div>
         }
       />
@@ -276,11 +273,7 @@ export function SecurityPage(props: WorkspacePageProps) {
 
           <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
             <IsolatedText
-              text={bi(
-                locale,
-                'Changing this password ends all webmail sessions. Use the new password for webmail, IMAP and SMTP.',
-                'يُنهي تغيير كلمة المرور كل جلسات بريد الويب. استخدم كلمة المرور الجديدة لبريد الويب وIMAP وSMTP.',
-              )}
+              text={translate(locale, 'xmailSettings.security.changingPasswordEndsAllWebmail')}
               tokens={['IMAP', 'SMTP']}
             />
           </p>
@@ -297,14 +290,10 @@ export function SecurityPage(props: WorkspacePageProps) {
   const twoFactorCard = (view: MailboxSecurityView) => (
     <Card>
       <CardHeader
-        title={bi(locale, 'Two-factor authentication', 'التحقق بخطوتين')}
+        title={translate(locale, 'xmailSettings.security.twofactorAuthentication')}
         subtitle={
           <IsolatedText
-            text={bi(
-              locale,
-              'Authenticator codes (TOTP) protect webmail sign-in only.',
-              'تحمي رموز تطبيق المصادقة (TOTP) تسجيل الدخول إلى بريد الويب فقط.',
-            )}
+            text={translate(locale, 'xmailSettings.security.authenticatorCodesTotpProtectWebmail')}
             tokens={['TOTP']}
           />
         }
@@ -314,7 +303,7 @@ export function SecurityPage(props: WorkspacePageProps) {
             label={mfaDisabledByMode
               ? t('common.disabled')
               : view.totpEnabled ? t('common.active')
-              : view.mfaMode === 'optional' ? bi(locale, 'Optional', 'اختياري') : t('common.disabled')}
+              : view.mfaMode === 'optional' ? translate(locale, 'common.optional') : t('common.disabled')}
           />
         }
       />
@@ -322,22 +311,10 @@ export function SecurityPage(props: WorkspacePageProps) {
         <div className="space-y-4">
           <p className="text-[14px] leading-[22px] text-text-2">
             {mfaDisabledByMode
-              ? bi(
-                  locale,
-                  'Two-factor enrollment is disabled while the server is running in development mode.',
-                  'التسجيل في التحقق بخطوتين معطّل أثناء تشغيل الخادم في وضع التطوير.',
-                )
+              ? translate(locale, 'xmailSettings.security.twofactorEnrollmentDisabledWhileServer')
               : view.totpEnabled
-                ? bi(
-                    locale,
-                    'Use the code from your authenticator app when you sign in.',
-                    'استخدم رمز تطبيق المصادقة عند تسجيل الدخول.',
-                  )
-                : bi(
-                    locale,
-                    'Add an authenticator app to require a 6-digit verification code on sign-in.',
-                    'أضف تطبيق مصادقة لطلب رمز تحقق من 6 أرقام عند تسجيل الدخول.',
-                  )}
+                ? translate(locale, 'xmailSettings.security.useCodeAuthenticatorAppWhen')
+                : translate(locale, 'xmailSettings.security.addAuthenticatorAppRequire6digit')}
           </p>
 
           <div>
@@ -354,7 +331,7 @@ export function SecurityPage(props: WorkspacePageProps) {
                   setDisableOpen(true)
                 }}
               >
-                {bi(locale, 'Disable 2FA', 'تعطيل التحقق بخطوتين')}
+                {translate(locale, 'xmailSettings.security.disable2fa')}
               </Button>
             ) : (
               <Button
@@ -369,7 +346,7 @@ export function SecurityPage(props: WorkspacePageProps) {
                   setSetupOpen(true)
                 }}
               >
-                {bi(locale, 'Set up authenticator', 'إعداد تطبيق المصادقة')}
+                {translate(locale, 'xmailSettings.security.setUpAuthenticator')}
               </Button>
             )}
           </div>
@@ -387,7 +364,7 @@ export function SecurityPage(props: WorkspacePageProps) {
           view ? (
             <StatusBadge
               tone={view.totpEnabled ? 'ok' : 'info'}
-              label={view.totpEnabled ? bi(locale, '2FA active', 'التحقق بخطوتين مفعل') : bi(locale, 'Password only', 'كلمة المرور فقط')}
+              label={view.totpEnabled ? translate(locale, 'xmailSettings.security.2faActive') : translate(locale, 'xmailSettings.security.passwordOnly')}
             />
           ) : undefined
         }
@@ -410,12 +387,8 @@ export function SecurityPage(props: WorkspacePageProps) {
         <div className="space-y-6">
           {isImpersonating && (
             <ErrorState
-              title={bi(locale, 'Credential changes disabled in handoff session', 'تغيير بيانات الدخول معطّل في جلسة التمرير')}
-              message={bi(
-                locale,
-                'Sign in directly with the mailbox password to change credentials or manage two-factor authentication.',
-                'سجّل الدخول مباشرة بكلمة مرور صندوق البريد لتغيير كلمة المرور أو إدارة التحقق بخطوتين.',
-              )}
+              title={translate(locale, 'xmailSettings.security.credentialChangesDisabledHandoffSession')}
+              message={translate(locale, 'xmailSettings.security.signDirectlyMailboxPasswordChange')}
             />
           )}
 
@@ -430,8 +403,8 @@ export function SecurityPage(props: WorkspacePageProps) {
               value={tab}
               onValueChange={setTab}
               items={[
-                { value: 'password', label: bi(locale, 'Password', 'كلمة المرور'), content: passwordCard(view) },
-                { value: 'two-factor', label: bi(locale, 'Two-factor authentication', 'التحقق بخطوتين'), content: twoFactorCard(view) },
+                { value: 'password', label: translate(locale, 'xmailSettings.security.password'), content: passwordCard(view) },
+                { value: 'two-factor', label: translate(locale, 'xmailSettings.security.twofactorAuthentication'), content: twoFactorCard(view) },
                 { value: 'api', label: t('apiAccess.title'), content: <ApiAccessPanel surface="mailbox" sectionTitle={t('apiAccess.title')} /> },
               ]}
             />
@@ -444,7 +417,7 @@ export function SecurityPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!mfaBusy) setSetupOpen(open)
         }}
-        title={bi(locale, 'Set up two-factor authentication', 'إعداد التحقق بخطوتين')}
+        title={translate(locale, 'xmailSettings.security.setUpTwofactorAuthentication')}
         footer={
           <Button variant="secondary" onClick={() => setSetupOpen(false)} disabled={mfaBusy}>
             {t('common.cancel')}
@@ -481,7 +454,7 @@ export function SecurityPage(props: WorkspacePageProps) {
                 <div className="flex justify-center p-3 rounded-card border border-line bg-surface">
                   <img
                     src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setupData.qrCodeSvg)}`}
-                    alt={bi(locale, 'Authenticator QR code', 'رمز الاستجابة السريعة للمصادقة')}
+                    alt={translate(locale, 'xmailSettings.security.authenticatorQrCode')}
                     className="size-44"
                   />
                 </div>
@@ -489,14 +462,14 @@ export function SecurityPage(props: WorkspacePageProps) {
 
               <div className="rounded-control border border-line bg-subtle p-3 space-y-1">
                 <div className="text-[12px] leading-[18px] text-muted">
-                  {bi(locale, 'Manual setup key', 'مفتاح الإعداد اليدوي')}
+                  {translate(locale, 'xmailSettings.security.manualSetupKey')}
                 </div>
                 <Bdi className="font-mono text-[13px] leading-[20px] text-text break-all">{setupData.secret}</Bdi>
               </div>
 
               <div className="rounded-control border border-line bg-subtle p-3 space-y-2">
                 <div className="text-[12px] leading-[18px] font-semibold text-text">
-                  {bi(locale, 'Save these one-time recovery codes', 'احفظ رموز الاسترداد هذه للاستخدام لمرة واحدة')}
+                  {translate(locale, 'xmailSettings.security.saveOnetimeRecoveryCodes')}
                 </div>
                 <div className="grid grid-cols-2 gap-1 font-mono text-[12px] leading-[18px] text-text-2" dir="ltr">
                   {setupData.recoveryCodes.map(code => (
@@ -520,7 +493,7 @@ export function SecurityPage(props: WorkspacePageProps) {
 
               <div className="flex justify-end">
                 <Button type="submit" variant="primary" loading={mfaBusy} disabled={mfaBusy}>
-                  {bi(locale, 'Verify and enable', 'تحقق وفعّل')}
+                  {translate(locale, 'xmailSettings.security.verifyEnable')}
                 </Button>
               </div>
             </form>
@@ -533,14 +506,14 @@ export function SecurityPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!mfaBusy) setDisableOpen(open)
         }}
-        title={bi(locale, 'Disable two-factor authentication', 'تعطيل التحقق بخطوتين')}
+        title={translate(locale, 'xmailSettings.security.disableTwofactorAuthentication')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setDisableOpen(false)} disabled={mfaBusy}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="xmail-disable-2fa-form" variant="danger" loading={mfaBusy} disabled={mfaBusy}>
-              {bi(locale, 'Disable 2FA', 'تعطيل التحقق بخطوتين')}
+              {translate(locale, 'xmailSettings.security.disable2fa')}
             </Button>
           </>
         }

@@ -1,5 +1,5 @@
 import { Copy, Check } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -7,27 +7,13 @@ import { PageHeader, type BreadcrumbItem } from '../../../components/PageHeader.
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiPost } from '../../../lib/api-client.ts'
-import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import type { ActionMenuItem } from '../../../components/ActionMenu.tsx'
 import type { CapabilityState } from '../../../lib/types.ts'
 import type { DomainItem, WorkspacePageProps } from './types.ts'
 import { computeQuotaPercent, QuotaTrack } from '../general/shared.tsx'
-
-export interface EmailTx {
-  readonly locale: 'en' | 'ar'
-  readonly isAr: boolean
-  readonly tx: (en: string, ar: string) => string
-}
-
-/** Stable per locale: pages list `tx` in effect and callback dependencies. */
-export function useEmailTx(): EmailTx {
-  const { locale } = useI18n()
-  return useMemo(() => {
-    const isAr = locale === 'ar'
-    return { locale, isAr, tx: (en: string, ar: string) => toAsciiDigits(isAr ? ar : en) }
-  }, [locale])
-}
+import './messages.ts'
 
 export interface EmailPageShellProps extends WorkspacePageProps {
   readonly primaryAction?: {
@@ -117,8 +103,7 @@ export interface QuotaBarProps {
 }
 
 export function QuotaBar({ usedMb, quotaMb, label }: QuotaBarProps) {
-  const { locale, tx } = useEmailTx()
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const percent = computeQuotaPercent(usedMb, quotaMb)
 
   return (
@@ -130,7 +115,7 @@ export function QuotaBar({ usedMb, quotaMb, label }: QuotaBarProps) {
             : t('common.unavailable')}
         </span>
         {' / '}
-        {quotaMb === 'unlimited' ? tx('Unlimited', 'غير محدود')
+        {quotaMb === 'unlimited' ? t('xpanelEmail.shared.unlimited')
           : <Bdi>{formatNumber(quotaMb, locale)} MiB</Bdi>}
       </div>
       <QuotaTrack label={label} percent={percent} />
@@ -147,7 +132,7 @@ export function CopyButton({
   readonly label?: string
   readonly size?: 'sm' | 'md'
 }) {
-  const { tx } = useEmailTx()
+  const { t } = useI18n()
   const { pushToast } = useToast()
   const [copied, setCopied] = useState(false)
 
@@ -155,10 +140,10 @@ export function CopyButton({
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
-      pushToast({ title: tx('Copied to clipboard', 'تم النسخ إلى الحافظة'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.shared.copiedClipboard'), tone: 'ok' })
       window.setTimeout(() => setCopied(false), 1800)
     } catch {
-      pushToast({ title: tx('Clipboard access was denied', 'تعذر الوصول إلى الحافظة'), tone: 'bad' })
+      pushToast({ title: t('xpanelEmail.shared.clipboardAccessDenied'), tone: 'bad' })
     }
   }
 
@@ -168,7 +153,7 @@ export function CopyButton({
       size={size}
       iconOnly={!label}
       leadingIcon={copied ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
-      aria-label={label ?? tx('Copy', 'نسخ')}
+      aria-label={label ?? t('xpanelEmail.shared.copy')}
       onClick={() => {
         void handleCopy()
       }}
@@ -245,7 +230,7 @@ export function ApplicationBadge({
 }: {
   readonly state: string | null | undefined
 }) {
-  const { tx } = useEmailTx()
+  const { t } = useI18n()
   const tone: StatusTone =
     state === 'applied' || state === 'delivering' || state === 'eligible'
       ? 'ok'
@@ -257,20 +242,20 @@ export function ApplicationBadge({
 
   const label =
     state === 'applied'
-      ? tx('Applied', 'مُطبّق')
+      ? t('xpanelEmail.shared.applied')
       : state === 'pending'
-        ? tx('Pending', 'قيد الانتظار')
+        ? t('common.pending')
         : state === 'not-saved'
-          ? tx('Not configured', 'غير مُعد')
+          ? t('xpanelEmail.common.notConfigured')
           : state === 'failed'
-            ? tx('Failed', 'فشل')
+            ? t('common.failed')
             : state === 'rolled-back'
-              ? tx('Rolled back', 'تم التراجع')
+              ? t('xpanelEmail.shared.rolledBack')
               : state === 'delivering'
-                ? tx('Delivering', 'قيد التسليم')
+                ? t('xpanelEmail.shared.delivering')
                 : state === 'eligible'
-                  ? tx('Eligible', 'مؤهل')
-                  : tx('Unverified', 'غير متحقق')
+                  ? t('xpanelEmail.shared.eligible')
+                  : t('xpanelEmail.shared.unverified')
 
   return <StatusBadge tone={tone} label={label} />
 }

@@ -21,11 +21,9 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  ALL_RESELLER_ACLS,
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatLimitValue,
@@ -37,6 +35,8 @@ import {
   type ResellerUsageEntry,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { ALL_RESELLER_ACLS } from './reseller-acls.ts'
+import './messages.ts'
 
 interface ResellersUsageResponse {
   readonly resellers: Readonly<Record<string, ResellerUsageEntry>>
@@ -124,7 +124,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     const totalDiskMb = parseLimit(newTotalDiskMb)
     const totalBandwidthMb = parseLimit(newTotalBandwidthMb)
     if (maxAccounts === null || totalDiskMb === null || totalBandwidthMb === null) {
-      pushToast({ title: bi(locale, 'Invalid capacity limit', 'حد السعة غير صالح'), tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.invalidCapacityLimit'), tone: 'bad' })
       return
     }
     setCreating(true)
@@ -145,11 +145,11 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       setNewUsername('')
       setNewPassword('')
       setNewEmail('')
-      pushToast({ title: bi(locale, 'Reseller created', 'تم إنشاء الموزع'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerCreated'), tone: 'ok' })
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Create failed', 'تعذر إنشاء الموزع'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.createFailed'), description: info.message, tone: 'bad' })
     } finally {
       setCreating(false)
     }
@@ -161,7 +161,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     const totalDiskMb = parseLimit(editTotalDiskMb)
     const totalBandwidthMb = parseLimit(editTotalBwMb)
     if (maxAccounts === null || totalDiskMb === null || totalBandwidthMb === null) {
-      pushToast({ title: bi(locale, 'Invalid capacity limit', 'حد السعة غير صالح'), tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.invalidCapacityLimit'), tone: 'bad' })
       return
     }
     setSavingEdit(true)
@@ -174,11 +174,11 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         oversell: { disk: editOversellDisk, bandwidth: editOversellBw },
       })
       setEditing(null)
-      pushToast({ title: bi(locale, 'Reseller updated', 'تم تحديث الموزع'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerUpdated'), tone: 'ok' })
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Update failed', 'تعذر التحديث'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.common.updateFailed'), description: info.message, tone: 'bad' })
     } finally {
       setSavingEdit(false)
     }
@@ -196,13 +196,13 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       setEmailSubject('')
       setEmailBody('')
       pushToast({
-        title: bi(locale, 'Message sent to resellers', 'تم إرسال الرسالة للموزعين'),
-        description: bi(locale, `Sent: ${formatNumber(res.sent.length, locale)}`, `تم الإرسال: ${formatNumber(res.sent.length, locale)}`),
+        title: translate(locale, 'xwhmAccounts.resellers.messageSentResellers'),
+        description: translate(locale, 'xwhmAccounts.resellers.sentSentcount', { sentCount: formatNumber(res.sent.length, locale) }),
         tone: res.failed.length > 0 ? 'warn' : 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Email failed', 'تعذر الإرسال'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.emailFailed'), description: info.message, tone: 'bad' })
     } finally {
       setSendingEmail(false)
     }
@@ -211,18 +211,18 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const handleUnsuspend = useCallback(async (reseller: ResellerRecord) => {
     try {
       await apiPost(`/api/resellers/${reseller.id}/unsuspend`, {})
-      pushToast({ title: bi(locale, 'Reseller unsuspended', 'تم إلغاء تعليق الموزع'), description: reseller.username, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerUnsuspended'), description: reseller.username, tone: 'ok' })
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Could not unsuspend', 'تعذر إلغاء التعليق'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.common.couldNotUnsuspend'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     }
   }, [load, locale, pushToast])
 
   const columns = useMemo<DataTableColumn<ResellerRecord>[]>(() => [
     {
       id: 'username',
-      header: bi(locale, 'Reseller', 'الموزع'),
+      header: translate(locale, 'xwhmAccounts.common.reseller'),
       sortValue: r => r.username,
       mobileRole: 'primary',
       cell: r => (
@@ -235,14 +235,14 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             <Bdi>{r.username}</Bdi>
           </button>
           <div className="text-[12px] leading-[18px] text-muted truncate">
-            {r.contactEmail ? <Bdi>{r.contactEmail}</Bdi> : bi(locale, 'No contact email', 'لا يوجد بريد تواصل')}
+            {r.contactEmail ? <Bdi>{r.contactEmail}</Bdi> : translate(locale, 'xwhmAccounts.resellers.noContactEmail')}
           </div>
         </div>
       ),
     },
     {
       id: 'accounts',
-      header: bi(locale, 'Accounts', 'الحسابات'),
+      header: translate(locale, 'xwhmAccounts.common.accounts'),
       sortValue: r => ownedCountById.get(r.id) ?? 0,
       numeric: true,
       mobileRole: 'metric',
@@ -257,7 +257,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     },
     {
       id: 'disk',
-      header: bi(locale, 'Disk usage / cap', 'استخدام / حد القرص'),
+      header: translate(locale, 'xwhmAccounts.resellers.diskUsageCap'),
       mobileRole: 'secondary',
       cell: r => {
         const disk = usageById[r.id]?.disk
@@ -271,7 +271,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     },
     {
       id: 'traffic',
-      header: bi(locale, 'Traffic / cap', 'حركة المرور / الحد'),
+      header: translate(locale, 'xwhmAccounts.resellers.trafficCap'),
       cell: r => {
         const traffic = usageById[r.id]?.traffic
         const usedText = traffic?.state === 'read' && traffic.bytes !== null ? formatBytes(traffic.bytes, locale) : '—'
@@ -289,10 +289,10 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge
             tone={r.suspended ? 'warn' : 'ok'}
-            label={r.suspended ? bi(locale, 'Suspended', 'معلّق') : t('common.active')}
+            label={r.suspended ? translate(locale, 'xwhmAccounts.common.suspended') : t('common.active')}
           />
           {(r.oversell.disk || r.oversell.bandwidth) && (
-            <StatusBadge tone="info" label={bi(locale, 'Oversell', 'تجاوز التخصيص')} />
+            <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.resellers.oversell')} />
           )}
         </div>
       ),
@@ -314,13 +314,13 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             r.suspended
               ? {
                   id: 'unsuspend',
-                  label: bi(locale, 'Unsuspend', 'إلغاء التعليق'),
+                  label: translate(locale, 'xwhmAccounts.common.unsuspend'),
                   icon: <PlayCircle className="size-4" />,
                   onSelect: () => { void handleUnsuspend(r) },
                 }
               : {
                   id: 'suspend',
-                  label: bi(locale, 'Suspend', 'تعليق'),
+                  label: translate(locale, 'xwhmAccounts.common.suspend'),
                   icon: <PauseCircle className="size-4" />,
                   onSelect: () => {
                     setSuspendReason('')
@@ -350,14 +350,14 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
         primaryAction={{
-          label: bi(locale, 'Add reseller', 'إضافة موزع'),
+          label: translate(locale, 'xwhmAccounts.resellers.addReseller'),
           icon: <Plus className="size-4" />,
           onClick: () => setCreateOpen(true),
         }}
         secondaryActions={[
           {
             id: 'email-resellers',
-            label: bi(locale, 'Email all resellers', 'مراسلة جميع الموزعين'),
+            label: translate(locale, 'xwhmAccounts.resellers.emailAllResellers'),
             icon: <Mail className="size-4" />,
             onSelect: () => setEmailOpen(true),
           },
@@ -375,7 +375,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
           getRowId={r => r.id}
           getRowLabel={r => r.username}
           searchable
-          searchPlaceholder={bi(locale, 'Search resellers...', 'ابحث عن الموزعين...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.resellers.searchResellers')}
           searchMatcher={(r, q) =>
             r.username.toLowerCase().includes(q) || (r.contactEmail?.toLowerCase().includes(q) ?? false)}
           toolbarExtra={
@@ -383,11 +383,11 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
               {t('common.refresh')}
             </Button>
           }
-          emptyTitle={bi(locale, 'No resellers yet', 'لا يوجد موزعون بعد')}
-          emptyDescription={bi(locale, 'Add a reseller to delegate account creation and package quotas.', 'أضف موزعًا لتفويض إنشاء الحسابات وحصص الخطط.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.common.noResellersYet')}
+          emptyDescription={translate(locale, 'xwhmAccounts.resellers.addResellerDelegateAccountCreation')}
           emptyAction={
             <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-              {bi(locale, 'Add reseller', 'إضافة موزع')}
+              {translate(locale, 'xwhmAccounts.resellers.addReseller')}
             </Button>
           }
         />
@@ -396,7 +396,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       <Dialog
         open={createOpen}
         onOpenChange={(open) => { if (!open && !creating) setCreateOpen(false) }}
-        title={bi(locale, 'Add reseller', 'إضافة موزع')}
+        title={translate(locale, 'xwhmAccounts.resellers.addReseller')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={creating}>
@@ -413,7 +413,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             <Field label={t('auth.usernameLabel')} required>
               {({ id }) => <Input id={id} technicalLtr maxLength={16} value={newUsername} onChange={e => setNewUsername(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Contact email', 'البريد الإلكتروني للتواصل')}>
+            <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
               {({ id }) => <Input id={id} type="email" technicalLtr value={newEmail} onChange={e => setNewEmail(e.target.value)} />}
             </Field>
           </div>
@@ -423,20 +423,20 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <Field label={bi(locale, 'Max accounts', 'أقصى حسابات')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccounts')}>
               {({ id }) => <Input id={id} technicalLtr value={newMaxAccounts} onChange={e => setNewMaxAccounts(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Total disk (MiB)', 'إجمالي القرص (MiB)')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalDiskMib')}>
               {({ id }) => <Input id={id} technicalLtr value={newTotalDiskMb} onChange={e => setNewTotalDiskMb(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Total BW (MiB)', 'إجمالي النطاق (MiB)')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalBwMib')}>
               {({ id }) => <Input id={id} technicalLtr value={newTotalBandwidthMb} onChange={e => setNewTotalBandwidthMb(e.target.value)} />}
             </Field>
           </div>
-          <Switch checked={newOversellDisk} onCheckedChange={setNewOversellDisk} label={bi(locale, 'Allow disk overselling', 'السماح بتجاوز تخصيص القرص')} />
-          <Switch checked={newOversellBw} onCheckedChange={setNewOversellBw} label={bi(locale, 'Allow bandwidth overselling', 'السماح بتجاوز تخصيص النطاق الترددي')} />
+          <Switch checked={newOversellDisk} onCheckedChange={setNewOversellDisk} label={translate(locale, 'xwhmAccounts.resellers.allowDiskOverselling')} />
+          <Switch checked={newOversellBw} onCheckedChange={setNewOversellBw} label={translate(locale, 'xwhmAccounts.resellers.allowBandwidthOverselling')} />
           <fieldset className="border border-line rounded-control p-3 space-y-2">
-            <legend className="px-1 text-[13px] font-semibold text-text">{bi(locale, 'Initial privileges', 'الصلاحيات الأولية')}</legend>
+            <legend className="px-1 text-[13px] font-semibold text-text">{translate(locale, 'xwhmAccounts.resellers.initialPrivileges')}</legend>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {ALL_RESELLER_ACLS.map(item => (
                 <label key={item.key} className="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[28px] text-[13px] cursor-pointer">
@@ -448,7 +448,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
                     }}
                     className="size-4 accent-accent cursor-pointer"
                   />
-                  <span>{bi(locale, item.en, item.ar)}</span>
+                  <span>{translate(locale, item.label)}</span>
                 </label>
               ))}
             </div>
@@ -473,20 +473,20 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       >
         {editing && (
           <div className="ds-form">
-            <Field label={bi(locale, 'Contact email', 'البريد الإلكتروني للتواصل')}>
+            <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
               {({ id }) => <Input id={id} type="email" technicalLtr value={editEmail} onChange={e => setEditEmail(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Max accounts (number or "unlimited")', 'الحد الأقصى للحسابات (رقم أو "unlimited")')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccountsNumberUnlimited')}>
               {({ id }) => <Input id={id} technicalLtr value={editMaxAccounts} onChange={e => setEditMaxAccounts(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Total disk (MiB or "unlimited")', 'إجمالي القرص (MiB أو "unlimited")')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalDiskMibUnlimited')}>
               {({ id }) => <Input id={id} technicalLtr value={editTotalDiskMb} onChange={e => setEditTotalDiskMb(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Total bandwidth (MiB/mo or "unlimited")', 'إجمالي النطاق الترددي (MiB/شهر أو "unlimited")')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalBandwidthMibMoUnlimited')}>
               {({ id }) => <Input id={id} technicalLtr value={editTotalBwMb} onChange={e => setEditTotalBwMb(e.target.value)} />}
             </Field>
-            <Switch checked={editOversellDisk} onCheckedChange={setEditOversellDisk} label={bi(locale, 'Allow disk overselling', 'السماح بتجاوز تخصيص القرص')} />
-            <Switch checked={editOversellBw} onCheckedChange={setEditOversellBw} label={bi(locale, 'Allow bandwidth overselling', 'السماح بتجاوز تخصيص النطاق الترددي')} />
+            <Switch checked={editOversellDisk} onCheckedChange={setEditOversellDisk} label={translate(locale, 'xwhmAccounts.resellers.allowDiskOverselling')} />
+            <Switch checked={editOversellBw} onCheckedChange={setEditOversellBw} label={translate(locale, 'xwhmAccounts.resellers.allowBandwidthOverselling')} />
           </div>
         )}
       </Drawer>
@@ -494,7 +494,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       <Dialog
         open={suspendTarget !== null}
         onOpenChange={(open) => { if (!open && !suspending) setSuspendTarget(null) }}
-        title={bi(locale, 'Suspend reseller', 'تعليق الموزع')}
+        title={translate(locale, 'xwhmAccounts.resellers.suspendReseller')}
         description={suspendTarget?.username}
         footer={
           <>
@@ -510,22 +510,22 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
                 try {
                   await apiPost(`/api/resellers/${suspendTarget.id}/suspend`, suspendReason.trim() ? { reason: suspendReason.trim() } : {})
                   setSuspendTarget(null)
-                  pushToast({ title: bi(locale, 'Reseller suspended', 'تم تعليق الموزع'), tone: 'ok' })
+                  pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerSuspended'), tone: 'ok' })
                   await load()
                 } catch (err) {
                   const info = extractErrorMessage(err, locale)
-                  pushToast({ title: bi(locale, 'Suspend failed', 'تعذر التعليق'), description: info.message, tone: 'bad' })
+                  pushToast({ title: translate(locale, 'xwhmAccounts.resellers.suspendFailed'), description: info.message, tone: 'bad' })
                 } finally {
                   setSuspending(false)
                 }
               }}
             >
-              {bi(locale, 'Suspend', 'تعليق')}
+              {translate(locale, 'xwhmAccounts.common.suspend')}
             </Button>
           </>
         }
       >
-        <Field label={bi(locale, 'Reason (optional)', 'السبب (اختياري)')}>
+        <Field label={translate(locale, 'xwhmAccounts.common.reasonOptional')}>
           {({ id }) => <Input id={id} value={suspendReason} onChange={e => setSuspendReason(e.target.value)} />}
         </Field>
       </Dialog>
@@ -534,15 +534,15 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
-        title={bi(locale, 'Delete reseller', 'حذف الموزع')}
-        description={bi(locale, 'The reseller is deleted and can no longer sign in. A reseller who owns accounts is refused until they move to another owner.', 'يُحذف الموزع ولن يتمكن من الدخول. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.')}
+        title={translate(locale, 'xwhmAccounts.resellers.deleteReseller')}
+        description={translate(locale, 'xwhmAccounts.resellers.resellerDeletedNoLongerSign')}
         targetLabel={deleteTarget?.username ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTarget) return
           await apiDelete(`/api/resellers/${deleteTarget.id}`)
-          pushToast({ title: bi(locale, 'Reseller deleted', 'تم حذف الموزع'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerDeleted'), tone: 'ok' })
           await load()
         }}
       />
@@ -550,23 +550,23 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       <Dialog
         open={emailOpen}
         onOpenChange={(open) => { if (!open && !sendingEmail) setEmailOpen(false) }}
-        title={bi(locale, 'Email all resellers', 'مراسلة جميع الموزعين')}
+        title={translate(locale, 'xwhmAccounts.resellers.emailAllResellers')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEmailOpen(false)} disabled={sendingEmail}>
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={sendingEmail} onClick={() => void handleSendEmail()}>
-              {bi(locale, 'Send', 'إرسال')}
+              {translate(locale, 'xwhmAccounts.resellers.send')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Subject', 'الموضوع')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.subject')} required>
             {({ id }) => <Input id={id} value={emailSubject} onChange={e => setEmailSubject(e.target.value)} maxLength={200} />}
           </Field>
-          <Field label={bi(locale, 'Message', 'الرسالة')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.message')} required>
             {({ id }) => (
               <textarea
                 id={id}

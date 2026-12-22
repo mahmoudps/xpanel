@@ -18,13 +18,14 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { BoxTrapperPanel } from '../../BoxTrapper.tsx'
 import {
-  bi,
   formatApiError,
   SettingsLoadError,
   SettingsLoadingCard,
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface MailboxSpamFields {
   readonly inherit: boolean
@@ -114,21 +115,21 @@ export function SpamPage(props: WorkspacePageProps) {
     setListError(null)
     const raw = (kind === 'allow' ? allowInput : blockInput).trim().toLowerCase()
     if (!raw || raw.includes('*') || raw.includes('?') || !EXACT_EMAIL_RE.test(raw)) {
-      setListError(bi(locale, 'Enter an exact email address without wildcards.', 'أدخل عنوان بريد إلكتروني دقيقًا دون أحرف بدل.'))
+      setListError(translate(locale, 'xmailSettings.spam.enterExactEmailAddressWithout'))
       return
     }
     const targetList = kind === 'allow' ? allowlist : blocklist
     const otherList = kind === 'allow' ? blocklist : allowlist
     if (targetList.length >= 100) {
-      setListError(bi(locale, 'Each list permits at most 100 exact addresses.', 'تسمح كل قائمة بـ 100 عنوان دقيق بحد أقصى.'))
+      setListError(translate(locale, 'xmailSettings.spam.eachListPermitsMost100'))
       return
     }
     if (targetList.includes(raw)) {
-      setListError(bi(locale, 'This address is already in the list.', 'هذا العنوان موجود بالفعل في القائمة.'))
+      setListError(translate(locale, 'xmailSettings.spam.addressAlreadyList'))
       return
     }
     if (otherList.includes(raw)) {
-      setListError(bi(locale, 'An address cannot appear in both allowlist and blocklist.', 'لا يمكن إضافة العنوان نفسه في قائمتي السماح والحظر معًا.'))
+      setListError(translate(locale, 'xmailSettings.spam.addressCannotAppearBothAllowlist'))
       return
     }
     if (kind === 'allow') {
@@ -148,7 +149,7 @@ export function SpamPage(props: WorkspacePageProps) {
     const parsedScore = Number(addHeaderScore.trim())
     if (!Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > 100) {
       setSaveError({
-        message: bi(locale, 'Spam score threshold must be between 0 and 100.', 'يجب أن تكون عتبة نقاط البريد المزعج بين 0 و 100.'),
+        message: translate(locale, 'xmailSettings.spam.spamScoreThresholdMustBetween'),
         unknownOutcome: false,
       })
       return
@@ -160,18 +161,14 @@ export function SpamPage(props: WorkspacePageProps) {
       parsedAutoDelete = Number(trimmedDelete)
       if (!Number.isInteger(parsedAutoDelete) || parsedAutoDelete < 1 || parsedAutoDelete > 50) {
         setSaveError({
-          message: bi(locale, 'Auto-delete score must be a whole number from 1 to 50.', 'يجب أن تكون عتبة الحذف التلقائي عددًا صحيحًا بين 1 و 50.'),
+          message: translate(locale, 'xmailSettings.spam.autodeleteScoreMustWholeNumber'),
           unknownOutcome: false,
         })
         return
       }
       if (view.inherited.autoDeleteFloor !== null && parsedAutoDelete < view.inherited.autoDeleteFloor) {
         setSaveError({
-          message: bi(
-            locale,
-            `Auto-delete threshold cannot be below the account floor (${view.inherited.autoDeleteFloor}).`,
-            `لا يمكن أن تقل عتبة الحذف التلقائي عن الحد الأدنى للحساب (${view.inherited.autoDeleteFloor}).`,
-          ),
+          message: translate(locale, 'xmailSettings.spam.autodeleteThresholdCannotBelowAccount', { autoDeleteFloor: view.inherited.autoDeleteFloor }),
           unknownOutcome: false,
         })
         return
@@ -192,7 +189,7 @@ export function SpamPage(props: WorkspacePageProps) {
       })
       spamForm.markSaved()
       await loadSpam()
-      pushToast({ title: bi(locale, 'Spam preferences saved', 'تم حفظ إعدادات البريد المزعج'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.spam.spamPreferencesSaved'), tone: 'ok' })
     } catch (err) {
       setSaveError(formatApiError(err, locale))
     } finally {
@@ -205,30 +202,30 @@ export function SpamPage(props: WorkspacePageProps) {
     return [
       {
         id: 'effective-status',
-        label: bi(locale, 'Effective filter', 'المرشح الفعّال'),
+        label: translate(locale, 'xmailSettings.spam.effectiveFilter'),
         value: view.effective.enabled ? t('common.enabled') : t('common.disabled'),
         badge: {
           tone: view.effective.enabled ? 'ok' : 'neutral',
           label: view.effective.source === 'mailbox'
-            ? bi(locale, 'Mailbox override', 'تخصيص الصندوق')
-            : bi(locale, 'Account policy', 'سياسة الحساب'),
+            ? translate(locale, 'xmailSettings.spam.mailboxOverride')
+            : translate(locale, 'xmailSettings.spam.accountPolicy'),
         },
       },
       {
         id: 'threshold',
-        label: bi(locale, 'Spam header score', 'عتبة تصنيف المزعج'),
+        label: translate(locale, 'xmailSettings.spam.spamHeaderScore'),
         value: formatNumber(view.effective.addHeaderScore, locale),
       },
       {
         id: 'spam-box',
-        label: bi(locale, 'Spam folder routing', 'توجيه مجلد المزعج'),
+        label: translate(locale, 'xmailSettings.spam.spamFolderRouting'),
         value: view.effective.spamBoxEnabled ? t('common.enabled') : t('common.disabled'),
       },
       {
         id: 'lists',
-        label: bi(locale, 'Sender lists', 'قوائم المرسلين'),
+        label: translate(locale, 'xmailSettings.spam.senderLists'),
         value: `${formatNumber(allowlist.length, locale)} / ${formatNumber(blocklist.length, locale)}`,
-        helper: bi(locale, 'Allowlist / Blocklist', 'السماح / الحظر'),
+        helper: translate(locale, 'xmailSettings.spam.allowlistBlocklist'),
       },
     ]
   }, [view, locale, t, allowlist.length, blocklist.length])
@@ -242,7 +239,7 @@ export function SpamPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={
           view ? (
-            <StatusBadge tone="info" label={bi(locale, 'Policy saved (MTA unverified)', 'السياسة محفوظة (غير مؤكد على الخادم)')} />
+            <StatusBadge tone="info" label={translate(locale, 'xmailSettings.spam.policySavedMtaUnverified')} />
           ) : undefined
         }
         primaryAction={activeTab !== 'policy' ? undefined : {
@@ -261,7 +258,7 @@ export function SpamPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'policy',
-            label: bi(locale, 'Spam filter', 'مرشح البريد المزعج'),
+            label: translate(locale, 'xmailSettings.spam.spamFilter'),
             content: loading ? (
               <SettingsLoadingCard rows={5} />
             ) : loadError ? (
@@ -275,26 +272,18 @@ export function SpamPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Threshold & routing policy', 'عتبة التصفية والتوجيه')}
+                    title={translate(locale, 'xmailSettings.spam.thresholdRoutingPolicy')}
                     subtitle={
                       view.inherited.autoDeleteFloor !== null
-                        ? bi(
-                            locale,
-                            `Account auto-delete floor: ${view.inherited.autoDeleteFloor}`,
-                            `الحد الأدنى للحذف التلقائي على الحساب: ${view.inherited.autoDeleteFloor}`,
-                          )
+                        ? translate(locale, 'xmailSettings.spam.accountAutodeleteFloorAutodeletefloor', { autoDeleteFloor: view.inherited.autoDeleteFloor })
                         : undefined
                     }
                   />
                   <CardBody>
                     <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
                       <Switch
-                        label={bi(locale, 'Inherit account spam policy', 'وراثة سياسة الحساب للبريد المزعج')}
-                        description={bi(
-                          locale,
-                          'When enabled, score and Spam folder settings follow the hosting account defaults.',
-                          'عند التفعيل، تتبع إعدادات النقاط ومجلد البريد المزعج إعدادات الحساب الافتراضية.',
-                        )}
+                        label={translate(locale, 'xmailSettings.spam.inheritAccountSpamPolicy')}
+                        description={translate(locale, 'xmailSettings.spam.whenEnabledScoreSpamFolder')}
                         checked={inherit}
                         onCheckedChange={setInherit}
                         disabled={!canSave || saving}
@@ -302,13 +291,13 @@ export function SpamPage(props: WorkspacePageProps) {
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Switch
-                          label={bi(locale, 'Enable mailbox spam filtering', 'تفعيل تصفية البريد المزعج للصندوق')}
+                          label={translate(locale, 'xmailSettings.spam.enableMailboxSpamFiltering')}
                           checked={enabled}
                           onCheckedChange={setEnabled}
                           disabled={!canSave || saving || inherit}
                         />
                         <Switch
-                          label={bi(locale, 'Deliver tagged spam to Spam folder', 'توجيه الرسائل المزعجة إلى مجلد Spam')}
+                          label={translate(locale, 'xmailSettings.spam.deliverTaggedSpamSpamFolder')}
                           checked={spamBoxEnabled}
                           onCheckedChange={setSpamBoxEnabled}
                           disabled={!canSave || saving || inherit}
@@ -317,8 +306,8 @@ export function SpamPage(props: WorkspacePageProps) {
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Field
-                          label={bi(locale, 'Spam score threshold (0-100)', 'عتبة نقاط البريد المزعج (0-100)')}
-                          hint={bi(locale, 'Standard threshold is 5. Lower values are stricter.', 'العتبة القياسية هي 5. القيم الأقل أكثر صرامة.')}
+                          label={translate(locale, 'xmailSettings.spam.spamScoreThreshold0100')}
+                          hint={translate(locale, 'xmailSettings.spam.standardThreshold5LowerValues')}
                         >
                           {({ id }) => (
                             <Input
@@ -336,8 +325,8 @@ export function SpamPage(props: WorkspacePageProps) {
                         </Field>
 
                         <Field
-                          label={bi(locale, 'Auto-delete score (1-50, optional)', 'عتبة الحذف التلقائي (1-50، اختياري)')}
-                          hint={bi(locale, 'Leave blank to disable automatic deletion.', 'اتركه فارغًا لتعطيل الحذف التلقائي.')}
+                          label={translate(locale, 'xmailSettings.spam.autodeleteScore150Optional')}
+                          hint={translate(locale, 'xmailSettings.spam.leaveBlankDisableAutomaticDeletion')}
                         >
                           {({ id }) => (
                             <Input
@@ -350,7 +339,7 @@ export function SpamPage(props: WorkspacePageProps) {
                               onChange={e => setAutoDeleteScore(e.target.value)}
                               disabled={!canSave || saving}
                               technicalLtr
-                              placeholder={bi(locale, 'Off', 'معطّل')}
+                              placeholder={translate(locale, 'xmailSettings.spam.off')}
                             />
                           )}
                         </Field>
@@ -364,14 +353,14 @@ export function SpamPage(props: WorkspacePageProps) {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Allowlist senders', 'قائمة المرسلين المسموح بهم')}
-                      subtitle={bi(locale, 'Exact email addresses exempted from spam scoring.', 'عناوين بريد دقيقة مستثناة من تقييم البريد المزعج.')}
+                      title={translate(locale, 'xmailSettings.spam.allowlistSenders')}
+                      subtitle={translate(locale, 'xmailSettings.spam.exactEmailAddressesExemptedSpam')}
                     />
                     <CardBody>
                       <div className="space-y-4">
                         <div className="flex items-end gap-2">
                           <div className="flex-1">
-                            <Field label={bi(locale, 'Add allowed email', 'إضافة بريد مسموح')}>
+                            <Field label={translate(locale, 'xmailSettings.spam.addAllowedEmail')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -397,7 +386,7 @@ export function SpamPage(props: WorkspacePageProps) {
 
                         {allowlist.length === 0 ? (
                           <p className="text-[13px] leading-[20px] text-muted">
-                            {bi(locale, 'No allowlisted senders configured.', 'لا توجد عناوين في قائمة السماح.')}
+                            {translate(locale, 'xmailSettings.spam.noAllowlistedSendersConfigured')}
                           </p>
                         ) : (
                           <ul className="p-0 list-none divide-y divide-line">
@@ -424,14 +413,14 @@ export function SpamPage(props: WorkspacePageProps) {
 
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Blocklist senders', 'قائمة المرسلين المحظورين')}
-                      subtitle={bi(locale, 'Exact email addresses always flagged as spam.', 'عناوين بريد دقيقة تُصنّف دائمًا كبريد مزعج.')}
+                      title={translate(locale, 'xmailSettings.spam.blocklistSenders')}
+                      subtitle={translate(locale, 'xmailSettings.spam.exactEmailAddressesAlwaysFlagged')}
                     />
                     <CardBody>
                       <div className="space-y-4">
                         <div className="flex items-end gap-2">
                           <div className="flex-1">
-                            <Field label={bi(locale, 'Add blocked email', 'إضافة بريد محظور')}>
+                            <Field label={translate(locale, 'xmailSettings.spam.addBlockedEmail')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -457,7 +446,7 @@ export function SpamPage(props: WorkspacePageProps) {
 
                         {blocklist.length === 0 ? (
                           <p className="text-[13px] leading-[20px] text-muted">
-                            {bi(locale, 'No blocklisted senders configured.', 'لا توجد عناوين في قائمة الحظر.')}
+                            {translate(locale, 'xmailSettings.spam.noBlocklistedSendersConfigured')}
                           </p>
                         ) : (
                           <ul className="p-0 list-none divide-y divide-line">
@@ -487,7 +476,7 @@ export function SpamPage(props: WorkspacePageProps) {
           },
           {
             value: 'verification',
-            label: bi(locale, 'Sender verification', 'التحقق من المرسلين'),
+            label: translate(locale, 'xmailSettings.spam.senderVerification'),
             content: <BoxTrapperPanel route="/api/webmail/boxtrapper" />,
           },
         ]}

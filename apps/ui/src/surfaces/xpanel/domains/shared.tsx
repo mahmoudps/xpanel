@@ -3,8 +3,8 @@ import { useMemo, useState } from 'react'
 import { Button, Field, useToast, type BreadcrumbItem } from '../../../components/index.ts'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useDomainCopy } from './labels.ts'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 export function useDomainHeader({ surface, section, page }: WorkspacePageProps) {
   const { tPage, tSection } = useI18n()
@@ -58,7 +58,7 @@ export function parseApiError(error: unknown, fallbackMessage: string): ParsedAp
 }
 
 export function CopyTextButton({ value, label }: { readonly value: string; readonly label?: string }) {
-  const { copy } = useDomainCopy()
+  const { t } = useI18n()
   const { pushToast } = useToast()
   const [copied, setCopied] = useState(false)
 
@@ -66,10 +66,10 @@ export function CopyTextButton({ value, label }: { readonly value: string; reado
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
-      pushToast({ title: copy.common.copied, tone: 'ok', durationMs: 2500 })
+      pushToast({ title: t('xpanelDomains.common.copied'), tone: 'ok', durationMs: 2500 })
       window.setTimeout(() => setCopied(false), 1800)
     } catch {
-      pushToast({ title: copy.common.saveFailed, tone: 'warn' })
+      pushToast({ title: t('xpanelDomains.common.saveFailed'), tone: 'warn' })
     }
   }
 
@@ -82,7 +82,7 @@ export function CopyTextButton({ value, label }: { readonly value: string; reado
         void handleCopy()
       }}
     >
-      {label ?? (copied ? copy.common.copied : copy.common.copy)}
+      {label ?? (copied ? t('xpanelDomains.common.copied') : t('xpanelDomains.common.copy'))}
     </Button>
   )
 }

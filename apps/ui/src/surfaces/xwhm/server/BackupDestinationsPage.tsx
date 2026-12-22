@@ -27,7 +27,6 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   formatTimestamp,
@@ -36,6 +35,8 @@ import {
 } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type DestinationKind = 's3' | 'backblaze' | 'sftp' | 'rsync' | 'ftp' | 'local'
 
@@ -105,7 +106,7 @@ const DEFAULT_ENDPOINT: Record<DestinationKind, string> = {
 }
 
 function kindLabel(kind: DestinationKind, locale: LocaleCode): string {
-  if (kind === 'local') return bi(locale, 'Local disk', 'قرص محلي')
+  if (kind === 'local') return translate(locale, 'xwhmServer.backupDestinations.localDisk')
   if (kind === 'backblaze') return 'Backblaze B2'
   if (kind === 'rsync') return 'rsync (SSH)'
   if (kind === 'ftp') return 'FTP (TLS)'
@@ -224,8 +225,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       setDrawerOpen(false)
       pushToast({
         title: editing
-          ? bi(locale, 'Destination updated', 'تم تحديث الوجهة')
-          : bi(locale, 'Destination created', 'تم إنشاء الوجهة'),
+          ? translate(locale, 'xwhmServer.backupDestinations.destinationUpdated')
+          : translate(locale, 'xwhmServer.backupDestinations.destinationCreated'),
         tone: 'ok',
       })
       await loadAll()
@@ -280,8 +281,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       },
     )
     pushToast({
-      title: bi(locale, 'Retention applied', 'تم تطبيق سياسة الاحتفاظ'),
-      description: bi(locale, `${formatCount(res.deleted.length, locale)} deleted (${res.outcome})`, `تم حذف ${formatCount(res.deleted.length, locale)} (${res.outcome})`),
+      title: translate(locale, 'xwhmServer.backupDestinations.retentionApplied'),
+      description: translate(locale, 'xwhmServer.backupDestinations.deletedcountDeletedOutcome', { deletedCount: formatCount(res.deleted.length, locale), outcome: res.outcome }),
       tone: res.outcome === 'verified' ? 'ok' : 'warn',
     })
     setRetentionDialog(null)
@@ -298,7 +299,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       setCreatedKey(res.profile)
       setKeyRef('')
       setKeyLabel('')
-      pushToast({ title: bi(locale, 'SSH key created', 'تم إنشاء مفتاح SSH'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.sshKeyCreated'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -320,7 +321,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       setFtpRef('')
       setFtpLabel('')
       setFtpPassword('')
-      pushToast({ title: bi(locale, 'FTP login saved', 'تم حفظ بيانات دخول FTP'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.ftpLoginSaved'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -335,7 +336,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<BackupDestinationRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Destination', 'الوجهة'),
+      header: translate(locale, 'xwhmServer.common.destination'),
       cell: row => (
         <div className="space-y-0.5">
           <div className="font-semibold text-text">{row.name}</div>
@@ -349,14 +350,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     },
     {
       id: 'kind',
-      header: bi(locale, 'Protocol', 'البروتوكول'),
+      header: translate(locale, 'xwhmServer.backupDestinations.protocol'),
       cell: row => <StatusBadge tone="info" label={kindLabel(row.kind, locale)} />,
       sortValue: row => row.kind,
       mobileRole: 'secondary',
     },
     {
       id: 'retention',
-      header: bi(locale, 'Retention', 'الاحتفاظ'),
+      header: translate(locale, 'xwhmServer.backupDestinations.retention'),
       cell: row => <span className="tabular-nums">{formatCount(row.retentionDays, locale)} d</span>,
       sortValue: row => row.retentionDays,
       numeric: true,
@@ -378,7 +379,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           items={[
             {
               id: 'test',
-              label: bi(locale, 'Test connection', 'اختبار الاتصال'),
+              label: translate(locale, 'xwhmServer.backupDestinations.testConnection'),
               icon: <ShieldCheck className="size-4" />,
               onSelect: () => {
                 void runLifecycleAction(row, 'test')
@@ -386,14 +387,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             },
             {
               id: 'activate',
-              label: row.enabled ? bi(locale, 'Revoke active', 'إلغاء التفعيل') : bi(locale, 'Activate', 'تفعيل'),
+              label: row.enabled ? translate(locale, 'xwhmServer.backupDestinations.revokeActive') : translate(locale, 'xwhmServer.backupDestinations.activate'),
               onSelect: () => {
                 void runLifecycleAction(row, row.enabled ? 'revoke' : 'activate')
               },
             },
             {
               id: 'retention',
-              label: bi(locale, 'Retention & space', 'الاحتفاظ والمساحة'),
+              label: translate(locale, 'xwhmServer.backupDestinations.retentionSpace'),
               onSelect: () => {
                 void openRetention(row)
               },
@@ -423,7 +424,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Add destination', 'إضافة وجهة'),
+          label: translate(locale, 'xwhmServer.backupDestinations.addDestination'),
           icon: <Plus className="size-4" />,
           disabled: loading || !data,
           onClick: openCreate,
@@ -431,7 +432,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'credential-profiles',
-            label: bi(locale, 'Credential profiles', 'ملفات الاعتماد'),
+            label: translate(locale, 'xwhmServer.backupDestinations.credentialProfiles'),
             icon: <KeyRound className="size-4" />,
             onSelect: () => setKeyDialogOpen(true),
           },
@@ -461,11 +462,11 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             || row.kind.toLowerCase().includes(q)
             || row.endpoint.toLowerCase().includes(q)
           }
-          emptyTitle={bi(locale, 'No backup destinations', 'لا توجد وجهات نسخ احتياطي')}
-          emptyDescription={t('backupDestinations.emptyDescription')}
+          emptyTitle={translate(locale, 'xwhmServer.backupDestinations.noBackupDestinations')}
+          emptyDescription={t('xwhmServer.backupDestinations.emptyDescription')}
           emptyAction={
             <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={openCreate}>
-              {bi(locale, 'Add destination', 'إضافة وجهة')}
+              {translate(locale, 'xwhmServer.backupDestinations.addDestination')}
             </Button>
           }
         />
@@ -474,7 +475,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       <Drawer
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
-        title={editing ? bi(locale, 'Edit backup destination', 'تعديل وجهة النسخ') : bi(locale, 'Add backup destination', 'إضافة وجهة نسخ')}
+        title={editing ? translate(locale, 'xwhmServer.backupDestinations.editBackupDestination') : translate(locale, 'xwhmServer.backupDestinations.addBackupDestination')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setDrawerOpen(false)} disabled={submitting}>
@@ -487,11 +488,11 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Name', 'الاسم')} required>
+          <Field label={translate(locale, 'xwhmServer.common.name')} required>
             {({ id }) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}
           </Field>
 
-          <Field label={bi(locale, 'Protocol', 'البروتوكول')} required>
+          <Field label={translate(locale, 'xwhmServer.backupDestinations.protocol')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -513,9 +514,9 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
 
           {kind !== 'local' && (
             <Field
-              label={t('backupDestinations.endpointLabel')}
+              label={t('xwhmServer.backupDestinations.endpointLabel')}
               hint={kind === 'ftp'
-                ? bi(locale, 'ftps:// uses implicit TLS; ftp:// must offer explicit TLS. Plain FTP is refused.', 'يستخدم ftps:// TLS الضمني، ويجب أن يدعم ftp:// TLS الصريح. يُرفض FTP غير المشفّر.')
+                ? translate(locale, 'xwhmServer.backupDestinations.ftpsUsesImplicitTlsFtp')
                 : undefined}
               required
             >
@@ -525,46 +526,46 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
 
           {kind === 'local' ? (
             <FolderPathField
-              label={bi(locale, 'Folder on a separate disk', 'مجلد على قرص منفصل')}
-              hint={bi(locale, 'An existing absolute folder owned by root, writable by root only, on another disk than the local archives.', 'مجلد موجود بمسار مطلق يملكه root ولا يكتب فيه غيره، على قرص غير قرص الأرشيفات المحلية.')}
+              label={translate(locale, 'xwhmServer.backupDestinations.folderSeparateDisk')}
+              hint={translate(locale, 'xwhmServer.backupDestinations.existingAbsoluteFolderOwnedRoot')}
               value={pathPrefix}
               onChange={setPathPrefix}
               server
               required
             />
           ) : (
-            <Field label={bi(locale, 'Path prefix', 'بادئة المسار')} required>
+            <Field label={translate(locale, 'xwhmServer.backupDestinations.pathPrefix')} required>
               {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
             </Field>
           )}
 
           {(kind === 's3' || kind === 'backblaze') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Bucket', 'الحاوية (Bucket)')}>
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.bucket')}>
                 {({ id }) => <Input id={id} technicalLtr value={bucket} onChange={(e) => setBucket(e.target.value)} />}
               </Field>
-              <Field label={bi(locale, 'Region', 'المنطقة (Region)')}>
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.region')}>
                 {({ id }) => <Input id={id} technicalLtr value={region} onChange={(e) => setRegion(e.target.value)} />}
               </Field>
             </div>
           )}
 
           {kind !== 'local' && kind !== 's3' && kind !== 'backblaze' && (
-            <Field label={bi(locale, 'Username', 'اسم المستخدم')} required>
+            <Field label={translate(locale, 'xwhmServer.backupDestinations.username')} required>
               {({ id }) => <Input id={id} technicalLtr value={username} onChange={(e) => setUsername(e.target.value)} />}
             </Field>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Retention days', 'أيام الاحتفاظ')} required>
+            <Field label={translate(locale, 'xwhmServer.backupDestinations.retentionDays')} required>
               {({ id }) => (
                 <Input id={id} type="number" min={1} max={3650} technicalLtr value={retentionDays} onChange={(e) => setRetentionDays(e.target.value)} />
               )}
             </Field>
             <Field
-              label={bi(locale, 'Credential profile', 'ملف الاعتماد')}
+              label={translate(locale, 'xwhmServer.backupDestinations.credentialProfile')}
               hint={kindProfiles.length === 0
-                ? bi(locale, 'No profile fits this kind yet; add one under Credential profiles.', 'لا يوجد ملف اعتماد لهذا النوع بعد؛ أضفه من ملفات الاعتماد.')
+                ? translate(locale, 'xwhmServer.backupDestinations.noProfileFitsKindYet')
                 : undefined}
               required
             >
@@ -575,7 +576,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                   onValueChange={setCredentialRef}
                   ariaDescribedBy={describedBy}
                   disabled={kind === 'local'}
-                  placeholder={bi(locale, 'Choose a profile', 'اختر ملف اعتماد')}
+                  placeholder={translate(locale, 'xwhmServer.backupDestinations.chooseProfile')}
                   options={kindProfiles.map(p => ({ value: p.ref, label: `${p.label} (${p.ref})` }))}
                 />
               )}
@@ -587,24 +588,24 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       <Dialog
         open={keyDialogOpen}
         onOpenChange={setKeyDialogOpen}
-        title={bi(locale, 'Backup credential profiles', 'ملفات اعتماد النسخ الاحتياطي')}
-        description={bi(locale, 'Secrets stay on this server and are never shown again. An SSH key serves SFTP and rsync: copy its Ed25519 public key to the remote server.', 'تبقى الأسرار على هذا الخادم ولا تُعرض مرة أخرى. يخدم مفتاح SSH كلًا من SFTP وrsync: انسخ مفتاحه العام Ed25519 إلى الخادم البعيد.')}
+        title={translate(locale, 'xwhmServer.backupDestinations.backupCredentialProfiles')}
+        description={translate(locale, 'xwhmServer.backupDestinations.secretsStayServerNeverShown')}
       >
         <div className="space-y-6">
           <section className="space-y-4" aria-labelledby="backup-ssh-key-heading">
             <h3 id="backup-ssh-key-heading" className="text-[14px] font-semibold text-text">
-              {bi(locale, 'SSH key (SFTP and rsync)', 'مفتاح SSH (SFTP وrsync)')}
+              {translate(locale, 'xwhmServer.backupDestinations.sshKeySftpRsync')}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Profile reference', 'معرّف الملف')}>
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')}>
                 {({ id }) => <Input id={id} technicalLtr value={keyRef} onChange={(e) => setKeyRef(e.target.value)} placeholder="sftp-primary" />}
               </Field>
-              <Field label={bi(locale, 'Label', 'التسمية')}>
-                {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder={bi(locale, 'Primary offsite', 'النسخ الخارجي الرئيسي')} />}
+              <Field label={translate(locale, 'xwhmServer.common.label')}>
+                {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.primaryOffsite')} />}
               </Field>
             </div>
             <Button variant="primary" loading={submitting} disabled={!keyRef.trim() || !keyLabel.trim()} onClick={() => void handleCreateSshKey()}>
-              {bi(locale, 'Generate SSH key pair', 'إنشاء زوج مفاتيح SSH')}
+              {translate(locale, 'xwhmServer.backupDestinations.generateSshKeyPair')}
             </Button>
 
             {createdKey?.publicKey && (
@@ -619,27 +620,27 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
 
           <section className="space-y-4" aria-labelledby="backup-ftp-login-heading">
             <h3 id="backup-ftp-login-heading" className="text-[14px] font-semibold text-text">
-              {bi(locale, 'FTP login (over TLS only)', 'بيانات دخول FTP (عبر TLS فقط)')}
+              {translate(locale, 'xwhmServer.backupDestinations.ftpLoginOverTlsOnly')}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Field label={bi(locale, 'Profile reference', 'معرّف الملف')}>
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')}>
                 {({ id }) => <Input id={id} technicalLtr value={ftpRef} onChange={(e) => setFtpRef(e.target.value)} placeholder="ftp-offsite" />}
               </Field>
-              <Field label={bi(locale, 'Label', 'التسمية')}>
-                {({ id }) => <Input id={id} value={ftpLabel} onChange={(e) => setFtpLabel(e.target.value)} placeholder={bi(locale, 'Offsite FTP', 'خادم FTP خارجي')} />}
+              <Field label={translate(locale, 'xwhmServer.common.label')}>
+                {({ id }) => <Input id={id} value={ftpLabel} onChange={(e) => setFtpLabel(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.offsiteFtp')} />}
               </Field>
-              <Field label={bi(locale, 'Password', 'كلمة المرور')}>
+              <Field label={translate(locale, 'xwhmServer.common.password')}>
                 {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={ftpPassword} onChange={(e) => setFtpPassword(e.target.value)} />}
               </Field>
             </div>
             <Button variant="primary" loading={submitting} disabled={!ftpRef.trim() || !ftpLabel.trim() || !ftpPassword} onClick={() => void handleCreateFtpLogin()}>
-              {bi(locale, 'Save FTP login', 'حفظ بيانات دخول FTP')}
+              {translate(locale, 'xwhmServer.backupDestinations.saveFtpLogin')}
             </Button>
           </section>
 
           {credentials.length > 0 && (
             <Card flush>
-              <CardHeader title={bi(locale, 'Available profiles', 'الملفات المتاحة')} className="px-4 pt-4" />
+              <CardHeader title={translate(locale, 'xwhmServer.backupDestinations.availableProfiles')} className="px-4 pt-4" />
               <CardBody className="px-4 pb-4 space-y-2">
                 {credentials.map(prof => (
                   <div key={prof.ref} className="rounded-control border border-line p-3 space-y-1">
@@ -653,7 +654,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={bi(locale, `Delete profile ${prof.ref}`, `حذف الملف ${prof.ref}`)}
+                            aria-label={translate(locale, 'xwhmServer.backupDestinations.deleteProfileRef', { ref: prof.ref })}
                             onClick={() => {
                               setKeyDialogOpen(false)
                               setProfileDeleteTarget(prof)
@@ -682,13 +683,13 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRetentionDialog(null)
         }}
-        title={retentionDialog ? `${retentionDialog.dest.name} — ${bi(locale, 'Retention & Space', 'الاحتفاظ والمساحة')}` : ''}
+        title={retentionDialog ? `${retentionDialog.dest.name} — ${translate(locale, 'xwhmServer.backupDestinations.retentionSpaceTitle')}` : ''}
         footer={
           <>
             <Button variant="secondary" onClick={() => setRetentionDialog(null)}>{t('common.close')}</Button>
             {retentionDialog?.preview && retentionDialog.preview.rows.some(r => r.action === 'delete') && (
               <Button variant="danger" onClick={() => void handleApplyRetention()}>
-                {bi(locale, 'Prune expired archives', 'تنظيف الأرشيفات المنتهية')}
+                {translate(locale, 'xwhmServer.backupDestinations.pruneExpiredArchives')}
               </Button>
             )}
           </>
@@ -698,7 +699,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           <div className="space-y-4">
             {retentionDialog.space && (
               <div className="rounded-control bg-subtle border border-line p-3 flex items-center justify-between gap-2 text-[13px]">
-                <span className="text-text-2">{bi(locale, 'Remote free space', 'المساحة الحرة البعيدة')}</span>
+                <span className="text-text-2">{translate(locale, 'xwhmServer.backupDestinations.remoteFreeSpace')}</span>
                 <span className="font-semibold tabular-nums">
                   <Bdi>{`${formatBytes(retentionDialog.space.freeBytes, locale)} / ${formatBytes(retentionDialog.space.totalBytes, locale)}`}</Bdi>
                 </span>
@@ -706,7 +707,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             )}
             <div className="max-h-72 overflow-y-auto space-y-2">
               {(retentionDialog.preview?.rows ?? []).length === 0 ? (
-                <p className="text-[13px] text-muted">{bi(locale, 'No remote archives listed.', 'لا توجد أرشيفات بعيدة.')}</p>
+                <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.backupDestinations.noRemoteArchivesListed')}</p>
               ) : (
                 retentionDialog.preview?.rows.map(item => (
                   <div key={item.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-3">
@@ -733,8 +734,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Delete backup destination', 'حذف وجهة النسخ الاحتياطي')}
-        description={bi(locale, 'New backups are no longer sent there. Copies already stored there stay. This cannot be undone, but you can add the destination again.', 'لن تُرسل النسخ الجديدة إليها، وتبقى النسخ المخزنة فيها. لا يمكن التراجع، لكن يمكنك إضافة الوجهة من جديد.')}
+        title={translate(locale, 'xwhmServer.backupDestinations.deleteBackupDestination')}
+        description={translate(locale, 'xwhmServer.backupDestinations.newBackupsNoLongerSent')}
         targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -743,7 +744,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           await apiDelete(`/api/backups/workspace/destinations/${deleteTarget.id}`, {
             expectedRevision: data.revision,
           })
-          pushToast({ title: bi(locale, 'Destination deleted', 'تم حذف الوجهة'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.destinationDeleted'), tone: 'ok' })
           await loadAll()
         }}
       />
@@ -754,15 +755,15 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setProfileDeleteTarget(null)
         }}
-        title={bi(locale, 'Delete credential profile', 'حذف ملف الاعتماد')}
-        description={bi(locale, 'The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused.', 'يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه.')}
+        title={translate(locale, 'xwhmServer.backupDestinations.deleteCredentialProfile')}
+        description={translate(locale, 'xwhmServer.backupDestinations.profileSecretRemovedServerSsh')}
         targetLabel={profileDeleteTarget?.ref ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!profileDeleteTarget) return
           await apiDelete(`/api/backups/workspace/credentials/${encodeURIComponent(profileDeleteTarget.ref)}`, {})
-          pushToast({ title: bi(locale, 'Credential profile deleted', 'تم حذف ملف الاعتماد'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.credentialProfileDeleted'), tone: 'ok' })
           await loadAll()
         }}
       />

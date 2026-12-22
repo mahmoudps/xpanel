@@ -24,11 +24,12 @@ import {
   mutateRemoteDbAccess,
   normalizeRemoteHostInput,
 } from './api.ts'
-import { useDbI18n } from './i18n.ts'
 import type { RemoteDbAccessEntry, WorkspacePageProps } from './types.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale, t, tPage, tSection, td } = useDbI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
   const pageTitle = tPage(surface, page.id, page.name)
@@ -95,12 +96,12 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
     e.preventDefault()
     if (!policy || !canChange || saving) return
     if (isGlobalAnyHostWildcard(hostInput)) {
-      setFormError(td('remote.anyHostBlocked'))
+      setFormError(t('xpanelDatabases.remote.anyHostBlocked'))
       return
     }
     const normalized = normalizeRemoteHostInput(hostInput)
     if (!normalized) {
-      setFormError(td('remote.invalidHost'))
+      setFormError(t('xpanelDatabases.remote.invalidHost'))
       return
     }
     const cleanComment = commentInput.trim()
@@ -126,8 +127,8 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
       await loadPolicy()
       pushToast({
         title: editTarget
-          ? td('remote.hostUpdated', { host: normalized })
-          : td('remote.hostAdded', { host: normalized }),
+          ? t('xpanelDatabases.remote.hostUpdated', { host: normalized })
+          : t('xpanelDatabases.remote.hostAdded', { host: normalized }),
         tone: 'ok',
       })
       setEditorOpen(false)
@@ -141,7 +142,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
   const columns = useMemo<DataTableColumn<RemoteDbAccessEntry>[]>(() => [
     {
       id: 'host',
-      header: td('remote.hostLabel'),
+      header: t('xpanelDatabases.remote.hostLabel'),
       sortValue: row => row.host,
       mobileRole: 'primary',
       cell: row => (
@@ -152,31 +153,31 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
     },
     {
       id: 'comment',
-      header: td('remote.commentLabel'),
+      header: t('xpanelDatabases.remote.commentLabel'),
       sortValue: row => row.comment,
       mobileRole: 'secondary',
       cell: row => <span className="text-[13px] text-text-2">{row.comment || '—'}</span>,
     },
     {
       id: 'firewall',
-      header: td('remote.firewall'),
+      header: t('xpanelDatabases.remote.firewall'),
       cell: row =>
         row.firewall === 'verified'
-          ? <StatusBadge tone="ok" label={td('remote.tcpVerified')} />
+          ? <StatusBadge tone="ok" label={t('xpanelDatabases.remote.tcpVerified')} />
           : <StatusBadge tone="neutral" label={t('common.unavailable')} />,
     },
     {
       id: 'grants',
-      header: td('remote.grants'),
+      header: t('xpanelDatabases.remote.grants'),
       mobileRole: 'metric',
       cell: row =>
         row.grants === 'verified'
-          ? <StatusBadge tone="ok" label={td('remote.verified')} />
+          ? <StatusBadge tone="ok" label={t('xpanelDatabases.remote.verified')} />
           : <StatusBadge tone="neutral" label={t('common.unavailable')} />,
     },
     {
       id: 'createdAt',
-      header: td('remote.addedAt'),
+      header: t('xpanelDatabases.remote.addedAt'),
       sortValue: row => row.createdAt,
       cell: row => (
         <span className="text-[13px] text-text-2 tabular-nums">
@@ -186,7 +187,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -212,7 +213,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         </div>
       ),
     },
-  ], [canChange, locale, openEditDialog, t, td])
+  ], [canChange, locale, openEditDialog, t])
 
   return (
     <div className="space-y-6">
@@ -221,7 +222,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: td('remote.addHost'),
+          label: t('xpanelDatabases.remote.addHost'),
           icon: <Plus className="size-4" />,
           disabled: !canChange || entries.length >= (policy?.limit ?? 100),
           onClick: openAddDialog,
@@ -248,7 +249,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
       {!loading && policy && !canChange && (
         <ErrorState
           unknownOutcome={policy.capability.reason === 'native_drift'}
-          message={td('remote.capabilityBlocked', { reason: policy.capability.reason })}
+          message={t('xpanelDatabases.remote.capabilityBlocked', { reason: policy.capability.reason })}
           onRetry={loadPolicy}
         />
       )}
@@ -261,14 +262,14 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
           columns={columns}
           getRowId={row => row.host}
           getRowLabel={row => row.host}
-          searchPlaceholder={td('common.searchHosts')}
+          searchPlaceholder={t('xpanelDatabases.common.searchHosts')}
           searchMatcher={(row, q) =>
             row.host.toLowerCase().includes(q) || row.comment.toLowerCase().includes(q)
           }
           toolbarExtra={
             policy ? (
               <span className="text-[13px] leading-[20px] text-muted tabular-nums">
-                {td('remote.scopeSummary', {
+                {t('xpanelDatabases.remote.scopeSummary', {
                   users: formatNumber(policy.users, locale),
                   databases: formatNumber(policy.databases, locale),
                   count: formatNumber(entries.length, locale),
@@ -277,12 +278,12 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
               </span>
             ) : undefined
           }
-          emptyTitle={td('remote.noHostsTitle')}
-          emptyDescription={td('remote.noHostsDesc')}
+          emptyTitle={t('xpanelDatabases.remote.noHostsTitle')}
+          emptyDescription={t('xpanelDatabases.remote.noHostsDesc')}
           emptyAction={
             canChange ? (
               <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openAddDialog}>
-                {td('remote.addHost')}
+                {t('xpanelDatabases.remote.addHost')}
               </Button>
             ) : undefined
           }
@@ -295,7 +296,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         onOpenChange={(open) => {
           if (!saving) setEditorOpen(open)
         }}
-        title={editTarget ? td('remote.editHost') : td('remote.addHost')}
+        title={editTarget ? t('xpanelDatabases.remote.editHost') : t('xpanelDatabases.remote.addHost')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={saving}>
@@ -308,7 +309,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
               loading={saving}
               disabled={saving || showGlobalBlocked}
             >
-              {editTarget ? t('common.save') : td('remote.addHost')}
+              {editTarget ? t('common.save') : t('xpanelDatabases.remote.addHost')}
             </Button>
           </>
         }
@@ -317,7 +318,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
           {formError && <ErrorState message={formError} />}
 
           {showGlobalBlocked && (
-            <ErrorState message={td('remote.anyHostBlocked')} />
+            <ErrorState message={t('xpanelDatabases.remote.anyHostBlocked')} />
           )}
 
           {showWildcardWarning && (
@@ -327,19 +328,19 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
             >
               <AlertTriangle className="size-4 shrink-0 mt-0.5 text-warn" aria-hidden="true" />
               <div className="min-w-0 space-y-0.5">
-                <p className="text-[13px] leading-[20px] font-semibold">{td('remote.wildcardWarningTitle')}</p>
-                <p className="text-[12px] leading-[18px] text-text-2">{td('remote.wildcardWarningBody')}</p>
+                <p className="text-[13px] leading-[20px] font-semibold">{t('xpanelDatabases.remote.wildcardWarningTitle')}</p>
+                <p className="text-[12px] leading-[18px] text-text-2">{t('xpanelDatabases.remote.wildcardWarningBody')}</p>
               </div>
             </div>
           )}
 
-          <Field label={td('remote.hostLabel')} required hint={td('remote.hostHelp')}>
+          <Field label={t('xpanelDatabases.remote.hostLabel')} required hint={t('xpanelDatabases.remote.hostHelp')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 value={hostInput}
                 onChange={e => setHostInput(e.target.value)}
-                placeholder={td('remote.hostPlaceholder')}
+                placeholder={t('xpanelDatabases.remote.hostPlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || showGlobalBlocked || undefined}
                 technicalLtr
@@ -350,13 +351,13 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
             )}
           </Field>
 
-          <Field label={td('remote.commentLabel')}>
+          <Field label={t('xpanelDatabases.remote.commentLabel')}>
             {({ id, invalid }) => (
               <Input
                 id={id}
                 value={commentInput}
                 onChange={e => setCommentInput(e.target.value)}
-                placeholder={td('remote.commentPlaceholder')}
+                placeholder={t('xpanelDatabases.remote.commentPlaceholder')}
                 aria-invalid={invalid || undefined}
                 maxLength={200}
               />
@@ -370,10 +371,10 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={td('remote.removeTitle')}
-        description={removeTarget ? td('remote.removeDesc', { host: removeTarget.host }) : ''}
+        title={t('xpanelDatabases.remote.removeTitle')}
+        description={removeTarget ? t('xpanelDatabases.remote.removeDesc', { host: removeTarget.host }) : ''}
         targetLabel={removeTarget?.host ?? ''}
-        confirmLabel={td('remote.removeHost')}
+        confirmLabel={t('xpanelDatabases.remote.removeHost')}
         destructive
         onConfirm={async () => {
           if (!removeTarget || !policy) return
@@ -383,7 +384,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
             host: removeTarget.host,
           })
           await loadPolicy()
-          pushToast({ title: td('remote.hostRemoved', { host: removeTarget.host }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.remote.hostRemoved', { host: removeTarget.host }), tone: 'ok' })
         }}
       />
     </div>

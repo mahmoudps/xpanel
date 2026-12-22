@@ -14,6 +14,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { SecurityCheckItem, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface SshResp {
   readonly settings: {
@@ -60,7 +61,7 @@ interface SshAutobanResp {
 }
 
 export function SecurityAdvisorPage(props: WorkspacePageProps) {
-  const { text, formatNum } = useSecurityText()
+  const { t, formatNum } = useSecurityText()
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
 
@@ -105,83 +106,83 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
 
     list.push({
       id: 'ssh-password',
-      title: text('SSH password authentication', 'المصادقة بكلمة المرور عبر SSH'),
+      title: t('xwhmSecurity.securityAdvisor.sshPasswordAuthentication'),
       category: 'ssh',
       status: passwordAuth === false ? 'ok' : passwordAuth === true ? 'warn' : 'info',
       summary:
         passwordAuth === false
-          ? text('Password authentication is disabled; key-based SSH is enforced.', 'تم تعطيل تسجيل الدخول بكلمة مرور؛ المصادقة بالمفتاح مفعّلة.')
+          ? t('xwhmSecurity.securityAdvisor.passwordAuthenticationDisabledKeybasedSsh')
           : passwordAuth === true
-            ? text('Password authentication is enabled on sshd. Prefer SSH keys.', 'المصادقة بكلمة مرور مفعّلة على sshd. يُفضّل الاقتصار على المفاتيح.')
-            : text('Host SSH observation pending or unavailable.', 'ملاحظة SSH من المضيف قيد الانتظار أو غير متاحة.'),
+            ? t('xwhmSecurity.securityAdvisor.passwordAuthenticationEnabledSshdPrefer')
+            : t('xwhmSecurity.securityAdvisor.hostSshObservationPendingUnavailable'),
       observed: passwordAuth === undefined ? null : passwordAuth ? 'yes' : 'no',
       route: '/whm/security/ssh',
     })
 
     list.push({
       id: 'ssh-root',
-      title: text('SSH root login policy', 'سياسة دخول root عبر SSH'),
+      title: t('xwhmSecurity.securityAdvisor.sshRootLoginPolicy'),
       category: 'ssh',
       status: rootLogin === undefined ? 'info' : rootLogin === 'yes' ? 'bad' : 'ok',
       summary:
         rootLogin !== undefined && rootLogin !== 'yes'
-          ? text('Direct root password sign-in is restricted.', 'تم تقييد دخول root المباشر بكلمة المرور.')
+          ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninRestricted')
           : rootLogin === 'yes'
-            ? text('Direct root password sign-in is permitted; restrict to prohibit-password or no.', 'دخول root بكلمة مرور مسموح به؛ يُنصح بتقييده.')
-            : text('Root login policy observation unavailable.', 'ملاحظة سياسة دخول root غير متاحة.'),
+            ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninPermitted')
+            : t('xwhmSecurity.securityAdvisor.rootLoginPolicyObservationUnavailable'),
       observed: rootLogin ?? null,
       route: '/whm/security/ssh',
     })
 
     list.push({
       id: 'firewall-state',
-      title: text('Host firewall (nftables)', 'جدار الحماية (nftables)'),
+      title: t('xwhmSecurity.securityAdvisor.hostFirewallNftables'),
       category: 'firewall',
       status: firewall?.enabled ? 'ok' : firewall ? 'bad' : 'info',
       summary: firewall?.enabled
-        ? text('Firewall ruleset is active ({count} rules).', 'قواعد جدار الحماية نشطة ({count} قاعدة).', {
+        ? t('xwhmSecurity.securityAdvisor.firewallRulesetActiveCountRules', {
             count: formatNum(firewall.rules.length),
           })
         : firewall
-          ? text('Host firewall is currently disabled.', 'جدار الحماية معطّل حاليًا على الخادم.')
-          : text('Firewall state unavailable.', 'حالة جدار الحماية غير متاحة.'),
+          ? t('xwhmSecurity.securityAdvisor.hostFirewallCurrentlyDisabled')
+          : t('xwhmSecurity.securityAdvisor.firewallStateUnavailable'),
       observed: firewall ? (firewall.enabled ? 'enabled' : 'disabled') : null,
       route: '/whm/security/firewall',
     })
 
     list.push({
       id: 'ssh-autoban',
-      title: text('SSH intrusion auto-ban', 'الحظر التلقائي لتسلل SSH'),
+      title: t('xwhmSecurity.securityAdvisor.sshIntrusionAutoban'),
       category: 'ssh',
       status: autoban?.policy?.enabled ? 'ok' : autoban ? 'warn' : 'info',
       summary: autoban?.policy?.enabled
-        ? text('Auto-ban is enabled ({failures} failures threshold).', 'الحظر التلقائي مفعّل (عتبة {failures} محاولة فاشلة).', {
+        ? t('xwhmSecurity.securityAdvisor.autobanEnabledFailuresFailuresThreshold', {
             failures: formatNum(autoban.policy.failures),
           })
         : autoban
-          ? text('SSH brute-force auto-ban is disabled.', 'الحظر التلقائي لمحاولات SSH الفاشلة معطّل.')
-          : text('SSH auto-ban status unavailable.', 'حالة الحظر التلقائي غير متاحة.'),
+          ? t('xwhmSecurity.securityAdvisor.sshBruteforceAutobanDisabled')
+          : t('xwhmSecurity.securityAdvisor.sshAutobanStatusUnavailable'),
       observed: autoban ? `${formatNum(autoban.banned.length)} banned` : null,
       route: '/whm/security/intrusion',
     })
 
     list.push({
       id: 'flood-protection',
-      title: text('Kernel flood & rate protection', 'الحماية من الإغراق ومعدل الاتصال'),
+      title: t('xwhmSecurity.securityAdvisor.kernelFloodRateProtection'),
       category: 'flood',
       status: flood?.policy?.enabled ? 'ok' : flood ? 'warn' : 'info',
       summary: flood?.policy?.enabled
-        ? text('Connection and rate limits are active in nftables.', 'حدود الاتصال ومعدل الطلبات نشطة في nftables.')
+        ? t('xwhmSecurity.securityAdvisor.connectionRateLimitsActiveNftables')
         : flood
-          ? text('Flood protection is disabled; enable connection rate caps.', 'الحماية من الإغراق معطلة؛ فعّل حدود معدل الاتصال.')
-          : text('Flood protection status unavailable.', 'حالة الحماية من الإغراق غير متاحة.'),
+          ? t('xwhmSecurity.securityAdvisor.floodProtectionDisabledEnableConnection')
+          : t('xwhmSecurity.securityAdvisor.floodProtectionStatusUnavailable'),
       observed: flood?.policy ? (flood.policy.enabled ? 'enabled' : 'disabled') : null,
       route: '/whm/security/flood',
     })
 
     list.push({
       id: 'waf-modsecurity',
-      title: text('Web application firewall (ModSecurity)', 'جدار حماية تطبيقات الويب (ModSecurity)'),
+      title: t('xwhmSecurity.securityAdvisor.webApplicationFirewallModsecurity'),
       category: 'waf',
       status: waf?.policy?.modsecurity
         ? waf.observation?.active?.modsecurity === false
@@ -192,11 +193,11 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
           : 'info',
       summary: waf?.policy?.modsecurity
         ? waf.observation?.active?.modsecurity === false
-          ? text('ModSecurity policy enabled, awaiting host connector verification.', 'سياسة ModSecurity مفعّلة وبانتظار التحقق من موصل المضيف.')
-          : text('ModSecurity WAF filtering is enabled.', 'تصفية جدار حماية تطبيقات الويب مفعّلة.')
+          ? t('xwhmSecurity.securityAdvisor.modsecurityPolicyEnabledAwaitingHost')
+          : t('xwhmSecurity.securityAdvisor.modsecurityWafFilteringEnabled')
         : waf
-          ? text('ModSecurity is currently disabled in WAF policy.', 'ModSecurity معطّل حاليًا في سياسة WAF.')
-          : text('WAF state unavailable.', 'حالة WAF غير متاحة.'),
+          ? t('xwhmSecurity.securityAdvisor.modsecurityCurrentlyDisabledWafPolicy')
+          : t('xwhmSecurity.securityAdvisor.wafStateUnavailable'),
       observed: waf?.policy ? (waf.policy.modsecurity ? 'on' : 'off') : null,
       route: '/whm/security/waf',
     })
@@ -207,7 +208,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       (accessSummary?.listeners.xmail ?? 0)
     list.push({
       id: 'panel-access',
-      title: text('Panel access & secret entrance', 'الوصول إلى اللوحة والمدخل السري'),
+      title: t('xwhmSecurity.securityAdvisor.panelAccessSecretEntrance'),
       category: 'access',
       status:
         accessSummary?.state === 'invalid'
@@ -217,12 +218,12 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
             : 'info',
       summary:
         accessSummary?.state === 'invalid'
-          ? text('Saved panel access configuration requires review.', 'إعدادات الوصول إلى اللوحة المحفوظة تتطلب مراجعة.')
+          ? t('xwhmSecurity.securityAdvisor.savedPanelAccessConfigurationRequires')
           : accessSummary?.entrancePath || allowCount > 0
-            ? text('Entrance gate or IP allowlist configured ({count} allowlist rules).', 'تم تكوين بوابة دخول أو قائمة سماح IP ({count} قاعدة).', {
+            ? t('xwhmSecurity.securityAdvisor.entranceGateIpAllowlistConfigured', {
                 count: formatNum(allowCount),
               })
-            : text('All panel listeners are currently open without IP allowlist or secret entrance.', 'جميع منافذ اللوحة مفتوحة حاليًا دون قائمة سماح أو مدخل سري.'),
+            : t('xwhmSecurity.securityAdvisor.allPanelListenersCurrentlyOpen'),
       observed: accessSummary ? `xWHM:${formatNum(accessSummary.listeners.xwhm)}` : null,
       route: '/whm/security/panel-access',
     })
@@ -230,7 +231,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
     const obsLimits = overview?.hostSample?.observedLimits
     list.push({
       id: 'account-isolation',
-      title: text('Account cgroup & kernel isolation', 'عزل الحسابات عبر cgroup والنواة'),
+      title: t('xwhmSecurity.securityAdvisor.accountCgroupKernelIsolation'),
       category: 'isolation',
       status:
         obsLimits?.status === 'verified'
@@ -240,20 +241,20 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
             : 'info',
       summary:
         obsLimits?.status === 'verified'
-          ? text('All checked accounts ({count}) pass cgroup resource boundaries.', 'اجتازت جميع الحسابات المفحوصة ({count}) حدود العزل.', {
+          ? t('xwhmSecurity.securityAdvisor.allCheckedAccountsCountPass', {
               count: formatNum(obsLimits.checkedAccounts),
             })
           : obsLimits?.status === 'gaps'
-            ? text('Resource limit gaps detected: {gaps}', 'تم رصد فجوات في حدود الموارد: {gaps}', {
+            ? t('xwhmSecurity.securityAdvisor.resourceLimitGapsDetectedGaps', {
                 gaps: obsLimits.gaps.join(', '),
               })
-            : text('Inspect per-account cgroup, UID, and shell jail posture.', 'افحص عزل cgroup ومعرّف المستخدم وحبس الصدفة لكل حساب.'),
+            : t('xwhmSecurity.securityAdvisor.inspectPeraccountCgroupUidShell'),
       observed: obsLimits?.status ?? null,
       route: '/whm/security/isolation',
     })
 
     return list
-  }, [ssh, overview, firewall, waf, flood, accessSummary, autoban, text, formatNum])
+  }, [ssh, overview, firewall, waf, flood, accessSummary, autoban, t, formatNum])
 
   const filtered = useMemo(() => {
     if (statusFilter === 'all') return checks
@@ -273,7 +274,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'title',
-        header: text('Security control', 'ضابط الأمان'),
+        header: t('xwhmSecurity.securityAdvisor.securityControl'),
         sortValue: (row) => row.title,
         mobileRole: 'primary',
         cell: (row) => (
@@ -285,7 +286,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       },
       {
         id: 'observed',
-        header: text('Observed', 'المرصود'),
+        header: t('xwhmSecurity.securityAdvisor.observed'),
         mobileRole: 'secondary',
         cell: (row) =>
           row.observed ? (
@@ -298,25 +299,25 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       },
       {
         id: 'status',
-        header: text('Posture', 'الحالة'),
+        header: t('xwhmSecurity.securityAdvisor.posture'),
         sortValue: (row) => row.status,
         mobileRole: 'metric',
         cell: (row) => {
           const tone: StatusTone = row.status
           const label =
             row.status === 'ok'
-              ? text('Protected', 'محمي')
+              ? t('xwhmSecurity.common.protected')
               : row.status === 'warn'
-                ? text('Review', 'للمراجعة')
+                ? t('xwhmSecurity.securityAdvisor.review')
                 : row.status === 'bad'
-                  ? text('Action needed', 'إجراء مطلوب')
-                  : text('Informational', 'معلوماتي')
+                  ? t('xwhmSecurity.securityAdvisor.actionNeeded')
+                  : t('xwhmSecurity.securityAdvisor.informational')
           return <StatusBadge tone={tone} label={label} />
         },
       },
       {
         id: 'actions',
-        header: text('Remediation', 'المعالجة'),
+        header: t('xwhmSecurity.securityAdvisor.remediation'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) =>
@@ -326,14 +327,14 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
                 to={row.route}
                 className="ds-btn ds-btn--secondary ds-btn--sm inline-flex items-center gap-1.5 no-underline"
               >
-                <span>{text('Open', 'فتح')}</span>
+                <span>{t('xwhmSecurity.securityAdvisor.open')}</span>
                 <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
               </Link>
             </div>
           ) : null,
       },
     ],
-    [text],
+    [t],
   )
 
   const overallTone: StatusTone = counts.bad > 0 ? 'bad' : counts.warn > 0 ? 'warn' : 'ok'
@@ -344,7 +345,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       statusPill={
         <StatusBadge
           tone={overallTone}
-          label={text('{ok} protected · {attention} attention', '{ok} محمي · {attention} يحتاج انتباهًا', {
+          label={t('xwhmSecurity.securityAdvisor.okProtectedAttentionAttention', {
             ok: formatNum(counts.ok),
             attention: formatNum(counts.warn + counts.bad),
           })}
@@ -354,7 +355,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Check again', 'إعادة الفحص'),
+        label: t('xwhmSecurity.common.checkAgain'),
         icon: <RefreshCw className="size-4" aria-hidden="true" />,
         onClick: () => void loadData(),
       }}
@@ -364,7 +365,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         columns={columns}
         getRowId={(row) => row.id}
         getRowLabel={(row) => row.title}
-        searchPlaceholder={text('Search security checks...', 'ابحث في فحوصات الأمان...')}
+        searchPlaceholder={t('xwhmSecurity.securityAdvisor.searchSecurityChecks')}
         searchMatcher={(row, q) =>
           row.title.toLowerCase().includes(q) || row.summary.toLowerCase().includes(q)
         }
@@ -372,13 +373,13 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
           <Select
             value={statusFilter}
             onValueChange={setStatusFilter}
-            ariaLabel={text('Filter by posture', 'تصفية حسب الحالة')}
+            ariaLabel={t('xwhmSecurity.securityAdvisor.filterPosture')}
             options={[
-              { value: 'all', label: text('All checks', 'جميع الفحوصات') },
-              { value: 'bad', label: text('Action needed', 'إجراء مطلوب') },
-              { value: 'warn', label: text('Review', 'للمراجعة') },
-              { value: 'ok', label: text('Protected', 'محمي') },
-              { value: 'info', label: text('Informational', 'معلوماتي') },
+              { value: 'all', label: t('xwhmSecurity.securityAdvisor.allChecks') },
+              { value: 'bad', label: t('xwhmSecurity.securityAdvisor.actionNeeded') },
+              { value: 'warn', label: t('xwhmSecurity.securityAdvisor.review') },
+              { value: 'ok', label: t('xwhmSecurity.common.protected') },
+              { value: 'info', label: t('xwhmSecurity.securityAdvisor.informational') },
             ]}
           />
         }

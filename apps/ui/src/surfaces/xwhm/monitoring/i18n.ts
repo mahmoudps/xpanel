@@ -1,26 +1,23 @@
-import { toAsciiDigits } from '../../../lib/formatters.ts'
+import { loadNamespace, translate } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import type { ServerHealthCheckId } from './types.ts'
 
-export function pick(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
+await loadNamespace('monitoringLabels')
 
 export function healthCheckLabel(id: ServerHealthCheckId, locale: LocaleCode): string {
-  const labels: Record<ServerHealthCheckId, readonly [string, string]> = {
-    load: ['CPU load average', 'معدل حمل المعالج'],
-    memory: ['Available memory', 'الذاكرة المتاحة'],
-    swap: ['Swap usage', 'استخدام مساحة التبديل'],
-    'disk-space': ['Disk space', 'مساحة القرص'],
-    'disk-inodes': ['Disk inodes', 'عقد الملفات (Inodes)'],
-    services: ['System services', 'خدمات النظام'],
-    drift: ['Configuration drift', 'انحراف الإعدادات'],
-    certificates: ['TLS certificates', 'شهادات TLS'],
-    reboot: ['Reboot requirement', 'الحاجة لإعادة التشغيل'],
-    bandwidth: ['Account bandwidth', 'استهلاك النطاق الترددي'],
+  const labels: Record<ServerHealthCheckId, string> = {
+    load: 'monitoringLabels.healthChecks.load',
+    memory: 'monitoringLabels.healthChecks.memory',
+    swap: 'monitoringLabels.healthChecks.swap',
+    'disk-space': 'monitoringLabels.healthChecks.diskSpace',
+    'disk-inodes': 'monitoringLabels.healthChecks.diskInodes',
+    services: 'monitoringLabels.healthChecks.services',
+    drift: 'monitoringLabels.healthChecks.drift',
+    certificates: 'monitoringLabels.healthChecks.certificates',
+    reboot: 'monitoringLabels.healthChecks.reboot',
+    bandwidth: 'monitoringLabels.healthChecks.bandwidth',
   }
-  const pair = labels[id]
-  return pick(locale, pair[0], pair[1])
+  return translate(locale, labels[id])
 }
 
 export function healthStateBadge(state: 'ok' | 'warning' | 'problem' | 'unavailable', locale: LocaleCode): {
@@ -29,13 +26,13 @@ export function healthStateBadge(state: 'ok' | 'warning' | 'problem' | 'unavaila
 } {
   switch (state) {
     case 'ok':
-      return { tone: 'ok', label: pick(locale, 'Healthy', 'سليم') }
+      return { tone: 'ok', label: translate(locale, 'monitoringLabels.healthStates.ok') }
     case 'warning':
-      return { tone: 'warn', label: pick(locale, 'Warning', 'تحذير') }
+      return { tone: 'warn', label: translate(locale, 'monitoringLabels.healthStates.warning') }
     case 'problem':
-      return { tone: 'bad', label: pick(locale, 'Problem', 'مشكلة') }
+      return { tone: 'bad', label: translate(locale, 'monitoringLabels.healthStates.problem') }
     default:
-      return { tone: 'neutral', label: pick(locale, 'Unavailable', 'غير متاح') }
+      return { tone: 'neutral', label: translate(locale, 'monitoringLabels.healthStates.unavailable') }
   }
 }
 
@@ -45,14 +42,14 @@ export function jobStatusBadge(status: 'queued' | 'running' | 'succeeded' | 'fai
 } {
   switch (status) {
     case 'queued':
-      return { tone: 'neutral', label: pick(locale, 'Queued', 'في الانتظار') }
+      return { tone: 'neutral', label: translate(locale, 'monitoringLabels.jobStatuses.queued') }
     case 'running':
-      return { tone: 'info', label: pick(locale, 'Running', 'قيد التنفيذ') }
+      return { tone: 'info', label: translate(locale, 'monitoringLabels.jobStatuses.running') }
     case 'succeeded':
-      return { tone: 'ok', label: pick(locale, 'Succeeded', 'نجحت') }
+      return { tone: 'ok', label: translate(locale, 'monitoringLabels.jobStatuses.succeeded') }
     case 'failed':
-      return { tone: 'bad', label: pick(locale, 'Failed', 'فشلت') }
+      return { tone: 'bad', label: translate(locale, 'monitoringLabels.jobStatuses.failed') }
     case 'cancelled':
-      return { tone: 'warn', label: pick(locale, 'Cancelled', 'ملغاة') }
+      return { tone: 'warn', label: translate(locale, 'monitoringLabels.jobStatuses.cancelled') }
   }
 }

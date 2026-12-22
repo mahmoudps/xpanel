@@ -25,6 +25,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { PanelAddress, type PanelBindingView } from './PanelAddress.tsx'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 type SecListener = 'xpanel' | 'xwhm' | 'xmail'
 
@@ -98,7 +99,7 @@ function formatAllowlistLines(entries: readonly SecAccessEntry[] | undefined): s
 }
 
 export function PanelAccessPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'allowlist' | 'gate' | 'temporary' | 'address'>('allowlist')
@@ -220,13 +221,13 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       allowlistForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('Panel IP allowlists saved', 'تم حفظ قوائم السماح للوحة'),
+        title: t('xwhmSecurity.panelAccess.panelIpAllowlistsSaved'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Allowlist refused', 'تم رفض قائمة السماح'),
+        title: t('xwhmSecurity.panelAccess.allowlistRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -242,7 +243,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Could not generate path', 'تعذر توليد المسار'),
+        title: t('xwhmSecurity.panelAccess.couldNotGeneratePath'),
         description: describeApiError(err, locale).message,
       })
     }
@@ -277,14 +278,14 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       gateForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('Access gate & entrance updated', 'تم تحديث بوابة الدخول والمدخل السري'),
+        title: t('xwhmSecurity.panelAccess.accessGateEntranceUpdated'),
       })
       setBasicPassword('')
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Gate update refused', 'تم رفض تحديث البوابة'),
+        title: t('xwhmSecurity.panelAccess.gateUpdateRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -296,7 +297,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       const res = await apiPost<TemporaryLoginRow & { url: string }>('/api/server/panel-access/temporary-logins', {
-        note: tempNote.trim() || text('Support session', 'جلسة دعم'),
+        note: tempNote.trim() || t('xwhmSecurity.panelAccess.supportSession'),
         lifetimeMinutes: Number(tempMinutes),
       })
       setIssuedUrl(res.url)
@@ -305,7 +306,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Could not issue link', 'تعذر إصدار الرابط'),
+        title: t('xwhmSecurity.panelAccess.couldNotIssueLink'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -318,19 +319,19 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       setSaving(true)
       try {
         await apiDelete(`/api/server/panel-access/temporary-logins/${encodeURIComponent(id)}`)
-        pushToast({ tone: 'ok', title: text('Temporary link revoked', 'تم إبطال الرابط المؤقت') })
+        pushToast({ tone: 'ok', title: t('xwhmSecurity.panelAccess.temporaryLinkRevoked') })
         await loadData()
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Revoke failed', 'فشل الإبطال'),
+          title: t('xwhmSecurity.panelAccess.revokeFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [locale, text, pushToast, loadData],
+    [locale, t, pushToast, loadData],
   )
 
   const toggleListener = (
@@ -351,7 +352,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'note',
-        header: text('Note / issuer', 'الوصف / المُصدر'),
+        header: t('xwhmSecurity.panelAccess.noteIssuer'),
         sortValue: (row) => row.note,
         mobileRole: 'primary',
         cell: (row) => (
@@ -363,7 +364,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       },
       {
         id: 'expiresAt',
-        header: text('Expires at', 'ينتهي في'),
+        header: t('xwhmSecurity.panelAccess.expires'),
         sortValue: (row) => row.expiresAt,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -374,24 +375,24 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       },
       {
         id: 'status',
-        header: text('State', 'الحالة'),
+        header: t('xwhmSecurity.common.state'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={row.revokedAt ? 'bad' : row.usedAt ? 'info' : 'ok'}
             label={
               row.revokedAt
-                ? text('Revoked', 'مُبطل')
+                ? t('xwhmSecurity.panelAccess.revoked')
                 : row.usedAt
-                  ? text('Used', 'مُستخدم')
-                  : text('Active', 'نشط')
+                  ? t('xwhmSecurity.panelAccess.used')
+                  : t('common.active')
             }
           />
         ),
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) =>
@@ -401,7 +402,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 disabled={saving}
-                aria-label={text('Revoke link', 'إبطال الرابط')}
+                aria-label={t('xwhmSecurity.panelAccess.revokeLink')}
                 onClick={() => void handleRevokeTemp(row.id)}
               >
                 <Trash2 className="size-4 text-bad" aria-hidden="true" />
@@ -410,7 +411,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
           ) : null,
       },
     ],
-    [text, formatTs, saving, handleRevokeTemp],
+    [t, formatTs, saving, handleRevokeTemp],
   )
 
   return (
@@ -422,8 +423,8 @@ export function PanelAccessPage(props: WorkspacePageProps) {
             tone={summary.state === 'read' ? 'ok' : 'bad'}
             label={
               summary.entrancePath
-                ? text('Secret entrance active', 'المدخل السري نشط')
-                : text('{count} allowlist rules', '{count} قاعدة سماح', {
+                ? t('xwhmSecurity.panelAccess.secretEntranceActive')
+                : t('xwhmSecurity.panelAccess.countAllowlistRules', {
                     count: formatNum(summary.listeners.xpanel + summary.listeners.xwhm + summary.listeners.xmail),
                   })
             }
@@ -434,7 +435,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void (tab === 'gate' ? handleSaveGate() : handleSaveAllowlists()),
@@ -442,7 +443,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'temp-login',
-          label: text('Create temporary login link', 'إنشاء رابط دخول مؤقت'),
+          label: t('xwhmSecurity.panelAccess.createTemporaryLoginLink'),
           icon: <KeyRound className="size-4" aria-hidden="true" />,
           onSelect: () => {
             setIssuedUrl(null)
@@ -451,7 +452,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -463,7 +464,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'allowlist',
-            label: text('IP allowlists', 'قوائم السماح لعناوين IP'),
+            label: t('xwhmSecurity.panelAccess.ipAllowlists'),
             content: (
               <div className="space-y-6">
                 {summary && secAccess && (
@@ -472,28 +473,28 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                     items={[
                       {
                         id: 'client-ip',
-                        label: text('Your current IP', 'عنوان IP الحالي الخاص بك'),
+                        label: t('xwhmSecurity.panelAccess.currentIp'),
                         value: secAccess.client.address ?? '—',
                         technical: true,
                       },
                       {
                         id: 'enforcement',
-                        label: text('Listener enforcement', 'إنفاذ المنفذ'),
+                        label: t('xwhmSecurity.panelAccess.listenerEnforcement'),
                         value:
                           secAccess.enforcement === 'api_listener'
-                            ? text('Active on API ingress', 'نشط على منفذ الدخول')
-                            : text('Not connected', 'غير متصل'),
+                            ? t('xwhmSecurity.panelAccess.activeApiIngress')
+                            : t('xwhmSecurity.panelAccess.notConnected'),
                       },
                       {
                         id: 'counts',
-                        label: text('Allowlist rules (xWHM / xPanel / xMail)', 'قواعد السماح'),
+                        label: t('xwhmSecurity.panelAccess.allowlistRulesXwhmXpanelXmail'),
                         value: `${formatNum(summary.listeners.xwhm)} / ${formatNum(summary.listeners.xpanel)} / ${formatNum(summary.listeners.xmail)}`,
                         technical: true,
                       },
                       {
                         id: 'entrance',
-                        label: text('Secret entrance', 'المدخل السري'),
-                        value: summary.entrancePath ? `/${summary.entrancePath}` : text('None (standard /login)', 'لا يوجد (/login الافتراضي)'),
+                        label: t('xwhmSecurity.panelAccess.secretEntrance'),
+                        value: summary.entrancePath ? `/${summary.entrancePath}` : t('xwhmSecurity.panelAccess.noneStandardLogin'),
                         technical: Boolean(summary.entrancePath),
                       },
                     ]}
@@ -502,31 +503,28 @@ export function PanelAccessPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={text('Per-listener IP allowlists', 'قوائم السماح لكل لوحة')}
-                    subtitle={text(
-                      'Leave a list empty to keep that panel open. Adding entries blocks unlisted IPs while protecting your current session from lockout.',
-                      'اترك القائمة فارغة لإبقاء اللوحة مفتوحة. إضافة عناوين يحظر ما عداها مع حماية جلستك الحالية من الإغلاق.',
-                    )}
+                    title={t('xwhmSecurity.panelAccess.perlistenerIpAllowlists')}
+                    subtitle={t('xwhmSecurity.panelAccess.leaveListEmptyKeepPanel')}
                   />
                   <CardBody>
                     <LiveFormNotice form={allowlistForm} className="mb-4" />
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                       <ListTextareaField
-                        label={text('xWHM (:2087) allowlist', 'قائمة سماح xWHM (:2087)')}
+                        label={t('xwhmSecurity.panelAccess.xwhm2087Allowlist')}
                         value={allowXwhm}
                         onChange={setAllowXwhm}
                         placeholder="203.0.113.0/24 # Office"
                         rows={5}
                       />
                       <ListTextareaField
-                        label={text('xPanel (:2083) allowlist', 'قائمة سماح xPanel (:2083)')}
+                        label={t('xwhmSecurity.panelAccess.xpanel2083Allowlist')}
                         value={allowXpanel}
                         onChange={setAllowXpanel}
                         placeholder="198.51.100.10 # VPN"
                         rows={5}
                       />
                       <ListTextareaField
-                        label={text('xMail (:2096) allowlist', 'قائمة سماح xMail (:2096)')}
+                        label={t('xwhmSecurity.panelAccess.xmail2096Allowlist')}
                         value={allowXmail}
                         onChange={setAllowXmail}
                         placeholder="192.0.2.0/24"
@@ -536,7 +534,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={() => void handleSaveAllowlists()}>
-                      {text('Save IP allowlists', 'حفظ قوائم السماح')}
+                      {t('xwhmSecurity.panelAccess.saveIpAllowlists')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -545,16 +543,13 @@ export function PanelAccessPage(props: WorkspacePageProps) {
           },
           {
             value: 'gate',
-            label: text('Secret entrance & Basic Auth gate', 'المدخل السري وبوابة المصادقة الأساسية'),
+            label: t('xwhmSecurity.panelAccess.secretEntranceBasicAuthGate'),
             content: (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <Card>
                   <CardHeader
-                    title={text('Secret security entrance', 'المدخل الأمني السري')}
-                    subtitle={text(
-                      'Require a custom secret path segment (min 8 chars with a digit) before showing the sign-in screen.',
-                      'يتطلب مسارًا سريًا مخصصًا (8 أحرف على الأقل مع رقم) قبل عرض شاشة تسجيل الدخول.',
-                    )}
+                    title={t('xwhmSecurity.panelAccess.secretSecurityEntrance')}
+                    subtitle={t('xwhmSecurity.panelAccess.requireCustomSecretPathSegment')}
                   />
                   <CardBody>
                     <div className="ds-form">
@@ -562,11 +557,11 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                       <Switch
                         checked={entranceEnabled}
                         onCheckedChange={setEntranceEnabled}
-                        label={text('Require secret entrance path', 'تفعيل مسار المدخل السري')}
+                        label={t('xwhmSecurity.panelAccess.requireSecretEntrancePath')}
                       />
                       <div className="flex flex-wrap items-end gap-2">
                         <Field
-                          label={text('Entrance path segment', 'مقطع مسار المدخل')}
+                          label={t('xwhmSecurity.panelAccess.entrancePathSegment')}
                           className="flex-1 min-w-[200px]"
                         >
                           {({ id }) => (
@@ -585,7 +580,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                           leadingIcon={<Shuffle className="size-4" aria-hidden="true" />}
                           onClick={() => void handleGenerateEntrance()}
                         >
-                          {text('Generate', 'توليد')}
+                          {t('xwhmSecurity.panelAccess.generate')}
                         </Button>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -601,23 +596,23 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                           </Button>
                         ))}
                       </div>
-                      <Field label={text('Unauthenticated gate response', 'استجابة الرفض عند عدم التصريح')}>
+                      <Field label={t('xwhmSecurity.panelAccess.unauthenticatedGateResponse')}>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={responseKind}
                             onValueChange={(v) => setResponseKind(v as typeof responseKind)}
                             options={[
-                              { value: 'not-found', label: text('404 Not Found', '404 Not Found (غير موجود)') },
-                              { value: 'forbidden', label: text('403 Forbidden', '403 Forbidden (وصول ممنوع)') },
-                              { value: 'blank', label: text('Blank page', 'صفحة فارغة') },
-                              { value: 'redirect', label: text('Redirect to HTTPS URL', 'إعادة توجيه إلى HTTPS') },
+                              { value: 'not-found', label: t('xwhmSecurity.panelAccess.404NotFound') },
+                              { value: 'forbidden', label: t('xwhmSecurity.common.403Forbidden') },
+                              { value: 'blank', label: t('xwhmSecurity.panelAccess.blankPage') },
+                              { value: 'redirect', label: t('xwhmSecurity.panelAccess.redirectHttpsUrl') },
                             ]}
                           />
                         )}
                       </Field>
                       {responseKind === 'redirect' && (
-                        <Field label={text('Redirect HTTPS URL', 'رابط إعادة التوجيه HTTPS')}>
+                        <Field label={t('xwhmSecurity.panelAccess.redirectHttpsUrlLabel')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -635,21 +630,18 @@ export function PanelAccessPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={text('Basic Auth gate & listener control', 'بوابة Basic Auth والتحكم بالمنافذ')}
-                    subtitle={text(
-                      'Add an extra HTTP Basic Authentication prompt or pause xPanel/xMail listeners.',
-                      'إضافة طبقة مصادقة HTTP Basic Auth أو إيقاف منفذي xPanel وxMail مؤقتًا.',
-                    )}
+                    title={t('xwhmSecurity.panelAccess.basicAuthGateListenerControl')}
+                    subtitle={t('xwhmSecurity.panelAccess.addExtraHttpBasicAuthentication')}
                   />
                   <CardBody>
                     <div className="ds-form">
                       <Switch
                         checked={basicAuthEnabled}
                         onCheckedChange={setBasicAuthEnabled}
-                        label={text('Enable HTTP Basic Auth gate', 'تفعيل بوابة HTTP Basic Auth')}
+                        label={t('xwhmSecurity.panelAccess.enableHttpBasicAuthGate')}
                       />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={text('Basic Auth username', 'اسم مستخدم Basic Auth')}>
+                        <Field label={t('xwhmSecurity.panelAccess.basicAuthUsername')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -661,8 +653,8 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         <Field
-                          label={text('Basic Auth password', 'كلمة مرور Basic Auth')}
-                          hint={text('Leave blank to keep existing password.', 'اتركه فارغًا للإبقاء على كلمة المرور الحالية.')}
+                          label={t('xwhmSecurity.panelAccess.basicAuthPassword')}
+                          hint={t('xwhmSecurity.panelAccess.leaveBlankKeepExistingPassword')}
                         >
                           {({ id }) => (
                             <Input
@@ -694,19 +686,19 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                         <Switch
                           checked={stopXpanel}
                           onCheckedChange={setStopXpanel}
-                          label={text('Pause xPanel (:2083) public sign-in', 'إيقاف تسجيل الدخول في xPanel (:2083)')}
+                          label={t('xwhmSecurity.panelAccess.pauseXpanel2083PublicSignin')}
                         />
                         <Switch
                           checked={stopXmail}
                           onCheckedChange={setStopXmail}
-                          label={text('Pause xMail (:2096) public sign-in', 'إيقاف تسجيل الدخول في xMail (:2096)')}
+                          label={t('xwhmSecurity.panelAccess.pauseXmail2096PublicSignin')}
                         />
                       </div>
                     </div>
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={() => void handleSaveGate()}>
-                      {text('Save gate settings', 'حفظ إعدادات البوابة')}
+                      {t('xwhmSecurity.panelAccess.saveGateSettings')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -715,12 +707,12 @@ export function PanelAccessPage(props: WorkspacePageProps) {
           },
           {
             value: 'address',
-            label: text('Address and ports', 'العنوان والمنافذ'),
+            label: t('xwhmSecurity.panelAccess.addressPorts'),
             content: <PanelAddress host={panelGate?.host ?? null} onChanged={loadData} />,
           },
           {
             value: 'temporary',
-            label: text('Temporary login links ({count})', 'روابط الدخول المؤقتة ({count})', {
+            label: t('xwhmSecurity.panelAccess.temporaryLoginLinksCount', {
               count: formatNum(panelGate?.temporaryLogins.length ?? 0),
             }),
             content: (
@@ -729,7 +721,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                 columns={tempColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.note || row.id}
-                searchPlaceholder={text('Search temporary links...', 'ابحث في الروابط المؤقتة...')}
+                searchPlaceholder={t('xwhmSecurity.panelAccess.searchTemporaryLinks')}
                 searchMatcher={(row, q) => row.note.toLowerCase().includes(q) || row.issuer.toLowerCase().includes(q)}
                 toolbarExtra={
                   <Button
@@ -741,7 +733,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                       setTempOpen(true)
                     }}
                   >
-                    {text('Issue temporary link', 'إصدار رابط مؤقت')}
+                    {t('xwhmSecurity.panelAccess.issueTemporaryLink')}
                   </Button>
                 }
               />
@@ -753,19 +745,16 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       <Dialog
         open={tempOpen}
         onOpenChange={setTempOpen}
-        title={text('Issue temporary root sign-in link', 'إصدار رابط دخول مؤقت للوحة')}
-        description={text(
-          'Single-use time-limited access link audited on every action.',
-          'رابط وصول مؤقت لمرة واحدة يتم تدقيق جميع إجراءاته.',
-        )}
+        title={t('xwhmSecurity.panelAccess.issueTemporaryRootSigninLink')}
+        description={t('xwhmSecurity.panelAccess.singleuseTimelimitedAccessLinkAudited')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setTempOpen(false)}>
-              {text('Close', 'إغلاق')}
+              {t('common.close')}
             </Button>
             {!issuedUrl && (
               <Button variant="primary" loading={saving} onClick={() => void handleCreateTemporaryLogin()}>
-                {text('Issue link', 'إصدار الرابط')}
+                {t('xwhmSecurity.panelAccess.issueLink')}
               </Button>
             )}
           </>
@@ -774,7 +763,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
         {issuedUrl ? (
           <div className="space-y-3">
             <p className="text-[13px] text-text-2">
-              {text('Copy this link now; it is shown only once.', 'انسخ هذا الرابط الآن؛ يُعرض لمرة واحدة فقط.')}
+              {t('xwhmSecurity.panelAccess.copyLinkNowShownOnly')}
             </p>
             <div className="flex items-center gap-2 rounded-control border border-line bg-subtle p-3">
               <span className="font-mono text-[12px] text-text break-all flex-1">
@@ -786,26 +775,26 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                 leadingIcon={<Copy className="size-3.5" aria-hidden="true" />}
                 onClick={() => {
                   void navigator.clipboard?.writeText(issuedUrl)
-                  pushToast({ tone: 'ok', title: text('Link copied', 'تم نسخ الرابط') })
+                  pushToast({ tone: 'ok', title: t('xwhmSecurity.panelAccess.linkCopied') })
                 }}
               >
-                {text('Copy', 'نسخ')}
+                {t('xwhmSecurity.panelAccess.copy')}
               </Button>
             </div>
           </div>
         ) : (
           <div className="ds-form">
-            <Field label={text('Session note', 'وصف الجلسة')}>
+            <Field label={t('xwhmSecurity.panelAccess.sessionNote')}>
               {({ id }) => (
                 <Input
                   id={id}
                   value={tempNote}
                   onChange={(e) => setTempNote(e.target.value)}
-                  placeholder={text('Vendor diagnostics', 'تشخيص الدعم الفني')}
+                  placeholder={t('xwhmSecurity.panelAccess.vendorDiagnostics')}
                 />
               )}
             </Field>
-            <Field label={text('Lifetime (minutes, 5-1440)', 'مدة الصلاحية (بالدقائق، 5-1440)')}>
+            <Field label={t('xwhmSecurity.panelAccess.lifetimeMinutes51440')}>
               {({ id }) => (
                 <Input
                   id={id}

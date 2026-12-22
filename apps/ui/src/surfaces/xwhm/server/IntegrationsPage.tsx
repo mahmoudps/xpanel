@@ -26,13 +26,14 @@ import {
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   parseCommaOrLineList,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface IntegrationEndpoint {
   readonly id?: string
@@ -177,7 +178,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     if (!epUrl.trim()) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Webhook URL is required', 'رابط Webhook مطلوب'),
+        title: translate(locale, 'xwhmServer.integrations.webhookUrlRequired'),
       })
       return
     }
@@ -208,13 +209,13 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Webhook endpoint saved', 'تم حفظ نقطة Webhook'),
+        title: translate(locale, 'xwhmServer.integrations.webhookEndpointSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save webhook endpoint', 'تعذر حفظ نقطة Webhook'),
+        title: translate(locale, 'xwhmServer.integrations.failedSaveWebhookEndpoint'),
         description: parsed.message,
       })
     } finally {
@@ -232,7 +233,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     await loadAll()
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Webhook endpoint removed', 'تمت إزالة نقطة Webhook'),
+      title: translate(locale, 'xwhmServer.integrations.webhookEndpointRemoved'),
     })
   }
 
@@ -243,14 +244,14 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
       await apiPost('/api/server/integrations/test', { id })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Test webhook sent', 'تم إرسال اختبار Webhook'),
+        title: translate(locale, 'xwhmServer.integrations.testWebhookSent'),
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Webhook test failed', 'فشل اختبار Webhook'),
+        title: translate(locale, 'xwhmServer.integrations.webhookTestFailed'),
         description: parsed.message,
       })
     } finally {
@@ -273,13 +274,13 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Metrics export settings saved', 'تم حفظ إعدادات تصدير القياسات'),
+        title: translate(locale, 'xwhmServer.integrations.metricsExportSettingsSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save metrics export', 'تعذر حفظ إعدادات القياسات'),
+        title: translate(locale, 'xwhmServer.integrations.failedSaveMetricsExport'),
         description: parsed.message,
       })
     } finally {
@@ -293,7 +294,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Sample rate must be between 0 and 1', 'يجب أن يكون معدل أخذ العينات بين 0 و 1'),
+        title: translate(locale, 'xwhmServer.integrations.sampleRateMustBetween0'),
       })
       return
     }
@@ -311,13 +312,13 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Error reporting configuration saved', 'تم حفظ إعدادات تقارير الأخطاء'),
+        title: translate(locale, 'xwhmServer.integrations.errorReportingConfigurationSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save error reporting', 'تعذر حفظ تقارير الأخطاء'),
+        title: translate(locale, 'xwhmServer.integrations.failedSaveErrorReporting'),
         description: parsed.message,
       })
     } finally {
@@ -331,13 +332,13 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
       await apiPost('/api/server/error-reporting/test')
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Synthetic error event dispatched', 'تم إرسال حدث خطأ تجريبي'),
+        title: translate(locale, 'xwhmServer.integrations.syntheticErrorEventDispatched'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Error reporting test failed', 'فشل اختبار تقارير الأخطاء'),
+        title: translate(locale, 'xwhmServer.integrations.errorReportingTestFailed'),
         description: parsed.message,
       })
     } finally {
@@ -349,27 +350,27 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'url',
-        header: bi(locale, 'Endpoint URL', 'رابط نقطة النهاية'),
+        header: translate(locale, 'xwhmServer.integrations.endpointUrl'),
         mobileRole: 'primary',
         sortValue: (row) => row.url,
         cell: (row) => <span className="font-mono text-[13px] break-all"><Bdi>{row.url}</Bdi></span>,
       },
       {
         id: 'events',
-        header: bi(locale, 'Events', 'الأحداث'),
+        header: translate(locale, 'xwhmServer.integrations.events'),
         mobileRole: 'secondary',
         cell: (row) => (
-          <span>{bi(locale, `${formatCount(row.events.length, locale)} subscribed`, `${formatCount(row.events.length, locale)} حدث`)}</span>
+          <span>{translate(locale, 'xwhmServer.integrations.eventscountSubscribed', { eventsCount: formatCount(row.events.length, locale) })}</span>
         ),
       },
       {
         id: 'active',
-        header: bi(locale, 'Status', 'الحالة'),
+        header: translate(locale, 'common.status'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={row.active ? 'ok' : 'neutral'}
-            label={row.active ? bi(locale, 'Active', 'نشط') : bi(locale, 'Paused', 'متوقف')}
+            label={row.active ? translate(locale, 'common.active') : translate(locale, 'xwhmServer.common.paused')}
           />
         ),
       },
@@ -421,7 +422,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Add webhook endpoint', 'إضافة نقطة Webhook'),
+          label: translate(locale, 'xwhmServer.integrations.addWebhookEndpoint'),
           icon: <Plus className="size-4" />,
           onClick: openAddDrawer,
           disabled: loading || !intData,
@@ -450,7 +451,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'webhooks',
-              label: bi(locale, 'Outbound webhooks', 'نقاط Webhook الصادرة'),
+              label: translate(locale, 'xwhmServer.integrations.outboundWebhooks'),
               content: (
                 <DataTable
                   rows={[...(intData?.endpoints ?? [])]}
@@ -458,15 +459,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                   getRowId={(r) => r.id ?? r.url}
                   getRowLabel={(r) => r.url}
                   searchable
-                  emptyTitle={bi(locale, 'No outbound webhooks configured', 'لا توجد نقاط Webhook صادرة مكونة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Deliver signed lifecycle and system events to external automation systems.',
-                    'أرسل أحداث دورة الحياة والنظام الموقعة إلى الأنظمة الخارجية.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmServer.integrations.noOutboundWebhooksConfigured')}
+                  emptyDescription={translate(locale, 'xwhmServer.integrations.deliverSignedLifecycleSystemEvents')}
                   emptyAction={
                     <Button variant="primary" onClick={openAddDrawer}>
-                      {bi(locale, 'Add webhook endpoint', 'إضافة نقطة Webhook')}
+                      {translate(locale, 'xwhmServer.integrations.addWebhookEndpoint')}
                     </Button>
                   }
                 />
@@ -474,16 +471,12 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
             },
             {
               value: 'metrics',
-              label: bi(locale, 'Prometheus metrics export', 'تصدير قياسات Prometheus'),
+              label: translate(locale, 'xwhmServer.integrations.prometheusMetricsExport'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Prometheus metrics scraping endpoint', 'نقطة نهاية قياسات Prometheus')}
-                    subtitle={bi(
-                      locale,
-                      `Served on ${metricsData?.path ?? '/api/metrics'} (scope: ${metricsData?.scope ?? 'metrics:read'}).`,
-                      `تعمل على المسار ${metricsData?.path ?? '/api/metrics'} (النطاق: ${metricsData?.scope ?? 'metrics:read'}).`,
-                    )}
+                    title={translate(locale, 'xwhmServer.integrations.prometheusMetricsScrapingEndpoint')}
+                    subtitle={translate(locale, 'xwhmServer.integrations.servedPathScopeScope', { path: metricsData?.path ?? '/api/metrics', scope: metricsData?.scope ?? 'metrics:read' })}
                     actions={<Activity className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
@@ -501,9 +494,9 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                         <Switch
                           checked={metricsEnabled}
                           onCheckedChange={setMetricsEnabled}
-                          label={bi(locale, 'Enable metrics export endpoint', 'تفعيل نقطة تصدير القياسات')}
+                          label={translate(locale, 'xwhmServer.integrations.enableMetricsExportEndpoint')}
                         />
-                        <Field label={bi(locale, 'Allowed scraper IP / CIDR addresses (one per line)', 'عناوين IP أو CIDR المسموح لها بالسحب')}>
+                        <Field label={translate(locale, 'xwhmServer.integrations.allowedScraperIpCidrAddresses')}>
                           {({ id }) => (
                             <textarea
                               id={id}
@@ -527,7 +520,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                       disabled={!metricsData}
                       onClick={() => void handleSaveMetrics()}
                     >
-                      {bi(locale, 'Save metrics export', 'حفظ تصدير القياسات')}
+                      {translate(locale, 'xwhmServer.integrations.saveMetricsExport')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -535,11 +528,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
             },
             {
               value: 'error-reporting',
-              label: bi(locale, 'Error telemetry (Sentry)', 'تقارير الأخطاء'),
+              label: translate(locale, 'xwhmServer.integrations.errorTelemetrySentry'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'External error reporting', 'تقارير الأخطاء الخارجية')}
+                    title={translate(locale, 'xwhmServer.integrations.externalErrorReporting')}
                     actions={<AlertTriangle className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
@@ -555,7 +548,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                     ) : (
                       <>
                         <Field
-                          label={bi(locale, 'Sentry DSN (leave empty to disable)', 'رابط DSN (اتركه فارغاً للتعطيل)')}
+                          label={translate(locale, 'xwhmServer.integrations.sentryDsnLeaveEmptyDisable')}
                         >
                           {({ id }) => (
                             <Input
@@ -568,7 +561,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={bi(locale, 'Environment tag', 'وسم البيئة')}>
+                          <Field label={translate(locale, 'xwhmServer.integrations.environmentTag')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -578,7 +571,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Sample rate (0.0 – 1.0)', 'معدل العينات (0.0 – 1.0)')}>
+                          <Field label={translate(locale, 'xwhmServer.integrations.sampleRate001')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -604,7 +597,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                       disabled={!errRepData}
                       onClick={() => void handleSaveErrorReporting()}
                     >
-                      {bi(locale, 'Save error reporting', 'حفظ تقارير الأخطاء')}
+                      {translate(locale, 'xwhmServer.integrations.saveErrorReporting')}
                     </Button>
                     <Button
                       variant="secondary"
@@ -613,7 +606,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                       disabled={!errRepData || !sentryDsn.trim()}
                       onClick={() => void handleTestErrorReporting()}
                     >
-                      {bi(locale, 'Send test event', 'إرسال حدث تجريبي')}
+                      {translate(locale, 'xwhmServer.integrations.sendTestEvent')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -627,8 +620,8 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         title={editingIndex !== null
-          ? bi(locale, 'Edit webhook endpoint', 'تعديل نقطة Webhook')
-          : bi(locale, 'New webhook endpoint', 'نقطة Webhook جديدة')}
+          ? translate(locale, 'xwhmServer.integrations.editWebhookEndpoint')
+          : translate(locale, 'xwhmServer.integrations.newWebhookEndpoint')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setDrawerOpen(false)}>{t('common.cancel')}</Button>
@@ -644,7 +637,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'HTTPS destination URL', 'رابط الوجهة HTTPS')} required>
+          <Field label={translate(locale, 'xwhmServer.integrations.httpsDestinationUrl')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -658,7 +651,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           </Field>
 
           <Field
-            label={bi(locale, 'Signing secret (optional on edit)', 'سر التوقيع (اختياري عند التعديل)')}
+            label={translate(locale, 'xwhmServer.integrations.signingSecretOptionalEdit')}
           >
             {({ id }) => (
               <Input
@@ -676,12 +669,12 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           <Switch
             checked={epActive}
             onCheckedChange={setEpActive}
-            label={bi(locale, 'Endpoint enabled', 'تفعيل نقطة النهاية')}
+            label={translate(locale, 'xwhmServer.integrations.endpointEnabled')}
           />
 
           <div className="space-y-2 pt-2 border-t border-border-1">
             <div className="text-[14px] font-medium">
-              {bi(locale, 'Events delivered', 'الأحداث المرسلة')}
+              {translate(locale, 'xwhmServer.integrations.eventsDelivered')}
             </div>
             {(intData?.events ?? []).map((ev) => (
               <Switch
@@ -705,12 +698,8 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTargetIndex(null)
         }}
-        title={bi(locale, 'Delete webhook endpoint', 'حذف نقطة Webhook')}
-        description={bi(
-          locale,
-          'Events are no longer sent to this address. This cannot be undone, but you can add it again.',
-          'لن تُرسل الأحداث إلى هذا العنوان. لا يمكن التراجع، لكن يمكنك إضافته من جديد.',
-        )}
+        title={translate(locale, 'xwhmServer.integrations.deleteWebhookEndpoint')}
+        description={translate(locale, 'xwhmServer.integrations.eventsNoLongerSentAddress')}
         targetLabel={deleteTargetIndex === null ? '' : intData?.endpoints[deleteTargetIndex]?.url ?? ''}
         confirmLabel={t('common.delete')}
         destructive

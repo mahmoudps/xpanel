@@ -28,13 +28,12 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { ApiError } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   formatMailCount,
   formatMailTimestamp,
   mailFolderLabel,
-  mailText,
 } from './i18n-mail.ts'
 import {
   createImapFolder,
@@ -46,6 +45,7 @@ import {
   setImapFolderSubscription,
 } from './mail-api.ts'
 import type { MailFolderView, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 const TOP_LEVEL_VALUE = '__top__'
 const DEPTH_PADDING_CLASS: readonly string[] = ['ps-0', 'ps-4', 'ps-8', 'ps-12']
@@ -114,7 +114,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         setUncertain(true)
         pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
       } else {
-        pushToast({ title: mailText(locale, 'folderCreated'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailMail.folderCreated'), tone: 'ok' })
       }
     } catch (err) {
       if (isUncertainApiError(err)) setUncertain(true)
@@ -147,7 +147,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         setUncertain(true)
         pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
       } else {
-        pushToast({ title: mailText(locale, 'folderRenamed'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailMail.folderRenamed'), tone: 'ok' })
       }
     } catch (err) {
       if (isUncertainApiError(err)) setUncertain(true)
@@ -167,7 +167,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         setUncertain(true)
         pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
       } else {
-        pushToast({ title: mailText(locale, 'folderSubscriptionUpdated'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailMail.folderSubscriptionUpdated'), tone: 'ok' })
       }
     } catch (err) {
       if (isUncertainApiError(err)) setUncertain(true)
@@ -190,7 +190,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
       setUncertain(true)
       pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
     } else {
-      pushToast({ title: mailText(locale, 'folderDeleted'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailMail.folderDeleted'), tone: 'ok' })
     }
   }
 
@@ -200,7 +200,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     const count = await emptySpecialFolder(emptyTarget)
     await loadFolders()
     pushToast({
-      title: mailText(locale, 'trashBulkSuccess', { count: formatMailCount(count, locale) }),
+      title: translate(locale, 'xmailMail.trashBulkSuccess', { count: formatMailCount(count, locale) }),
       tone: 'ok',
     })
   }
@@ -208,7 +208,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   const parentOptions = useMemo(() => {
     const folders = view?.folders ?? []
     return [
-      { value: TOP_LEVEL_VALUE, label: mailText(locale, 'topLevel') },
+      { value: TOP_LEVEL_VALUE, label: translate(locale, 'xmailMail.topLevel') },
       ...folders
         .filter(item => item.delimiter !== null)
         .map(item => ({
@@ -221,7 +221,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<MailFolderView>[]>(() => [
     {
       id: 'name',
-      header: mailText(locale, 'folderColName'),
+      header: translate(locale, 'xmailMail.folderColName'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: (row) => {
@@ -245,24 +245,24 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     },
     {
       id: 'type',
-      header: mailText(locale, 'folderColType'),
+      header: translate(locale, 'xmailMail.folderColType'),
       sortValue: row => (row.system ? 0 : 1),
       mobileRole: 'secondary',
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge
             tone={row.system ? 'info' : 'neutral'}
-            label={row.system ? mailText(locale, 'folderSystem') : mailText(locale, 'folderCustom')}
+            label={row.system ? translate(locale, 'xmailMail.folderSystem') : translate(locale, 'xmailMail.folderCustom')}
           />
           {!row.selectable && (
-            <StatusBadge tone="warn" label={mailText(locale, 'folderNonSelectable')} />
+            <StatusBadge tone="warn" label={translate(locale, 'xmailMail.folderNonSelectable')} />
           )}
         </div>
       ),
     },
     {
       id: 'messages',
-      header: mailText(locale, 'folderColMessages'),
+      header: translate(locale, 'xmailMail.folderColMessages'),
       sortValue: row => row.messages ?? -1,
       numeric: true,
       mobileRole: 'metric',
@@ -270,24 +270,24 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         row.messages !== null ? (
           <Bdi>{formatMailCount(row.messages, locale)}</Bdi>
         ) : (
-          <span className="text-muted">{mailText(locale, 'folderCountPending')}</span>
+          <span className="text-muted">{translate(locale, 'xmailMail.folderCountPending')}</span>
         ),
     },
     {
       id: 'unread',
-      header: mailText(locale, 'folderColUnread'),
+      header: translate(locale, 'xmailMail.folderColUnread'),
       sortValue: row => row.unseen ?? -1,
       numeric: true,
       cell: (row) =>
         row.unseen !== null ? (
           <Bdi>{formatMailCount(row.unseen, locale)}</Bdi>
         ) : (
-          <span className="text-muted">{mailText(locale, 'folderCountPending')}</span>
+          <span className="text-muted">{translate(locale, 'xmailMail.folderCountPending')}</span>
         ),
     },
     {
       id: 'subscribed',
-      header: mailText(locale, 'folderColSubscribed'),
+      header: translate(locale, 'xmailMail.folderColSubscribed'),
       cell: (row) =>
         row.subscribed === null ? (
           <span className="text-muted">{t('common.unavailable')}</span>
@@ -295,14 +295,14 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           <Switch
             checked={row.subscribed}
             disabled={mutating || uncertain || stale}
-            label={row.subscribed ? mailText(locale, 'folderShown') : mailText(locale, 'folderHidden')}
+            label={row.subscribed ? translate(locale, 'xmailMail.folderShown') : translate(locale, 'xmailMail.folderHidden')}
             onCheckedChange={(checked) => void handleToggleSubscription(row, checked)}
           />
         ),
     },
     {
       id: 'actions',
-      header: mailText(locale, 'folderColActions'),
+      header: translate(locale, 'xmailMail.folderColActions'),
       align: 'end',
       mobileRole: 'actions',
       cell: (row) => {
@@ -310,7 +310,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         if (row.selectable) {
           items.push({
             id: 'open',
-            label: mailText(locale, 'folderOpenInbox'),
+            label: translate(locale, 'xmailMail.folderOpenInbox'),
             icon: <FolderOpen className="size-4" />,
             onSelect: () => {
               void navigate(`/mail/inbox?folder=${encodeURIComponent(row.folder)}`)
@@ -320,7 +320,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         if (!row.system) {
           items.push({
             id: 'rename',
-            label: mailText(locale, 'folderRenameAction'),
+            label: translate(locale, 'xmailMail.folderRenameAction'),
             icon: <Pencil className="size-4" />,
             disabled: mutating || uncertain || stale,
             onSelect: () => {
@@ -334,7 +334,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           const specialFolder = row.folder
           items.push({
             id: 'empty',
-            label: specialFolder === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk'),
+            label: specialFolder === 'Trash' ? translate(locale, 'xmailMail.emptyTrash') : translate(locale, 'xmailMail.emptyJunk'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             disabled: mutating || uncertain || stale || row.messages === 0,
@@ -344,7 +344,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         if (!row.system && row.children === 0) {
           items.push({
             id: 'delete',
-            label: mailText(locale, 'folderDeleteAction'),
+            label: translate(locale, 'xmailMail.folderDeleteAction'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             disabled: mutating || uncertain || stale,
@@ -368,7 +368,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: mailText(locale, 'createFolder'),
+          label: translate(locale, 'xmailMail.createFolder'),
           icon: <FolderPlus className="size-4" />,
           disabled: loading || mutating || uncertain || stale || Boolean(error),
           onClick: () => {
@@ -379,7 +379,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'refresh',
-            label: mailText(locale, 'refresh'),
+            label: translate(locale, 'xmailMail.refresh'),
             icon: <RotateCw className="size-4" />,
             onSelect: () => {
               setUncertain(false)
@@ -388,7 +388,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           },
           {
             id: 'empty-trash',
-            label: mailText(locale, 'emptyTrash'),
+            label: translate(locale, 'xmailMail.emptyTrash'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             disabled: loading || mutating || uncertain || stale || Boolean(error),
@@ -396,7 +396,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           },
           {
             id: 'empty-junk',
-            label: mailText(locale, 'emptyJunk'),
+            label: translate(locale, 'xmailMail.emptyJunk'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             disabled: loading || mutating || uncertain || stale || Boolean(error),
@@ -437,11 +437,11 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             view ? (
               <div className="flex flex-wrap items-center gap-3 text-[12px] leading-[18px] text-muted tabular-nums">
                 <span>
-                  {mailText(locale, 'folderTotalCount')}:{' '}
+                  {translate(locale, 'xmailMail.folderTotalCount')}:{' '}
                   <Bdi>{formatMailCount(view.folders.length, locale)}</Bdi>
                 </span>
                 <span>
-                  {mailText(locale, 'folderObservedAt')}:{' '}
+                  {translate(locale, 'xmailMail.folderObservedAt')}:{' '}
                   <span data-ds-ts="true">
                     <Bdi>{formatMailTimestamp(view.observedAt, locale)}</Bdi>
                   </span>
@@ -458,8 +458,8 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!mutating) setCreateOpen(open)
         }}
-        title={mailText(locale, 'createFolder')}
-        description={mailText(locale, 'createFolderDesc')}
+        title={translate(locale, 'xmailMail.createFolder')}
+        description={translate(locale, 'xmailMail.createFolderDesc')}
         footer={
           <>
             <Button variant="secondary" disabled={mutating} onClick={() => setCreateOpen(false)}>
@@ -472,7 +472,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
               loading={mutating}
               disabled={mutating || !createName.trim()}
             >
-              {mailText(locale, 'createFolder')}
+              {translate(locale, 'xmailMail.createFolder')}
             </Button>
           </>
         }
@@ -480,9 +480,9 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         <form id="xmail-create-folder-form" onSubmit={(e) => void handleCreate(e)} className="ds-form">
           {createError && <ErrorState message={createError} />}
           <Field
-            label={mailText(locale, 'folderName')}
+            label={translate(locale, 'xmailMail.folderName')}
             required
-            hint={mailText(locale, 'folderNameHint')}
+            hint={translate(locale, 'xmailMail.folderNameHint')}
           >
             {({ id, describedBy, invalid }) => (
               <Input
@@ -498,7 +498,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={mailText(locale, 'parentFolder')}>
+          <Field label={translate(locale, 'xmailMail.parentFolder')}>
             {({ id, describedBy }) => (
               <Select
                 id={id}
@@ -519,7 +519,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!mutating && !open) setRenameTarget(null)
         }}
-        title={mailText(locale, 'renameFolder')}
+        title={translate(locale, 'xmailMail.renameFolder')}
         description={renameTarget?.name}
         footer={
           <>
@@ -541,9 +541,9 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         <form id="xmail-rename-folder-form" onSubmit={(e) => void handleRename(e)} className="ds-form">
           {renameError && <ErrorState message={renameError} />}
           <Field
-            label={mailText(locale, 'newFolderName')}
+            label={translate(locale, 'xmailMail.newFolderName')}
             required
-            hint={mailText(locale, 'folderNameHint')}
+            hint={translate(locale, 'xmailMail.folderNameHint')}
           >
             {({ id, describedBy, invalid }) => (
               <Input
@@ -569,16 +569,16 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={mailText(locale, 'deleteFolder')}
+        title={translate(locale, 'xmailMail.deleteFolder')}
         description={
           deleteTarget && deleteTarget.messages !== null && deleteTarget.messages > 0
-            ? mailText(locale, 'deleteNonEmptyHint', {
+            ? translate(locale, 'xmailMail.deleteNonEmptyHint', {
                 count: formatMailCount(deleteTarget.messages, locale),
               })
-            : mailText(locale, 'deleteFolderConfirmBody')
+            : translate(locale, 'xmailMail.deleteFolderConfirmBody')
         }
         targetLabel={deleteTarget?.folder ?? ''}
-        confirmLabel={mailText(locale, 'folderDeleteAction')}
+        confirmLabel={translate(locale, 'xmailMail.folderDeleteAction')}
         destructive
         onConfirm={handleConfirmDelete}
       />
@@ -590,14 +590,14 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setEmptyTarget(null)
         }}
-        title={mailText(locale, 'emptyFolderConfirmTitle', {
+        title={translate(locale, 'xmailMail.emptyFolderConfirmTitle', {
           folder: emptyTarget ? mailFolderLabel(emptyTarget, locale) : '',
         })}
-        description={mailText(locale, 'emptyFolderConfirmBody', {
+        description={translate(locale, 'xmailMail.emptyFolderConfirmBody', {
           folder: emptyTarget ? mailFolderLabel(emptyTarget, locale) : '',
         })}
         targetLabel={emptyTarget ?? ''}
-        confirmLabel={emptyTarget === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk')}
+        confirmLabel={emptyTarget === 'Trash' ? translate(locale, 'xmailMail.emptyTrash') : translate(locale, 'xmailMail.emptyJunk')}
         destructive
         onConfirm={handleConfirmEmpty}
       />

@@ -13,6 +13,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ApacheRequest {
   slot: number
@@ -68,8 +69,8 @@ function Workers({ apache }: { apache: ApacheStatus }) {
   return (
     <Card>
       <CardHeader
-        title={t('webStatus.workers')}
-        subtitle={t('webStatus.workerCounts', { busy: formatNumber(apache.busy, locale), idle: formatNumber(apache.idle, locale) })}
+        title={t('xwhmMonitoring.webStatus.workers')}
+        subtitle={t('xwhmMonitoring.webStatus.workerCounts', { busy: formatNumber(apache.busy, locale), idle: formatNumber(apache.idle, locale) })}
       />
       <CardBody className="space-y-4">
         <svg aria-hidden="true" className="h-3 w-full rounded" viewBox={`0 0 ${apache.scoreboard.length} 1`} preserveAspectRatio="none">
@@ -82,7 +83,7 @@ function Workers({ apache }: { apache: ApacheStatus }) {
             <li key={code} className="inline-flex items-center gap-2">
               <svg aria-hidden="true" className="size-3"><circle cx="6" cy="6" r="6" fill={`var(${color})`} /></svg>
               <Bdi className="font-mono">{code}</Bdi>
-              {t(`webStatus.modes.${label}`)}
+              {t(`xwhmMonitoring.webStatus.modes.${label}`)}
               <Bdi className="font-semibold tabular-nums">{formatNumber(count, locale)}</Bdi>
             </li>
           ))}
@@ -94,10 +95,10 @@ function Workers({ apache }: { apache: ApacheStatus }) {
 
 function CurrentRequests({ apache }: { apache: ApacheStatus }) {
   const { t, locale } = useI18n()
-  const mode = (row: ApacheRequest) => t(`webStatus.modes.${modes[row.mode][0]}`)
+  const mode = (row: ApacheRequest) => t(`xwhmMonitoring.webStatus.modes.${modes[row.mode][0]}`)
   const columns: DataTableColumn<ApacheRequest>[] = [
     {
-      id: 'request', header: t('webStatus.site'), mobileRole: 'primary', sortValue: row => row.virtualHost ?? '',
+      id: 'request', header: t('xwhmMonitoring.webStatus.site'), mobileRole: 'primary', sortValue: row => row.virtualHost ?? '',
       cell: row => (
         <div className="wrap-anywhere">
           <Bdi className="font-semibold">{row.virtualHost ?? '—'}</Bdi>
@@ -106,7 +107,7 @@ function CurrentRequests({ apache }: { apache: ApacheStatus }) {
       ),
     },
     {
-      id: 'client', header: t('webStatus.client'), mobileRole: 'secondary', sortValue: row => row.client ?? '',
+      id: 'client', header: t('xwhmMonitoring.webStatus.client'), mobileRole: 'secondary', sortValue: row => row.client ?? '',
       cell: row => (
         <div className="wrap-anywhere">
           <Bdi>{row.client ?? '—'}</Bdi>
@@ -115,12 +116,12 @@ function CurrentRequests({ apache }: { apache: ApacheStatus }) {
       ),
     },
     {
-      id: 'elapsed', header: t('webStatus.elapsed'), mobileRole: 'metric', numeric: true, sortValue: row => row.elapsedMs ?? -1,
+      id: 'elapsed', header: t('xwhmMonitoring.webStatus.elapsed'), mobileRole: 'metric', numeric: true, sortValue: row => row.elapsedMs ?? -1,
       cell: row => (
         <div>
           {mode(row)}
           <div className="text-muted tabular-nums">
-            {row.elapsedMs === null ? '—' : t('webStatus.milliseconds', { value: formatNumber(row.elapsedMs, locale) })}
+            {row.elapsedMs === null ? '—' : t('xwhmMonitoring.webStatus.milliseconds', { value: formatNumber(row.elapsedMs, locale) })}
           </div>
         </div>
       ),
@@ -129,19 +130,19 @@ function CurrentRequests({ apache }: { apache: ApacheStatus }) {
   return (
     <section className="space-y-4">
       <div>
-        <h2 className="text-[20px] font-semibold">{t('webStatus.current')} <Bdi>({formatNumber(apache.activeRequests, locale)})</Bdi></h2>
-        <p className="text-[13px] text-muted">{t('webStatus.redaction')}</p>
-        {apache.truncated && <p role="status">{t('webStatus.truncated', { count: formatNumber(apache.requests.length, locale) })}</p>}
+        <h2 className="text-[20px] font-semibold">{t('xwhmMonitoring.webStatus.current')} <Bdi>({formatNumber(apache.activeRequests, locale)})</Bdi></h2>
+        <p className="text-[13px] text-muted">{t('xwhmMonitoring.webStatus.redaction')}</p>
+        {apache.truncated && <p role="status">{t('xwhmMonitoring.webStatus.truncated', { count: formatNumber(apache.requests.length, locale) })}</p>}
       </div>
       <DataTable
         rows={apache.requests}
         columns={columns}
         getRowId={row => String(row.slot)}
         getRowLabel={row => [row.virtualHost, row.request, row.client, row.pid, mode(row)].join(' ')}
-        scrollRegionLabel={t('webStatus.current')}
-        searchPlaceholder={t('webStatus.search')}
-        emptyTitle={t('webStatus.empty')}
-        emptyDescription={t('webStatus.emptyDetail')}
+        scrollRegionLabel={t('xwhmMonitoring.webStatus.current')}
+        searchPlaceholder={t('xwhmMonitoring.webStatus.search')}
+        emptyTitle={t('xwhmMonitoring.webStatus.empty')}
+        emptyDescription={t('xwhmMonitoring.webStatus.emptyDetail')}
       />
     </section>
   )
@@ -156,35 +157,35 @@ export function WebStatusSnapshot({ snapshot }: { snapshot: WebStatus }) {
       {apache ? (
         <>
           <StatStrip items={[
-            { id: 'version', label: t('webStatus.version'), value: <Bdi>{apache.version}</Bdi> },
-            { id: 'uptime', label: t('webStatus.uptime'), value: formatDuration(apache.uptimeSeconds, locale) },
-            { id: 'requests', label: t('webStatus.requestsRate'), value: <Bdi>{rate(apache.requestsPerSecond)}</Bdi>,
-              helper: t('webStatus.requestsTotal', { count: formatNumber(apache.accesses, locale) }) },
-            { id: 'bytes', label: t('webStatus.bytesRate'), value: <Bdi>{rate(apache.bytesPerSecond)}</Bdi>,
+            { id: 'version', label: t('xwhmMonitoring.webStatus.version'), value: <Bdi>{apache.version}</Bdi> },
+            { id: 'uptime', label: t('xwhmMonitoring.webStatus.uptime'), value: formatDuration(apache.uptimeSeconds, locale) },
+            { id: 'requests', label: t('xwhmMonitoring.webStatus.requestsRate'), value: <Bdi>{rate(apache.requestsPerSecond)}</Bdi>,
+              helper: t('xwhmMonitoring.webStatus.requestsTotal', { count: formatNumber(apache.accesses, locale) }) },
+            { id: 'bytes', label: t('xwhmMonitoring.webStatus.bytesRate'), value: <Bdi>{rate(apache.bytesPerSecond)}</Bdi>,
               helper: <Bdi>{formatBytes(apache.bytes, locale)}</Bdi> },
           ]} />
           <Workers apache={apache} />
           <CurrentRequests apache={apache} />
         </>
       ) : (
-        <ErrorState hostGated title={t('webStatus.workers')}
-          message={engine === 'openlitespeed' ? t('webStatus.otherEngine') : t('webStatus.apacheMissing')} />
+        <ErrorState hostGated title={t('xwhmMonitoring.webStatus.workers')}
+          message={engine === 'openlitespeed' ? t('xwhmMonitoring.webStatus.otherEngine') : t('xwhmMonitoring.webStatus.apacheMissing')} />
       )}
       {nginx ? (
         <Card>
-          <CardHeader title={t('webStatus.edge')} subtitle={t('webStatus.edgeDetail')} />
+          <CardHeader title={t('xwhmMonitoring.webStatus.edge')} subtitle={t('xwhmMonitoring.webStatus.edgeDetail')} />
           <CardBody>
             <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
               {edgeCounters.map(id => (
                 <div key={id} className="space-y-2">
-                  <dt className="text-[13px] text-muted">{t(`webStatus.nginx.${id}`)}</dt>
+                  <dt className="text-[13px] text-muted">{t(`xwhmMonitoring.webStatus.nginx.${id}`)}</dt>
                   <dd className="font-semibold tabular-nums wrap-anywhere"><Bdi>{formatNumber(nginx[id], locale)}</Bdi></dd>
                 </div>
               ))}
             </dl>
           </CardBody>
         </Card>
-      ) : <ErrorState hostGated title={t('webStatus.edge')} message={t('webStatus.nginxMissing')} />}
+      ) : <ErrorState hostGated title={t('xwhmMonitoring.webStatus.edge')} message={t('xwhmMonitoring.webStatus.nginxMissing')} />}
     </>
   )
 }
@@ -202,11 +203,11 @@ export default function WebStatusPage(props: WorkspacePageProps) {
     <div className="space-y-8">
       <PageHeader title={title} breadcrumbs={breadcrumbs}
         statusPill={!loading && <LiveReadState state={state} />}
-        subtitle={snapshot && <>{t('webStatus.sampled')} <Bdi>{formatDateTime(snapshot.observedAt, locale)}</Bdi></>}
+        subtitle={snapshot && <>{t('xwhmMonitoring.webStatus.sampled')} <Bdi>{formatDateTime(snapshot.observedAt, locale)}</Bdi></>}
         primaryAction={{ label: t('common.refresh'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }}
       />
       {loading ? <TableSkeleton /> : snapshot ? <WebStatusSnapshot snapshot={snapshot} /> :
-        <ErrorState message={t('webStatus.failed')} onRetry={reload} />}
+        <ErrorState message={t('xwhmMonitoring.webStatus.failed')} onRetry={reload} />}
     </div>
   )
 }

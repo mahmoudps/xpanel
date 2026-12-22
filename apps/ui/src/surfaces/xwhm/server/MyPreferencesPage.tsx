@@ -23,13 +23,14 @@ import { DEFAULT_UI_THEME } from '../../../themes/registry.ts'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 import { StatisticsLocksCard } from './StatisticsLocksCard.tsx'
 import {
-  bi,
   builtInThemeLabel,
   extractErrorInfo,
   formatTimestamp,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { DEFAULT_OFFERED_LOCALES, translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface AdminPreferencesResponse {
   readonly state: string
@@ -118,13 +119,13 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'),
+        title: translate(locale, 'xwhmServer.myPreferences.preferencesSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save preferences', 'تعذر حفظ التفضيلات'),
+        title: translate(locale, 'xwhmServer.common.failedSavePreferences'),
         description: parsed.message,
       })
     } finally {
@@ -145,13 +146,13 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Workspace skin preference saved', 'تم حفظ تفضيل مظهر الواجهة'),
+        title: translate(locale, 'xwhmServer.myPreferences.workspaceSkinPreferenceSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save workspace appearance', 'تعذر حفظ مظهر الواجهة'),
+        title: translate(locale, 'xwhmServer.myPreferences.failedSaveWorkspaceAppearance'),
         description: parsed.message,
       })
     } finally {
@@ -166,7 +167,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save preferences', 'حفظ التفضيلات'),
+          label: translate(locale, 'xwhmServer.myPreferences.savePreferences'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePreferences(),
           disabled: loading || savingPrefs || !prefsData,
@@ -193,53 +194,46 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
         <div data-ds-dashboard="true" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-7">
             <CardHeader
-              title={bi(locale, 'Administrator workspace preferences', 'تفضيلات مساحة عمل المسؤول')}
-              subtitle={bi(
-                locale,
-                `Last saved: ${formatTimestamp(prefsData?.updatedAt, locale)}`,
-                `آخر حفظ: ${formatTimestamp(prefsData?.updatedAt, locale)}`,
-              )}
+              title={translate(locale, 'xwhmServer.myPreferences.administratorWorkspacePreferences')}
+              subtitle={translate(locale, 'xwhmServer.myPreferences.lastSavedUpdatedat', { updatedAt: formatTimestamp(prefsData?.updatedAt, locale) })}
               actions={<SlidersHorizontal className="size-4 text-text-2" />}
             />
             <CardBody className="ds-form">
               <LiveFormNotice form={prefsForm} />
-              <Field label={bi(locale, 'Interface language', 'لغة الواجهة')}>
+              <Field label={translate(locale, 'xwhmServer.myPreferences.interfaceLanguage')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={language}
                     onValueChange={(v) => setPrefLanguage(v as 'en' | 'ar')}
-                    options={[
-                      { value: 'en', label: 'English (LTR)' },
-                      { value: 'ar', label: 'العربية (RTL)' },
-                    ]}
+                    options={DEFAULT_OFFERED_LOCALES.map(item => ({ value: item.tag, label: `${item.nativeName} (${item.dir.toUpperCase()})` }))}
                   />
                 )}
               </Field>
 
-              <Field label={bi(locale, 'Color scheme', 'نمط الألوان')}>
+              <Field label={translate(locale, 'xwhmServer.myPreferences.colorScheme')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={theme}
                     onValueChange={(v) => setPrefTheme(v as 'light' | 'dark')}
                     options={[
-                      { value: 'light', label: bi(locale, 'Light', 'فاتح') },
-                      { value: 'dark', label: bi(locale, 'Dark', 'داكن') },
+                      { value: 'light', label: translate(locale, 'xwhmServer.common.light') },
+                      { value: 'dark', label: translate(locale, 'xwhmServer.common.dark') },
                     ]}
                   />
                 )}
               </Field>
 
-              <Field label={bi(locale, 'Information density', 'كثافة العرض')}>
+              <Field label={translate(locale, 'xwhmServer.myPreferences.informationDensity')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={density}
                     onValueChange={(v) => setPrefDensity(v as 'comfortable' | 'compact')}
                     options={[
-                      { value: 'comfortable', label: bi(locale, 'Comfortable', 'مريح') },
-                      { value: 'compact', label: bi(locale, 'Compact', 'مضغوط') },
+                      { value: 'comfortable', label: translate(locale, 'xwhmServer.common.comfortable') },
+                      { value: 'compact', label: translate(locale, 'xwhmServer.common.compact') },
                     ]}
                   />
                 )}
@@ -252,7 +246,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
                 loading={savingPrefs}
                 onClick={() => void handleSavePreferences()}
               >
-                {bi(locale, 'Save preferences', 'حفظ التفضيلات')}
+                {translate(locale, 'xwhmServer.myPreferences.savePreferences')}
               </Button>
             </CardFooter>
           </Card>
@@ -260,16 +254,12 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
           {uiPrefsData ? (
             <Card className="lg:col-span-5">
               <CardHeader
-                title={bi(locale, 'Shell presentation variant', 'نمط عرض الغلاف')}
-                subtitle={bi(
-                  locale,
-                  `Last saved: ${formatTimestamp(uiPrefsData.updatedAt, locale)}`,
-                  `آخر حفظ: ${formatTimestamp(uiPrefsData.updatedAt, locale)}`,
-                )}
+                title={translate(locale, 'xwhmServer.myPreferences.shellPresentationVariant')}
+                subtitle={translate(locale, 'xwhmServer.myPreferences.lastSavedUpdatedat', { updatedAt: formatTimestamp(uiPrefsData.updatedAt, locale) })}
               />
               <CardBody className="ds-form">
                 <LiveFormNotice form={uiThemeForm} />
-                <Field label={bi(locale, 'Interface preset', 'النمط المختار')}>
+                <Field label={translate(locale, 'xwhmServer.myPreferences.interfacePreset')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -290,7 +280,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
                   loading={savingUiTheme}
                   onClick={() => void handleSaveUiTheme()}
                 >
-                  {bi(locale, 'Save shell preset', 'حفظ نمط الغلاف')}
+                  {translate(locale, 'xwhmServer.myPreferences.saveShellPreset')}
                 </Button>
               </CardFooter>
             </Card>

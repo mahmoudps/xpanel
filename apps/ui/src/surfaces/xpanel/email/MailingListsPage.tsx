@@ -24,9 +24,9 @@ import {
   extractDomainList,
   getErrorDetail,
   LtrCode,
-  useEmailTx,
 } from './shared.tsx'
 import type { DomainItem, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface MailingListRecord {
   readonly id: string
@@ -75,8 +75,7 @@ interface HeldQueueRow {
 }
 
 export function MailingListsPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadLists } = useLiveResource(async (signal) => {
@@ -167,7 +166,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         archiveEnabled: createArchive,
       })
       pushToast({
-        title: tx('Mailing list created', 'تم إنشاء القائمة البريدية'),
+        title: t('xpanelEmail.mailingLists.mailingListCreated'),
         description: `${createName.trim().toLowerCase()}@${createDomain}`,
         tone: 'ok',
       })
@@ -230,7 +229,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
       )
       setModData(updated)
       pushToast({
-        title: tx('List policy saved', 'تم حفظ سياسة القائمة'),
+        title: t('xpanelEmail.mailingLists.listPolicySaved'),
         description: modList.address,
         tone: 'ok',
       })
@@ -252,7 +251,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
       )
       setQueueRows(Array.isArray(res.rows) ? res.rows : [])
     } catch (err) {
-      setModError(getErrorDetail(err, tx('Queue requires an active host agent.', 'تتطلب مراجعة قائمة الانتظار وكيل خادم متصل.')).message)
+      setModError(getErrorDetail(err, t('xpanelEmail.mailingLists.queueRequiresActiveHostAgent')).message)
     } finally {
       setQueueLoading(false)
     }
@@ -265,7 +264,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         op: 'act',
         args: { action, ids: [messageId] },
       })
-      pushToast({ title: tx('Moderation action applied', 'تم تطبيق إجراء الإشراف'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.mailingLists.moderationActionApplied'), tone: 'ok' })
       await loadHeldQueue()
     } catch (err) {
       setModError(getErrorDetail(err, t('states.errorDefaultBody')).message)
@@ -282,7 +281,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         password: pwValue,
       })
       pushToast({
-        title: tx('List administrator password set', 'تم تعيين كلمة مرور مدير القائمة'),
+        title: t('xpanelEmail.mailingLists.listAdministratorPasswordSet'),
         description: pwTarget.address,
         tone: 'ok',
       })
@@ -299,11 +298,11 @@ export function MailingListsPage(props: WorkspacePageProps) {
     if (!compositeRevision) return
     try {
       await apiPost('/api/account/mailx/mail-tools/lists', { expectedRevision: compositeRevision })
-      pushToast({ title: tx('Mailing list routing applied', 'تم تطبيق توجيه القوائم البريدية'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.mailingLists.mailingListRoutingApplied'), tone: 'ok' })
       await loadLists()
     } catch (err) {
       pushToast({
-        title: tx('Could not apply routing', 'تعذر تطبيق التوجيه'),
+        title: t('xpanelEmail.mailingLists.couldNotApplyRouting'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -313,7 +312,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<MailingListRecord>[]>(() => [
     {
       id: 'address',
-      header: tx('List address', 'عنوان القائمة'),
+      header: t('xpanelEmail.mailingLists.listAddress'),
       sortValue: row => row.address,
       mobileRole: 'primary',
       cell: row => (
@@ -325,7 +324,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
     },
     {
       id: 'members',
-      header: tx('Subscribers', 'المشتركون'),
+      header: t('xpanelEmail.mailingLists.subscribers'),
       numeric: true,
       sortValue: row => row.members.length,
       mobileRole: 'metric',
@@ -333,7 +332,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
     },
     {
       id: 'moderation',
-      header: tx('Posting policy', 'سياسة النشر'),
+      header: t('xpanelEmail.mailingLists.postingPolicy'),
       sortValue: row => row.moderation,
       mobileRole: 'secondary',
       cell: row => (
@@ -341,17 +340,17 @@ export function MailingListsPage(props: WorkspacePageProps) {
           tone={row.moderation === 'open' ? 'info' : row.moderation === 'moderated' ? 'warn' : 'neutral'}
           label={
             row.moderation === 'open'
-              ? tx('Open', 'مفتوحة')
+              ? t('xpanelEmail.mailingLists.open')
               : row.moderation === 'moderated'
-                ? tx('Moderated', 'خاضعة للإشراف')
-                : tx('Members only', 'للأعضاء فقط')
+                ? t('xpanelEmail.mailingLists.moderated')
+                : t('xpanelEmail.mailingLists.membersOnly')
           }
         />
       ),
     },
     {
       id: 'delivery',
-      header: tx('Delivery', 'التسليم'),
+      header: t('xpanelEmail.mailingLists.delivery'),
       cell: row => {
         if (deliveryError) return <StatusBadge tone="neutral" label={t('states.unavailable')} />
         const delivery = deliveryMap[row.address.toLowerCase()]
@@ -373,13 +372,13 @@ export function MailingListsPage(props: WorkspacePageProps) {
               void openModeration(row)
             }}
           >
-            {tx('Manage', 'إدارة')}
+            {t('xpanelEmail.mailingLists.manage')}
           </Button>
           <ActionMenu
             items={[
               {
                 id: 'moderation',
-                label: tx('Subscribers & moderation', 'المشتركون والإشراف'),
+                label: t('xpanelEmail.mailingLists.subscribersModeration'),
                 icon: <Shield className="size-4" />,
                 onSelect: () => {
                   void openModeration(row)
@@ -387,7 +386,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
               },
               {
                 id: 'password',
-                label: tx('Set admin password', 'تعيين كلمة مرور المدير'),
+                label: t('xpanelEmail.mailingLists.setAdminPassword'),
                 icon: <KeyRound className="size-4" />,
                 onSelect: () => {
                   setPwTarget(row)
@@ -407,13 +406,13 @@ export function MailingListsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [t, tx, locale, deliveryMap, deliveryError])
+  ], [t, locale, deliveryMap, deliveryError])
 
   return (
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: tx('Create list', 'إنشاء قائمة'),
+        label: t('xpanelEmail.mailingLists.createList'),
         icon: <Plus className="size-4" />,
         disabled: domains.length === 0,
         onClick: () => {
@@ -424,7 +423,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'apply',
-          label: tx('Apply list routing', 'تطبيق توجيه القوائم'),
+          label: t('xpanelEmail.mailingLists.applyListRouting'),
           disabled: !compositeRevision,
           onSelect: () => {
             void handleApplyDelivery()
@@ -465,13 +464,10 @@ export function MailingListsPage(props: WorkspacePageProps) {
             getRowId={r => r.id}
             getRowLabel={r => r.address}
             searchable
-            searchPlaceholder={tx('Search mailing lists...', 'ابحث عن القوائم البريدية...')}
+            searchPlaceholder={t('xpanelEmail.mailingLists.searchMailingLists')}
             searchMatcher={(r, q) => r.address.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)}
-            emptyTitle={tx('No mailing lists yet', 'لا توجد قوائم بريدية بعد')}
-            emptyDescription={tx(
-              'Create a mailing list to distribute messages to a group of subscribers.',
-              'أنشئ قائمة بريدية لتوزيع الرسائل على مجموعة من المشتركين.',
-            )}
+            emptyTitle={t('xpanelEmail.mailingLists.noMailingListsYet')}
+            emptyDescription={t('xpanelEmail.mailingLists.createMailingListDistributeMessages')}
             emptyAction={
               <Button
                 variant="primary"
@@ -480,7 +476,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 disabled={domains.length === 0}
                 onClick={() => setCreateOpen(true)}
               >
-                {tx('Create list', 'إنشاء قائمة')}
+                {t('xpanelEmail.mailingLists.createList')}
               </Button>
             }
           />
@@ -491,20 +487,20 @@ export function MailingListsPage(props: WorkspacePageProps) {
       <Drawer
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title={tx('Create mailing list', 'إنشاء قائمة بريدية')}
+        title={t('xpanelEmail.mailingLists.createMailingList')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={createPending}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="create-list-form" variant="primary" loading={createPending}>
-              {tx('Create list', 'إنشاء القائمة')}
+              {t('xpanelEmail.mailingLists.createListButton')}
             </Button>
           </>
         }
       >
         <form id="create-list-form" className="ds-form" onSubmit={e => { void handleCreateList(e) }}>
-          <Field label={tx('List name', 'اسم القائمة')} required>
+          <Field label={t('xpanelEmail.mailingLists.listName')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -517,7 +513,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Domain', 'النطاق')} required>
+          <Field label={t('xpanelEmail.common.domain')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -528,30 +524,30 @@ export function MailingListsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Posting policy', 'سياسة النشر')}>
+          <Field label={t('xpanelEmail.mailingLists.postingPolicy')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={createModeration}
                 onValueChange={v => setCreateModeration(v as 'members' | 'open' | 'moderated')}
                 options={[
-                  { value: 'members', label: tx('Members only', 'الأعضاء فقط') },
-                  { value: 'open', label: tx('Open to anyone', 'مفتوحة للجميع') },
-                  { value: 'moderated', label: tx('Moderated approval', 'بموافقة المشرف') },
+                  { value: 'members', label: t('xpanelEmail.mailingLists.membersOnlyLabel') },
+                  { value: 'open', label: t('xpanelEmail.mailingLists.openAnyone') },
+                  { value: 'moderated', label: t('xpanelEmail.mailingLists.moderatedApproval') },
                 ]}
               />
             )}
           </Field>
 
-          <Field label={tx('Self-subscription', 'الاشتراك الذاتي')}>
+          <Field label={t('xpanelEmail.mailingLists.selfsubscription')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={createSelfSub}
                 onValueChange={v => setCreateSelfSub(v === 'open' ? 'open' : 'closed')}
                 options={[
-                  { value: 'closed', label: tx('Closed (admin managed)', 'مغلق (بإدارة المدير)') },
-                  { value: 'open', label: tx('Open (members can subscribe)', 'مفتوح') },
+                  { value: 'closed', label: t('xpanelEmail.mailingLists.closedAdminManaged') },
+                  { value: 'open', label: t('xpanelEmail.mailingLists.openMembersSubscribe') },
                 ]}
               />
             )}
@@ -560,12 +556,12 @@ export function MailingListsPage(props: WorkspacePageProps) {
           <Switch
             checked={createArchive}
             onCheckedChange={setCreateArchive}
-            label={tx('Archive list messages', 'أرشفة رسائل القائمة')}
+            label={t('xpanelEmail.mailingLists.archiveListMessages')}
           />
 
           <Field
-            label={tx('Initial subscribers', 'المشتركون الأوليون')}
-            hint={tx('One email address per line.', 'عنوان بريد إلكتروني واحد في كل سطر.')}
+            label={t('xpanelEmail.mailingLists.initialSubscribers')}
+            hint={t('xpanelEmail.mailingLists.oneEmailAddressPerLine')}
           >
             {({ id }) => (
               <textarea
@@ -589,7 +585,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setModList(null)
         }}
-        title={tx('Subscribers & moderation', 'المشتركون والإشراف')}
+        title={t('xpanelEmail.mailingLists.subscribersModeration')}
         description={modList?.address}
         footer={
           modData ? (
@@ -612,10 +608,10 @@ export function MailingListsPage(props: WorkspacePageProps) {
           <div className="space-y-6">
             <div className="space-y-2">
               <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                {tx('Subscribers', 'المشتركون')} ({formatNumber(modData.members.length, locale)})
+                {t('xpanelEmail.mailingLists.subscribers')} ({formatNumber(modData.members.length, locale)})
               </h3>
               {modData.members.length === 0 ? (
-                <p className="text-[13px] text-muted">{tx('No subscribers in this list.', 'لا يوجد مشتركون في هذه القائمة.')}</p>
+                <p className="text-[13px] text-muted">{t('xpanelEmail.mailingLists.noSubscribersList')}</p>
               ) : (
                 <div className="max-h-40 overflow-y-auto rounded-control border border-line bg-subtle p-2 space-y-1">
                   {modData.members.map(member => (
@@ -628,36 +624,36 @@ export function MailingListsPage(props: WorkspacePageProps) {
             </div>
 
             <form id="list-moderation-form" className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSaveModeration(e) }}>
-              <Field label={tx('Posting policy', 'سياسة النشر')}>
+              <Field label={t('xpanelEmail.mailingLists.postingPolicy')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={modPostMode}
                     onValueChange={v => setModPostMode(v as 'open' | 'members' | 'moderated')}
                     options={[
-                      { value: 'members', label: tx('Members only', 'الأعضاء فقط') },
-                      { value: 'open', label: tx('Open to anyone', 'مفتوحة للجميع') },
-                      { value: 'moderated', label: tx('Moderated approval', 'بموافقة المشرف') },
+                      { value: 'members', label: t('xpanelEmail.mailingLists.membersOnlyLabel') },
+                      { value: 'open', label: t('xpanelEmail.mailingLists.openAnyone') },
+                      { value: 'moderated', label: t('xpanelEmail.mailingLists.moderatedApproval') },
                     ]}
                   />
                 )}
               </Field>
 
-              <Field label={tx('Self-subscription', 'الاشتراك الذاتي')}>
+              <Field label={t('xpanelEmail.mailingLists.selfsubscription')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={modSelfSub}
                     onValueChange={v => setModSelfSub(v === 'open' ? 'open' : 'closed')}
                     options={[
-                      { value: 'closed', label: tx('Closed', 'مغلق') },
-                      { value: 'open', label: tx('Open', 'مفتوح') },
+                      { value: 'closed', label: t('xpanelEmail.mailingLists.closed') },
+                      { value: 'open', label: t('xpanelEmail.mailingLists.openLabel') },
                     ]}
                   />
                 )}
               </Field>
 
-              <Field label={tx('Moderator addresses (one per line)', 'عناوين المشرفين (سطر لكل عنوان)')}>
+              <Field label={t('xpanelEmail.mailingLists.moderatorAddressesOnePerLine')}>
                 {({ id }) => (
                   <textarea
                     id={id}
@@ -670,7 +666,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 )}
               </Field>
 
-              <Field label={tx('Moderated members (one per line)', 'الأعضاء الخاضعون للإشراف')}>
+              <Field label={t('xpanelEmail.mailingLists.moderatedMembersOnePerLine')}>
                 {({ id }) => (
                   <textarea
                     id={id}
@@ -683,7 +679,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 )}
               </Field>
 
-              <Field label={tx('Max message size (bytes)', 'الحد الأقصى لحجم الرسالة (بايت)')}>
+              <Field label={t('xpanelEmail.mailingLists.maxMessageSizeBytes')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -699,29 +695,29 @@ export function MailingListsPage(props: WorkspacePageProps) {
               <Switch
                 checked={modBlockAuto}
                 onCheckedChange={setModBlockAuto}
-                label={tx('Block automated/bulk headers', 'حظر الرسائل الآلية')}
+                label={t('xpanelEmail.mailingLists.blockAutomatedBulkHeaders')}
               />
             </form>
 
             <div className="pt-4 border-t border-line space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                  {tx('Held moderation queue', 'قائمة الرسائل المعلّقة للإشراف')}
+                  {t('xpanelEmail.mailingLists.heldModerationQueue')}
                 </h3>
                 <Button variant="secondary" size="sm" loading={queueLoading} onClick={() => { void loadHeldQueue() }}>
-                  {tx('Load queue', 'جلب القائمة')}
+                  {t('xpanelEmail.mailingLists.loadQueue')}
                 </Button>
               </div>
               {queueRows !== null && (
                 queueRows.length === 0 ? (
-                  <EmptyState title={tx('Queue is empty', 'قائمة الانتظار فارغة')} />
+                  <EmptyState title={t('xpanelEmail.mailingLists.queueEmpty')} />
                 ) : (
                   <div className="space-y-2">
                     {queueRows.map(msg => (
                       <div key={msg.id} className="rounded-control border border-line bg-subtle p-3 space-y-2">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="font-medium text-text truncate">{msg.subject || tx('(No subject)', '(بدون موضوع)')}</p>
+                            <p className="font-medium text-text truncate">{msg.subject || t('xpanelEmail.common.noSubject')}</p>
                             <p className="text-[12px] text-muted">
                               <LtrCode>{msg.from}</LtrCode> · <LtrCode>{formatBytes(msg.size, locale)}</LtrCode> · <LtrCode>{formatDateTime(msg.at, locale)}</LtrCode>
                             </p>
@@ -735,7 +731,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                             leadingIcon={<Check className="size-3.5" />}
                             onClick={() => { void handleQueueDecision(msg.id, 'approve') }}
                           >
-                            {tx('Approve', 'موافقة')}
+                            {t('xpanelEmail.mailingLists.approve')}
                           </Button>
                           <Button
                             variant="danger"
@@ -743,7 +739,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                             leadingIcon={<XCircle className="size-3.5" />}
                             onClick={() => { void handleQueueDecision(msg.id, 'discard') }}
                           >
-                            {tx('Discard', 'تجاهل')}
+                            {t('common.discard')}
                           </Button>
                         </div>
                       </div>
@@ -762,7 +758,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setPwTarget(null)
         }}
-        title={tx('Set list administrator password', 'تعيين كلمة مرور مدير القائمة')}
+        title={t('xpanelEmail.mailingLists.setListAdministratorPassword')}
         description={pwTarget?.address}
         footer={
           <>
@@ -776,7 +772,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         }
       >
         <form id="list-pw-form" className="ds-form" onSubmit={e => { void handleSavePassword(e) }}>
-          <Field label={tx('New administrator password', 'كلمة مرور المدير الجديدة')} required>
+          <Field label={t('xpanelEmail.mailingLists.newAdministratorPassword')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -802,15 +798,15 @@ export function MailingListsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={tx('Delete mailing list', 'حذف القائمة البريدية')}
-        description={tx('The list, its subscribers and its moderation settings are deleted, and its address stops working.', 'تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل.')}
+        title={t('xpanelEmail.mailingLists.deleteMailingList')}
+        description={t('xpanelEmail.mailingLists.listSubscribersModerationSettingsDeleted')}
         targetLabel={deleteTarget?.address ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTarget) return
           await apiDelete(`/api/mail/mailing-lists/${encodeURIComponent(deleteTarget.id)}`)
-          pushToast({ title: tx('Mailing list deleted', 'تم حذف القائمة البريدية'), description: deleteTarget.address, tone: 'ok' })
+          pushToast({ title: t('xpanelEmail.mailingLists.mailingListDeleted'), description: deleteTarget.address, tone: 'ok' })
           await loadLists()
         }}
       />

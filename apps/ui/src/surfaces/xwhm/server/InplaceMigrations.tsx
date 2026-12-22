@@ -25,7 +25,9 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { useJobRun, type JobView } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
-import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export const INPLACE_PHASES = ['preflight', 'snapshot', 'stage', 'cutover', 'verify', 'cleanup'] as const
 export type InplacePhase = (typeof INPLACE_PHASES)[number]
@@ -120,55 +122,54 @@ const PANELS: Record<string, string> = {
   cyberpanel: 'CyberPanel',
 }
 
-const PHASES: Record<InplacePhase, readonly [string, string]> = {
-  preflight: ['Preflight', 'الفحص المسبق'],
-  snapshot: ['Snapshot', 'اللقطة'],
-  stage: ['Staging', 'التجهيز'],
-  cutover: ['Cutover', 'التحويل'],
-  verify: ['Verification', 'التحقق'],
-  cleanup: ['Cleanup', 'التنظيف'],
+const PHASES: Record<InplacePhase, string> = {
+  preflight: 'xwhmServer.inplaceMigrations.phases.preflight',
+  snapshot: 'xwhmServer.inplaceMigrations.phases.snapshot',
+  stage: 'xwhmServer.inplaceMigrations.phases.stage',
+  cutover: 'xwhmServer.inplaceMigrations.phases.cutover',
+  verify: 'xwhmServer.inplaceMigrations.phases.verify',
+  cleanup: 'xwhmServer.inplaceMigrations.phases.cleanup',
 }
 
 // The kinds of the mapping report and of the checks; an unknown kind reads as its words.
-const KINDS: Record<string, readonly [string, string]> = {
-  account: ['Account', 'الحساب'],
-  owner: ['Owner', 'المالك'],
-  shell: ['Shell access', 'الوصول إلى سطر الأوامر'],
-  limit: ['Limit', 'حد'],
-  feature: ['Feature', 'ميزة'],
-  domain: ['Domain', 'نطاق'],
-  mailbox: ['Mailbox', 'صندوق بريد'],
-  quota: ['Mailbox quota', 'حصة صندوق البريد'],
-  forwarder: ['Forwarder', 'إعادة توجيه'],
-  autoresponder: ['Autoresponder', 'رد تلقائي'],
-  database: ['Database', 'قاعدة بيانات'],
-  'database-user': ['Database user', 'مستخدم قاعدة بيانات'],
-  grant: ['Database grant', 'صلاحية قاعدة بيانات'],
-  ftp: ['FTP account', 'حساب FTP'],
-  cron: ['Scheduled job', 'مهمة مجدولة'],
-  zone: ['DNS zone', 'منطقة DNS'],
-  certificate: ['Certificate', 'شهادة'],
-  portal: ['Panel portal', 'بوابة اللوحة'],
-  site: ['Site', 'موقع'],
-  tls: ['HTTPS certificate', 'شهادة HTTPS'],
-  dns: ['DNS', 'DNS'],
-  smtp: ['SMTP', 'SMTP'],
-  imap: ['IMAP', 'IMAP'],
-  cleanup: ['Cleanup', 'التنظيف'],
+const KINDS: Record<string, string> = {
+  account: 'xwhmServer.inplaceMigrations.kinds.account',
+  owner: 'xwhmServer.inplaceMigrations.kinds.owner',
+  shell: 'xwhmServer.inplaceMigrations.kinds.shell',
+  limit: 'xwhmServer.inplaceMigrations.kinds.limit',
+  feature: 'xwhmServer.inplaceMigrations.kinds.feature',
+  domain: 'xwhmServer.inplaceMigrations.kinds.domain',
+  mailbox: 'xwhmServer.inplaceMigrations.kinds.mailbox',
+  quota: 'xwhmServer.inplaceMigrations.kinds.quota',
+  forwarder: 'xwhmServer.inplaceMigrations.kinds.forwarder',
+  autoresponder: 'xwhmServer.inplaceMigrations.kinds.autoresponder',
+  database: 'xwhmServer.inplaceMigrations.kinds.database',
+  'database-user': 'xwhmServer.inplaceMigrations.kinds.databaseUser',
+  grant: 'xwhmServer.inplaceMigrations.kinds.grant',
+  ftp: 'xwhmServer.inplaceMigrations.kinds.ftp',
+  cron: 'xwhmServer.inplaceMigrations.kinds.cron',
+  zone: 'xwhmServer.inplaceMigrations.kinds.zone',
+  certificate: 'xwhmServer.inplaceMigrations.kinds.certificate',
+  portal: 'xwhmServer.inplaceMigrations.kinds.portal',
+  site: 'xwhmServer.inplaceMigrations.kinds.site',
+  tls: 'xwhmServer.inplaceMigrations.kinds.tls',
+  dns: 'xwhmServer.inplaceMigrations.kinds.dns',
+  smtp: 'xwhmServer.inplaceMigrations.kinds.smtp',
+  imap: 'xwhmServer.inplaceMigrations.kinds.imap',
+  cleanup: 'xwhmServer.inplaceMigrations.kinds.cleanup',
 }
 
 export function panelLabel(locale: LocaleCode, panel: string): string {
-  return panel === 'generic' ? bi(locale, 'No control panel', 'بلا لوحة تحكم') : PANELS[panel] ?? panel
+  return panel === 'generic' ? translate(locale, 'xwhmServer.inplaceMigrations.noControlPanel') : PANELS[panel] ?? panel
 }
 
-const pair = (locale: LocaleCode, words: readonly [string, string]) => bi(locale, words[0], words[1])
-const phaseLabel = (locale: LocaleCode, phase: InplacePhase) => pair(locale, PHASES[phase])
-const kindLabel = (locale: LocaleCode, kind: string) => (KINDS[kind] ? pair(locale, KINDS[kind]) : stateLabel(locale, kind))
+const phaseLabel = (locale: LocaleCode, phase: InplacePhase) => translate(locale, PHASES[phase])
+const kindLabel = (locale: LocaleCode, kind: string) => (KINDS[kind] ? translate(locale, KINDS[kind]) : stateLabel(locale, kind))
 
 function passLabel(locale: LocaleCode, pass: InplaceCheck['pass']): string {
-  if (pass === 'before') return bi(locale, 'Before the cutover', 'قبل التحويل')
-  if (pass === 'after') return bi(locale, 'After the cutover', 'بعد التحويل')
-  return bi(locale, 'After the cleanup', 'بعد التنظيف')
+  if (pass === 'before') return translate(locale, 'xwhmServer.inplaceMigrations.beforeCutover')
+  if (pass === 'after') return translate(locale, 'xwhmServer.inplaceMigrations.afterCutover')
+  return translate(locale, 'xwhmServer.inplaceMigrations.afterCleanup')
 }
 
 function runTone(state: InplaceRunSummary['state']): StatusTone {
@@ -192,12 +193,15 @@ export function phaseStatus(locale: LocaleCode, phase: InplacePhase, detail: Inp
   }
   if (index < at) return { tone: 'ok', label: stateLabel(locale, 'done') }
   if (index === at) return { tone: runTone(detail.run.state), label: stateLabel(locale, detail.run.state) }
-  return { tone: 'neutral', label: bi(locale, 'Not reached', 'لم تبدأ') }
+  return { tone: 'neutral', label: translate(locale, 'xwhmServer.inplaceMigrations.notReached') }
 }
 
 export function checksSummary(locale: LocaleCode, checks: InplaceRunSummary['checks']): string {
-  const [p, f, n] = [checks.passed, checks.failed, checks.notProbed].map(v => formatCount(v, locale))
-  return bi(locale, `${p} passed, ${f} failed, ${n} not probed`, `نجح ${p}، فشل ${f}، لم يُفحص ${n}`)
+  return translate(locale, 'xwhmServer.inplaceMigrations.checksSummary', {
+    passed: formatCount(checks.passed, locale),
+    failed: formatCount(checks.failed, locale),
+    notProbed: formatCount(checks.notProbed, locale),
+  })
 }
 
 export function filterMapping(rows: readonly InplaceMapping[], filter: MappingFilter): readonly InplaceMapping[] {
@@ -212,21 +216,21 @@ const removalTarget = (item: InplaceRemoval) => item.path ?? item.package ?? ite
 /** The toast a finished verification, rollback or cleanup job ends with. */
 export function jobOutcome(locale: LocaleCode, action: InplaceAction, job: Pick<JobView, 'status' | 'error'>): ToastInput {
   const ok = job.status === 'succeeded'
-  const titles: Record<InplaceAction, readonly [string, string, string, string]> = {
-    verify: ['The checks ran again', 'أُعيد تشغيل الفحوص', 'The checks did not all pass', 'لم تنجح كل الفحوص'],
-    rollback: ['The previous panel is back', 'عادت اللوحة السابقة', 'The rollback did not finish', 'لم يكتمل التراجع'],
-    cleanup: ['The old panel was removed', 'أُزيلت اللوحة القديمة', 'The cleanup did not finish', 'لم يكتمل التنظيف'],
+  const titles: Record<InplaceAction, readonly [string, string]> = {
+    verify: ['xwhmServer.inplaceMigrations.titles.verify.checksRanAgain', 'xwhmServer.inplaceMigrations.titles.verify.checksDidNotAllPass'],
+    rollback: ['xwhmServer.inplaceMigrations.titles.rollback.previousPanelBack', 'xwhmServer.inplaceMigrations.titles.rollback.rollbackDidNotFinish'],
+    cleanup: ['xwhmServer.inplaceMigrations.titles.cleanup.oldPanelRemoved', 'xwhmServer.inplaceMigrations.titles.cleanup.cleanupDidNotFinish'],
   }
-  const [en, ar, failedEn, failedAr] = titles[action]
+  const [done, failed] = titles[action]
   return ok
-    ? { title: bi(locale, en, ar), tone: 'ok' }
-    : { title: bi(locale, failedEn, failedAr), description: job.error ?? undefined, tone: 'bad' }
+    ? { title: translate(locale, done), tone: 'ok' }
+    : { title: translate(locale, failed), description: job.error ?? undefined, tone: 'bad' }
 }
 
 function runningNote(locale: LocaleCode, action: InplaceAction): string {
-  if (action === 'verify') return bi(locale, 'The checks are running again. This view updates as they end.', 'تعمل الفحوص من جديد. يتحدّث هذا العرض عند انتهائها.')
-  if (action === 'rollback') return bi(locale, 'The rollback is running. xPanel stops when the previous panel comes back.', 'التراجع قيد التنفيذ. يتوقف xPanel عند عودة اللوحة السابقة.')
-  return bi(locale, 'The cleanup is running. This view updates as each step ends.', 'التنظيف قيد التنفيذ. يتحدّث هذا العرض عند انتهاء كل خطوة.')
+  if (action === 'verify') return translate(locale, 'xwhmServer.inplaceMigrations.checksRunningAgainViewUpdates')
+  if (action === 'rollback') return translate(locale, 'xwhmServer.inplaceMigrations.rollbackRunningXpanelStopsWhen')
+  return translate(locale, 'xwhmServer.inplaceMigrations.cleanupRunningViewUpdatesEach')
 }
 
 export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
@@ -238,7 +242,7 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
   const columns: DataTableColumn<InplaceRunSummary>[] = [
     {
       id: 'panel',
-      header: bi(locale, 'Old panel', 'اللوحة القديمة'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.oldPanel'),
       cell: run => (
         <div className="grid gap-1">
           <Bdi className="font-medium">{panelLabel(locale, run.panel)}</Bdi>
@@ -249,27 +253,27 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
     },
     {
       id: 'started',
-      header: bi(locale, 'Started', 'البدء'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.started'),
       cell: run => <Bdi>{formatTimestamp(run.createdAt, locale)}</Bdi>,
       sortValue: run => run.createdAt,
       mobileRole: 'secondary',
     },
-    { id: 'phase', header: bi(locale, 'Phase', 'المرحلة'), cell: run => phaseLabel(locale, run.phase) },
+    { id: 'phase', header: translate(locale, 'xwhmServer.common.phase'), cell: run => phaseLabel(locale, run.phase) },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmServer.common.state'),
       cell: run => <StatusBadge tone={runTone(run.state)} label={stateLabel(locale, run.state)} />,
       mobileRole: 'metric',
     },
-    { id: 'checks', header: bi(locale, 'Checks', 'الفحوص'), cell: run => checksSummary(locale, run.checks) },
+    { id: 'checks', header: translate(locale, 'xwhmServer.inplaceMigrations.checks'), cell: run => checksSummary(locale, run.checks) },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: run => (
         <Button size="sm" variant={run.id === selectedId ? 'primary' : 'secondary'} onClick={() => onOpen(run.id)}>
-          {bi(locale, 'Open', 'فتح')}
+          {translate(locale, 'xwhmServer.common.open')}
         </Button>
       ),
     },
@@ -281,7 +285,7 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
       getRowId={run => run.id}
       getRowLabel={run => panelLabel(locale, run.panel)}
       searchable={runs.length > 10}
-      emptyTitle={bi(locale, 'No in-place migration', 'لا يوجد ترحيل على هذا الخادم')}
+      emptyTitle={translate(locale, 'xwhmServer.inplaceMigrations.noInplaceMigration')}
     />
   )
 }
@@ -294,7 +298,7 @@ function MappingReport({ locale, rows }: { readonly locale: LocaleCode; readonly
   const columns: DataTableColumn<{ row: InplaceMapping; key: string }>[] = [
     {
       id: 'item',
-      header: bi(locale, 'Item', 'العنصر'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.item'),
       cell: ({ row }) => (
         <div className="grid gap-1 min-w-0">
           <Bdi className="font-medium font-mono wrap-anywhere">{row.subject}</Bdi>
@@ -308,7 +312,7 @@ function MappingReport({ locale, rows }: { readonly locale: LocaleCode; readonly
     },
     {
       id: 'source',
-      header: bi(locale, 'Old panel', 'اللوحة القديمة'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.oldPanel'),
       cell: ({ row }) => row.source === null ? '—' : <Bdi className="font-mono wrap-anywhere">{row.source}</Bdi>,
     },
     {
@@ -318,7 +322,7 @@ function MappingReport({ locale, rows }: { readonly locale: LocaleCode; readonly
     },
     {
       id: 'result',
-      header: bi(locale, 'Result', 'النتيجة'),
+      header: translate(locale, 'xwhmServer.common.result'),
       cell: ({ row }) => (
         <div className="grid gap-1 justify-items-start">
           <StatusBadge tone={MAPPING_TONES[row.state]} label={stateLabel(locale, row.state)} />
@@ -329,7 +333,7 @@ function MappingReport({ locale, rows }: { readonly locale: LocaleCode; readonly
       mobileRole: 'secondary',
     },
   ]
-  const any = (en: string, ar: string) => ({ value: '', label: bi(locale, en, ar) })
+  const any = (key: string) => ({ value: '', label: translate(locale, key) })
   return (
     <DataTable
       rows={shown}
@@ -340,26 +344,26 @@ function MappingReport({ locale, rows }: { readonly locale: LocaleCode; readonly
       toolbarExtra={
         <>
           <Select
-            ariaLabel={bi(locale, 'Account', 'الحساب')}
+            ariaLabel={translate(locale, 'xwhmServer.common.account')}
             value={filter.account}
             onValueChange={account => setFilter(f => ({ ...f, account }))}
-            options={[any('All accounts', 'كل الحسابات'), ...accounts.map(a => ({ value: a, label: a, technical: true }))]}
+            options={[any('xwhmServer.inplaceMigrations.allAccounts'), ...accounts.map(a => ({ value: a, label: a, technical: true }))]}
           />
           <Select
-            ariaLabel={bi(locale, 'Kind', 'النوع')}
+            ariaLabel={translate(locale, 'xwhmServer.inplaceMigrations.kind')}
             value={filter.kind}
             onValueChange={kind => setFilter(f => ({ ...f, kind }))}
-            options={[any('All kinds', 'كل الأنواع'), ...kinds.map(k => ({ value: k, label: kindLabel(locale, k) }))]}
+            options={[any('xwhmServer.inplaceMigrations.allKinds'), ...kinds.map(k => ({ value: k, label: kindLabel(locale, k) }))]}
           />
           <Select
-            ariaLabel={bi(locale, 'Result', 'النتيجة')}
+            ariaLabel={translate(locale, 'xwhmServer.common.result')}
             value={filter.state}
             onValueChange={state => setFilter(f => ({ ...f, state }))}
-            options={[any('All results', 'كل النتائج'), ...['same', 'converted', 'not-carried'].map(s => ({ value: s, label: stateLabel(locale, s) }))]}
+            options={[any('xwhmServer.inplaceMigrations.allResults'), ...['same', 'converted', 'not-carried'].map(s => ({ value: s, label: stateLabel(locale, s) }))]}
           />
         </>
       }
-      emptyTitle={bi(locale, 'No items match', 'لا توجد عناصر مطابقة')}
+      emptyTitle={translate(locale, 'xwhmServer.inplaceMigrations.noItemsMatch')}
     />
   )
 }
@@ -370,7 +374,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
   const columns: DataTableColumn<{ check: InplaceCheck; key: string }>[] = [
     {
       id: 'check',
-      header: bi(locale, 'Check', 'الفحص'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.check'),
       cell: ({ check }) => (
         <div className="grid gap-1 min-w-0">
           <Bdi className="font-medium font-mono wrap-anywhere">{check.subject}</Bdi>
@@ -379,22 +383,22 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
       ),
       mobileRole: 'primary',
     },
-    { id: 'pass', header: bi(locale, 'Pass', 'الجولة'), cell: ({ check }) => passLabel(locale, check.pass) },
+    { id: 'pass', header: translate(locale, 'xwhmServer.inplaceMigrations.pass'), cell: ({ check }) => passLabel(locale, check.pass) },
     {
       id: 'result',
-      header: bi(locale, 'Result', 'النتيجة'),
+      header: translate(locale, 'xwhmServer.common.result'),
       cell: ({ check }) => (
         <div className="flex flex-wrap gap-2">
           <StatusBadge tone={CHECK_TONES[check.state]} label={stateLabel(locale, check.state)} />
-          {check.critical && <StatusBadge tone="warn" label={bi(locale, 'Critical', 'حرج')} />}
+          {check.critical && <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.inplaceMigrations.critical')} />}
         </div>
       ),
       sortValue: ({ check }) => check.state,
       mobileRole: 'secondary',
     },
-    { id: 'before', header: bi(locale, 'Before', 'قبل'), cell: ({ check }) => value(check.before) },
-    { id: 'after', header: bi(locale, 'After', 'بعد'), cell: ({ check }) => value(check.after) },
-    { id: 'detail', header: bi(locale, 'Detail', 'التفاصيل'), cell: ({ check }) => check.detail ?? '—' },
+    { id: 'before', header: translate(locale, 'xwhmServer.inplaceMigrations.before'), cell: ({ check }) => value(check.before) },
+    { id: 'after', header: translate(locale, 'xwhmServer.inplaceMigrations.after'), cell: ({ check }) => value(check.after) },
+    { id: 'detail', header: translate(locale, 'xwhmServer.inplaceMigrations.detail'), cell: ({ check }) => check.detail ?? '—' },
   ]
   return (
     <DataTable
@@ -404,7 +408,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
       getRowLabel={entry => entry.check.subject}
       searchable={rows.length > 10}
       searchMatcher={({ check }, q) => [check.subject, check.kind, check.detail ?? ''].some(text => text.toLowerCase().includes(q))}
-      emptyTitle={bi(locale, 'No checks yet', 'لا توجد فحوص بعد')}
+      emptyTitle={translate(locale, 'xwhmServer.inplaceMigrations.noChecksYet')}
     />
   )
 }
@@ -414,7 +418,7 @@ function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly s
     { id: 'seq', header: '#', numeric: true, cell: step => formatCount(step.seq, locale), sortValue: step => step.seq },
     {
       id: 'step',
-      header: bi(locale, 'Step', 'الخطوة'),
+      header: translate(locale, 'xwhmServer.inplaceMigrations.step'),
       cell: step => (
         <div className="grid gap-1 min-w-0">
           <span className="font-medium wrap-anywhere">{step.name}</span>
@@ -427,12 +431,12 @@ function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly s
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmServer.common.state'),
       cell: step => <StatusBadge tone={STEP_TONES[step.state]} label={stateLabel(locale, step.state)} />,
       mobileRole: 'secondary',
     },
-    { id: 'started', header: bi(locale, 'Started', 'البدء'), cell: step => <Bdi>{formatTimestamp(step.startedAt, locale)}</Bdi> },
-    { id: 'ended', header: bi(locale, 'Ended', 'الانتهاء'), cell: step => <Bdi>{formatTimestamp(step.endedAt, locale)}</Bdi> },
+    { id: 'started', header: translate(locale, 'xwhmServer.inplaceMigrations.started'), cell: step => <Bdi>{formatTimestamp(step.startedAt, locale)}</Bdi> },
+    { id: 'ended', header: translate(locale, 'xwhmServer.inplaceMigrations.ended'), cell: step => <Bdi>{formatTimestamp(step.endedAt, locale)}</Bdi> },
   ]
   return (
     <DataTable
@@ -442,7 +446,7 @@ function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly s
       getRowLabel={step => step.name}
       searchable={steps.length > 10}
       searchMatcher={(step, q) => [step.name, step.detail ?? '', step.error ?? ''].some(text => text.toLowerCase().includes(q))}
-      emptyTitle={bi(locale, 'No steps yet', 'لا توجد خطوات بعد')}
+      emptyTitle={translate(locale, 'xwhmServer.inplaceMigrations.noStepsYet')}
     />
   )
 }
@@ -467,18 +471,18 @@ export function InplaceRunView(props: InplaceRunViewProps) {
   const { run } = detail
   const locked = busy || running !== null
   const title = run.panel === 'generic'
-    ? bi(locale, 'Migration of a server with no control panel', 'ترحيل خادم بلا لوحة تحكم')
-    : bi(locale, `Migration from ${panelLabel(locale, run.panel)}`, `الترحيل من ${panelLabel(locale, run.panel)}`)
+    ? translate(locale, 'xwhmServer.inplaceMigrations.migrationServerNoControlPanel')
+    : translate(locale, 'xwhmServer.inplaceMigrations.migrationPanel', { panel: panelLabel(locale, run.panel) })
   const facts: readonly (readonly [string, ReactNode])[] = [
-    [bi(locale, 'Run', 'التشغيل'), <Bdi className="font-mono wrap-anywhere">{run.id}</Bdi>],
-    [bi(locale, 'Started', 'البدء'), <Bdi>{formatTimestamp(run.createdAt, locale)}</Bdi>],
-    [bi(locale, 'Last change', 'آخر تغيير'), <Bdi>{formatTimestamp(run.updatedAt, locale)}</Bdi>],
-    [bi(locale, 'Accounts', 'الحسابات'), formatCount(run.accounts, locale)],
-    [bi(locale, 'Checks', 'الفحوص'), checksSummary(locale, run.checks)],
+    [translate(locale, 'xwhmServer.inplaceMigrations.run'), <Bdi className="font-mono wrap-anywhere">{run.id}</Bdi>],
+    [translate(locale, 'xwhmServer.inplaceMigrations.started'), <Bdi>{formatTimestamp(run.createdAt, locale)}</Bdi>],
+    [translate(locale, 'xwhmServer.inplaceMigrations.lastChange'), <Bdi>{formatTimestamp(run.updatedAt, locale)}</Bdi>],
+    [translate(locale, 'xwhmServer.common.accounts'), formatCount(run.accounts, locale)],
+    [translate(locale, 'xwhmServer.inplaceMigrations.checks'), checksSummary(locale, run.checks)],
   ]
   const blocked = [
-    !detail.rollback.possible && detail.rollback.reason ? bi(locale, `Rollback: ${detail.rollback.reason}`, `التراجع: ${detail.rollback.reason}`) : null,
-    !detail.cleanup.possible && detail.cleanup.reason ? bi(locale, `Cleanup: ${detail.cleanup.reason}`, `التنظيف: ${detail.cleanup.reason}`) : null,
+    !detail.rollback.possible && detail.rollback.reason ? translate(locale, 'xwhmServer.inplaceMigrations.rollbackReason', { reason: detail.rollback.reason }) : null,
+    !detail.cleanup.possible && detail.cleanup.reason ? translate(locale, 'xwhmServer.inplaceMigrations.cleanupReason', { reason: detail.cleanup.reason }) : null,
   ].filter((line): line is string => line !== null)
 
   return (
@@ -489,13 +493,13 @@ export function InplaceRunView(props: InplaceRunViewProps) {
         actions={
           <div className="inline-flex flex-wrap gap-2">
             <Button variant="secondary" leadingIcon={<ClipboardCheck className="size-4" aria-hidden="true" />} disabled={locked} onClick={props.onVerify}>
-              {bi(locale, 'Verify again', 'إعادة الفحص')}
+              {translate(locale, 'xwhmServer.inplaceMigrations.verifyAgain')}
             </Button>
             <Button variant="secondary" leadingIcon={<Trash2 className="size-4" aria-hidden="true" />} disabled={locked || !detail.cleanup.possible} onClick={props.onReviewCleanup}>
-              {bi(locale, 'Review cleanup', 'مراجعة التنظيف')}
+              {translate(locale, 'xwhmServer.inplaceMigrations.reviewCleanup')}
             </Button>
             <Button variant="ghost" leadingIcon={<RotateCcw className="size-4 rtl:-scale-x-100" aria-hidden="true" />} disabled={locked || !detail.rollback.possible} onClick={props.onRollback}>
-              {bi(locale, 'Roll back', 'تراجع')}
+              {translate(locale, 'xwhmServer.inplaceMigrations.rollBack')}
             </Button>
           </div>
         }
@@ -515,7 +519,7 @@ export function InplaceRunView(props: InplaceRunViewProps) {
             {blocked.map(line => <li key={line} className="wrap-anywhere">{line}</li>)}
           </ul>
         )}
-        <ol className="flex flex-wrap gap-4 list-none p-0" aria-label={bi(locale, 'Phases', 'المراحل')}>
+        <ol className="flex flex-wrap gap-4 list-none p-0" aria-label={translate(locale, 'xwhmServer.inplaceMigrations.phaseList')}>
           {INPLACE_PHASES.map(phase => {
             const status = phaseStatus(locale, phase, detail)
             return (
@@ -529,10 +533,10 @@ export function InplaceRunView(props: InplaceRunViewProps) {
         {removals && (
           <section className="grid gap-4 rounded-control border border-line p-4" aria-labelledby={`removals-${run.id}`}>
             <h3 id={`removals-${run.id}`} className="text-[16px] font-semibold text-text">
-              {bi(locale, 'The cleanup removes', 'يزيل التنظيف')}
+              {translate(locale, 'xwhmServer.inplaceMigrations.cleanupRemoves')}
             </h3>
             {removals.length === 0 ? (
-              <p className="text-sm text-text-2">{bi(locale, 'Nothing is left to remove.', 'لم يبقَ شيء لإزالته.')}</p>
+              <p className="text-sm text-text-2">{translate(locale, 'xwhmServer.inplaceMigrations.nothingLeftRemove')}</p>
             ) : (
               <ul className="grid gap-2 list-none p-0 md:grid-cols-2">
                 {removals.map((item, index) => (
@@ -545,10 +549,10 @@ export function InplaceRunView(props: InplaceRunViewProps) {
             )}
             <div className="flex flex-wrap gap-4">
               <Button variant="danger" leadingIcon={<Trash2 className="size-4" aria-hidden="true" />} disabled={locked} onClick={props.onCleanup}>
-                {bi(locale, 'Clean up', 'تنظيف')}
+                {translate(locale, 'xwhmServer.inplaceMigrations.cleanUp')}
               </Button>
               <Button variant="ghost" disabled={locked} onClick={props.onDismissRemovals}>
-                {bi(locale, 'Keep the old panel for now', 'الإبقاء على اللوحة القديمة الآن')}
+                {translate(locale, 'xwhmServer.inplaceMigrations.keepOldPanelNow')}
               </Button>
             </div>
           </section>
@@ -558,17 +562,17 @@ export function InplaceRunView(props: InplaceRunViewProps) {
           items={[
             {
               value: 'mapping',
-              label: bi(locale, `Account mapping (${formatCount(detail.mapping.length, locale)})`, `مطابقة الحسابات (${formatCount(detail.mapping.length, locale)})`),
+              label: translate(locale, 'xwhmServer.inplaceMigrations.accountMappingMappingcount', { mappingCount: formatCount(detail.mapping.length, locale) }),
               content: <MappingReport locale={locale} rows={detail.mapping} />,
             },
             {
               value: 'checks',
-              label: bi(locale, `Checks (${formatCount(detail.checks.length, locale)})`, `الفحوص (${formatCount(detail.checks.length, locale)})`),
+              label: translate(locale, 'xwhmServer.inplaceMigrations.checksCheckscount', { checksCount: formatCount(detail.checks.length, locale) }),
               content: <ChecksTable locale={locale} checks={detail.checks} />,
             },
             {
               value: 'steps',
-              label: bi(locale, `Steps (${formatCount(detail.steps.length, locale)})`, `الخطوات (${formatCount(detail.steps.length, locale)})`),
+              label: translate(locale, 'xwhmServer.inplaceMigrations.stepsStepscount', { stepsCount: formatCount(detail.steps.length, locale) }),
               content: <StepsTable locale={locale} steps={detail.steps} />,
             },
           ]}
@@ -586,25 +590,17 @@ export function InplaceConfirm({ locale, kind, run, onOpenChange, onConfirm }: {
   readonly onOpenChange: (open: boolean) => void
   readonly onConfirm: () => Promise<void>
 }) {
-  const former = run.panel === 'generic' ? bi(locale, 'the previous setup', 'الإعداد السابق') : panelLabel(locale, run.panel)
+  const former = run.panel === 'generic' ? translate(locale, 'xwhmServer.inplaceMigrations.previousSetup') : panelLabel(locale, run.panel)
   const text = kind === 'cleanup'
     ? {
-        title: bi(locale, 'Clean up the old panel', 'تنظيف اللوحة القديمة'),
-        description: bi(
-          locale,
-          `${former} and its quarantine are deleted for good: the folders, packages, services and its own databases listed. The accounts' sites, mail and databases stay. After this the migration can no longer be rolled back.`,
-          `يُحذف ${former} وحجره نهائيًا: المجلدات والحزم والخدمات وقواعد بياناته الخاصة المدرجة. تبقى مواقع الحسابات وبريدها وقواعد بياناتها. بعد ذلك لا يمكن التراجع عن الترحيل.`,
-        ),
-        confirmLabel: bi(locale, 'Clean up', 'تنظيف'),
+        title: translate(locale, 'xwhmServer.inplaceMigrations.cleanUpOldPanel'),
+        description: translate(locale, 'xwhmServer.inplaceMigrations.formerQuarantineDeletedGoodFolders', { former }),
+        confirmLabel: translate(locale, 'xwhmServer.inplaceMigrations.cleanUp'),
       }
     : {
-        title: bi(locale, 'Roll back this migration', 'التراجع عن هذا الترحيل'),
-        description: bi(
-          locale,
-          `xPanel stops and ${former} comes back as it was before the cutover, with its services and settings. The sites, mail and databases stay where they are. You can migrate this server again later with a new run.`,
-          `يتوقف xPanel ويعود ${former} كما كان قبل التحويل بخدماته وإعداداته. تبقى المواقع والبريد وقواعد البيانات في أماكنها. يمكنك ترحيل هذا الخادم لاحقًا بتشغيل جديد.`,
-        ),
-        confirmLabel: bi(locale, 'Roll back', 'تراجع'),
+        title: translate(locale, 'xwhmServer.inplaceMigrations.rollBackMigration'),
+        description: translate(locale, 'xwhmServer.inplaceMigrations.xpanelStopsFormerComesBack', { former }),
+        confirmLabel: translate(locale, 'xwhmServer.inplaceMigrations.rollBack'),
       }
   return (
     <ConfirmDialog
@@ -671,7 +667,7 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
     try {
       await start(id, 'verify')
     } catch (err) {
-      fail(bi(locale, 'The checks did not start', 'لم تبدأ الفحوص'), err)
+      fail(translate(locale, 'xwhmServer.inplaceMigrations.checksDidNotStart'), err)
     } finally {
       setBusy(false)
     }
@@ -686,7 +682,7 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
       )
       setRemovals({ runId: id, items: res.removals })
     } catch (err) {
-      fail(bi(locale, 'The cleanup could not be listed', 'تعذّر عرض ما يزيله التنظيف'), err)
+      fail(translate(locale, 'xwhmServer.inplaceMigrations.cleanupCouldNotListed'), err)
     } finally {
       setBusy(false)
     }
@@ -700,12 +696,8 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
     <>
       <Card>
         <CardHeader
-          title={bi(locale, 'In-place migrations', 'الترحيل على الخادم نفسه')}
-          subtitle={bi(
-            locale,
-            'This server became an xPanel server where it stands. Each run keeps its phases, checks and the mapping of every account.',
-            'تحوّل هذا الخادم إلى خادم xPanel في مكانه. يحتفظ كل تشغيل بمراحله وفحوصه ومطابقة كل حساب.',
-          )}
+          title={translate(locale, 'xwhmServer.inplaceMigrations.inplaceMigrations')}
+          subtitle={translate(locale, 'xwhmServer.inplaceMigrations.serverBecameXpanelServerWhere')}
         />
         <CardBody>
           {listError ? (
@@ -715,11 +707,7 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
           ) : runs.length === 0 ? (
             <p className="text-sm text-text-2">
               <IsolatedText
-                text={bi(
-                  locale,
-                  'No in-place migration has run on this server. One starts from the installer with --migrate-in-place.',
-                  'لم يُشغَّل أي ترحيل على هذا الخادم نفسه. يبدأ الترحيل من المثبّت بالخيار --migrate-in-place.',
-                )}
+                text={translate(locale, 'xwhmServer.inplaceMigrations.noInplaceMigrationHasRun')}
                 tokens={['--migrate-in-place']}
               />
             </p>

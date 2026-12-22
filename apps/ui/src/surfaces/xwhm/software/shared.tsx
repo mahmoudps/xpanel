@@ -7,33 +7,15 @@ import { ApiError } from '../../../lib/api-client.ts'
 import { useJob } from '../../../lib/jobs.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
 import { formatDateTime, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
   readonly section: RouteSectionDef
   readonly page: RoutePageDef
-}
-
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
-
-export function biTpl(
-  locale: LocaleCode,
-  en: string,
-  ar: string,
-  vars: Readonly<Record<string, string | number>>,
-): string {
-  const tpl = locale === 'ar' ? ar : en
-  return toAsciiDigits(
-    tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, (_m, k: string) => {
-      const val = vars[k]
-      return val === undefined ? `{${k}}` : String(val)
-    }),
-  )
 }
 
 export function useWhmPageMeta({ surface, section, page }: WorkspacePageProps) {
@@ -73,7 +55,7 @@ export function parseApiFailure(err: unknown, locale: LocaleCode): ParsedApiFail
     }
   }
   return {
-    message: bi(locale, 'The request could not be verified.', 'تعذر التحقق من الطلب.'),
+    message: translate(locale, 'xwhmSoftware.shared.requestCouldNotVerified'),
     unknownOutcome: false,
     code: 'UNKNOWN',
     reason: null,
@@ -206,14 +188,14 @@ export function JobReceiptBanner({
     <div className="grid gap-2">
       {live
         ? <JobProgress job={live} title={message} />
-        : <p role="status">{message ?? bi(locale, 'Host job submitted.', 'تم إرسال مهمة الخادم.')}</p>}
+        : <p role="status">{message ?? translate(locale, 'xwhmSoftware.shared.hostJobSubmitted')}</p>}
       <p className="flex flex-wrap items-center gap-4 text-[13px] leading-[20px] text-text-2">
         <span>
-          {bi(locale, 'Reference:', 'المرجع:')}{' '}
+          {translate(locale, 'xwhmSoftware.shared.reference')}{' '}
           <Bdi className="font-mono">{referenceCode || jobId}</Bdi>
         </span>
         <Link to={`/whm/jobs?job=${encodeURIComponent(jobId)}`} className="ds-btn ds-btn--secondary ds-btn--sm">
-          {bi(locale, 'Open in Jobs', 'فتح في المهام')}
+          {translate(locale, 'xwhmSoftware.shared.openJobs')}
         </Link>
       </p>
     </div>
@@ -250,27 +232,27 @@ export function ServiceStateBadge({
     switch (state) {
       case 'active':
       case 'running':
-        return bi(locale, 'Running', 'يعمل')
+        return translate(locale, 'xwhmSoftware.shared.running')
       case 'inactive':
       case 'stopped':
-        return bi(locale, 'Stopped', 'متوقف')
+        return translate(locale, 'xwhmSoftware.shared.stopped')
       case 'failed':
-        return bi(locale, 'Failed', 'فشل')
+        return translate(locale, 'common.failed')
       case 'installed':
-        return bi(locale, 'Installed', 'مثبت')
+        return translate(locale, 'xwhmSoftware.common.installedState')
       case 'partial':
-        return bi(locale, 'Partial', 'جزئي')
+        return translate(locale, 'xwhmSoftware.shared.partial')
       case 'absent':
       case 'not-installed':
-        return bi(locale, 'Not installed', 'غير مثبت')
+        return translate(locale, 'xwhmSoftware.common.notInstalled')
       case 'ready':
-        return bi(locale, 'Ready', 'جاهز')
+        return translate(locale, 'xwhmSoftware.common.ready')
       case 'read':
-        return bi(locale, 'Read', 'مقروء')
+        return translate(locale, 'xwhmSoftware.shared.read')
       case 'unavailable':
-        return bi(locale, 'Unavailable', 'غير متاح')
+        return translate(locale, 'common.unavailable')
       default:
-        return state ? stateLabel(locale, state) : bi(locale, 'Unknown', 'غير معروف')
+        return state ? stateLabel(locale, state) : translate(locale, 'common.unknown')
     }
   })()
 
@@ -287,17 +269,17 @@ export function DriftBadge({
   const label = (() => {
     switch (drift.replace(/_/g, '-')) {
       case 'in-sync':
-        return bi(locale, 'In sync', 'متزامن')
+        return translate(locale, 'xwhmSoftware.common.sync')
       case 'grants-differ':
-        return bi(locale, 'Grants differ', 'صلاحيات مختلفة')
+        return translate(locale, 'xwhmSoftware.common.grantsDiffer')
       case 'saved-only':
-        return bi(locale, 'Saved only', 'محفوظ فقط')
+        return translate(locale, 'xwhmSoftware.common.savedOnly')
       case 'server-only':
-        return bi(locale, 'Server only', 'على الخادم فقط')
+        return translate(locale, 'xwhmSoftware.common.serverOnly')
       case 'system':
-        return bi(locale, 'System', 'النظام')
+        return translate(locale, 'xwhmSoftware.common.system')
       case 'unverified':
-        return bi(locale, 'Unverified', 'غير متحقق')
+        return translate(locale, 'xwhmSoftware.common.unverified')
       default:
         return stateLabel(locale, drift)
     }

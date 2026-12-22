@@ -19,6 +19,7 @@ import { AssistantHistory, PendingChanges } from './AssistantHistory.tsx'
 import { AssistantReview } from './AssistantReview.tsx'
 import { AssistantSettings } from './AssistantSettings.tsx'
 import { usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 const endpoint = '/api/server/assistant'
 
@@ -54,8 +55,8 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
       // Avoid reflecting credentials or provider responses from an error body.
       const api = err instanceof ApiError ? err : null
       setError({
-        message: api?.status === 409 ? t('serverAssistant.conflict') :
-          api?.status === 403 ? t('serverAssistant.denied') : t('serverAssistant.failed'),
+        message: api?.status === 409 ? t('xwhmServer.serverAssistant.conflict') :
+          api?.status === 403 ? t('xwhmServer.serverAssistant.denied') : t('xwhmServer.serverAssistant.failed'),
         unknownOutcome: !api || api.unknownOutcome || api.verificationRequired,
       })
     } finally {
@@ -68,13 +69,13 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
     <div className="space-y-6">
       {settings.enabled && <dl className="ds-card grid grid-cols-2 gap-4 lg:grid-cols-4">
         {[
-          { id: 'model', label: t('serverAssistant.model'), value: model?.label ?? settings.model,
+          { id: 'model', label: t('xwhmServer.serverAssistant.model'), value: model?.label ?? settings.model,
             helper: <Bdi>{settings.provider}</Bdi> },
-          { id: 'tokens', label: t('serverAssistant.tokens'), value: formatNumber(spend.tokens, locale),
-            helper: t('serverAssistant.limit', { value: formatNumber(settings.budget.dailyTokens, locale) }) },
-          { id: 'cost', label: t('serverAssistant.cost'), value: usd(spend.cost),
-            helper: t('serverAssistant.limit', { value: usd(settings.budget.dailyCost) }) },
-          { id: 'requests', label: t('serverAssistant.requests'), value: formatNumber(spend.requests, locale),
+          { id: 'tokens', label: t('xwhmServer.serverAssistant.tokens'), value: formatNumber(spend.tokens, locale),
+            helper: t('xwhmServer.serverAssistant.limit', { value: formatNumber(settings.budget.dailyTokens, locale) }) },
+          { id: 'cost', label: t('xwhmServer.serverAssistant.cost'), value: usd(spend.cost),
+            helper: t('xwhmServer.serverAssistant.limit', { value: usd(settings.budget.dailyCost) }) },
+          { id: 'requests', label: t('xwhmServer.serverAssistant.requests'), value: formatNumber(spend.requests, locale),
             helper: <Bdi>{spend.day} UTC</Bdi> },
         ].map(stat => (
           <div key={stat.id} className="space-y-2 wrap-anywhere">
@@ -88,19 +89,19 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
       </dl>}
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
       <Tabs value={tab} onValueChange={setTab} items={[
-        { value: 'local', label: t('serverAssistant.local.tab'), content: (
+        { value: 'local', label: t('xwhmServer.serverAssistant.local.tab'), content: (
           <AssistantReview snapshot={snapshot} busy={pending !== null || reason === 'running' || form.dirty}
             running={pending === 'review'} run={() => void send('review', {})} configure={() => setTab('settings')} />
         ) },
-        { value: 'task', label: t('serverAssistant.taskTab'), content: (
+        { value: 'task', label: t('xwhmServer.serverAssistant.taskTab'), content: (
           <Card>
-            <CardHeader title={t('serverAssistant.newTask')} subtitle={t('serverAssistant.disclosure')} />
+            <CardHeader title={t('xwhmServer.serverAssistant.newTask')} subtitle={t('xwhmServer.serverAssistant.disclosure')} />
             <CardBody>
               {reason ? (
                 <div className="flex flex-wrap gap-4 items-center" role="status">
-                  {t(`serverAssistant.blocked.${reason}`)}
+                  {t(`xwhmServer.serverAssistant.blocked.${reason}`)}
                   <Button onClick={() => setTab(reason === 'running' ? 'history' : 'settings')}>
-                    {reason === 'running' ? t('serverAssistant.history') : t('serverAssistant.settings')}
+                    {reason === 'running' ? t('xwhmServer.serverAssistant.history') : t('xwhmServer.serverAssistant.settings')}
                   </Button>
                 </div>
               ) : (
@@ -110,34 +111,34 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
                   void send('run', { mode, task: task.trim() })
                 }}>
                   <div className="grid gap-4 md:grid-cols-2">
-                    <Field label={t('serverAssistant.chooseMode')} hint={t(`serverAssistant.hint.${mode}`)} required>
+                    <Field label={t('xwhmServer.serverAssistant.chooseMode')} hint={t(`xwhmServer.serverAssistant.hint.${mode}`)} required>
                       {({ id, describedBy }) => <Select id={id} ariaDescribedBy={describedBy} value={mode}
-                        options={manualModes.map(value => ({ value, label: t(`serverAssistant.mode.${value}`) }))}
+                        options={manualModes.map(value => ({ value, label: t(`xwhmServer.serverAssistant.mode.${value}`) }))}
                         disabled={pending !== null} onValueChange={value => setMode(value as ManualMode)} />}
                     </Field>
                     <div className="space-y-2">
-                      <p className="font-medium">{t('serverAssistant.areas')}</p>
-                      <p>{settings.specialties.map(area => t(`serverAssistant.area.${area}`)).join(' · ')}</p>
+                      <p className="font-medium">{t('xwhmServer.serverAssistant.areas')}</p>
+                      <p>{settings.specialties.map(area => t(`xwhmServer.serverAssistant.area.${area}`)).join(' · ')}</p>
                     </div>
                   </div>
-                  <Field label={t('serverAssistant.task')} hint={t('serverAssistant.taskHint')} required>
+                  <Field label={t('xwhmServer.serverAssistant.task')} hint={t('xwhmServer.serverAssistant.taskHint')} required>
                     {({ id, describedBy }) => <textarea id={id} className="ds-input" aria-describedby={describedBy}
                       rows={5} maxLength={4000} dir="auto" required value={task} disabled={pending !== null}
                       onChange={event => setTask(event.target.value)} />}
                   </Field>
-                  {form.dirty && <p role="status">{t('serverAssistant.unsaved')}</p>}
+                  {form.dirty && <p role="status">{t('xwhmServer.serverAssistant.unsaved')}</p>}
                   <Button variant="primary" type="submit" disabled={form.dirty || !task.trim() || pending !== null} loading={pending === 'run'}>
-                    {pending === 'run' ? t('serverAssistant.starting') : t(`serverAssistant.action.${mode}`)}
+                    {pending === 'run' ? t('xwhmServer.serverAssistant.starting') : t(`xwhmServer.serverAssistant.action.${mode}`)}
                   </Button>
                 </form>
               )}
             </CardBody>
           </Card>
         ) },
-        { value: 'history', label: t('serverAssistant.history'), content: <AssistantHistory history={history} initialId={reviewedRun} /> },
-        { value: 'changes', label: t('serverAssistant.review', { count: pendingCount }),
+        { value: 'history', label: t('xwhmServer.serverAssistant.history'), content: <AssistantHistory history={history} initialId={reviewedRun} /> },
+        { value: 'changes', label: t('xwhmServer.serverAssistant.review', { count: pendingCount }),
           content: <PendingChanges snapshot={snapshot} decide={body => send('decision', body, body.runId)} /> },
-        { value: 'settings', label: t('serverAssistant.settings'),
+        { value: 'settings', label: t('xwhmServer.serverAssistant.settings'),
           content: <AssistantSettings form={form} snapshot={snapshot} saving={pending !== null}
             onSave={() => void send('settings', settingsRequest(form.values))} /> },
       ]} />
@@ -155,10 +156,10 @@ export default function AssistantPage(props: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader title={pageTitle} breadcrumbs={breadcrumbs}
         statusPill={snapshot && <StatusBadge tone={snapshot.settings.enabled ? 'ok' : 'neutral'}
-          label={snapshot.settings.enabled ? t('serverAssistant.local.providerOn') : t('serverAssistant.local.providerOff')} />}
+          label={snapshot.settings.enabled ? t('xwhmServer.serverAssistant.local.providerOn') : t('xwhmServer.serverAssistant.local.providerOff')} />}
         primaryAction={{ label: t('common.refresh'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }} />
       {loading ? <TableSkeleton /> : snapshot ? <AssistantWorkspace snapshot={snapshot} reload={reload} /> :
-        <ErrorState message={t('serverAssistant.cannotLoad')} onRetry={reload} />}
+        <ErrorState message={t('xwhmServer.serverAssistant.cannotLoad')} onRetry={reload} />}
     </div>
   )
 }

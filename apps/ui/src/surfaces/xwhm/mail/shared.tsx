@@ -4,15 +4,13 @@ import { formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
 import type { StatusTone } from '../../../components/StatusBadge.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
   readonly section: RouteSectionDef
   readonly page: RoutePageDef
-}
-
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return locale === 'ar' ? ar : en
 }
 
 export function buildBreadcrumbs(
@@ -47,7 +45,7 @@ export function extractErrorMessage(err: unknown, locale: LocaleCode): {
     return { message: err.message, unknownOutcome: false, code: null }
   }
   return {
-    message: bi(locale, 'The request could not be completed.', 'تعذر إكمال الطلب.'),
+    message: translate(locale, 'common.requestNotCompleted'),
     unknownOutcome: false,
     code: null,
   }
@@ -130,13 +128,13 @@ export function mailxStateTone(state: MailxSectionState): StatusTone {
 export function mailxStateLabel(state: MailxSectionState, locale: LocaleCode): string {
   switch (state) {
     case 'applied':
-      return bi(locale, 'Applied on host', 'مطبّق على الخادم')
+      return translate(locale, 'xwhmMail.shared.appliedHost')
     case 'pending':
-      return bi(locale, 'Pending apply', 'بانتظار التطبيق')
+      return translate(locale, 'xwhmMail.shared.pendingApply')
     case 'not-saved':
-      return bi(locale, 'Default (not saved)', 'افتراضي (غير محفوظ)')
+      return translate(locale, 'xwhmMail.shared.defaultNotSaved')
     case 'unavailable':
-      return bi(locale, 'Host unavailable', 'الخادم غير متاح')
+      return translate(locale, 'xwhmMail.common.hostUnavailable')
   }
 }
 
@@ -147,45 +145,45 @@ export function describeMailxApplication(
   if (!app) {
     return {
       tone: 'ok',
-      title: bi(locale, 'Policy saved', 'تم حفظ السياسة'),
+      title: translate(locale, 'xwhmMail.shared.policySaved'),
     }
   }
   switch (app.outcome) {
     case 'applied':
       return {
         tone: 'ok',
-        title: bi(locale, 'Saved and applied on host', 'تم الحفظ والتطبيق على الخادم'),
+        title: translate(locale, 'xwhmMail.shared.savedAppliedHost'),
       }
     case 'nothing':
       return {
         tone: 'info',
-        title: bi(locale, 'Policy saved (no host changes required)', 'تم حفظ السياسة (لا توجد تغييرات على الخادم)'),
+        title: translate(locale, 'xwhmMail.shared.policySavedNoHostChanges'),
       }
     case 'not-connected':
       return {
         tone: 'warn',
-        title: bi(locale, 'Policy saved; host agent not connected', 'تم حفظ السياسة؛ وكيل الخادم غير متصل'),
-        description: bi(locale, 'Changes will apply once the host agent reconnects.', 'سيتم تطبيق التغييرات عند اتصال وكيل الخادم.'),
+        title: translate(locale, 'xwhmMail.shared.policySavedHostAgentNot'),
+        description: translate(locale, 'xwhmMail.shared.changesApplyOnceHostAgent'),
       }
     case 'rolled-back':
       return {
         tone: 'bad',
-        title: bi(locale, 'Configuration test failed and was rolled back', 'فشل اختبار الإعدادات وتم التراجع تلقائياً'),
+        title: translate(locale, 'xwhmMail.shared.configurationTestFailedRolledBack'),
         description: app.failedCheck
-          ? bi(locale, `Check failed: ${app.failedCheck}`, `فشل الفحص: ${app.failedCheck}`)
+          ? translate(locale, 'xwhmMail.shared.checkFailedFailedcheck', { failedCheck: app.failedCheck })
           : undefined,
       }
     case 'refused':
       return {
         tone: 'bad',
-        title: bi(locale, 'Host refused mail policy apply', 'رفض الخادم تطبيق سياسة البريد'),
+        title: translate(locale, 'xwhmMail.shared.hostRefusedMailPolicyApply'),
         description: app.reason ?? undefined,
       }
     case 'unknown':
       return {
         tone: 'warn',
-        title: bi(locale, 'Apply outcome requires verification', 'تتطلب نتيجة التطبيق التحقق'),
-        description: bi(locale, 'Review the mail service state before retrying.', 'راجع حالة خدمة البريد قبل إعادة المحاولة.'),
+        title: translate(locale, 'xwhmMail.shared.applyOutcomeRequiresVerification'),
+        description: translate(locale, 'xwhmMail.shared.reviewMailServiceStateBefore'),
       }
   }
 }

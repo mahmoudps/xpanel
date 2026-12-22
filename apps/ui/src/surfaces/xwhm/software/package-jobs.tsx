@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export type ReviewChange = (action: 'install' | 'remove', id: string, names?: readonly string[]) => void
 
@@ -27,7 +28,7 @@ export function BundlePackages({ row, disabled, review }: {
   return (
     <details className="text-start">
       <summary className="cursor-pointer rounded-control font-semibold text-accent py-2">
-        {t('softwareCenter.choose')}
+        {t('xwhmSoftware.softwareCenter.choose')}
       </summary>
       <fieldset className="mt-2 grid gap-4" disabled={disabled}>
         <legend className="sr-only">{row.name}</legend>
@@ -45,17 +46,17 @@ export function BundlePackages({ row, disabled, review }: {
             <span className="grid gap-2 min-w-0 wrap-anywhere">
               <Bdi className="font-mono">{name}</Bdi>
               <span className="text-[13px] text-muted">
-                {versions.has(name) ? <>{t('softwareCenter.installed')} <Bdi>{versions.get(name)}</Bdi></> : t('softwareCenter.missing')}
+                {versions.has(name) ? <>{t('xwhmSoftware.softwareCenter.installed')} <Bdi>{versions.get(name)}</Bdi></> : t('xwhmSoftware.softwareCenter.missing')}
               </span>
             </span>
           </label>
         ))}
         <div className="mt-2 flex flex-wrap gap-2">
           <Button size="sm" variant="primary" disabled={!install.length} onClick={() => review('install', row.id, install)}>
-            {install.length === missing.length ? t('softwareCenter.complete') : t('softwareCenter.installSelected')}
+            {install.length === missing.length ? t('xwhmSoftware.softwareCenter.complete') : t('xwhmSoftware.softwareCenter.installSelected')}
           </Button>
           <Button size="sm" variant="danger" disabled={!remove.length} onClick={() => review('remove', row.id, remove)}>
-            {t('softwareCenter.removeSelected')}
+            {t('xwhmSoftware.softwareCenter.removeSelected')}
           </Button>
         </div>
       </fieldset>

@@ -1,0 +1,27 @@
+{
+  "healthChecks": {
+    "load": "معدل حمل المعالج",
+    "memory": "الذاكرة المتاحة",
+    "swap": "استخدام مساحة التبديل",
+    "diskSpace": "مساحة القرص",
+    "diskInodes": "عقد الملفات (Inodes)",
+    "services": "خدمات النظام",
+    "drift": "انحراف الإعدادات",
+    "certificates": "شهادات TLS",
+    "reboot": "الحاجة لإعادة التشغيل",
+    "bandwidth": "استهلاك النطاق الترددي"
+  },
+  "healthStates": {
+    "ok": "سليم",
+    "warning": "تحذير",
+    "problem": "مشكلة",
+    "unavailable": "غير متاح"
+  },
+  "jobStatuses": {
+    "queued": "في الانتظار",
+    "running": "قيد التنفيذ",
+    "succeeded": "نجحت",
+    "failed": "فشلت",
+    "cancelled": "ملغاة"
+  }
+}

@@ -35,10 +35,11 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
 import { PhpDomainAssignments, type PhpDomainRow } from './php-domain-assignments.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { phpVersionLabel, type PhpLifecycle, type PhpVersionChoice } from '../../../lib/php-versions.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface FpmSettings {
   readonly mode: 'ondemand' | 'dynamic' | 'static'
@@ -245,28 +246,28 @@ export function PhpPage(props: WorkspacePageProps) {
     return [
       {
         id: 'default-php',
-        label: bi(locale, 'Default PHP version', 'إصدار PHP الافتراضي'),
+        label: translate(locale, 'xwhmSoftware.php.defaultPhpVersion'),
         value: manage?.defaultVersion ? <Tech>{`PHP ${manage.defaultVersion}`}</Tech> : '—',
-        helper: bi(locale, 'Applies to new domains', 'يُطبق على النطاقات الجديدة'),
+        helper: translate(locale, 'xwhmSoftware.php.appliesNewDomains'),
       },
       {
         id: 'fpm-pools',
-        label: bi(locale, 'Active FPM pools', 'تجمعات FPM النشطة'),
+        label: translate(locale, 'xwhmSoftware.php.activeFpmPools'),
         value: poolCount !== undefined ? formatNumber(poolCount, locale) : '—',
-        helper: poolModeLabel ? biTpl(locale, 'Mode: {mode}', 'الوضع: {mode}', { mode: poolModeLabel }) : undefined,
+        helper: poolModeLabel ? translate(locale, 'xwhmSoftware.php.modeMode', { mode: poolModeLabel }) : undefined,
       },
       {
         id: 'installed-versions',
-        label: bi(locale, 'Installed versions', 'الإصدارات المثبتة'),
+        label: translate(locale, 'xwhmSoftware.php.installedVersions'),
         value: manage ? formatNumber(manage.versions.length, locale) : inventory ? formatNumber(inventory.versions.length, locale) : '—',
         helper: inventory?.source ? `${inventory.source}` : undefined,
       },
       {
         id: 'php-domains',
-        label: bi(locale, 'PHP domains', 'نطاقات PHP'),
+        label: translate(locale, 'xwhmSoftware.php.phpDomains'),
         value: manage?.domains ? formatNumber(manage.domains.length, locale) : '—',
         helper: manage?.exceptions
-          ? biTpl(locale, '{n} function exceptions', '{n} استثناءات دوال', { n: formatNumber(manage.exceptions.length, locale) })
+          ? translate(locale, 'xwhmSoftware.php.nFunctionExceptions', { n: formatNumber(manage.exceptions.length, locale) })
           : undefined,
       },
     ]
@@ -297,7 +298,7 @@ export function PhpPage(props: WorkspacePageProps) {
         )
         if (preview.preview?.state !== 'ready') {
           throw new Error(
-            biTpl(locale, 'Operation refused by preflight: {reason}', 'تم رفض العملية في الفحص المسبق: {reason}', {
+            translate(locale, 'xwhmSoftware.php.operationRefusedPreflightReason', {
               reason: preview.preview?.reason ?? 'unavailable',
             }),
           )
@@ -323,12 +324,12 @@ export function PhpPage(props: WorkspacePageProps) {
   const versionColumns = useMemo<DataTableColumn<PhpManageVersion>[]>(() => [
     {
       id: 'version',
-      header: bi(locale, 'Version', 'الإصدار'),
+      header: translate(locale, 'xwhmSoftware.common.version'),
       cell: r => (
         <div className="flex flex-wrap items-center gap-2">
           <Tech>{`PHP ${r.version}`}</Tech>
           {manage?.defaultVersion === r.version && (
-            <StatusBadge tone="info" label={bi(locale, 'Default', 'افتراضي')} />
+            <StatusBadge tone="info" label={translate(locale, 'xwhmSoftware.php.default')} />
           )}
         </div>
       ),
@@ -337,7 +338,7 @@ export function PhpPage(props: WorkspacePageProps) {
     },
     {
       id: 'lifecycle',
-      header: bi(locale, 'Support lifecycle', 'دورة الدعم'),
+      header: translate(locale, 'xwhmSoftware.php.supportLifecycle'),
       cell: r => (
         <div className="space-y-1">
           {r.lifecycle && (
@@ -357,18 +358,18 @@ export function PhpPage(props: WorkspacePageProps) {
       header: 'PHP-FPM',
       cell: r =>
         r.fpmInstalled ? (
-          <StatusBadge tone="ok" label={bi(locale, 'Installed', 'مثبت')} />
+          <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.common.installedState')} />
         ) : (
-          <StatusBadge tone="warn" label={bi(locale, 'Missing', 'غير مثبت')} />
+          <StatusBadge tone="warn" label={translate(locale, 'xwhmSoftware.php.missing')} />
         ),
     },
     {
       id: 'usage',
-      header: bi(locale, 'Usage', 'الاستخدام'),
+      header: translate(locale, 'xwhmSoftware.php.usage'),
       numeric: true,
       cell: r => (
         <Bdi className="tabular-nums">
-          {biTpl(locale, '{d} domains / {a} accounts', '{d} نطاق / {a} حساب', {
+          {translate(locale, 'xwhmSoftware.php.dDomainsAccounts', {
             d: formatNumber(r.domainCount, locale),
             a: formatNumber(r.accountCount, locale),
           })}
@@ -379,7 +380,7 @@ export function PhpPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => {
@@ -400,7 +401,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     defaultPhpVersion: r.version,
                   })
                   pushToast({
-                    title: biTpl(locale, 'PHP {v} is now default.', 'أصبح PHP {v} الافتراضي.', { v: r.version }),
+                    title: translate(locale, 'xwhmSoftware.php.phpVNowDefault', { v: r.version }),
                     tone: 'ok',
                   })
                   await load()
@@ -411,7 +412,7 @@ export function PhpPage(props: WorkspacePageProps) {
                 }
               }}
             >
-              {bi(locale, 'Set default', 'تعيين كافتراضي')}
+              {translate(locale, 'xwhmSoftware.php.setDefault')}
             </Button>
             <Button
               size="sm"
@@ -419,24 +420,20 @@ export function PhpPage(props: WorkspacePageProps) {
               disabled={busy || !canWrite || isDefault || r.domainCount > 0}
               onClick={() =>
                 setConfirmState({
-                  title: biTpl(locale, 'Remove PHP {v}?', 'إزالة PHP {v}؟', { v: r.version }),
+                  title: translate(locale, 'xwhmSoftware.php.removePhpV', { v: r.version }),
                   reversible: true,
-                  description: bi(
-                    locale,
-                    'The packages of this PHP version are removed. No site uses it now, and you can install it again.',
-                    'تُزال حزم إصدار PHP هذا. لا يستخدمه أي موقع الآن، ويمكنك تثبيته من جديد.',
-                  ),
+                  description: translate(locale, 'xwhmSoftware.php.packagesPhpVersionRemovedNo'),
                   targetLabel: `PHP ${r.version}`,
                   destructive: true,
                   onConfirm: () =>
                     submitManageOp(
                       { operation: 'remove-version', version: r.version },
-                      biTpl(locale, 'Removal job submitted for PHP {v}.', 'تم إرسال مهمة إزالة PHP {v}.', { v: r.version }),
+                      translate(locale, 'xwhmSoftware.php.removalJobSubmittedPhpV', { v: r.version }),
                     ),
                 })
               }
             >
-              {bi(locale, 'Remove', 'إزالة')}
+              {translate(locale, 'xwhmSoftware.common.remove')}
             </Button>
           </div>
         )
@@ -449,14 +446,14 @@ export function PhpPage(props: WorkspacePageProps) {
   const extensionColumns = useMemo<DataTableColumn<PhpManageExtension>[]>(() => [
     {
       id: 'module',
-      header: bi(locale, 'Extension', 'الإضافة'),
+      header: translate(locale, 'xwhmSoftware.php.extension'),
       cell: r => <Tech>{r.module}</Tech>,
       sortValue: r => r.module,
       mobileRole: 'primary',
     },
     {
       id: 'package',
-      header: bi(locale, 'Package', 'الحزمة'),
+      header: translate(locale, 'xwhmSoftware.common.package'),
       cell: r =>
         r.package ? (
           <Tech>{`php${selectedVersion}-${r.package}`}</Tech>
@@ -467,17 +464,17 @@ export function PhpPage(props: WorkspacePageProps) {
     },
     {
       id: 'installed',
-      header: bi(locale, 'Package state', 'حالة الحزمة'),
+      header: translate(locale, 'xwhmSoftware.php.packageState'),
       cell: r =>
         r.installed ? (
-          <StatusBadge tone="ok" label={bi(locale, 'Installed', 'مثبت')} />
+          <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.common.installedState')} />
         ) : (
-          <StatusBadge tone="neutral" label={bi(locale, 'Not installed', 'غير مثبت')} />
+          <StatusBadge tone="neutral" label={translate(locale, 'xwhmSoftware.common.notInstalled')} />
         ),
     },
     {
       id: 'enabled',
-      header: bi(locale, 'Enabled', 'مفعل'),
+      header: translate(locale, 'xwhmSoftware.common.enabled'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -490,25 +487,21 @@ export function PhpPage(props: WorkspacePageProps) {
             r.enabled === null ||
             (!r.installed && !r.package)
           }
-          label={r.enabled === true ? bi(locale, 'On', 'مفعل') : r.enabled === false ? bi(locale, 'Off', 'معطل') : bi(locale, 'Unavailable', 'غير متاح')}
+          label={r.enabled === true ? translate(locale, 'xwhmSoftware.php.on') : r.enabled === false ? translate(locale, 'xwhmSoftware.php.off') : translate(locale, 'common.unavailable')}
           onCheckedChange={checked => {
             const apply = () =>
               submitManageOp(
                 { operation: 'set-extension', version: selectedVersion, extension: r.module, enabled: checked },
-                bi(locale, 'Extension update job submitted.', 'تم إرسال مهمة تحديث الإضافة.'),
+                translate(locale, 'xwhmSoftware.php.extensionUpdateJobSubmitted'),
               )
             if (checked) {
               void apply()
               return
             }
             setConfirmState({
-              title: biTpl(locale, 'Disable {ext} on PHP {v}?', 'تعطيل {ext} على PHP {v}؟', { ext: r.module, v: selectedVersion }),
+              title: translate(locale, 'xwhmSoftware.php.disableExtPhpV', { ext: r.module, v: selectedVersion }),
               reversible: true,
-              description: bi(
-                locale,
-                'Sites on this PHP version that need the extension stop working. You can turn it on again.',
-                'تتوقف المواقع التي تحتاج إلى هذه الإضافة على هذا الإصدار. يمكنك تفعيلها من جديد.',
-              ),
+              description: translate(locale, 'xwhmSoftware.php.sitesPhpVersionNeedExtension'),
               targetLabel: `${r.module} (PHP ${selectedVersion})`,
               onConfirm: apply,
             })
@@ -521,31 +514,31 @@ export function PhpPage(props: WorkspacePageProps) {
   const exceptionColumns = useMemo<DataTableColumn<PhpExceptionRow>[]>(() => [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: r => <Tech>{r.account}</Tech>,
       sortValue: r => r.account,
       mobileRole: 'primary',
     },
     {
       id: 'functions',
-      header: bi(locale, 'Allowed functions', 'الدوال المسموحة'),
+      header: translate(locale, 'xwhmSoftware.php.allowedFunctions'),
       cell: r => <Tech>{r.functions.join(', ')}</Tech>,
       mobileRole: 'secondary',
     },
     {
       id: 'reason',
-      header: bi(locale, 'Note', 'ملاحظة'),
+      header: translate(locale, 'xwhmSoftware.php.note'),
       cell: r => r.reason,
     },
     {
       id: 'grantedAt',
-      header: bi(locale, 'Granted', 'تاريخ المنح'),
+      header: translate(locale, 'xwhmSoftware.php.granted'),
       cell: r => <TimestampCell value={r.grantedAt} locale={locale} />,
       mobileRole: 'metric',
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -555,9 +548,9 @@ export function PhpPage(props: WorkspacePageProps) {
           disabled={busy || !manage?.actions?.manage}
           onClick={() =>
             setConfirmState({
-              title: biTpl(locale, 'Revoke exception for {account}?', 'إلغاء الاستثناء للحساب {account}؟', { account: r.account }),
+              title: translate(locale, 'xwhmSoftware.php.revokeExceptionAccount', { account: r.account }),
               reversible: true,
-              description: bi(locale, 'The restricted functions are off again for this account, and a site that calls them can fail. You can allow them again.', 'تُعطَّل الدوال المقيدة من جديد لهذا الحساب، وقد يتعطل موقع يستخدمها. يمكنك السماح بها من جديد.'),
+              description: translate(locale, 'xwhmSoftware.php.restrictedFunctionsOffAgainAccount'),
               targetLabel: r.account,
               destructive: true,
               onConfirm: async () => {
@@ -565,13 +558,13 @@ export function PhpPage(props: WorkspacePageProps) {
                 await apiDelete(`/api/server/php/exceptions/${encodeURIComponent(r.account)}`, {
                   expectedRevision: manage.exceptionsRevision,
                 })
-                pushToast({ title: bi(locale, 'Function exception revoked.', 'تم إلغاء استثناء الدوال.'), tone: 'ok' })
+                pushToast({ title: translate(locale, 'xwhmSoftware.php.functionExceptionRevoked'), tone: 'ok' })
                 await load()
               },
             })
           }
         >
-          {bi(locale, 'Revoke', 'إلغاء')}
+          {translate(locale, 'xwhmSoftware.php.revoke')}
         </Button>
       ),
     },
@@ -584,7 +577,7 @@ export function PhpPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capState} />}
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -614,7 +607,7 @@ export function PhpPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'versions',
-                label: bi(locale, 'Versions', 'الإصدارات'),
+                label: translate(locale, 'xwhmSoftware.php.versions'),
                 content: (
                   <div className="space-y-4">
                     <DataTable
@@ -627,7 +620,7 @@ export function PhpPage(props: WorkspacePageProps) {
                         manage && manage.installable.length > 0 ? (
                           <div className="flex flex-wrap items-center gap-2">
                             <Select
-                              ariaLabel={bi(locale, 'Installable PHP version', 'إصدار PHP القابل للتثبيت')}
+                              ariaLabel={translate(locale, 'xwhmSoftware.php.installablePhpVersion')}
                               value={installCandidate}
                               onValueChange={setInstallCandidate}
                               className="w-56"
@@ -644,11 +637,11 @@ export function PhpPage(props: WorkspacePageProps) {
                               onClick={() =>
                                 void submitManageOp(
                                   { operation: 'install-version', version: installCandidate },
-                                  biTpl(locale, 'Install job submitted for PHP {v}.', 'تم إرسال مهمة تثبيت PHP {v}.', { v: installCandidate }),
+                                  translate(locale, 'xwhmSoftware.php.installJobSubmittedPhpV', { v: installCandidate }),
                                 )
                               }
                             >
-                              {bi(locale, 'Install version', 'تثبيت إصدار')}
+                              {translate(locale, 'xwhmSoftware.php.installVersion')}
                             </Button>
                           </div>
                         ) : null
@@ -659,7 +652,7 @@ export function PhpPage(props: WorkspacePageProps) {
               },
               {
                 value: 'extensions',
-                label: bi(locale, 'Extensions', 'الإضافات'),
+                label: translate(locale, 'xwhmSoftware.php.extensions'),
                 content: (
                   <DataTable
                     rows={activeManageVersion?.extensions ?? []}
@@ -669,7 +662,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     searchMatcher={(r, q) => r.module.toLowerCase().includes(q)}
                     toolbarExtra={
                       <Select
-                        ariaLabel={bi(locale, 'PHP version', 'إصدار PHP')}
+                        ariaLabel={translate(locale, 'xwhmSoftware.common.phpVersion')}
                         value={selectedVersion}
                         onValueChange={setSelectedVersion}
                         className="w-36"
@@ -681,11 +674,11 @@ export function PhpPage(props: WorkspacePageProps) {
               },
               {
                 value: 'ini',
-                label: bi(locale, 'Global php.ini', 'إعدادات php.ini العامة'),
+                label: translate(locale, 'xwhmSoftware.php.globalPhpIni'),
                 content: (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     <Card className="lg:col-span-7">
-                      <CardHeader title={bi(locale, 'Managed PHP directives', 'توجيهات PHP المدارة')} />
+                      <CardHeader title={translate(locale, 'xwhmSoftware.php.managedPhpDirectives')} />
                       <CardBody className="space-y-4">
                         <LiveFormNotice form={iniForm} />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -724,7 +717,7 @@ export function PhpPage(props: WorkspacePageProps) {
                               }
                             }}
                           >
-                            {bi(locale, 'Preview php.ini', 'معاينة php.ini')}
+                            {translate(locale, 'xwhmSoftware.php.previewPhpIni')}
                           </Button>
                           <Button
                             size="sm"
@@ -741,30 +734,30 @@ export function PhpPage(props: WorkspacePageProps) {
                                 iniForm.markSaved()
                                 setIniPreviewText(null)
                                 await reload()
-                                pushToast({ title: bi(locale, 'Global php.ini saved.', 'تم حفظ php.ini العام.'), tone: 'ok' })
+                                pushToast({ title: translate(locale, 'xwhmSoftware.php.globalPhpIniSaved'), tone: 'ok' })
                               })
                             }
                           >
-                            {bi(locale, 'Save INI overrides', 'حفظ الإعدادات')}
+                            {translate(locale, 'xwhmSoftware.php.saveIniOverrides')}
                           </Button>
                         </div>
                       </CardBody>
                     </Card>
 
                     <div className="min-w-0 lg:col-span-5">
-                      <CodeBlock title={bi(locale, 'INI preview', 'معاينة INI')} language="INI" code={iniPreviewText} />
+                      <CodeBlock title={translate(locale, 'xwhmSoftware.php.iniPreview')} language="INI" code={iniPreviewText} />
                     </div>
                   </div>
                 ),
               },
               {
                 value: 'fpm',
-                label: bi(locale, 'FPM pool defaults', 'إعدادات تجمعات FPM'),
+                label: translate(locale, 'xwhmSoftware.php.fpmPoolDefaults'),
                 content: (
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'PHP-FPM global pool defaults', 'الإعدادات العامة لتجمعات PHP-FPM')}
-                      subtitle={biTpl(locale, 'Active pools reported by server: {count}', 'التجمعات النشطة على الخادم: {count}', {
+                      title={translate(locale, 'xwhmSoftware.php.phpfpmGlobalPoolDefaults')}
+                      subtitle={translate(locale, 'xwhmSoftware.php.activePoolsReportedServerCount', {
                         count: formatNumber(manage?.poolDefaults?.poolCount ?? 0, locale),
                       })}
                     />
@@ -823,12 +816,12 @@ export function PhpPage(props: WorkspacePageProps) {
                               expectedRevision: poolForm.values.revision,
                             })
                             poolForm.markSaved()
-                            pushToast({ title: bi(locale, 'FPM pool defaults saved.', 'تم حفظ إعدادات FPM الافتراضية.'), tone: 'ok' })
+                            pushToast({ title: translate(locale, 'xwhmSoftware.php.fpmPoolDefaultsSaved'), tone: 'ok' })
                             await load()
                           })
                         }
                       >
-                        {bi(locale, 'Test and apply pool defaults', 'اختبار وتطبيق الإعدادات')}
+                        {translate(locale, 'xwhmSoftware.php.testApplyPoolDefaults')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -836,7 +829,7 @@ export function PhpPage(props: WorkspacePageProps) {
               },
               {
                 value: 'assignments',
-                label: bi(locale, 'Domain assignments', 'تعيينات النطاقات'),
+                label: translate(locale, 'xwhmSoftware.php.domainAssignments'),
                 content: (
                   <PhpDomainAssignments
                     domains={manage?.domains ?? []}
@@ -847,20 +840,20 @@ export function PhpPage(props: WorkspacePageProps) {
                   />
                 ),
               },
-              { value: 'guardian', label: bi(locale, 'Worker guardian', 'حارس العمليات'), content: <PhpGuardian /> },
+              { value: 'guardian', label: translate(locale, 'xwhmSoftware.php.workerGuardian'), content: <PhpGuardian /> },
               {
                 value: 'exceptions',
-                label: bi(locale, 'Function exceptions', 'استثناءات الدوال'),
+                label: translate(locale, 'xwhmSoftware.php.functionExceptions'),
                 content: (
                   <div className="space-y-4">
                     <Card>
-                      <CardHeader title={bi(locale, 'Grant per-account function exception', 'منح استثناء دوال لحساب')} />
+                      <CardHeader title={translate(locale, 'xwhmSoftware.php.grantPeraccountFunctionException')} />
                       <CardBody className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={bi(locale, 'Account username', 'اسم المستخدم')}>
+                          <Field label={translate(locale, 'xwhmSoftware.php.accountUsername')}>
                             {({ id }) => <Input id={id} technicalLtr value={excAccount} onChange={e => setExcAccount(e.target.value)} disabled={busy} />}
                           </Field>
-                          <Field label={bi(locale, 'Note (optional)', 'ملاحظة (اختيارية)')}>
+                          <Field label={translate(locale, 'xwhmSoftware.php.noteOptional')}>
                             {({ id }) => <Input id={id} value={excReason} maxLength={500} onChange={e => setExcReason(e.target.value)} disabled={busy} />}
                           </Field>
                         </div>
@@ -888,16 +881,12 @@ export function PhpPage(props: WorkspacePageProps) {
                           onClick={() => {
                             const fns = DANGEROUS_FUNCTIONS.filter(fn => excFunctions[fn])
                             setConfirmState({
-                              title: biTpl(locale, 'Allow {fns} for {account}?', 'السماح بـ {fns} للحساب {account}؟', {
+                              title: translate(locale, 'xwhmSoftware.php.allowFnsAccount', {
                                 fns: fns.join(', '),
                                 account: excAccount.trim(),
                               }),
                               reversible: true,
-                              description: bi(
-                                locale,
-                                'Sites of this account can run commands on the server, which weakens its protection. You can revoke this at any time.',
-                                'تستطيع مواقع هذا الحساب تشغيل أوامر على الخادم، وهذا يضعف حمايته. يمكنك إلغاء ذلك في أي وقت.',
-                              ),
+                              description: translate(locale, 'xwhmSoftware.php.sitesAccountRunCommandsServer'),
                               targetLabel: excAccount.trim(),
                               destructive: true,
                               onConfirm: async () => {
@@ -911,13 +900,13 @@ export function PhpPage(props: WorkspacePageProps) {
                                 setExcAccount('')
                                 setExcReason('')
                                 setExcFunctions({})
-                                pushToast({ title: bi(locale, 'Function exception granted.', 'تم منح استثناء الدوال.'), tone: 'ok' })
+                                pushToast({ title: translate(locale, 'xwhmSoftware.php.functionExceptionGranted'), tone: 'ok' })
                                 await load()
                               },
                             })
                           }}
                         >
-                          {bi(locale, 'Grant exception', 'منح استثناء')}
+                          {translate(locale, 'xwhmSoftware.php.grantException')}
                         </Button>
                       </CardBody>
                     </Card>
@@ -927,8 +916,8 @@ export function PhpPage(props: WorkspacePageProps) {
                       columns={exceptionColumns}
                       getRowId={r => r.account}
                       getRowLabel={r => r.account}
-                      emptyTitle={bi(locale, 'No exceptions', 'لا توجد استثناءات')}
-                      emptyDescription={bi(locale, 'All six restricted functions remain disabled for every account.', 'جميع الدوال الست المقيدة معطلة لكل الحسابات.')}
+                      emptyTitle={translate(locale, 'xwhmSoftware.php.noExceptions')}
+                      emptyDescription={translate(locale, 'xwhmSoftware.php.allSixRestrictedFunctionsRemain')}
                     />
                   </div>
                 ),

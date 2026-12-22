@@ -19,7 +19,6 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainKind,
@@ -29,6 +28,7 @@ import type {
   StagingWorkspaceResponse,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 /** What the server observed after the change; anything but the finished outcome needs a look. */
 interface StagingOutcome {
@@ -46,8 +46,7 @@ interface StagingRow {
 
 export function StagingPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
-  const { locale, copy } = useDomainCopy()
+  const { locale, t } = useI18n()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
@@ -91,15 +90,15 @@ export function StagingPage(props: WorkspacePageProps) {
         expectedRecordsRevision: workspace.revision,
       })
       await loadWorkspace()
-      if (done.outcome === 'copied') pushToast({ title: copy.staging.copyStarted, description: row.domain, tone: 'ok' })
-      else pushToast({ title: copy.staging.copyUnfinished, description: row.domain, tone: 'warn' })
+      if (done.outcome === 'copied') pushToast({ title: t('xpanelDomains.staging.copyStarted'), description: row.domain, tone: 'ok' })
+      else pushToast({ title: t('xpanelDomains.staging.copyUnfinished'), description: row.domain, tone: 'warn' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setBusyDomainId(null)
     }
-  }, [workspace, loadWorkspace, pushToast, copy.staging.copyStarted, copy.common.saveFailed])
+  }, [workspace, loadWorkspace, pushToast, t])
 
   const openReviewDrawer = useCallback(async (row: StagingRow) => {
     setReviewTarget(row)
@@ -111,11 +110,11 @@ export function StagingPage(props: WorkspacePageProps) {
       const data = await apiPost<StagingReviewResponse>(`/api/account/staging/${row.domainId}/review`, {})
       setReviewData(data)
     } catch (err) {
-      setReviewError(parseApiError(err, copy.common.saveFailed).message)
+      setReviewError(parseApiError(err, t('xpanelDomains.common.saveFailed')).message)
     } finally {
       setReviewLoading(false)
     }
-  }, [copy.common.saveFailed, workspace?.revision])
+  }, [t, workspace?.revision])
 
   const handlePromote = async () => {
     if (!reviewTarget || !reviewData || !workspace) return
@@ -128,15 +127,15 @@ export function StagingPage(props: WorkspacePageProps) {
       })
       await loadWorkspace()
       if (done.outcome === 'promoted') {
-        pushToast({ title: copy.staging.promotedSuccess, description: reviewTarget.domain, tone: 'ok' })
+        pushToast({ title: t('xpanelDomains.staging.promotedSuccess'), description: reviewTarget.domain, tone: 'ok' })
         setReviewTarget(null)
         return
       }
       const applied = done.counts?.applied ?? 0
       setReviewData(null)
-      setReviewError(copy.staging.promoteUnfinished(formatNumber(applied, locale), formatNumber(done.results?.length ?? applied, locale)))
+      setReviewError(t('xpanelDomains.staging.promoteUnfinished', { applied: formatNumber(applied, locale), total: formatNumber(done.results?.length ?? applied, locale) }))
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setReviewError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -150,26 +149,26 @@ export function StagingPage(props: WorkspacePageProps) {
       expectedRecordsRevision: workspace.revision,
     })
     await loadWorkspace()
-    if (done.outcome === 'discarded') pushToast({ title: copy.staging.discardedSuccess, description: discardTarget.domain, tone: 'ok' })
-    else pushToast({ title: copy.staging.discardUnfinished, description: discardTarget.domain, tone: 'warn' })
+    if (done.outcome === 'discarded') pushToast({ title: t('xpanelDomains.staging.discardedSuccess'), description: discardTarget.domain, tone: 'ok' })
+    else pushToast({ title: t('xpanelDomains.staging.discardUnfinished'), description: discardTarget.domain, tone: 'warn' })
   }
 
   const renderStateBadge = useCallback((record: StagingRecord | null) => {
-    if (!record) return <StatusBadge tone="neutral" label={copy.staging.stateNone} />
+    if (!record) return <StatusBadge tone="neutral" label={t('xpanelDomains.staging.stateNone')} />
     switch (record.state) {
       case 'ready':
-        return <StatusBadge tone="ok" label={copy.staging.stateReady} />
+        return <StatusBadge tone="ok" label={t('xpanelDomains.staging.stateReady')} />
       case 'incomplete':
-        return <StatusBadge tone="warn" label={copy.staging.stateIncomplete} />
+        return <StatusBadge tone="warn" label={t('xpanelDomains.staging.stateIncomplete')} />
       case 'unknown':
-        return <StatusBadge tone="bad" label={copy.staging.stateUnknown} />
+        return <StatusBadge tone="bad" label={t('xpanelDomains.staging.stateUnknown')} />
     }
-  }, [copy.staging])
+  }, [t])
 
   const columns = useMemo<DataTableColumn<StagingRow>[]>(() => [
     {
       id: 'domain',
-      header: copy.common.domain,
+      header: t('xpanelDomains.common.domain'),
       sortValue: row => row.domain,
       mobileRole: 'primary',
       cell: row => (
@@ -180,14 +179,14 @@ export function StagingPage(props: WorkspacePageProps) {
     },
     {
       id: 'state',
-      header: copy.common.status,
+      header: t('xpanelDomains.common.status'),
       sortValue: row => row.record?.state ?? 'none',
       mobileRole: 'secondary',
       cell: row => renderStateBadge(row.record),
     },
     {
       id: 'files',
-      header: copy.staging.filesCount,
+      header: t('xpanelDomains.staging.filesCount'),
       numeric: true,
       sortValue: row => row.record?.files ?? 0,
       mobileRole: 'metric',
@@ -199,7 +198,7 @@ export function StagingPage(props: WorkspacePageProps) {
     },
     {
       id: 'createdAt',
-      header: copy.common.createdAt,
+      header: t('xpanelDomains.common.createdAt'),
       sortValue: row => row.record?.createdAt ?? '',
       cell: row => (
         <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={row.record ? 'true' : undefined}>
@@ -209,7 +208,7 @@ export function StagingPage(props: WorkspacePageProps) {
     },
     {
       id: 'promotedAt',
-      header: copy.staging.promotedAt,
+      header: t('xpanelDomains.staging.promotedAt'),
       sortValue: row => row.record?.promotedAt ?? '',
       cell: row => (
         <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={row.record?.promotedAt ? 'true' : undefined}>
@@ -219,7 +218,7 @@ export function StagingPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: (row) => {
@@ -239,14 +238,14 @@ export function StagingPage(props: WorkspacePageProps) {
                   void handleCopyStaging(row)
                 }}
               >
-                {copy.staging.createCopy}
+                {t('xpanelDomains.staging.createCopy')}
               </Button>
             ) : (
               <ActionMenu
                 items={[
                   {
                     id: 'review',
-                    label: copy.staging.reviewAndPromote,
+                    label: t('xpanelDomains.staging.reviewAndPromote'),
                     icon: <Eye className="size-4" />,
                     disabled: !agentConnected || !isReady,
                     onSelect: () => {
@@ -255,7 +254,7 @@ export function StagingPage(props: WorkspacePageProps) {
                   },
                   {
                     id: 'discard',
-                    label: copy.staging.discard,
+                    label: t('xpanelDomains.staging.discard'),
                     icon: <Trash2 className="size-4" />,
                     destructive: true,
                     disabled: !agentConnected,
@@ -268,19 +267,19 @@ export function StagingPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [copy, renderStateBadge, locale, busyDomainId, agentConnected, openReviewDrawer, handleCopyStaging])
+  ], [t, renderStateBadge, locale, busyDomainId, agentConnected, openReviewDrawer, handleCopyStaging])
 
   const diffColumns = useMemo<DataTableColumn<StagingReviewRow>[]>(() => [
     {
       id: 'path',
-      header: copy.staging.diffFile,
+      header: t('xpanelDomains.staging.diffFile'),
       sortValue: r => r.path,
       mobileRole: 'primary',
       cell: r => <span className="font-mono text-[13px] text-text"><Bdi>{r.path}</Bdi></span>,
     },
     {
       id: 'change',
-      header: copy.staging.diffChange,
+      header: t('xpanelDomains.staging.diffChange'),
       sortValue: r => r.change,
       mobileRole: 'secondary',
       cell: r => (
@@ -288,23 +287,23 @@ export function StagingPage(props: WorkspacePageProps) {
           tone={r.change === 'add' ? 'ok' : r.change === 'change' ? 'info' : 'bad'}
           label={
             r.change === 'add'
-              ? copy.staging.changeAdd
+              ? t('xpanelDomains.staging.changeAdd')
               : r.change === 'change'
-                ? copy.staging.changeUpdate
-                : copy.staging.changeRemove
+                ? t('xpanelDomains.staging.changeUpdate')
+                : t('xpanelDomains.staging.changeRemove')
           }
         />
       ),
     },
     {
       id: 'bytes',
-      header: copy.staging.diffSize,
+      header: t('xpanelDomains.staging.diffSize'),
       numeric: true,
       sortValue: r => r.bytes,
       mobileRole: 'metric',
       cell: r => <span className="tabular-nums text-text-2">{formatBytes(r.bytes, locale)}</span>,
     },
-  ], [copy.staging, locale])
+  ], [t, locale])
 
   const firstUnstaged = useMemo(() => rows.find(r => !r.record) ?? null, [rows])
 
@@ -316,13 +315,13 @@ export function StagingPage(props: WorkspacePageProps) {
         statusPill={
           <LiveReadState
             state={workspace && !agentConnected ? 'host-gated' : (page.disposition ?? 'verified')}
-            detail={workspace && !agentConnected ? copy.common.hostAgentUnavailable : undefined}
+            detail={workspace && !agentConnected ? t('xpanelDomains.common.hostAgentUnavailable') : undefined}
           />
         }
         primaryAction={
           firstUnstaged
             ? {
-                label: copy.staging.createCopy,
+                label: t('xpanelDomains.staging.createCopy'),
                 icon: <CopyPlus className="size-4" />,
                 disabled: !agentConnected || busyDomainId !== null,
                 onClick: () => {
@@ -357,10 +356,10 @@ export function StagingPage(props: WorkspacePageProps) {
           getRowId={row => row.domainId}
           getRowLabel={row => row.domain}
           searchable
-          searchPlaceholder={copy.staging.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.staging.searchPlaceholder')}
           searchMatcher={(row, q) => row.domain.toLowerCase().includes(q)}
           emptyTitle={t('states.emptyDefaultTitle')}
-          emptyDescription={copy.common.noDomains}
+          emptyDescription={t('xpanelDomains.common.noDomains')}
         />
       )}
 
@@ -369,8 +368,8 @@ export function StagingPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !promoting) setReviewTarget(null)
         }}
-        title={reviewTarget ? `${copy.staging.reviewTitle}: ${reviewTarget.domain}` : copy.staging.reviewTitle}
-        description={copy.staging.reviewDesc}
+        title={reviewTarget ? `${t('xpanelDomains.staging.reviewTitle')}: ${reviewTarget.domain}` : t('xpanelDomains.staging.reviewTitle')}
+        description={t('xpanelDomains.staging.reviewDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setReviewTarget(null)} disabled={promoting}>
@@ -385,7 +384,7 @@ export function StagingPage(props: WorkspacePageProps) {
                 void handlePromote()
               }}
             >
-              {copy.staging.promoteAction}
+              {t('xpanelDomains.staging.promoteAction')}
             </Button>
           </>
         }
@@ -399,7 +398,7 @@ export function StagingPage(props: WorkspacePageProps) {
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-card border border-line bg-subtle p-4">
                 <div>
-                  <div className="text-[12px] leading-[18px] text-muted">{copy.staging.liveFolder}</div>
+                  <div className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.staging.liveFolder')}</div>
                   <div className="mt-1 font-mono text-[13px] text-text break-all">
                     <Bdi>{reviewData.live.path}</Bdi>
                   </div>
@@ -408,7 +407,7 @@ export function StagingPage(props: WorkspacePageProps) {
                   </div>
                 </div>
                 <div>
-                  <div className="text-[12px] leading-[18px] text-muted">{copy.staging.stagingFolder}</div>
+                  <div className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.staging.stagingFolder')}</div>
                   <div className="mt-1 font-mono text-[13px] text-text break-all">
                     <Bdi>{reviewData.staging.path}</Bdi>
                   </div>
@@ -425,10 +424,10 @@ export function StagingPage(props: WorkspacePageProps) {
                 getRowLabel={r => r.path}
                 searchable={false}
                 pageSize={10}
-                emptyTitle={copy.staging.noDiffChanges}
+                emptyTitle={t('xpanelDomains.staging.noDiffChanges')}
               />
 
-              <p className="text-[13px] leading-[20px] text-text-2">{copy.staging.promoteNote}</p>
+              <p className="text-[13px] leading-[20px] text-text-2">{t('xpanelDomains.staging.promoteNote')}</p>
             </>
           ) : null}
         </div>
@@ -440,11 +439,11 @@ export function StagingPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDiscardTarget(null)
         }}
-        title={copy.staging.discardTitle}
-        description={copy.staging.discardDesc}
+        title={t('xpanelDomains.staging.discardTitle')}
+        description={t('xpanelDomains.staging.discardDesc')}
         targetLabel={discardTarget?.domain ?? ''}
         destructive
-        confirmLabel={copy.staging.discard}
+        confirmLabel={t('xpanelDomains.staging.discard')}
         onConfirm={handleDiscard}
       />
     </div>

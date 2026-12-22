@@ -27,12 +27,13 @@ import { isJobStarted, useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface AccountRef {
   readonly username: string
@@ -143,12 +144,12 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       )
       if (!inspected(inv.archive, selectedArchive) || !Array.isArray(inv.components?.mail?.mailboxes)
         || !Array.isArray(inv.components?.databases?.databases) || !Array.isArray(inv.components?.dns?.zones)) {
-        throw new Error(bi(locale, 'Incomplete archive inventory.', 'فهرس الأرشيف غير مكتمل.'))
+        throw new Error(translate(locale, 'xwhmServer.restoreAccounts.incompleteArchiveInventory'))
       }
       return inv
     }, err => {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: bi(locale, 'Archive inspection failed', 'فشل فحص الأرشيف'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmServer.restoreAccounts.archiveInspectionFailed'), description: info.message, tone: 'bad' })
     })
   }
 
@@ -163,11 +164,11 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     return {
       ok: ready,
       message: ready
-        ? bi(locale, `${formatCount(prev.counts.batch, locale)} messages in this batch`, `عدد الرسائل في هذه الدفعة ${formatCount(prev.counts.batch, locale)}`)
+        ? translate(locale, 'xwhmServer.restoreAccounts.batchMessagesBatch', { batch: formatCount(prev.counts.batch, locale) })
         : prev.counts?.batch === 0
-          ? bi(locale, 'All messages are present. Clear the mailbox selection.', 'كل الرسائل موجودة. ألغِ تحديد صناديق البريد.')
+          ? translate(locale, 'xwhmServer.restoreAccounts.allMessagesPresentClearMailbox')
           : prev.quota?.fits === false
-            ? bi(locale, 'Not enough disk quota.', 'المساحة المخصصة للحساب لا تكفي.')
+            ? translate(locale, 'xwhmServer.common.notEnoughDiskQuota')
             : t('wizard.preflightWarning'),
     }
   }, [selectedUser, selectedArchive, inventory, selectedMailboxes, publish, locale, t])
@@ -201,8 +202,8 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       }
       const remaining = mailRestored && preview ? preview.counts.remaining : 0
       const message = remaining
-        ? bi(locale, `${formatCount(remaining, locale)} messages remain. Review the next mail batch.`, `تبقّى ${formatCount(remaining, locale)} من الرسائل. راجع دفعة البريد التالية.`)
-        : bi(locale, 'The selected components were restored.', 'تمت استعادة المكوّنات المحددة.')
+        ? translate(locale, 'xwhmServer.restoreAccounts.remainingMessagesRemainReviewNext', { remaining: formatCount(remaining, locale) })
+        : translate(locale, 'xwhmServer.restoreAccounts.selectedComponentsRestored')
       pushToast({ title: message, tone: remaining ? 'warn' : 'ok' })
       // Never replay a database or DNS restore when reviewing another mail batch.
       setSelectedDbs([])
@@ -213,7 +214,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       const info = extractErrorInfo(err, locale)
       const review = mailRestored || info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
       const message = mailRestored
-        ? bi(locale, 'Mail batch restored. Check databases and DNS before continuing.', 'تمت استعادة دفعة البريد. تحقق من قواعد البيانات ومناطق DNS قبل المتابعة.')
+        ? translate(locale, 'xwhmServer.restoreAccounts.mailBatchRestoredCheckDatabases')
         : review ? t('states.unknownOutcomeBody') : info.message
       pushToast({ title: message, tone: review ? 'warn' : 'bad' })
       clearSelection()
@@ -226,10 +227,10 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'source',
-      title: bi(locale, 'Select account & archive', 'اختيار الحساب والأرشيف'),
-      description: bi(locale, 'Choose an active hosting account and inspect a retained backup archive.', 'اختر حساب استضافة نشطاً وافحص أرشيف نسخ احتياطي محفوظ.'),
+      title: translate(locale, 'xwhmServer.restoreAccounts.selectAccountArchive'),
+      description: translate(locale, 'xwhmServer.restoreAccounts.chooseActiveHostingAccountInspect'),
       blockedReason: inventory || submitting ? undefined
-        : bi(locale, 'Inspect the archive before continuing.', 'افحص الأرشيف قبل المتابعة.'),
+        : translate(locale, 'xwhmServer.restoreAccounts.inspectArchiveBeforeContinuing'),
       content: (
         <div className="ds-form">
           <Field label={t('auth.usernameLabel')} required>
@@ -240,19 +241,19 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                 onChange={setSelectedUser}
                 disabled={submitting}
                 options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
-                placeholder={bi(locale, 'Select account', 'اختر حساباً')}
+                placeholder={translate(locale, 'xwhmServer.restoreAccounts.selectAccount')}
               />
             )}
           </Field>
 
-          <Field label={bi(locale, 'Backup archive', 'أرشيف النسخ الاحتياطي')} required>
+          <Field label={translate(locale, 'xwhmServer.common.backupArchive')} required>
             {({ id }) => (
               <Select
                 id={id}
                 value={selectedArchive}
                 onValueChange={setSelectedArchive}
                 disabled={submitting || archives.length === 0}
-                placeholder={bi(locale, 'No archives found for account', 'لا توجد أرشيفات لهذا الحساب')}
+                placeholder={translate(locale, 'xwhmServer.restoreAccounts.noArchivesFoundAccount')}
                 options={archives.map(a => ({
                   value: a.file,
                   label: `${a.file} (${formatBytes(a.bytes, locale)})`,
@@ -268,13 +269,13 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
               disabled={!selectedUser || !selectedArchive}
               onClick={() => void loadInventory()}
             >
-              {bi(locale, 'Inspect archive contents', 'فحص محتويات الأرشيف')}
+              {translate(locale, 'xwhmServer.restoreAccounts.inspectArchiveContents')}
             </Button>
             {inventory && (
               <StatusBadge tone={inventory.archive.integrity === 'verified' ? 'ok' : 'info'}
                 label={inventory.archive.integrity === 'verified'
-                  ? bi(locale, 'Integrity verified', 'تم التحقق من السلامة')
-                  : bi(locale, 'Inventory read. Integrity unverified.', 'تمت قراءة الفهرس. لم تُؤكَّد سلامة الأرشيف.')} />
+                  ? translate(locale, 'xwhmServer.restoreAccounts.integrityVerified')
+                  : translate(locale, 'xwhmServer.restoreAccounts.inventoryReadIntegrityUnverified')} />
             )}
           </div>
         </div>
@@ -282,20 +283,20 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     },
     {
       id: 'components',
-      title: bi(locale, 'Select components', 'اختيار المكونات'),
-      description: bi(locale, 'Choose mailboxes, databases, and DNS zones to restore.', 'اختر صناديق البريد وقواعد البيانات ومناطق DNS للاستعادة.'),
+      title: translate(locale, 'xwhmServer.restoreAccounts.selectComponents'),
+      description: translate(locale, 'xwhmServer.restoreAccounts.chooseMailboxesDatabasesDnsZones'),
       blockedReason: inventory && hasSelection ? undefined
-        : bi(locale, 'Select at least one component.', 'حدّد مكوّنًا واحدًا على الأقل.'),
+        : translate(locale, 'xwhmServer.restoreAccounts.selectLeastOneComponent'),
       content: !inventory ? (
         <ErrorState
-          message={bi(locale, 'Inspect the archive in Step 1 before choosing components.', 'افحص الأرشيف في الخطوة الأولى قبل اختيار المكونات.')}
+          message={translate(locale, 'xwhmServer.restoreAccounts.inspectArchiveStep1Before')}
           onRetry={loadInventory}
         />
       ) : (
         <div className="space-y-4">
           <div className="space-y-2">
             <h3 className="text-[15px] font-semibold text-text">
-              {bi(locale, 'Mailboxes', 'صناديق البريد')} ({formatCount(inventory.components.mail.mailboxes.length, locale)})
+              {translate(locale, 'xwhmServer.common.mailboxes')} ({formatCount(inventory.components.mail.mailboxes.length, locale)})
             </h3>
             {inventory.components.mail.mailboxes.map(box => (
               <Switch
@@ -308,14 +309,14 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                   )
                 }
                 label={box.address}
-                description={`${formatCount(box.messages, locale)} · ${formatBytes(box.bytes, locale)} (${box.current === 'exists' ? bi(locale, 'Present', 'موجود') : bi(locale, 'Create the mailbox first', 'أنشئ صندوق البريد أولًا')})`}
+                description={`${formatCount(box.messages, locale)} · ${formatBytes(box.bytes, locale)} (${box.current === 'exists' ? translate(locale, 'xwhmServer.restoreAccounts.present') : translate(locale, 'xwhmServer.restoreAccounts.createMailboxFirst')})`}
               />
             ))}
           </div>
 
           <div className="space-y-2 border-t border-line pt-4">
             <h3 className="text-[15px] font-semibold text-text">
-              {bi(locale, 'Databases', 'قواعد البيانات')} ({formatCount(inventory.components.databases.databases.length, locale)})
+              {translate(locale, 'xwhmServer.common.databases')} ({formatCount(inventory.components.databases.databases.length, locale)})
             </h3>
             {inventory.components.databases.databases.map(db => (
               <Switch
@@ -326,22 +327,18 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                   setSelectedDbs(prev => (checked ? [...prev, db.name] : prev.filter(n => n !== db.name)))
                 }
                 label={db.name}
-                description={db.current === 'present' ? formatBytes(db.bytes, locale) : bi(locale, 'Create the database first', 'أنشئ قاعدة البيانات أولًا')}
+                description={db.current === 'present' ? formatBytes(db.bytes, locale) : translate(locale, 'xwhmServer.restoreAccounts.createDatabaseFirst')}
               />
             ))}
           </div>
 
           <div className="space-y-2 border-t border-line pt-4">
             <h3 className="text-[15px] font-semibold text-text">
-              {bi(locale, 'DNS zones', 'مناطق DNS')} ({formatCount(inventory.components.dns.zones.length, locale)})
+              {translate(locale, 'xwhmServer.common.dnsZones')} ({formatCount(inventory.components.dns.zones.length, locale)})
             </h3>
             {inventory.components.dns.state === 'unavailable' && (
               <p className="text-[13px] text-muted">
-                {bi(
-                  locale,
-                  'Zones in an archive are a reference copy; zones come back with the account’s saved settings.',
-                  'المناطق في الأرشيف نسخة مرجعية فقط؛ تُستعاد المناطق مع إعدادات الحساب المحفوظة.',
-                )}
+                {translate(locale, 'xwhmServer.restoreAccounts.zonesArchiveReferenceCopyZones')}
               </p>
             )}
             {inventory.components.dns.zones.map(zone => (
@@ -353,7 +350,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                   setSelectedZones(prev => (checked ? [...prev, zone.name] : prev.filter(n => n !== zone.name)))
                 }
                 label={zone.name}
-                description={zone.current === 'exists' ? formatBytes(zone.bytes, locale) : bi(locale, 'Create the zone first', 'أنشئ المنطقة أولًا')}
+                description={zone.current === 'exists' ? formatBytes(zone.bytes, locale) : translate(locale, 'xwhmServer.restoreAccounts.createZoneFirst')}
               />
             ))}
           </div>
@@ -362,28 +359,25 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     },
     {
       id: 'confirm',
-      title: bi(locale, 'Review & restore', 'المراجعة والاستعادة'),
-      description: bi(locale, 'Confirm the component restore plan before applying.', 'أكّد خطة استعادة المكونات قبل التنفيذ.'),
+      title: translate(locale, 'xwhmServer.restoreAccounts.reviewRestore'),
+      description: translate(locale, 'xwhmServer.restoreAccounts.confirmComponentRestorePlanBefore'),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
-            {bi(locale, 'Target account:', 'الحساب المستهدف:')}{' '}
+            {translate(locale, 'xwhmServer.restoreAccounts.targetAccount')}{' '}
             <strong className="font-mono text-text"><Bdi>{selectedUser}</Bdi></strong>
           </p>
           <p>
-            {bi(locale, 'Archive:', 'الأرشيف:')}{' '}
+            {translate(locale, 'xwhmServer.restoreAccounts.archive')}{' '}
             <strong className="font-mono text-text"><Bdi>{selectedArchive}</Bdi></strong>
           </p>
           {selectedDbs.length + selectedZones.length > 0 && (
-            <p className="text-warn">{bi(locale,
-              'The selected databases and DNS zones will receive archived data. Check their names before continuing.',
-              'ستُستعاد البيانات المؤرشفة إلى قواعد البيانات ومناطق DNS المحددة. راجع الأسماء قبل المتابعة.',
-            )}</p>
+            <p className="text-warn">{translate(locale, 'xwhmServer.restoreAccounts.selectedDatabasesDnsZonesReceive')}</p>
           )}
           {[
-            { title: bi(locale, 'Mailboxes', 'صناديق البريد'), names: selectedMailboxes },
-            { title: bi(locale, 'Databases', 'قواعد البيانات'), names: selectedDbs },
-            { title: bi(locale, 'DNS zones', 'مناطق DNS'), names: selectedZones },
+            { title: translate(locale, 'xwhmServer.common.mailboxes'), names: selectedMailboxes },
+            { title: translate(locale, 'xwhmServer.common.databases'), names: selectedDbs },
+            { title: translate(locale, 'xwhmServer.common.dnsZones'), names: selectedZones },
           ].map(group => group.names.length > 0 && (
             <div key={group.title}>
               <h3 className="text-[14px] font-semibold text-text">{group.title}</h3>
@@ -393,11 +387,11 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
             </div>
           ))}
           {!canRestore && selectedMailboxes.length > 0 && (
-            <Button onClick={refresh} disabled={submitting}>{bi(locale, 'Refresh preview', 'تحديث المعاينة')}</Button>
+            <Button onClick={refresh} disabled={submitting}>{translate(locale, 'xwhmServer.common.refreshPreview')}</Button>
           )}
           {preview && (
             <p>
-              {bi(locale, 'Mail preview:', 'معاينة البريد:')}{' '}
+              {translate(locale, 'xwhmServer.restoreAccounts.mailPreview')}{' '}
               <span className="tabular-nums">
                 {formatCount(preview.counts.batch, locale)} / {formatCount(preview.counts.messages, locale)}
               </span>
@@ -441,19 +435,19 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           dryRunPlan={
             inventory
               ? [
-                  bi(locale, `Mailboxes selected: ${formatCount(selectedMailboxes.length, locale)}`, `صناديق البريد المختارة: ${formatCount(selectedMailboxes.length, locale)}`),
-                  bi(locale, `Databases selected: ${formatCount(selectedDbs.length, locale)}`, `قواعد البيانات المختارة: ${formatCount(selectedDbs.length, locale)}`),
-                  bi(locale, `DNS zones selected: ${formatCount(selectedZones.length, locale)}`, `مناطق DNS المختارة: ${formatCount(selectedZones.length, locale)}`),
+                  translate(locale, 'xwhmServer.restoreAccounts.mailboxesSelectedSelectedmailboxescount', { selectedMailboxesCount: formatCount(selectedMailboxes.length, locale) }),
+                  translate(locale, 'xwhmServer.restoreAccounts.databasesSelectedSelecteddbscount', { selectedDbsCount: formatCount(selectedDbs.length, locale) }),
+                  translate(locale, 'xwhmServer.restoreAccounts.dnsZonesSelectedSelectedzonescount', { selectedZonesCount: formatCount(selectedZones.length, locale) }),
                 ]
               : []
           }
           summaryItems={[
             { label: t('auth.usernameLabel'), value: selectedUser ? <Bdi>{selectedUser}</Bdi> : '—' },
-            { label: bi(locale, 'Archive', 'الأرشيف'), value: selectedArchive ? <Bdi>{selectedArchive}</Bdi> : '—' },
-            { label: bi(locale, 'SHA-256', 'SHA-256'), value: inventory ? <Bdi>{inventory.archive.sha256.slice(0, 16)}</Bdi> : '—' },
+            { label: translate(locale, 'xwhmServer.common.archive'), value: selectedArchive ? <Bdi>{selectedArchive}</Bdi> : '—' },
+            { label: 'SHA-256', value: inventory ? <Bdi>{inventory.archive.sha256.slice(0, 16)}</Bdi> : '—' },
           ]}
           submitting={submitting}
-          submitLabel={bi(locale, 'Restore account components', 'استعادة مكونات الحساب')}
+          submitLabel={translate(locale, 'xwhmServer.restoreAccounts.restoreAccountComponents')}
           onSubmit={handleRestore}
         />
       )}

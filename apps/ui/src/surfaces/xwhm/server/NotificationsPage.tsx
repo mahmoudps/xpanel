@@ -23,11 +23,12 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { SystemMailCard } from './SystemMailCard.tsx'
 import { TemplateActions } from './TemplateActions.tsx'
 import {
-  bi,
   extractErrorInfo,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface TemplateEventRow {
   readonly event: string
@@ -55,27 +56,27 @@ function templateFields(row: TemplateEventRow, revision: string) {
 }
 
 // The server names events by their audit action; people read these words instead.
-const EVENT_LABELS: Record<string, readonly [string, string]> = {
-  'monitoring.alert': ['Monitoring alert', 'تنبيه مراقبة'],
-  'auth.lockout': ['Sign-in locked after failed attempts', 'قفل الدخول بعد محاولات فاشلة'],
-  'auth.login_failed': ['Failed sign-in', 'محاولة دخول فاشلة'],
-  'auth.2fa_disabled': ['Two-factor authentication turned off', 'إيقاف التحقق بخطوتين'],
-  'reconcile.failed': ['Applying configuration failed', 'فشل تطبيق الإعدادات'],
-  'reconcile.rolled_back': ['Configuration rolled back', 'التراجع عن الإعدادات'],
-  'upgrade.handoff_failed': ['Upgrade not confirmed', 'لم يُؤكَّد التحديث'],
-  'agent.internal_error': ['Server agent error', 'خطأ في وكيل الخادم'],
-  'api.internal_error': ['Panel internal error', 'خطأ داخلي في اللوحة'],
-  'account.provisioned': ['Account created', 'إنشاء حساب'],
-  'account.suspended': ['Account suspended', 'إيقاف حساب'],
-  'account.unsuspended': ['Account reactivated', 'إعادة تفعيل حساب'],
-  'quota.warning': ['Disk quota warning', 'تحذير مساحة القرص'],
-  'ssl.renewal': ['Certificate renewal report', 'تقرير تجديد الشهادات'],
-  'mail.outbound_hold': ['Outgoing mail held', 'حجز البريد الصادر'],
+const EVENT_LABELS: Record<string, string> = {
+  'monitoring.alert': 'xwhmServer.notifications.eventLabels.monitoringAlert',
+  'auth.lockout': 'xwhmServer.notifications.eventLabels.authLockout',
+  'auth.login_failed': 'xwhmServer.notifications.eventLabels.authLoginFailed',
+  'auth.2fa_disabled': 'xwhmServer.notifications.eventLabels.auth2faDisabled',
+  'reconcile.failed': 'xwhmServer.notifications.eventLabels.reconcileFailed',
+  'reconcile.rolled_back': 'xwhmServer.notifications.eventLabels.reconcileRolledBack',
+  'upgrade.handoff_failed': 'xwhmServer.notifications.eventLabels.upgradeHandoffFailed',
+  'agent.internal_error': 'xwhmServer.notifications.eventLabels.agentInternalError',
+  'api.internal_error': 'xwhmServer.notifications.eventLabels.apiInternalError',
+  'account.provisioned': 'xwhmServer.notifications.eventLabels.accountProvisioned',
+  'account.suspended': 'xwhmServer.notifications.eventLabels.accountSuspended',
+  'account.unsuspended': 'xwhmServer.notifications.eventLabels.accountUnsuspended',
+  'quota.warning': 'xwhmServer.notifications.eventLabels.quotaWarning',
+  'ssl.renewal': 'xwhmServer.notifications.eventLabels.sslRenewal',
+  'mail.outbound_hold': 'xwhmServer.notifications.eventLabels.mailOutboundHold',
 }
 
 function eventLabel(locale: LocaleCode, event: string): string {
-  const pair = EVENT_LABELS[event]
-  return pair ? bi(locale, pair[0], pair[1]) : event
+  const key = EVENT_LABELS[event]
+  return key ? translate(locale, key) : event
 }
 
 export default function NotificationsPage(props: WorkspacePageProps) {
@@ -129,13 +130,13 @@ export default function NotificationsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Notification template saved', 'تم حفظ قالب الإشعار'),
+        title: translate(locale, 'xwhmServer.notifications.notificationTemplateSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save template', 'تعذر حفظ القالب'),
+        title: translate(locale, 'xwhmServer.notifications.failedSaveTemplate'),
         description: parsed.message,
       })
     } finally {
@@ -173,20 +174,16 @@ export default function NotificationsPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'templates',
-              label: bi(locale, 'Bilingual templates', 'قوالب الإشعارات الثنائية'),
+              label: translate(locale, 'xwhmServer.notifications.bilingualTemplates'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Customize notification message templates', 'تخصيص قوالب رسائل الإشعارات')}
-                    subtitle={bi(
-                      locale,
-                      'Edit English and Arabic subjects and bodies per system event.',
-                      'عدّل عناوين ونصوص الرسائل بالعربية والإنجليزية لكل حدث نظام.',
-                    )}
+                    title={translate(locale, 'xwhmServer.notifications.customizeNotificationMessageTemplates')}
+                    subtitle={translate(locale, 'xwhmServer.notifications.editEnglishArabicSubjectsBodies')}
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={templateForm} />
-                    <Field label={bi(locale, 'Event template', 'قالب الحدث')}>
+                    <Field label={translate(locale, 'xwhmServer.notifications.eventTemplate')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -204,12 +201,12 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                     </Field>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <Field label={bi(locale, 'English subject', 'الموضوع بالإنجليزية')}>
+                      <Field label={translate(locale, 'xwhmServer.notifications.englishSubject')}>
                         {({ id }) => (
                           <Input id={id} dir="ltr" value={tplEnSubject} onChange={(e) => setTplEnSubject(e.target.value)} />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Arabic subject', 'الموضوع بالعربية')}>
+                      <Field label={translate(locale, 'xwhmServer.notifications.arabicSubject')}>
                         {({ id }) => (
                           <Input id={id} dir="rtl" value={tplArSubject} onChange={(e) => setTplArSubject(e.target.value)} />
                         )}
@@ -217,7 +214,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <Field label={bi(locale, 'English body', 'المحتوى بالإنجليزية')}>
+                      <Field label={translate(locale, 'xwhmServer.notifications.englishBody')}>
                         {({ id }) => (
                           <textarea
                             id={id}
@@ -229,7 +226,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Arabic body', 'المحتوى بالعربية')}>
+                      <Field label={translate(locale, 'xwhmServer.notifications.arabicBody')}>
                         {({ id }) => (
                           <textarea
                             id={id}
@@ -260,7 +257,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                       disabled={!templatesData || !selectedTemplateEvent}
                       onClick={() => void handleSaveTemplate()}
                     >
-                      {bi(locale, 'Save template', 'حفظ القالب')}
+                      {translate(locale, 'xwhmServer.notifications.saveTemplate')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -268,7 +265,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
             },
             {
               value: 'system-mail',
-              label: bi(locale, 'System mail', 'بريد النظام'),
+              label: translate(locale, 'xwhmServer.notifications.systemMail'),
               content: <SystemMailCard />,
             },
           ]}

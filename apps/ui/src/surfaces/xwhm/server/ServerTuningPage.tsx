@@ -27,6 +27,7 @@ import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatte
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { extractErrorInfo, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 type Workload = 'small-sites' | 'wordpress' | 'app-hosting' | 'mail-heavy'
 type RowState = 'change' | 'keep' | 'unknown' | 'advisory'
@@ -132,11 +133,11 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
   }, [data, goals])
 
   const value = useCallback((v: Scalar, unit: string | null): ReactNode => {
-    if (v === null) return <span className="text-muted">{t('tuning.unknown')}</span>
-    if (typeof v === 'boolean') return t(v ? 'tuning.on' : 'tuning.off')
+    if (v === null) return <span className="text-muted">{t('xwhmServer.tuning.unknown')}</span>
+    if (typeof v === 'boolean') return t(v ? 'xwhmServer.tuning.on' : 'xwhmServer.tuning.off')
     if (typeof v === 'number') {
       const n = formatNumber(v, locale)
-      return unit ? t('tuning.valueWithUnit', { value: n, unit: t(`tuning.unit.${unit}`) }) : n
+      return unit ? t('xwhmServer.tuning.valueWithUnit', { value: n, unit: t(`xwhmServer.tuning.unit.${unit}`) }) : n
     }
     return <Bdi>{v}</Bdi>
   }, [locale, t])
@@ -144,9 +145,9 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
   const reasonText = useCallback((item: PlanItem) => {
     const vars: Record<string, string | number> = {}
     for (const [k, v] of Object.entries(item.reason.params)) {
-      vars[k] = typeof v === 'number' ? formatNumber(v, locale) : v === null ? t('tuning.unknown') : String(v)
+      vars[k] = typeof v === 'number' ? formatNumber(v, locale) : v === null ? t('xwhmServer.tuning.unknown') : String(v)
     }
-    return t(item.reason.key, vars)
+    return t(reasonMessageKey(item.reason.key), vars)
   }, [locale, t])
 
   const review = useCallback(async () => {
@@ -157,7 +158,7 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
       if (next.revision !== plan?.revision) setChosen(chosenByDefault(next))
       return true
     } catch (err) {
-      pushToast({ tone: 'bad', title: t('tuning.planFailed'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: t('xwhmServer.tuning.planFailed'), description: extractErrorInfo(err, locale).message })
       return false
     }
   }, [goals, locale, plan, pushToast, t])
@@ -168,10 +169,10 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
     try {
       const run = await apiPost<Run>('/api/server/tuning/apply', { goals, items: chosen, expectedRevision: plan.revision })
       setResult(run)
-      pushToast({ tone: 'ok', title: t('tuning.appliedToast', { count: formatNumber(run.items.length, locale) }) })
+      pushToast({ tone: 'ok', title: t('xwhmServer.tuning.appliedToast', { count: formatNumber(run.items.length, locale) }) })
       void reload()
     } catch (err) {
-      pushToast({ tone: 'bad', title: t('tuning.applyFailed'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: t('xwhmServer.tuning.applyFailed'), description: extractErrorInfo(err, locale).message })
     } finally {
       setApplying(false)
     }
@@ -183,10 +184,10 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
     try {
       const run = await apiPost<Run>('/api/server/tuning/revert', { expectedRevision: lastRun.revision })
       setResult(run)
-      pushToast({ tone: 'ok', title: t('tuning.revertedToast') })
+      pushToast({ tone: 'ok', title: t('xwhmServer.tuning.revertedToast') })
       void reload()
     } catch (err) {
-      pushToast({ tone: 'bad', title: t('tuning.revertFailed'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: t('xwhmServer.tuning.revertFailed'), description: extractErrorInfo(err, locale).message })
     }
   }
 
@@ -203,32 +204,32 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
     return [
       {
         id: 'detect',
-        title: t('tuning.step.detect'),
-        description: t('tuning.step.detectHelp'),
+        title: t('xwhmServer.tuning.step.detect'),
+        description: t('xwhmServer.tuning.step.detectHelp'),
         content: <ProfileFacts profile={data.profile} siteCount={data.siteCount} locale={locale} t={t} />,
       },
       {
         id: 'goals',
-        title: t('tuning.step.goals'),
-        description: t('tuning.step.goalsHelp'),
+        title: t('xwhmServer.tuning.step.goals'),
+        description: t('xwhmServer.tuning.step.goalsHelp'),
         validate: review,
         content: (
           <div className="ds-form grid grid-cols-1 md:grid-cols-3 gap-4">
-            <Field label={t('tuning.goal.workload')} required>
+            <Field label={t('xwhmServer.tuning.goal.workload')} required>
               {({ id }) => (
                 <Select
                   id={id}
                   value={goals.workload}
                   onValueChange={v => setGoals({ ...goals, workload: v as Workload })}
-                  options={WORKLOADS.map(w => ({ value: w, label: t(`tuning.workload.${w}`) }))}
+                  options={WORKLOADS.map(w => ({ value: w, label: t(`xwhmServer.tuning.workload.${w}`) }))}
                 />
               )}
             </Field>
             <Field
-              label={t('tuning.goal.sites')}
+              label={t('xwhmServer.tuning.goal.sites')}
               required
-              hint={t('tuning.goal.sitesHint', { count: formatNumber(data.siteCount, locale) })}
-              error={goals.siteCount >= 1 && goals.siteCount <= 10000 ? null : t('tuning.goal.sitesInvalid')}
+              hint={t('xwhmServer.tuning.goal.sitesHint', { count: formatNumber(data.siteCount, locale) })}
+              error={goals.siteCount >= 1 && goals.siteCount <= 10000 ? null : t('xwhmServer.tuning.goal.sitesInvalid')}
             >
               {({ id, describedBy, invalid }) => (
                 <Input
@@ -244,13 +245,13 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={t('tuning.goal.margin')} required hint={t('tuning.goal.marginHint')}>
+            <Field label={t('xwhmServer.tuning.goal.margin')} required hint={t('xwhmServer.tuning.goal.marginHint')}>
               {({ id }) => (
                 <Select
                   id={id}
                   value={String(goals.safetyMarginPercent)}
                   onValueChange={v => setGoals({ ...goals, safetyMarginPercent: Number(v) })}
-                  options={MARGINS.map(m => ({ value: String(m), label: t('tuning.percent', { value: formatNumber(m, locale) }) }))}
+                  options={MARGINS.map(m => ({ value: String(m), label: t('xwhmServer.tuning.percent', { value: formatNumber(m, locale) }) }))}
                 />
               )}
             </Field>
@@ -259,8 +260,8 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
       },
       {
         id: 'review',
-        title: t('tuning.step.review'),
-        description: t('tuning.step.reviewHelp'),
+        title: t('xwhmServer.tuning.step.review'),
+        description: t('xwhmServer.tuning.step.reviewHelp'),
         content: (
           <div className="space-y-6">
             {GROUPS.map(group => {
@@ -269,7 +270,7 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
               return (
                 <section key={group} aria-labelledby={`tuning-${group}`} className="space-y-2">
                   <h3 id={`tuning-${group}`} className="text-[14px] leading-[22px] font-semibold text-text">
-                    {t(`tuning.group.${group}`)}
+                    {t(`xwhmServer.tuning.group.${group}`)}
                   </h3>
                   <ul className="list-none p-0 divide-y divide-line rounded-control border border-line">
                     {rows.map(item => (
@@ -292,11 +293,11 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
       },
       {
         id: 'apply',
-        title: t('tuning.step.apply'),
-        description: t('tuning.step.applyHelp'),
+        title: t('xwhmServer.tuning.step.apply'),
+        description: t('xwhmServer.tuning.step.applyHelp'),
         validate: () => changes.length > 0,
         content: changes.length === 0 ? (
-          <p className="text-[14px] leading-[22px] text-text-2">{t('tuning.nothingChosen')}</p>
+          <p className="text-[14px] leading-[22px] text-text-2">{t('xwhmServer.tuning.nothingChosen')}</p>
         ) : (
           <ChangeList rows={changes.map(i => ({ id: i.id, setting: i.setting, group: i.group, before: i.current, after: i.recommended, unit: i.unit }))} value={value} t={t} />
         ),
@@ -328,14 +329,14 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
           {lastRun && !lastRun.reverted && (
             <Card>
               <CardHeader
-                title={t('tuning.lastRunTitle')}
-                subtitle={t('tuning.lastRunSummary', {
+                title={t('xwhmServer.tuning.lastRunTitle')}
+                subtitle={t('xwhmServer.tuning.lastRunSummary', {
                   count: formatNumber(lastRun.items.length, locale),
                   at: formatDateTime(lastRun.appliedAt, locale),
                 })}
                 actions={
                   <Button variant="secondary" leadingIcon={<RotateCcw className="size-4" />} onClick={() => setRevertOpen(true)}>
-                    {t('tuning.revert')}
+                    {t('xwhmServer.tuning.revert')}
                   </Button>
                 }
               />
@@ -345,12 +346,12 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
             key={wizardKey}
             steps={steps}
             summaryItems={goals && plan ? [
-              { label: t('tuning.goal.workload'), value: t(`tuning.workload.${goals.workload}`) },
-              { label: t('tuning.goal.sites'), value: formatNumber(goals.siteCount, locale) },
-              { label: t('tuning.goal.margin'), value: t('tuning.percent', { value: formatNumber(goals.safetyMarginPercent, locale) }) },
-              { label: t('tuning.summary.changes'), value: formatNumber(changeCount, locale) },
+              { label: t('xwhmServer.tuning.goal.workload'), value: t(`xwhmServer.tuning.workload.${goals.workload}`) },
+              { label: t('xwhmServer.tuning.goal.sites'), value: formatNumber(goals.siteCount, locale) },
+              { label: t('xwhmServer.tuning.goal.margin'), value: t('xwhmServer.tuning.percent', { value: formatNumber(goals.safetyMarginPercent, locale) }) },
+              { label: t('xwhmServer.tuning.summary.changes'), value: formatNumber(changeCount, locale) },
             ] : []}
-            submitLabel={t('tuning.applyChanges', { count: formatNumber(changeCount, locale) })}
+            submitLabel={t('xwhmServer.tuning.applyChanges', { count: formatNumber(changeCount, locale) })}
             onSubmit={apply}
             submitting={applying}
           />
@@ -361,9 +362,9 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
         reversible
         open={revertOpen}
         onOpenChange={setRevertOpen}
-        title={t('tuning.revertTitle')}
-        description={t('tuning.revertDescription')}
-        confirmLabel={t('tuning.revert')}
+        title={t('xwhmServer.tuning.revertTitle')}
+        description={t('xwhmServer.tuning.revertDescription')}
+        confirmLabel={t('xwhmServer.tuning.revert')}
         destructive
         onConfirm={revert}
       />
@@ -376,28 +377,28 @@ type ValueView = (v: Scalar, unit: string | null) => ReactNode
 
 function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; siteCount: number; locale: LocaleCode; t: Translate }) {
   if (profile.state === 'unavailable') {
-    return <StatusBadge tone="warn" label={t('tuning.profileUnavailable')} />
+    return <StatusBadge tone="warn" label={t('xwhmServer.tuning.profileUnavailable')} />
   }
-  const bytes = (b: number | null | undefined) => (typeof b === 'number' ? formatBytes(b, locale) : t('tuning.unknown'))
+  const bytes = (b: number | null | undefined) => (typeof b === 'number' ? formatBytes(b, locale) : t('xwhmServer.tuning.unknown'))
   const root = profile.disks?.root ?? null
   const facts: readonly { readonly label: string; readonly value: ReactNode }[] = [
-    { label: t('tuning.fact.cores'), value: profile.cpu?.cores != null ? formatNumber(profile.cpu.cores, locale) : t('tuning.unknown') },
-    { label: t('tuning.fact.memory'), value: bytes(profile.memory?.totalBytes) },
-    { label: t('tuning.fact.swap'), value: bytes(profile.memory?.swapTotalBytes) },
+    { label: t('xwhmServer.tuning.fact.cores'), value: profile.cpu?.cores != null ? formatNumber(profile.cpu.cores, locale) : t('xwhmServer.tuning.unknown') },
+    { label: t('xwhmServer.tuning.fact.memory'), value: bytes(profile.memory?.totalBytes) },
+    { label: t('xwhmServer.tuning.fact.swap'), value: bytes(profile.memory?.swapTotalBytes) },
     {
-      label: t('tuning.fact.disk'),
+      label: t('xwhmServer.tuning.fact.disk'),
       value: root
-        ? t('tuning.fact.diskValue', {
+        ? t('xwhmServer.tuning.fact.diskValue', {
             free: formatBytes(root.availableBytes, locale),
             total: formatBytes(root.totalBytes, locale),
-            type: root.type ? t(`tuning.disk.${root.type}`) : t('tuning.unknown'),
+            type: root.type ? t(`xwhmServer.tuning.disk.${root.type}`) : t('xwhmServer.tuning.unknown'),
           })
-        : t('tuning.unknown'),
+        : t('xwhmServer.tuning.unknown'),
     },
-    { label: t('tuning.fact.os'), value: profile.os?.name ? <Bdi>{profile.os.name}</Bdi> : t('tuning.unknown') },
-    { label: t('tuning.fact.kernel'), value: profile.os?.kernel ? <Bdi>{profile.os.kernel}</Bdi> : t('tuning.unknown') },
-    { label: t('tuning.fact.virtualization'), value: profile.os?.virtualization ? <Bdi>{profile.os.virtualization}</Bdi> : t('tuning.unknown') },
-    { label: t('tuning.fact.sites'), value: formatNumber(siteCount, locale) },
+    { label: t('xwhmServer.tuning.fact.os'), value: profile.os?.name ? <Bdi>{profile.os.name}</Bdi> : t('xwhmServer.tuning.unknown') },
+    { label: t('xwhmServer.tuning.fact.kernel'), value: profile.os?.kernel ? <Bdi>{profile.os.kernel}</Bdi> : t('xwhmServer.tuning.unknown') },
+    { label: t('xwhmServer.tuning.fact.virtualization'), value: profile.os?.virtualization ? <Bdi>{profile.os.virtualization}</Bdi> : t('xwhmServer.tuning.unknown') },
+    { label: t('xwhmServer.tuning.fact.sites'), value: formatNumber(siteCount, locale) },
   ]
   return (
     <div className="space-y-6">
@@ -410,7 +411,7 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
         ))}
       </dl>
       <div className="space-y-2">
-        <h3 className="text-[13px] leading-[20px] font-semibold text-text">{t('tuning.fact.services')}</h3>
+        <h3 className="text-[13px] leading-[20px] font-semibold text-text">{t('xwhmServer.tuning.fact.services')}</h3>
         <ul className="list-none p-0 flex flex-wrap gap-2">
           {SERVICES.filter(id => profile.services?.[id] !== undefined).map(id => {
             const state = profile.services?.[id] ?? 'unknown'
@@ -419,7 +420,7 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
               <li key={id}>
                 <StatusBadge
                   tone={state === 'active' ? 'ok' : state === 'not-installed' ? 'neutral' : state === 'failed' ? 'bad' : 'warn'}
-                  label={`${id} · ${t(`tuning.service.${state}`)}${version ? ` · ${version}` : ''}`}
+                  label={`${id} · ${t(`xwhmServer.tuning.service.${state}`)}${version ? ` · ${version}` : ''}`}
                 />
               </li>
             )
@@ -428,6 +429,11 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
       </div>
     </div>
   )
+}
+
+/** The API names a reason by its key in the tuning page's catalog (`tuning.reason.<code>`). */
+export function reasonMessageKey(apiKey: string): string {
+  return `xwhmServer.${apiKey}`
 }
 
 export function PlanRow({ item, checked, onToggle, value, reason, t }: {
@@ -453,16 +459,16 @@ export function PlanRow({ item, checked, onToggle, value, reason, t }: {
         />
         <label htmlFor={id} className="space-y-2">
           <span className="block font-mono text-[13px] leading-[20px] text-text"><Bdi>{item.setting}</Bdi></span>
-          <StatusBadge tone={stateTone(item.state)} label={t(`tuning.state.${item.state}`)} />
+          <StatusBadge tone={stateTone(item.state)} label={t(`xwhmServer.tuning.state.${item.state}`)} />
         </label>
       </div>
       <dl className="md:col-span-3 grid grid-cols-2 gap-4">
         <div className="space-y-2">
-          <dt className="text-[12px] leading-[18px] text-muted">{t('tuning.current')}</dt>
+          <dt className="text-[12px] leading-[18px] text-muted">{t('xwhmServer.tuning.current')}</dt>
           <dd className="text-[14px] leading-[22px] tabular-nums">{value(item.current, item.unit)}</dd>
         </div>
         <div className="space-y-2">
-          <dt className="text-[12px] leading-[18px] text-muted">{t('tuning.recommended')}</dt>
+          <dt className="text-[12px] leading-[18px] text-muted">{t('xwhmServer.tuning.recommended')}</dt>
           <dd className="text-[14px] leading-[22px] font-semibold tabular-nums">{value(item.recommended, item.unit)}</dd>
         </div>
       </dl>
@@ -471,7 +477,7 @@ export function PlanRow({ item, checked, onToggle, value, reason, t }: {
         {item.link && !item.managed && (
           <>
             {' '}
-            <Link to={item.link} className="text-accent underline underline-offset-2">{t('tuning.openPage')}</Link>
+            <Link to={item.link} className="text-accent underline underline-offset-2">{t('xwhmServer.tuning.openPage')}</Link>
           </>
         )}
       </p>
@@ -486,14 +492,14 @@ function ChangeList({ rows, value, t }: { rows: readonly RunRow[]; value: ValueV
         <li key={r.id} className="grid grid-cols-2 md:grid-cols-12 gap-2 md:gap-4 p-4">
           <span className="col-span-2 md:col-span-6 space-y-1">
             <span className="block font-mono text-[13px] leading-[20px] text-text"><Bdi>{r.setting}</Bdi></span>
-            <span className="block text-[12px] leading-[18px] text-muted">{t(`tuning.group.${r.group}`)}</span>
+            <span className="block text-[12px] leading-[18px] text-muted">{t(`xwhmServer.tuning.group.${r.group}`)}</span>
           </span>
           <span className="md:col-span-3 text-[14px] leading-[22px] tabular-nums">
-            <span className="block text-[12px] leading-[18px] text-muted">{t('tuning.before')}</span>
+            <span className="block text-[12px] leading-[18px] text-muted">{t('xwhmServer.tuning.before')}</span>
             {value(r.before, r.unit)}
           </span>
           <span className="md:col-span-3 text-[14px] leading-[22px] font-semibold tabular-nums">
-            <span className="block text-[12px] leading-[18px] font-normal text-muted">{t('tuning.after')}</span>
+            <span className="block text-[12px] leading-[18px] font-normal text-muted">{t('xwhmServer.tuning.after')}</span>
             {value(r.after, r.unit)}
           </span>
         </li>
@@ -513,24 +519,24 @@ function ResultCard({ run, value, locale, t, onRevert, onRetune }: {
   return (
     <Card>
       <CardHeader
-        title={run.reverted ? t('tuning.resultReverted') : t('tuning.resultApplied')}
+        title={run.reverted ? t('xwhmServer.tuning.resultReverted') : t('xwhmServer.tuning.resultApplied')}
         subtitle={run.reverted
-          ? t('tuning.resultRevertedAt', { at: formatDateTime(run.reverted.at, locale) })
-          : t('tuning.resultAppliedAt', { count: formatNumber(run.items.length, locale), at: formatDateTime(run.appliedAt, locale) })}
-        actions={<StatusBadge tone={run.reverted ? 'neutral' : 'ok'} label={run.reverted ? t('tuning.state.reverted') : t('tuning.state.applied')} />}
+          ? t('xwhmServer.tuning.resultRevertedAt', { at: formatDateTime(run.reverted.at, locale) })
+          : t('xwhmServer.tuning.resultAppliedAt', { count: formatNumber(run.items.length, locale), at: formatDateTime(run.appliedAt, locale) })}
+        actions={<StatusBadge tone={run.reverted ? 'neutral' : 'ok'} label={run.reverted ? t('xwhmServer.tuning.state.reverted') : t('xwhmServer.tuning.state.applied')} />}
       />
       <CardBody className="space-y-4">
         <ChangeList rows={run.items} value={value} t={t} />
-        {!run.reverted && <p className="text-[13px] leading-[20px] text-text-2">{t('tuning.howToRevert')}</p>}
+        {!run.reverted && <p className="text-[13px] leading-[20px] text-text-2">{t('xwhmServer.tuning.howToRevert')}</p>}
       </CardBody>
       <CardFooter>
         {!run.reverted && (
           <Button variant="secondary" leadingIcon={<RotateCcw className="size-4" />} onClick={onRevert}>
-            {t('tuning.revert')}
+            {t('xwhmServer.tuning.revert')}
           </Button>
         )}
         <Button variant="primary" leadingIcon={<SlidersHorizontal className="size-4" />} onClick={onRetune}>
-          {t('tuning.retune')}
+          {t('xwhmServer.tuning.retune')}
         </Button>
       </CardFooter>
     </Card>

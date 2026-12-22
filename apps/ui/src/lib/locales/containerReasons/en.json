@@ -1,0 +1,14 @@
+{
+  "not-installed": "Podman is not installed on this server",
+  "engine-absent": "Podman is not installed on this server",
+  "no-engine": "No container engine is installed",
+  "engine-unavailable": "The container engine is not available for this account",
+  "engine-unreachable": "The container engine did not answer",
+  "invalid-engine-output": "The container engine gave an answer that could not be read",
+  "account-task-limit": "The account reached its process limit. Stop a container or raise the plan's process limit.",
+  "stale-pause": "The account's container session did not recover. Stop its containers, then refresh.",
+  "newuidmap-missing": "The uidmap package is missing",
+  "network-helper-missing": "The container network helper (slirp4netns) is missing",
+  "no-subordinate-ids": "The account has no subordinate user IDs for containers",
+  "system-user": "System users cannot run containers"
+}

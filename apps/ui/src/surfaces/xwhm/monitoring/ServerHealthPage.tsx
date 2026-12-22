@@ -13,12 +13,13 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { healthCheckLabel, healthStateBadge, pick } from './i18n.ts'
+import { healthCheckLabel, healthStateBadge } from './i18n.ts'
 import { opsAssistantRoute } from './ops-assistant-route.ts'
 import type { ServerHealthCheck, ServerHealthReport, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 type HealthSnapshot = Pick<ServerHealthReport, 'counts' | 'host'> & {
   readonly checks: readonly Pick<ServerHealthCheck, 'state'>[]
@@ -27,15 +28,15 @@ type HealthSnapshot = Pick<ServerHealthReport, 'counts' | 'host'> & {
 export function HealthSummary({ report, stale }: { report: HealthSnapshot; stale: boolean }) {
   const { locale, t } = useI18n()
   if (stale) return <StatusBadge tone="warn" label={t('states.partialDataTitle')} />
-  if (report.counts.problem > 0) return <StatusBadge tone="bad" label={pick(locale, 'Action needed', 'يتطلب تدخلًا')} />
-  if (report.counts.warning > 0) return <StatusBadge tone="warn" label={pick(locale, 'Warnings present', 'توجد تحذيرات')} />
+  if (report.counts.problem > 0) return <StatusBadge tone="bad" label={translate(locale, 'xwhmMonitoring.serverHealth.actionNeeded')} />
+  if (report.counts.warning > 0) return <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.serverHealth.warningsPresent')} />
   if (report.host !== 'read' || report.checks.length === 0) {
     return <StatusBadge tone="neutral" label={t('states.unavailable')} />
   }
   if (report.counts.unavailable !== 0 || report.counts.ok !== report.checks.length || report.checks.some(c => c.state !== 'ok')) {
     return <StatusBadge tone="neutral" label={t('states.partialDataTitle')} />
   }
-  return <StatusBadge tone="ok" label={pick(locale, 'All checks healthy', 'جميع الفحوصات سليمة')} />
+  return <StatusBadge tone="ok" label={translate(locale, 'xwhmMonitoring.serverHealth.allChecksHealthy')} />
 }
 
 export default function ServerHealthPage(props: WorkspacePageProps) {
@@ -60,25 +61,25 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
     return [
       {
         id: 'ok',
-        label: pick(locale, 'Healthy checks', 'الفحوصات السليمة'),
+        label: translate(locale, 'xwhmMonitoring.serverHealth.healthyChecks'),
         value: counts ? formatNumber(counts.ok, locale) : '—',
-        badge: counts && counts.ok > 0 && !healthResource.stale ? { tone: 'ok', label: pick(locale, 'Healthy', 'سليم') } : undefined,
+        badge: counts && counts.ok > 0 && !healthResource.stale ? { tone: 'ok', label: translate(locale, 'xwhmMonitoring.common.healthy') } : undefined,
       },
       {
         id: 'warning',
-        label: pick(locale, 'Warnings', 'التحذيرات'),
+        label: translate(locale, 'xwhmMonitoring.serverHealth.warnings'),
         value: counts ? formatNumber(counts.warning, locale) : '—',
-        badge: counts && counts.warning > 0 ? { tone: 'warn', label: pick(locale, 'Warning', 'تحذير') } : undefined,
+        badge: counts && counts.warning > 0 ? { tone: 'warn', label: translate(locale, 'xwhmMonitoring.serverHealth.warning') } : undefined,
       },
       {
         id: 'problem',
-        label: pick(locale, 'Problems', 'المشكلات'),
+        label: translate(locale, 'xwhmMonitoring.common.problems'),
         value: counts ? formatNumber(counts.problem, locale) : '—',
-        badge: counts && counts.problem > 0 ? { tone: 'bad', label: pick(locale, 'Problem', 'مشكلة') } : undefined,
+        badge: counts && counts.problem > 0 ? { tone: 'bad', label: translate(locale, 'xwhmMonitoring.common.problem') } : undefined,
       },
       {
         id: 'unavailable',
-        label: pick(locale, 'Unavailable', 'غير متاح'),
+        label: translate(locale, 'common.unavailable'),
         value: counts ? formatNumber(counts.unavailable, locale) : '—',
         helper: report?.observedAt ? (
           <span data-ds-ts="true">
@@ -92,7 +93,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<ServerHealthCheck>[]>(() => [
     {
       id: 'check',
-      header: pick(locale, 'Health check', 'الفحص'),
+      header: translate(locale, 'xwhmMonitoring.serverHealth.healthCheck'),
       cell: (row) => (
         <div className="min-w-0">
           <div className="font-medium text-text">{healthCheckLabel(row.id, locale)}</div>
@@ -116,7 +117,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
     },
     {
       id: 'evidence',
-      header: pick(locale, 'Observed evidence', 'الأدلة المرصودة'),
+      header: translate(locale, 'xwhmMonitoring.serverHealth.observedEvidence'),
       cell: (row) => (
         <span className="text-[13px] leading-[20px] text-text-2 font-mono break-all">
           <Bdi>{row.evidence}</Bdi>
@@ -137,7 +138,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
             leadingIcon={<Eye className="size-3.5" />}
             onClick={() => setSelectedId(row.id)}
           >
-            {pick(locale, 'Inspect ({count})', 'فحص ({count})').replace('{count}', formatNumber(row.items.length, locale))}
+            {translate(locale, 'xwhmMonitoring.serverHealth.inspectCount').replace('{count}', formatNumber(row.items.length, locale))}
           </Button>
         ) : (
           <span className="text-[12px] text-muted">—</span>
@@ -152,12 +153,12 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         subtitle={assistantRoute && (
           <Link to={assistantRoute} className="inline-flex min-h-6 items-center font-medium text-accent underline underline-offset-2">
-            {pick(locale, 'Open Ops Assistant', 'فتح مساعد العمليات')}
+            {translate(locale, 'xwhmMonitoring.serverHealth.openOpsAssistant')}
           </Link>
         )}
         statusPill={report && <HealthSummary report={report} stale={healthResource.stale} />}
         primaryAction={{
-          label: pick(locale, 'Check again', 'فحص مجددًا'),
+          label: translate(locale, 'xwhmMonitoring.serverHealth.checkAgain'),
           icon: <RefreshCw className="size-4" />,
           disabled: healthResource.loading,
           onClick: healthResource.reload,
@@ -191,7 +192,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
             columns={columns}
             getRowId={(row) => row.id}
             getRowLabel={(row) => `${healthCheckLabel(row.id, locale)} ${row.reason} ${row.evidence}`}
-            searchPlaceholder={pick(locale, 'Filter health checks...', 'تصفية فحوصات الصحة...')}
+            searchPlaceholder={translate(locale, 'xwhmMonitoring.serverHealth.filterHealthChecks')}
             pageSize={25}
           />
         </>
@@ -214,7 +215,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
           <div className="space-y-3">
             {selectedCheck.omitted !== undefined && selectedCheck.omitted > 0 && (
               <p className="text-[13px] leading-[20px] text-muted">
-                {pick(locale, '{count} additional items omitted beyond the 25-item cap.', 'تم إخفاء {count} عنصر إضافي بعد حد 25 عنصرًا.').replace('{count}', formatNumber(selectedCheck.omitted, locale))}
+                {translate(locale, 'xwhmMonitoring.serverHealth.countAdditionalItemsOmittedBeyond').replace('{count}', formatNumber(selectedCheck.omitted, locale))}
               </p>
             )}
             {(selectedCheck.items ?? []).map((item, idx) => {

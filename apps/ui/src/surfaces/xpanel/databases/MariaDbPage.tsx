@@ -57,13 +57,14 @@ import {
   trashMariaDbDatabase,
   validateOwnedSuffix,
 } from './api.ts'
-import { useDbI18n } from './i18n.ts'
 import type {
   MariaDbMaintenanceReport,
   MariaDbRecord,
   MariaDbUserRecord,
   WorkspacePageProps,
 } from './types.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface MatrixRow {
   readonly id: string
@@ -73,7 +74,7 @@ interface MatrixRow {
 }
 
 export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale, t, tPage, tSection, td } = useDbI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { principal } = useAuth()
   const { pushToast } = useToast()
 
@@ -201,29 +202,29 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
       setMaintenanceError(msg)
-      pushToast({ title: td('mariadb.maintenanceTitle', { name: db.name }), description: msg, tone: 'bad' })
+      pushToast({ title: t('xpanelDatabases.mariadb.maintenanceTitle', { name: db.name }), description: msg, tone: 'bad' })
     } finally {
       setMaintenanceBusy(null)
     }
-  }, [accountId, pushToast, t, td])
+  }, [accountId, pushToast, t])
 
   const handleRestore = useCallback(async (db: MariaDbRecord) => {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
       await restoreMariaDbDatabase(db.id, db.trashedAt)
-      pushToast({ title: td('mariadb.restored', { name: db.name }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.mariadb.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
       pushToast({
-        title: td('mariadb.restore'),
+        title: t('xpanelDatabases.mariadb.restore'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: 'bad',
       })
     } finally {
       setRestoringId(null)
     }
-  }, [loadWorkspace, pushToast, t, td])
+  }, [loadWorkspace, pushToast, t])
 
   const handleCopySnippet = useCallback(async () => {
     const sampleDb = activeDatabases[0]?.name ?? `${username}_app`
@@ -231,25 +232,25 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     const snippet = `$pdo = new PDO('mysql:host=localhost;port=3306;dbname=${sampleDb};charset=utf8mb4', '${sampleUser}', $password);`
     try {
       await navigator.clipboard.writeText(snippet)
-      pushToast({ title: td('common.copied'), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.common.copied'), tone: 'ok' })
     } catch {
-      pushToast({ title: td('common.copyFailed'), tone: 'warn' })
+      pushToast({ title: t('xpanelDatabases.common.copyFailed'), tone: 'warn' })
     }
-  }, [activeDatabases, users, username, pushToast, td])
+  }, [activeDatabases, users, username, pushToast, t])
 
   const handleCreateDatabase = async (e: FormEvent) => {
     e.preventDefault()
     if (dbCreating) return
     const suffixErr = validateOwnedSuffix(username, dbSuffix, 'mariadb', false)
     if (suffixErr) {
-      setDbCreateError(td('mariadb.invalidName'))
+      setDbCreateError(t('xpanelDatabases.mariadb.invalidName'))
       return
     }
     setDbCreating(true)
     setDbCreateError(null)
     try {
       await createMariaDbDatabase(fullDbCandidate)
-      pushToast({ title: td('mariadb.dbCreated', { name: fullDbCandidate }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.mariadb.dbCreated', { name: fullDbCandidate }), tone: 'ok' })
       setCreateDbOpen(false)
       setDbSuffix('')
       await loadWorkspace()
@@ -266,7 +267,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     const clean = userSuffix.trim()
     const suffixOnly = clean.startsWith(`${username}_`) ? clean.slice(username.length + 1) : clean
     if (validateOwnedSuffix(username, suffixOnly, 'mariadb', true)) {
-      setUserCreateError(td('mariadb.invalidName'))
+      setUserCreateError(t('xpanelDatabases.mariadb.invalidName'))
       return
     }
     if (userPassword.length < 8 || userPassword.length > 256) {
@@ -274,7 +275,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       return
     }
     if (initialDbId && initialPrivs.length === 0) {
-      setUserCreateError(td('mariadb.selectAtLeastOnePriv'))
+      setUserCreateError(t('xpanelDatabases.mariadb.selectAtLeastOnePriv'))
       return
     }
     setUserCreating(true)
@@ -287,7 +288,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         ...(initialDbId ? { databaseId: initialDbId, privileges: initialPrivs } : {}),
       })
       setUserPassword('')
-      pushToast({ title: td('mariadb.userCreated', { name: fullUserCandidate }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.mariadb.userCreated', { name: fullUserCandidate }), tone: 'ok' })
       setCreateUserOpen(false)
       setUserSuffix('')
       setInitialDbId('')
@@ -303,7 +304,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     e.preventDefault()
     if (!renameTarget || renaming) return
     if (validateOwnedSuffix(username, renameSuffix, 'mariadb', false)) {
-      setRenameError(td('mariadb.invalidName'))
+      setRenameError(t('xpanelDatabases.mariadb.invalidName'))
       return
     }
     const nextName = `${username}_${renameSuffix.trim()}`
@@ -311,7 +312,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     setRenameError(null)
     try {
       await renameMariaDbDatabase(renameTarget.id, nextName)
-      pushToast({ title: td('mariadb.renamed', { name: nextName }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.mariadb.renamed', { name: nextName }), tone: 'ok' })
       setRenameTarget(null)
       setRenameSuffix('')
       await loadWorkspace()
@@ -334,7 +335,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     setImportError(null)
     try {
       await importMariaDbDump(importTarget.id, cleanPath)
-      pushToast({ title: td('mariadb.imported', { name: importTarget.name }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.mariadb.imported', { name: importTarget.name }), tone: 'ok' })
       setImportTarget(null)
       setImportPath('')
       await loadWorkspace()
@@ -358,7 +359,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await resetMariaDbUserPassword(passwordTarget.id, secret)
       setNextPassword('')
-      pushToast({ title: td('mariadb.passwordResetDone', { name: passwordTarget.name }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.mariadb.passwordResetDone', { name: passwordTarget.name }), tone: 'ok' })
       setPasswordTarget(null)
     } catch (err) {
       setPasswordError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
@@ -370,7 +371,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   const handleGrantSave = async () => {
     if (!grantDrawer || grantSaving) return
     if (grantSelection.length === 0) {
-      setGrantError(td('mariadb.selectAtLeastOnePriv'))
+      setGrantError(t('xpanelDatabases.mariadb.selectAtLeastOnePriv'))
       return
     }
     setGrantSaving(true)
@@ -383,7 +384,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         grantDrawer.expectedPrivileges,
       )
       pushToast({
-        title: td('mariadb.privilegesSaved', {
+        title: t('xpanelDatabases.mariadb.privilegesSaved', {
           user: grantDrawer.user.name,
           database: grantDrawer.database.name,
         }),
@@ -410,7 +411,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   const dbColumns = useMemo<DataTableColumn<MariaDbRecord>[]>(() => [
     {
       id: 'name',
-      header: td('common.database'),
+      header: t('xpanelDatabases.common.database'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -421,12 +422,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'users',
-      header: td('common.users'),
+      header: t('xpanelDatabases.common.users'),
       mobileRole: 'secondary',
       cell: (row) => {
         const assigned = users.filter(u => u.grants.some(g => g.databaseId === row.id))
         if (assigned.length === 0) {
-          return <span className="text-muted text-[13px]">{td('mariadb.noGrants')}</span>
+          return <span className="text-muted text-[13px]">{t('xpanelDatabases.mariadb.noGrants')}</span>
         }
         return (
           <div className="flex flex-wrap gap-1.5">
@@ -444,13 +445,13 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'status',
-      header: td('common.status'),
+      header: t('xpanelDatabases.common.status'),
       mobileRole: 'metric',
-      cell: () => <StatusBadge tone="ok" label={td('common.active')} />,
+      cell: () => <StatusBadge tone="ok" label={t('xpanelDatabases.common.active')} />,
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: (row) => {
@@ -459,21 +460,21 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         const menuItems: ActionMenuItem[] = [
           {
             id: 'check',
-            label: td('mariadb.checkDb'),
+            label: t('xpanelDatabases.mariadb.checkDb'),
             icon: <Shield className="size-4" />,
             disabled: checking || repairing,
             onSelect: () => { void handleMaintenance(row, 'check') },
           },
           {
             id: 'repair',
-            label: td('mariadb.repairDb'),
+            label: t('xpanelDatabases.mariadb.repairDb'),
             icon: <Wrench className="size-4" />,
             disabled: checking || repairing,
             onSelect: () => { void handleMaintenance(row, 'repair') },
           },
           {
             id: 'rename',
-            label: td('mariadb.renameTitle'),
+            label: t('xpanelDatabases.mariadb.renameTitle'),
             icon: <Pencil className="size-4" />,
             onSelect: () => {
               const prefix = `${username}_`
@@ -484,7 +485,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           },
           {
             id: 'export',
-            label: td('mariadb.exportSql'),
+            label: t('xpanelDatabases.mariadb.exportSql'),
             icon: <Download className="size-4" />,
             onSelect: () => {
               window.location.assign(`/api/databases/${encodeURIComponent(row.id)}/dump`)
@@ -492,7 +493,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           },
           {
             id: 'import',
-            label: td('mariadb.importTitle'),
+            label: t('xpanelDatabases.mariadb.importTitle'),
             icon: <Upload className="size-4" />,
             onSelect: () => {
               setImportPath('')
@@ -502,7 +503,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           },
           {
             id: 'trash',
-            label: td('mariadb.moveToTrash'),
+            label: t('xpanelDatabases.mariadb.moveToTrash'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             onSelect: () => setTrashTarget(row),
@@ -517,19 +518,19 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               disabled={checking || repairing}
               onClick={() => { void handleMaintenance(row, 'check') }}
             >
-              {td('mariadb.checkDb')}
+              {t('xpanelDatabases.mariadb.checkDb')}
             </Button>
             <ActionMenu items={menuItems} label={row.name} />
           </div>
         )
       },
     },
-  ], [handleMaintenance, maintenanceBusy, td, username, users])
+  ], [handleMaintenance, maintenanceBusy, t, username, users])
 
   const trashColumns = useMemo<DataTableColumn<MariaDbRecord>[]>(() => [
     {
       id: 'name',
-      header: td('common.database'),
+      header: t('xpanelDatabases.common.database'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -540,7 +541,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'trashedAt',
-      header: td('mariadb.trashedAt'),
+      header: t('xpanelDatabases.mariadb.trashedAt'),
       sortValue: row => row.trashedAt ?? '',
       mobileRole: 'secondary',
       cell: row => (
@@ -551,32 +552,32 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'status',
-      header: td('common.status'),
+      header: t('xpanelDatabases.common.status'),
       mobileRole: 'metric',
-      cell: () => <StatusBadge tone="warn" label={td('common.trashed')} />,
+      cell: () => <StatusBadge tone="warn" label={t('xpanelDatabases.common.trashed')} />,
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
         <div className="inline-flex items-center justify-end gap-2">
           <Button variant="secondary" size="sm" leadingIcon={<RotateCcw className="size-3.5" />} loading={restoringId === row.id} disabled={restoringId !== null} onClick={() => { void handleRestore(row) }}>
-            {td('mariadb.restore')}
+            {t('xpanelDatabases.mariadb.restore')}
           </Button>
           <Button variant="danger" size="sm" leadingIcon={<Trash2 className="size-3.5" />} onClick={() => setPurgeTarget(row)}>
-            {td('mariadb.purge')}
+            {t('xpanelDatabases.mariadb.purge')}
           </Button>
         </div>
       ),
     },
-  ], [handleRestore, locale, restoringId, td])
+  ], [handleRestore, locale, restoringId, t])
 
   const userColumns = useMemo<DataTableColumn<MariaDbUserRecord>[]>(() => [
     {
       id: 'name',
-      header: td('common.user'),
+      header: t('xpanelDatabases.common.user'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -587,11 +588,11 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'grants',
-      header: td('tabs.privileges'),
+      header: t('xpanelDatabases.tabs.privileges'),
       mobileRole: 'secondary',
       cell: (row) => {
         if (row.grants.length === 0) {
-          return <span className="text-[13px] text-muted">{td('mariadb.noGrants')}</span>
+          return <span className="text-[13px] text-muted">{t('xpanelDatabases.mariadb.noGrants')}</span>
         }
         return (
           <div className="space-y-1">
@@ -615,7 +616,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'count',
-      header: td('common.databases'),
+      header: t('xpanelDatabases.common.databases'),
       numeric: true,
       sortValue: row => row.grants.length,
       mobileRole: 'metric',
@@ -623,7 +624,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -640,14 +641,14 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             }}
             disabled={activeDatabases.length === 0}
           >
-            {td('mariadb.editPrivileges')}
+            {t('xpanelDatabases.mariadb.editPrivileges')}
           </Button>
           <ActionMenu
             label={row.name}
             items={[
               {
                 id: 'password',
-                label: td('mariadb.resetPassword'),
+                label: t('xpanelDatabases.mariadb.resetPassword'),
                 icon: <KeyRound className="size-4" />,
                 onSelect: () => {
                   setNextPassword('')
@@ -657,7 +658,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 id: 'delete',
-                label: td('mariadb.deleteUser'),
+                label: t('xpanelDatabases.mariadb.deleteUser'),
                 icon: <Trash2 className="size-4" />,
                 destructive: true,
                 onSelect: () => setDeleteUserTarget(row),
@@ -667,7 +668,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [activeDatabases, dbById, locale, openGrantEditor, td])
+  ], [activeDatabases, dbById, locale, openGrantEditor, t])
 
   const matrixRows = useMemo<MatrixRow[]>(() => {
     const targetDbs = matrixDbFilter === 'all'
@@ -691,7 +692,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   const matrixColumns = useMemo<DataTableColumn<MatrixRow>[]>(() => [
     {
       id: 'user',
-      header: td('common.user'),
+      header: t('xpanelDatabases.common.user'),
       sortValue: row => row.user.name,
       mobileRole: 'primary',
       cell: row => (
@@ -702,7 +703,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'database',
-      header: td('common.database'),
+      header: t('xpanelDatabases.common.database'),
       sortValue: row => row.database.name,
       mobileRole: 'secondary',
       cell: row => (
@@ -746,21 +747,21 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
         <Button variant="secondary" size="sm" onClick={() => openGrantEditor(row.user, row.database)}>
-          {td('mariadb.editPrivileges')}
+          {t('xpanelDatabases.mariadb.editPrivileges')}
         </Button>
       ),
     },
-  ], [locale, openGrantEditor, t, td])
+  ], [locale, openGrantEditor, t])
 
   const tabItems: TabItem[] = [
     {
       value: 'databases',
-      label: `${td('tabs.databases')} (${formatNumber(activeDatabases.length, locale)})`,
+      label: `${t('xpanelDatabases.tabs.databases')} (${formatNumber(activeDatabases.length, locale)})`,
       content: (
         <div className="space-y-6">
           <DataTable
@@ -768,13 +769,13 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             columns={dbColumns}
             getRowId={row => row.id}
             getRowLabel={row => row.name}
-            searchPlaceholder={td('common.searchDatabases')}
+            searchPlaceholder={t('xpanelDatabases.common.searchDatabases')}
             searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
-            emptyTitle={td('mariadb.noDatabasesTitle')}
-            emptyDescription={td('mariadb.noDatabasesDesc')}
+            emptyTitle={t('xpanelDatabases.mariadb.noDatabasesTitle')}
+            emptyDescription={t('xpanelDatabases.mariadb.noDatabasesDesc')}
             emptyAction={
               <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setCreateDbOpen(true)}>
-                {td('mariadb.createDb')}
+                {t('xpanelDatabases.mariadb.createDb')}
               </Button>
             }
           />
@@ -782,7 +783,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           {trashedDatabases.length > 0 && (
             <div className="space-y-3">
               <h2 className="text-[20px] leading-[26px] font-semibold text-text">
-                {td('mariadb.trashSection')}
+                {t('xpanelDatabases.mariadb.trashSection')}
               </h2>
               <DataTable
                 rows={trashedDatabases}
@@ -796,23 +797,23 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={td('mariadb.connectionCard')}
+              title={t('xpanelDatabases.mariadb.connectionCard')}
               actions={
                 <Button variant="secondary" size="sm" leadingIcon={<Copy className="size-3.5" />} onClick={() => { void handleCopySnippet() }}>
-                  {td('mariadb.copySnippet')}
+                  {t('xpanelDatabases.mariadb.copySnippet')}
                 </Button>
               }
             />
             <CardBody>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <div className="text-[13px] leading-[20px] text-muted">{td('mariadb.connectionHost')}</div>
+                  <div className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.connectionHost')}</div>
                   <div className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>localhost:3306</Bdi>
                   </div>
                 </div>
                 <div>
-                  <div className="text-[13px] leading-[20px] text-muted">{td('mariadb.newNamePrefix')}</div>
+                  <div className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.newNamePrefix')}</div>
                   <div className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{username ? `${username}_` : '—'}</Bdi>
                   </div>
@@ -825,25 +826,25 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       value: 'users',
-      label: `${td('tabs.users')} (${formatNumber(users.length, locale)})`,
+      label: `${t('xpanelDatabases.tabs.users')} (${formatNumber(users.length, locale)})`,
       content: (
         <DataTable
           rows={users}
           columns={userColumns}
           getRowId={row => row.id}
           getRowLabel={row => row.name}
-          searchPlaceholder={td('common.searchUsers')}
+          searchPlaceholder={t('xpanelDatabases.common.searchUsers')}
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
           toolbarExtra={
             <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setCreateUserOpen(true)}>
-              {td('mariadb.createUser')}
+              {t('xpanelDatabases.mariadb.createUser')}
             </Button>
           }
-          emptyTitle={td('mariadb.noUsersTitle')}
-          emptyDescription={td('mariadb.noUsersDesc')}
+          emptyTitle={t('xpanelDatabases.mariadb.noUsersTitle')}
+          emptyDescription={t('xpanelDatabases.mariadb.noUsersDesc')}
           emptyAction={
             <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setCreateUserOpen(true)}>
-              {td('mariadb.createUser')}
+              {t('xpanelDatabases.mariadb.createUser')}
             </Button>
           }
         />
@@ -851,14 +852,14 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       value: 'privileges',
-      label: td('tabs.privileges'),
+      label: t('xpanelDatabases.tabs.privileges'),
       content: (
         <DataTable
           rows={matrixRows}
           columns={matrixColumns}
           getRowId={row => row.id}
           getRowLabel={row => `${row.user.name} ${row.database.name}`}
-          searchPlaceholder={td('common.searchUsers')}
+          searchPlaceholder={t('xpanelDatabases.common.searchUsers')}
           searchMatcher={(row, q) =>
             row.user.name.toLowerCase().includes(q) || row.database.name.toLowerCase().includes(q)
           }
@@ -867,16 +868,16 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               <Select
                 value={matrixDbFilter}
                 onValueChange={setMatrixDbFilter}
-                ariaLabel={td('mariadb.matrixFilterDb')}
+                ariaLabel={t('xpanelDatabases.mariadb.matrixFilterDb')}
                 options={[
-                  { value: 'all', label: td('mariadb.allDatabases') },
+                  { value: 'all', label: t('xpanelDatabases.mariadb.allDatabases') },
                   ...activeDatabases.map(db => ({ value: db.id, label: db.name })),
                 ]}
               />
             </div>
           }
-          emptyTitle={td('mariadb.noUsersTitle')}
-          emptyDescription={td('mariadb.noUsersDesc')}
+          emptyTitle={t('xpanelDatabases.mariadb.noUsersTitle')}
+          emptyDescription={t('xpanelDatabases.mariadb.noUsersDesc')}
         />
       ),
     },
@@ -889,11 +890,11 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const resultLabel = (res: MariaDbMaintenanceReport['tables'][number]['result']): string => {
-    if (res === 'ok') return td('mariadb.maintenanceOk')
-    if (res === 'repaired') return td('mariadb.maintenanceRepaired')
-    if (res === 'corrupt') return td('mariadb.maintenanceCorrupt')
-    if (res === 'not-supported') return td('mariadb.maintenanceNotSupported')
-    return td('mariadb.maintenanceFailed')
+    if (res === 'ok') return t('xpanelDatabases.mariadb.maintenanceOk')
+    if (res === 'repaired') return t('xpanelDatabases.mariadb.maintenanceRepaired')
+    if (res === 'corrupt') return t('xpanelDatabases.mariadb.maintenanceCorrupt')
+    if (res === 'not-supported') return t('xpanelDatabases.mariadb.maintenanceNotSupported')
+    return t('xpanelDatabases.mariadb.maintenanceFailed')
   }
 
   return (
@@ -903,7 +904,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: td('mariadb.createDb'),
+          label: t('xpanelDatabases.mariadb.createDb'),
           icon: <Database className="size-4" />,
           onClick: () => {
             setDbCreateError(null)
@@ -913,7 +914,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'create-user',
-            label: td('mariadb.createUser'),
+            label: t('xpanelDatabases.mariadb.createUser'),
             icon: <Plus className="size-4" />,
             onSelect: () => {
               setUserCreateError(null)
@@ -950,8 +951,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!dbCreating) setCreateDbOpen(open)
         }}
-        title={td('mariadb.createDb')}
-        description={td('mariadb.createDbDesc')}
+        title={t('xpanelDatabases.mariadb.createDb')}
+        description={t('xpanelDatabases.mariadb.createDbDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateDbOpen(false)} disabled={dbCreating}>
@@ -966,9 +967,9 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         <form id="mariadb-create-db-form" className="ds-form" onSubmit={(e) => { void handleCreateDatabase(e) }} noValidate>
           {dbCreateError && <ErrorState message={dbCreateError} />}
           <Field
-            label={td('mariadb.dbSuffixLabel')}
+            label={t('xpanelDatabases.mariadb.dbSuffixLabel')}
             required
-            hint={td('mariadb.dbFullNameHint', {
+            hint={t('xpanelDatabases.mariadb.dbFullNameHint', {
               name: fullDbCandidate,
               units: formatNumber(countGrantUnits(fullDbCandidate), locale),
             })}
@@ -982,7 +983,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
                   id={id}
                   value={dbSuffix}
                   onChange={e => setDbSuffix(e.target.value)}
-                  placeholder={td('mariadb.dbSuffixPlaceholder')}
+                  placeholder={t('xpanelDatabases.mariadb.dbSuffixPlaceholder')}
                   aria-describedby={describedBy}
                   aria-invalid={invalid || undefined}
                   technicalLtr
@@ -1005,8 +1006,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             if (!open) setUserPassword('')
           }
         }}
-        title={td('mariadb.createUser')}
-        description={td('mariadb.createUserDesc')}
+        title={t('xpanelDatabases.mariadb.createUser')}
+        description={t('xpanelDatabases.mariadb.createUserDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateUserOpen(false)} disabled={userCreating}>
@@ -1021,16 +1022,16 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         <form id="mariadb-create-user-form" className="ds-form" onSubmit={(e) => { void handleCreateUser(e) }} noValidate>
           {userCreateError && <ErrorState message={userCreateError} />}
           <Field
-            label={td('mariadb.userNameLabel')}
+            label={t('xpanelDatabases.mariadb.userNameLabel')}
             required
-            hint={td('mariadb.userFullNameHint', { name: fullUserCandidate })}
+            hint={t('xpanelDatabases.mariadb.userFullNameHint', { name: fullUserCandidate })}
           >
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 value={userSuffix}
                 onChange={e => setUserSuffix(e.target.value)}
-                placeholder={td('mariadb.userNamePlaceholder')}
+                placeholder={t('xpanelDatabases.mariadb.userNamePlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 technicalLtr
@@ -1041,7 +1042,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={td('common.password')} required hint={td('mariadb.passwordHint')}>
+          <Field label={t('xpanelDatabases.common.password')} required hint={t('xpanelDatabases.mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -1060,14 +1061,14 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={td('mariadb.initialGrantDb')}>
+          <Field label={t('xpanelDatabases.mariadb.initialGrantDb')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={initialDbId || '__none__'}
                 onValueChange={val => setInitialDbId(val === '__none__' ? '' : val)}
                 options={[
-                  { value: '__none__', label: td('mariadb.noInitialGrant') },
+                  { value: '__none__', label: t('xpanelDatabases.mariadb.noInitialGrant') },
                   ...activeDatabases.map(db => ({ value: db.id, label: db.name })),
                 ]}
               />
@@ -1076,7 +1077,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
           {initialDbId && (
             <fieldset className="space-y-2 rounded-control border border-line p-3">
-              <legend className="px-1 text-[13px] font-medium text-text-2">{td('mariadb.initialPrivileges')}</legend>
+              <legend className="px-1 text-[13px] font-medium text-text-2">{t('xpanelDatabases.mariadb.initialPrivileges')}</legend>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {(['ALL PRIVILEGES', 'SELECT', 'INSERT', 'UPDATE', 'DELETE'] as const).map((priv) => {
                   const allSelected = initialPrivs.includes('ALL PRIVILEGES')
@@ -1107,8 +1108,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!renaming && !open) setRenameTarget(null)
         }}
-        title={td('mariadb.renameTitle')}
-        description={renameTarget ? td('mariadb.renameDesc', { name: renameTarget.name }) : undefined}
+        title={t('xpanelDatabases.mariadb.renameTitle')}
+        description={renameTarget ? t('xpanelDatabases.mariadb.renameDesc', { name: renameTarget.name }) : undefined}
         footer={
           <>
             <Button variant="secondary" onClick={() => setRenameTarget(null)} disabled={renaming}>
@@ -1122,7 +1123,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       >
         <form id="mariadb-rename-form" className="ds-form" onSubmit={(e) => { void handleRenameSubmit(e) }} noValidate>
           {renameError && <ErrorState message={renameError} />}
-          <Field label={td('mariadb.renameLabel')} required>
+          <Field label={t('xpanelDatabases.mariadb.renameLabel')} required>
             {({ id, invalid }) => (
               <div className="flex items-center gap-2">
                 <span className="rounded-control border border-line bg-subtle px-3 py-2 font-mono text-[14px] leading-[22px] text-text-2 shrink-0">
@@ -1150,8 +1151,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!importing && !open) setImportTarget(null)
         }}
-        title={td('mariadb.importTitle')}
-        description={importTarget ? td('mariadb.importDesc', { name: importTarget.name }) : undefined}
+        title={t('xpanelDatabases.mariadb.importTitle')}
+        description={importTarget ? t('xpanelDatabases.mariadb.importDesc', { name: importTarget.name }) : undefined}
         footer={
           <>
             <Button variant="secondary" onClick={() => setImportTarget(null)} disabled={importing}>
@@ -1165,13 +1166,13 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       >
         <form id="mariadb-import-form" className="ds-form" onSubmit={(e) => { void handleImportSubmit(e) }} noValidate>
           {importError && <ErrorState message={importError} />}
-          <Field label={td('mariadb.importLabel')} required>
+          <Field label={t('xpanelDatabases.mariadb.importLabel')} required>
             {({ id, invalid }) => (
               <Input
                 id={id}
                 value={importPath}
                 onChange={e => setImportPath(e.target.value)}
-                placeholder={td('mariadb.importPlaceholder')}
+                placeholder={t('xpanelDatabases.mariadb.importPlaceholder')}
                 aria-invalid={invalid || undefined}
                 technicalLtr
                 autoFocus
@@ -1191,8 +1192,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             setNextPassword('')
           }
         }}
-        title={td('mariadb.resetPasswordTitle')}
-        description={passwordTarget ? td('mariadb.resetPasswordDesc', { name: passwordTarget.name }) : undefined}
+        title={t('xpanelDatabases.mariadb.resetPasswordTitle')}
+        description={passwordTarget ? t('xpanelDatabases.mariadb.resetPasswordDesc', { name: passwordTarget.name }) : undefined}
         footer={
           <>
             <Button variant="secondary" onClick={() => setPasswordTarget(null)} disabled={passwordSaving}>
@@ -1206,7 +1207,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       >
         <form id="mariadb-password-form" className="ds-form" onSubmit={(e) => { void handlePasswordSubmit(e) }} noValidate>
           {passwordError && <ErrorState message={passwordError} />}
-          <Field label={td('common.newPassword')} required hint={td('mariadb.passwordHint')}>
+          <Field label={t('xpanelDatabases.common.newPassword')} required hint={t('xpanelDatabases.mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -1237,12 +1238,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             setMaintenanceError(null)
           }
         }}
-        title={td('mariadb.maintenanceTitle', { name: maintenanceReport?.database ?? '' })}
+        title={t('xpanelDatabases.mariadb.maintenanceTitle', { name: maintenanceReport?.database ?? '' })}
         description={
           maintenanceReport
             ? maintenanceReport.action === 'repair'
-              ? td('mariadb.maintenanceRepairDesc', { name: maintenanceReport.database })
-              : td('mariadb.maintenanceCheckDesc', { name: maintenanceReport.database })
+              ? t('xpanelDatabases.mariadb.maintenanceRepairDesc', { name: maintenanceReport.database })
+              : t('xpanelDatabases.mariadb.maintenanceCheckDesc', { name: maintenanceReport.database })
             : undefined
         }
         footer={
@@ -1259,17 +1260,17 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       >
         {maintenanceError && <ErrorState message={maintenanceError} />}
         {maintenanceReport && maintenanceReport.tables.length === 0 && (
-          <p className="text-[14px] leading-[22px] text-text-2">{td('mariadb.maintenanceNoTables')}</p>
+          <p className="text-[14px] leading-[22px] text-text-2">{t('xpanelDatabases.mariadb.maintenanceNoTables')}</p>
         )}
         {maintenanceReport && maintenanceReport.tables.length > 0 && (
           <div className="max-h-80 overflow-y-auto rounded-card border border-line">
             <table className="ds-table">
               <thead>
                 <tr>
-                  <th scope="col">{td('common.tables')}</th>
-                  <th scope="col">{td('common.engine')}</th>
-                  <th scope="col">{td('mariadb.maintenanceResult')}</th>
-                  <th scope="col">{td('mariadb.maintenanceMessage')}</th>
+                  <th scope="col">{t('xpanelDatabases.common.tables')}</th>
+                  <th scope="col">{t('xpanelDatabases.common.engine')}</th>
+                  <th scope="col">{t('xpanelDatabases.mariadb.maintenanceResult')}</th>
+                  <th scope="col">{t('xpanelDatabases.mariadb.maintenanceMessage')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1295,12 +1296,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         }}
         title={
           grantDrawer
-            ? td('mariadb.privilegesTitle', { user: grantDrawer.user.name, database: grantDrawer.database.name })
-            : td('tabs.privileges')
+            ? t('xpanelDatabases.mariadb.privilegesTitle', { user: grantDrawer.user.name, database: grantDrawer.database.name })
+            : t('xpanelDatabases.tabs.privileges')
         }
         description={
           grantDrawer
-            ? td('mariadb.privilegesDesc', { user: grantDrawer.user.name, database: grantDrawer.database.name })
+            ? t('xpanelDatabases.mariadb.privilegesDesc', { user: grantDrawer.user.name, database: grantDrawer.database.name })
             : undefined
         }
         footer={
@@ -1323,7 +1324,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           <div className="space-y-4">
             {grantError && <ErrorState message={grantError} />}
 
-            <Field label={td('common.database')}>
+            <Field label={t('xpanelDatabases.common.database')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -1350,7 +1351,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             </div>
 
             <fieldset className="space-y-2">
-              <legend className="text-[13px] font-semibold text-text-2">{td('mariadb.basicPrivileges')}</legend>
+              <legend className="text-[13px] font-semibold text-text-2">{t('xpanelDatabases.mariadb.basicPrivileges')}</legend>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {BASIC_MARIADB_PRIVILEGES.map((priv) => {
                   const allSelected = grantSelection.includes('ALL PRIVILEGES')
@@ -1376,7 +1377,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
                 size="sm"
                 onClick={() => setShowAdvancedPrivs(prev => !prev)}
               >
-                {td('mariadb.advancedPrivileges')} ({formatNumber(ADVANCED_MARIADB_PRIVILEGES.length, locale)})
+                {t('xpanelDatabases.mariadb.advancedPrivileges')} ({formatNumber(ADVANCED_MARIADB_PRIVILEGES.length, locale)})
               </Button>
 
               {showAdvancedPrivs && (
@@ -1408,15 +1409,15 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
-        title={td('mariadb.trashTitle')}
-        description={trashTarget ? td('mariadb.trashDesc', { name: trashTarget.name }) : ''}
+        title={t('xpanelDatabases.mariadb.trashTitle')}
+        description={trashTarget ? t('xpanelDatabases.mariadb.trashDesc', { name: trashTarget.name }) : ''}
         targetLabel={trashTarget?.name ?? ''}
-        confirmLabel={td('mariadb.moveToTrash')}
+        confirmLabel={t('xpanelDatabases.mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
           await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt)
-          pushToast({ title: td('mariadb.trashed', { name: trashTarget.name }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.mariadb.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
       />
@@ -1426,15 +1427,15 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
-        title={td('mariadb.purgeTitle')}
-        description={purgeTarget ? td('mariadb.purgeDesc', { name: purgeTarget.name }) : ''}
+        title={t('xpanelDatabases.mariadb.purgeTitle')}
+        description={purgeTarget ? t('xpanelDatabases.mariadb.purgeDesc', { name: purgeTarget.name }) : ''}
         targetLabel={purgeTarget?.name ?? ''}
-        confirmLabel={td('mariadb.purge')}
+        confirmLabel={t('xpanelDatabases.mariadb.purge')}
         destructive
         onConfirm={async () => {
           if (!purgeTarget) return
           await purgeMariaDbDatabase(purgeTarget.id)
-          pushToast({ title: td('mariadb.purged', { name: purgeTarget.name }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.mariadb.purged', { name: purgeTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
       />
@@ -1444,15 +1445,15 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={deleteUserTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteUserTarget(null) }}
-        title={td('mariadb.deleteUserTitle')}
-        description={deleteUserTarget ? td('mariadb.deleteUserDesc', { name: deleteUserTarget.name }) : ''}
+        title={t('xpanelDatabases.mariadb.deleteUserTitle')}
+        description={deleteUserTarget ? t('xpanelDatabases.mariadb.deleteUserDesc', { name: deleteUserTarget.name }) : ''}
         targetLabel={deleteUserTarget?.name ?? ''}
-        confirmLabel={td('mariadb.deleteUser')}
+        confirmLabel={t('xpanelDatabases.mariadb.deleteUser')}
         destructive
         onConfirm={async () => {
           if (!deleteUserTarget) return
           await deleteMariaDbUser(deleteUserTarget.id)
-          pushToast({ title: td('mariadb.userDeleted', { name: deleteUserTarget.name }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.mariadb.userDeleted', { name: deleteUserTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
       />

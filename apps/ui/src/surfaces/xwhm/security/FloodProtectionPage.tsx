@@ -15,6 +15,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import { TrafficEvidence } from './TrafficEvidence.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface Review {
   change: FloodChange
@@ -22,9 +23,9 @@ interface Review {
 }
 
 export function FloodProtectionPage(props: WorkspacePageProps) {
-  const { locale, text, formatNum, formatDur } = useSecurityText()
+  const { locale, t, formatNum, formatDur } = useSecurityText()
   const { pushToast } = useToast()
-  const unavailable = text('Could not verify the current flood limits. Refresh before making changes.', 'تعذّر التحقق من حدود الحماية الحالية. حدّث الصفحة قبل إجراء أي تغيير.')
+  const unavailable = t('xwhmSecurity.floodProtection.couldNotVerifyCurrentFlood')
   const { data: result, loading, error, stale, reload } = useLiveResource(async signal => {
     const view = await apiGet<FloodResponse>(floodPath, { signal })
     if (!hasFloodState(view) || view.dryRun) throw new Error(unavailable)
@@ -60,28 +61,25 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   const { errors, policy, noLimits } = validateLimits(form.values)
 
   const labels: Record<LimitName, string> = {
-    pingPerSecond: text('ICMP echo requests per second', 'طلبات صدى ICMP في الثانية'),
-    udpPacketsPerSecond: text('UDP packets per second', 'حزم UDP في الثانية'),
-    connectionsPerAddress: text('Concurrent TCP connections', 'اتصالات TCP المتزامنة'),
-    newConnectionsPerSecond: text('New TCP connections per second', 'اتصالات TCP الجديدة في الثانية'),
-    newConnectionsBurst: text('Extra TCP connections in a burst', 'الاتصالات الإضافية عند زيادة طلبات TCP'),
-    webConnectionsPerAddress: text('Concurrent web connections', 'اتصالات الويب المتزامنة'),
-    webRequestsPerSecond: text('Web requests per second', 'طلبات الويب في الثانية'),
-    webRequestBurst: text('Extra requests in a burst', 'الطلبات الإضافية عند زيادة الضغط'),
+    pingPerSecond: t('xwhmSecurity.floodProtection.icmpEchoRequestsPerSecond'),
+    udpPacketsPerSecond: t('xwhmSecurity.floodProtection.udpPacketsPerSecond'),
+    connectionsPerAddress: t('xwhmSecurity.floodProtection.concurrentTcpConnections'),
+    newConnectionsPerSecond: t('xwhmSecurity.floodProtection.newTcpConnectionsPerSecond'),
+    newConnectionsBurst: t('xwhmSecurity.floodProtection.extraTcpConnectionsBurst'),
+    webConnectionsPerAddress: t('xwhmSecurity.floodProtection.concurrentWebConnections'),
+    webRequestsPerSecond: t('xwhmSecurity.floodProtection.webRequestsPerSecond'),
+    webRequestBurst: t('xwhmSecurity.floodProtection.extraRequestsBurst'),
   }
   const errorsText = {
-    range: text('Enter a whole number from 1 to 100000.', 'أدخل عددًا صحيحًا من 1 إلى 100000.'),
-    burst: text('Enter a whole number from 0 to 100000.', 'أدخل عددًا صحيحًا من 0 إلى 100000.'),
-    rate: text('Set the rate per second or enable adaptive limits.', 'حدّد المعدّل في الثانية أو فعّل الحدود التلقائية.'),
+    range: t('xwhmSecurity.floodProtection.enterWholeNumber1100000'),
+    burst: t('xwhmSecurity.floodProtection.enterWholeNumber0100000'),
+    rate: t('xwhmSecurity.floodProtection.setRatePerSecondEnable'),
   }
   const display = (limits: FloodPolicy, key: LimitName) => {
-    if (!limits.enabled) return text('Off', 'متوقفة')
-    return limits[key] === null ? text('No limit', 'بلا حد') : <Bdi>{formatNum(limits[key])}</Bdi>
+    if (!limits.enabled) return t('xwhmSecurity.floodProtection.off')
+    return limits[key] === null ? t('xwhmSecurity.floodProtection.noLimit') : <Bdi>{formatNum(limits[key])}</Bdi>
   }
-  const warning = text(
-    'People behind a proxy or NAT may share one address. Check the limits against their combined traffic.',
-    'قد يشترك عدة مستخدمين في عنوان واحد عبر خادم وسيط أو NAT. راجع الحدود على أساس حركة المستخدمين مجتمعة.',
-  )
+  const warning = t('xwhmSecurity.floodProtection.peopleBehindProxyNatMay')
 
   const preview = async (reset: boolean, adapt?: Adjustment) => {
     if (!data || locked || (!reset && !canReview)) return
@@ -117,10 +115,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     }
   }
 
-  const uncertain = text(
-    'The outcome could not be verified. Check the current limits and any pending change before retrying.',
-    'تعذّر التحقق من النتيجة. راجع الحدود الحالية وأي تغيير بانتظار التأكيد قبل إعادة المحاولة.',
-  )
+  const uncertain = t('xwhmSecurity.floodProtection.outcomeCouldNotVerifiedCheck')
   const apply = async () => {
     if (!review || locked || review.change.expectedRevision !== data?.revision) return
     if (review.change.adapt && (!data || form.dirty || !sameProposal(review.change, data, Math.floor(Date.now() / 1000)))) {
@@ -155,7 +150,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     setMessage(null)
     try {
       if (await confirmChange(pending, 'flood')) {
-        pushToast({ tone: 'ok', title: text('Flood limits confirmed', 'تم تأكيد حدود الحماية') })
+        pushToast({ tone: 'ok', title: t('xwhmSecurity.floodProtection.floodLimitsConfirmed') })
       } else {
         setMessage(uncertain)
       }
@@ -193,7 +188,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
               onBlur={() => setTouched(previous => previous.includes(key) ? previous : [...previous, key])}
             />
             {data && !stale && <span className="text-[13px] text-muted">
-              {text('Configured limit', 'الحد المضبوط')} {display(data.effective, key)}
+              {t('xwhmSecurity.floodProtection.configuredLimit')} {display(data.effective, key)}
             </span>}
           </>
         )}
@@ -202,10 +197,10 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   }
   const currentReview = review && data && !stale && !pending && review.change.expectedRevision === data.revision ? review : null
   const expired = currentReview && data && !sameProposal(currentReview.change, data, now)
-  const status = !data || stale ? text('Unverified', 'لم يُتحقق منها')
-    : pending?.kind === 'flood' ? text('Awaiting confirmation', 'بانتظار التأكيد')
-    : data.effective.enabled ? text('Enabled', 'مفعّلة') : text('Disabled', 'متوقفة')
-  const reviewLabel = text('Review changes', 'مراجعة التغييرات')
+  const status = !data || stale ? t('xwhmSecurity.common.unverified')
+    : pending?.kind === 'flood' ? t('xwhmSecurity.floodProtection.awaitingConfirmation')
+    : data.effective.enabled ? t('xwhmSecurity.floodProtection.enabled') : t('xwhmSecurity.floodProtection.disabled')
+  const reviewLabel = t('xwhmSecurity.floodProtection.reviewChanges')
   return (
     <SecurityPageShell
       {...props}
@@ -222,14 +217,14 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'reset',
-          label: text('Review defaults', 'مراجعة الإعدادات الافتراضية'),
+          label: t('xwhmSecurity.floodProtection.reviewDefaults'),
           icon: <RotateCcw className="size-4" aria-hidden="true" />,
           disabled: locked,
           onSelect: () => void preview(true),
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void reload(),
         },
@@ -240,17 +235,17 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
         <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center gap-4">
           <div className="min-w-0 grow basis-64 space-y-2 text-[14px]" role="status">
             <p className="font-semibold">{pending.kind === 'rules'
-              ? text('A firewall rule change needs confirmation.', 'هناك تغيير في قواعد الجدار الناري بانتظار التأكيد.')
-              : canConfirm ? text('Check access to the panel and hosted sites before confirming.', 'تحقّق من الوصول إلى اللوحة والمواقع المستضافة قبل التأكيد.') : notice}</p>
+              ? t('xwhmSecurity.floodProtection.firewallRuleChangeNeedsConfirmation')
+              : canConfirm ? t('xwhmSecurity.floodProtection.checkAccessPanelHostedSites') : notice}</p>
             <p data-ds-ts="true">
-              {text('Automatic rollback unless confirmed by', 'تعود الإعدادات السابقة تلقائيًا إذا لم تؤكّد التغيير قبل')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+              {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
             </p>
           </div>
           {pending.kind === 'rules' ? (
-            <a className="ds-btn ds-btn--secondary" href="/whm/security/firewall">{text('Review firewall rules', 'مراجعة قواعد الجدار الناري')}</a>
+            <a className="ds-btn ds-btn--secondary" href="/whm/security/firewall">{t('xwhmSecurity.floodProtection.reviewFirewallRules')}</a>
           ) : canConfirm && (
             <Button variant="primary" loading={busy} onClick={() => void confirm()} leadingIcon={<CheckCircle2 className="size-4" />}>
-              {text('Confirm connectivity', 'تأكيد استمرار الاتصال')}
+              {t('xwhmSecurity.common.confirmConnectivity')}
             </Button>
           )}
         </div>
@@ -267,35 +262,29 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                   checked={form.values.enabled}
                   disabled={locked}
                   onCheckedChange={value => form.set('enabled', value)}
-                  label={text('Enable flood protection', 'تفعيل الحماية من الإغراق')}
-                  description={text('Limits apply per source address only while protection is on.', 'تُطبّق الحدود على كل عنوان مصدر عند تفعيل الحماية فقط.')}
+                  label={t('xwhmSecurity.floodProtection.enableFloodProtection')}
+                  description={t('xwhmSecurity.floodProtection.limitsApplyPerSourceAddress')}
                 />
                 <Switch
                   checked={form.values.adaptive}
                   disabled={locked}
                   onCheckedChange={value => form.set('adaptive', value)}
-                  label={text('Adaptive limits', 'حدود تلقائية')}
-                  description={text('Use server defaults for empty fields. Otherwise an empty field removes that limit.', 'يطبّق الخادم حدوده الافتراضية على الحقول الفارغة. عند إيقاف هذا الخيار يبقى الحقل الفارغ بلا حد.')}
+                  label={t('xwhmSecurity.floodProtection.adaptiveLimits')}
+                  description={t('xwhmSecurity.floodProtection.useServerDefaultsEmptyFields')}
                 />
               </div>
 
               {noLimits && touched.length === limitNames.length && (
                 <p role="alert" className="text-[14px] text-bad">
-                  {text('Set a limit or enable adaptive limits to turn on protection.', 'حدّد قيمة واحدة على الأقل أو فعّل الحدود التلقائية لتشغيل الحماية.')}
+                  {t('xwhmSecurity.floodProtection.setLimitEnableAdaptiveLimits')}
                 </p>
               )}
               <fieldset className="min-w-0 space-y-4">
-                <legend className="font-semibold">{text('Network and transport (L3/L4)', 'الشبكة والنقل (L3/L4)')}</legend>
+                <legend className="font-semibold">{t('xwhmSecurity.floodProtection.networkTransportL3L4')}</legend>
                 {!stale && needsNetworkReview(data) && (
-                  <p className="text-sm font-medium" role="status">{text(
-                    'Some saved network limits are inactive. Review the proposed limits before applying them.',
-                    'بعض حدود الشبكة المحفوظة غير مفعّلة. راجع الحدود المقترحة قبل تطبيقها.',
-                  )}</p>
+                  <p className="text-sm font-medium" role="status">{t('xwhmSecurity.floodProtection.someSavedNetworkLimitsInactive')}</p>
                 )}
-                <p className="text-[13px] text-muted">{text(
-                  'ICMP echo, UDP on ports 53 and 443, and TCP hosting services excluding SSH and control panels. Manual limits drop excess traffic. Adaptive mode also blocks that traffic from the source for 20 seconds. A firewall ping block overrides the echo limit.',
-                  'تشمل الحماية طلبات صدى ICMP وحزم UDP على المنفذين 53 و443 واتصالات TCP لخدمات الاستضافة، باستثناء SSH ولوحات الإدارة. تُسقِط الحدود اليدوية الحركة الزائدة. في الوضع التلقائي يُحظر هذا النوع من الحركة من المصدر نفسه لمدة 20 ثانية أيضًا. إذا حظر الجدار الناري طلبات الصدى، يسري الحظر مهما كان الحدّ.',
-                )}</p>
+                <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.icmpEchoUdpPorts53')}</p>
                 <div className="grid gap-4 md:grid-cols-2">
                   {input('pingPerSecond')}
                   {input('udpPacketsPerSecond')}
@@ -307,11 +296,8 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                 </div>
               </fieldset>
               <fieldset className="min-w-0 space-y-4">
-                <legend className="font-semibold">{text('Hosted websites (L7)', 'المواقع المستضافة (L7)')}</legend>
-                <p className="text-[13px] text-muted">{text(
-                  'NGINX returns HTTP 429 for excess requests. Stricter web application firewall limits still apply.',
-                  'يردّ NGINX بالرمز 429 على الطلبات الزائدة. تظلّ حدود جدار حماية تطبيقات الويب الأشد سارية.',
-                )}</p>
+                <legend className="font-semibold">{t('xwhmSecurity.floodProtection.hostedWebsitesL7')}</legend>
+                <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.nginxReturnsHttp429Excess')}</p>
                 <div className="grid gap-4 md:grid-cols-3">
                   {input('webConnectionsPerAddress')}
                   {input('webRequestsPerSecond')}
@@ -330,38 +316,31 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
       <Dialog
         open={Boolean(currentReview)}
         onOpenChange={open => { if (!open && !busy) setReview(null) }}
-        title={currentReview?.change.policy ? text('Review flood limits', 'مراجعة حدود الحماية') : text('Restore server defaults', 'استعادة الإعدادات الافتراضية للخادم')}
+        title={currentReview?.change.policy ? t('xwhmSecurity.floodProtection.reviewFloodLimits') : t('xwhmSecurity.floodProtection.restoreServerDefaults')}
         description={warning}
         footer={
           <>
-            <Button disabled={busy} onClick={() => setReview(null)}>{text('Cancel', 'إلغاء')}</Button>
+            <Button disabled={busy} onClick={() => setReview(null)}>{t('common.cancel')}</Button>
             <Button variant="primary" loading={busy} disabled={!currentReview || !!expired} onClick={() => void apply()}>
-              {text('Apply change', 'تطبيق التغيير')}
+              {t('xwhmSecurity.floodProtection.applyChange')}
             </Button>
           </>
         }
       >
         {currentReview && data && (
           <div className="space-y-4">
-            {expired && <p role="alert" className="text-sm text-bad">{text(
-              'Traffic changed or the sample expired. Close this review and check the latest sample.',
-              'تغيّرت حركة الخادم أو انتهت صلاحية القياس. أغلق المراجعة وتحقّق من آخر قياس.',
-            )}</p>}
-            <p className="text-[14px]">{text(
-              'Confirm connectivity in this xWHM session within {duration} of applying the change or the server will restore the previous settings.',
-              'أكّد استمرار الاتصال من جلسة xWHM هذه خلال {duration} من تطبيق التغيير، وإلا سيستعيد الخادم الإعدادات السابقة.',
-              { duration: formatDur(currentReview.proposed.confirmWindowSeconds) },
-            )}</p>
+            {expired && <p role="alert" className="text-sm text-bad">{t('xwhmSecurity.floodProtection.trafficChangedSampleExpiredClose')}</p>}
+            <p className="text-[14px]">{t('xwhmSecurity.floodProtection.confirmConnectivityXwhmSessionWithin', { duration: formatDur(currentReview.proposed.confirmWindowSeconds) })}</p>
             <p className="font-medium">{!currentReview.proposed.effective.enabled
-              ? text('Protection will be off.', 'ستتوقف الحماية.')
+              ? t('xwhmSecurity.floodProtection.protectionOff')
               : currentReview.proposed.effective.adaptive
-                ? text('Protection will use adaptive limits.', 'ستعمل الحماية بالحدود التلقائية.')
-                : text('Protection will use custom limits only.', 'ستعمل الحماية بالحدود المخصّصة فقط.')}</p>
+                ? t('xwhmSecurity.floodProtection.protectionUseAdaptiveLimits')
+                : t('xwhmSecurity.floodProtection.protectionUseCustomLimitsOnly')}</p>
             <dl className="grid gap-4 sm:grid-cols-2">
               {limitNames.map(key => (
                 <div key={key} className="grid gap-2 text-[13px]">
                   <dt className="font-semibold">{labels[key]}</dt>
-                  <dd>{text('Current', 'الحالي')} {display(data.effective, key)} · {text('Proposed', 'المقترح')} {display(currentReview.proposed.effective, key)}</dd>
+                  <dd>{t('xwhmSecurity.floodProtection.current')} {display(data.effective, key)} · {t('xwhmSecurity.floodProtection.proposed')} {display(currentReview.proposed.effective, key)}</dd>
                 </div>
               ))}
             </dl>

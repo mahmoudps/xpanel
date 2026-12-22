@@ -4,6 +4,8 @@ import { ApiError } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
@@ -176,10 +178,6 @@ export interface AccountHomePayload {
   readonly announcements: readonly AccountAnnouncement[]
 }
 
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return locale === 'ar' ? ar : en
-}
-
 export function buildBreadcrumbs(
   surface: Surface,
   sectionTitle: string,
@@ -210,14 +208,14 @@ export function extractErrorMessage(err: unknown, locale: LocaleCode): {
     return { message: err.message, unknownOutcome: false }
   }
   return {
-    message: bi(locale, 'The request could not be completed.', 'تعذر إكمال الطلب.'),
+    message: translate(locale, 'common.requestNotCompleted'),
     unknownOutcome: false,
   }
 }
 
 export function formatLimitValue(value: LimitValue | undefined, locale: LocaleCode, unit = ''): string {
   if (value === undefined) return '—'
-  if (value === 'unlimited') return bi(locale, 'Unlimited', 'غير محدود')
+  if (value === 'unlimited') return translate(locale, 'xpanelGeneral.shared.unlimited')
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
   const num = formatNumber(value, locale)
   return unit ? `${num} ${unit}` : num
@@ -225,7 +223,7 @@ export function formatLimitValue(value: LimitValue | undefined, locale: LocaleCo
 
 export function formatMibLimit(value: LimitValue | undefined, locale: LocaleCode): string {
   if (value === undefined) return '—'
-  if (value === 'unlimited') return bi(locale, 'Unlimited', 'غير محدود')
+  if (value === 'unlimited') return translate(locale, 'xpanelGeneral.shared.unlimited')
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
   return formatBytes(value * 1024 * 1024, locale)
 }

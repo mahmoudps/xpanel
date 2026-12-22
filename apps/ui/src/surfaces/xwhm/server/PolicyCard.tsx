@@ -1,10 +1,11 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Button, Card, CardBody, CardFooter, CardHeader, ErrorState, LiveFormNotice, Skeleton, useToast } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { RecordInput, type RecordField, type RecordValues } from './RecordList.tsx'
-import { bi, extractErrorInfo, parseCommaOrLineList } from './shared.tsx'
+import { extractErrorInfo, parseCommaOrLineList } from './shared.tsx'
+import './messages.ts'
 
 export interface PolicyView {
   readonly revision: string
@@ -67,10 +68,10 @@ export function PolicyCard<View extends PolicyView = PolicyView>(props: PolicyCa
       const policy = policyOf(data.policy, fields, form.values)
       await apiPut(endpoint, { policy, expectedRevision: data.revision })
       form.markSaved()
-      pushToast({ tone: 'ok', title: bi(locale, 'Saved and applied', 'حُفظ وطُبّق') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.common.savedApplied') })
     } catch (err) {
       const { message, unknownOutcome } = extractErrorInfo(err, locale)
-      pushToast({ tone: unknownOutcome ? 'warn' : 'bad', title: bi(locale, 'The settings were not saved', 'لم تُحفظ الإعدادات'), description: message })
+      pushToast({ tone: unknownOutcome ? 'warn' : 'bad', title: translate(locale, 'xwhmServer.policyCard.settingsNotSaved'), description: message })
     } finally {
       setSaving(false)
     }

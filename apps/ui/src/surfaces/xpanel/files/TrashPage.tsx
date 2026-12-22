@@ -18,13 +18,14 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import {
-  bi,
   FilesLoadError,
   FilesTableLoading,
   formatApiError,
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface TrashItem {
   readonly id: string
@@ -57,14 +58,14 @@ export function TrashPage(props: WorkspacePageProps) {
 
   const callFiles = useCallback(async <T,>(body: Record<string, unknown>): Promise<T> => {
     if (!validUsername) {
-      throw new Error(bi(locale, 'Account username is unavailable.', 'اسم مستخدم الحساب غير متاح.'))
+      throw new Error(translate(locale, 'xpanelFiles.common.accountUsernameUnavailable'))
     }
     return apiPost<T>(filesEndpoint, body)
   }, [validUsername, filesEndpoint, locale])
 
   const { data, loading, error: rawLoadError, reload: loadTrash } = useLiveResource(async () => {
     if (!validUsername) {
-      throw new Error(bi(locale, 'Trash requires an active hosting account context.', 'تتطلب سلة المحذوفات سياق حساب استضافة نشط.'))
+      throw new Error(translate(locale, 'xpanelFiles.trash.trashRequiresActiveHostingAccount'))
     }
     const res = await callFiles<{ items: TrashItem[] }>({ op: 'list-trash' })
     return [...res.items].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))
@@ -84,16 +85,16 @@ export function TrashPage(props: WorkspacePageProps) {
       }
       await loadTrash()
       pushToast({
-        title: bi(locale, 'Restored from Trash', 'تمت الاستعادة من السلة'),
+        title: translate(locale, 'xpanelFiles.trash.restoredTrash'),
         description: targets.length === 1
           ? targets[0]!.originalPath
-          : bi(locale, `${formatNumber(targets.length, locale)} items restored`, `تمت استعادة ${formatNumber(targets.length, locale)} عناصر`),
+          : translate(locale, 'xpanelFiles.trash.targetscountItemsRestored', { targetsCount: formatNumber(targets.length, locale) }),
         tone: 'ok',
       })
     } catch (err) {
       const info = formatApiError(err, locale)
       pushToast({
-        title: bi(locale, 'Restore failed', 'فشلت الاستعادة'),
+        title: translate(locale, 'xpanelFiles.trash.restoreFailed'),
         description: info.message,
         tone: 'bad',
       })
@@ -114,10 +115,10 @@ export function TrashPage(props: WorkspacePageProps) {
     }
     await loadTrash()
     pushToast({
-      title: bi(locale, 'Permanently deleted', 'تم الحذف النهائي'),
+      title: translate(locale, 'xpanelFiles.trash.permanentlyDeleted'),
       description: purgeTarget.length === 1
         ? purgeTarget[0]!.name
-        : bi(locale, `${formatNumber(purgeTarget.length, locale)} items`, `${formatNumber(purgeTarget.length, locale)} عناصر`),
+        : translate(locale, 'xpanelFiles.trash.purgetargetcountItems', { purgeTargetCount: formatNumber(purgeTarget.length, locale) }),
       tone: 'ok',
     })
   }
@@ -131,7 +132,7 @@ export function TrashPage(props: WorkspacePageProps) {
       if (emptyScope === 'older') {
         const days = Number.parseInt(olderThanDays.trim(), 10)
         if (!Number.isSafeInteger(days) || days < 0 || days > 36500) {
-          throw new Error(bi(locale, 'Enter retention days between 0 and 36500.', 'أدخل عدد الأيام بين 0 و 36500.'))
+          throw new Error(translate(locale, 'xpanelFiles.trash.enterRetentionDaysBetween0'))
         }
         payload.olderThanDays = days
       }
@@ -139,12 +140,8 @@ export function TrashPage(props: WorkspacePageProps) {
       setEmptyDialogOpen(false)
       await loadTrash()
       pushToast({
-        title: bi(locale, 'Trash emptied', 'تم إفراغ سلة المحذوفات'),
-        description: bi(
-          locale,
-          `${formatNumber(res.removed, locale)} item(s) permanently removed`,
-          `تم حذف ${formatNumber(res.removed, locale)} عنصر نهائياً`,
-        ),
+        title: translate(locale, 'xpanelFiles.trash.trashEmptied'),
+        description: translate(locale, 'xpanelFiles.trash.removedItemSPermanentlyRemoved', { removed: formatNumber(res.removed, locale) }),
         tone: 'ok',
       })
     } catch (err) {
@@ -157,7 +154,7 @@ export function TrashPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<TrashItem>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Name & original path', 'الاسم والمسار الأصلي'),
+      header: translate(locale, 'xpanelFiles.trash.nameOriginalPath'),
       sortValue: row => row.originalPath,
       mobileRole: 'primary',
       cell: row => (
@@ -173,7 +170,7 @@ export function TrashPage(props: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelFiles.common.size'),
       sortValue: row => row.sizeBytes,
       align: 'end',
       numeric: true,
@@ -186,7 +183,7 @@ export function TrashPage(props: WorkspacePageProps) {
     },
     {
       id: 'deletedAt',
-      header: bi(locale, 'Deleted', 'تاريخ الحذف'),
+      header: translate(locale, 'xpanelFiles.trash.deleted'),
       sortValue: row => row.deletedAt,
       mobileRole: 'secondary',
       cell: row => (
@@ -212,7 +209,7 @@ export function TrashPage(props: WorkspacePageProps) {
               void handleRestore([row], false)
             }}
           >
-            {bi(locale, 'Restore', 'استعادة')}
+            {translate(locale, 'xpanelFiles.common.restore')}
           </Button>
           <Button
             variant="ghost"
@@ -222,7 +219,7 @@ export function TrashPage(props: WorkspacePageProps) {
             disabled={busyId !== null}
             onClick={() => setPurgeTarget([row])}
           >
-            {bi(locale, 'Purge', 'حذف نهائي')}
+            {translate(locale, 'xpanelFiles.trash.purge')}
           </Button>
         </div>
       ),
@@ -232,21 +229,21 @@ export function TrashPage(props: WorkspacePageProps) {
   const bulkActions = useMemo<DataTableBulkAction<TrashItem>[]>(() => [
     {
       id: 'restore',
-      label: bi(locale, 'Restore', 'استعادة'),
+      label: translate(locale, 'xpanelFiles.common.restore'),
       onAction: rows => {
         void handleRestore(rows, false)
       },
     },
     {
       id: 'restore-overwrite',
-      label: bi(locale, 'Restore (overwrite)', 'استعادة مع الاستبدال'),
+      label: translate(locale, 'xpanelFiles.trash.restoreOverwrite'),
       onAction: rows => {
         setOverwriteTarget(rows)
       },
     },
     {
       id: 'purge',
-      label: bi(locale, 'Delete permanently', 'حذف نهائي'),
+      label: translate(locale, 'xpanelFiles.trash.deletePermanently'),
       variant: 'danger',
       onAction: rows => setPurgeTarget(rows),
     },
@@ -261,7 +258,7 @@ export function TrashPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Empty trash', 'إفراغ السلة'),
+          label: translate(locale, 'xpanelFiles.trash.emptyTrash'),
           icon: <Trash2 className="size-4" />,
           disabled: !validUsername || items.length === 0,
           onClick: () => {
@@ -294,28 +291,24 @@ export function TrashPage(props: WorkspacePageProps) {
           selectable
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={bi(locale, 'Filter trashed items...', 'تصفية العناصر المحذوفة...')}
+          searchPlaceholder={translate(locale, 'xpanelFiles.trash.filterTrashedItems')}
           searchMatcher={(row, q) => row.originalPath.toLowerCase().includes(q) || row.name.toLowerCase().includes(q)}
           pageSize={25}
-          emptyTitle={bi(locale, 'Trash is empty', 'سلة المحذوفات فارغة')}
-          emptyDescription={bi(
-            locale,
-            'Files moved to Trash from File Manager appear here until restored or permanently deleted.',
-            'تظهر الملفات المنقولة إلى السلة من مدير الملفات هنا حتى يتم استعادتها أو حذفها نهائياً.',
-          )}
+          emptyTitle={translate(locale, 'xpanelFiles.trash.trashEmpty')}
+          emptyDescription={translate(locale, 'xpanelFiles.trash.filesMovedTrashFileManager')}
           emptyAction={
             <Link to="/files/manager" className="ds-btn ds-btn--secondary ds-btn--sm">
-              {bi(locale, 'Open File manager', 'فتح مدير الملفات')}
+              {translate(locale, 'xpanelFiles.trash.openFileManager')}
             </Link>
           }
           toolbarExtra={
             <div className="flex items-center gap-3">
               <span className="text-[12px] leading-[18px] text-muted tabular-nums">
                 <Bdi>{formatNumber(items.length, locale)}</Bdi>{' '}
-                {bi(locale, 'items', 'عنصر')} · <Bdi>{formatBytes(totalBytes, locale)}</Bdi>
+                {translate(locale, 'xpanelFiles.trash.items')} · <Bdi>{formatBytes(totalBytes, locale)}</Bdi>
               </span>
               <Link to="/files/manager" className="ds-btn ds-btn--ghost ds-btn--sm">
-                {bi(locale, 'File manager', 'مدير الملفات')}
+                {translate(locale, 'xpanelFiles.trash.fileManager')}
               </Link>
             </div>
           }
@@ -328,14 +321,10 @@ export function TrashPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setPurgeTarget(null)
         }}
-        title={bi(locale, 'Delete permanently?', 'حذف نهائي؟')}
-        description={bi(
-          locale,
-          'This action permanently deletes the selected item(s) from Trash and cannot be undone.',
-          'يحذف هذا الإجراء العناصر المحددة نهائياً من السلة.',
-        )}
+        title={translate(locale, 'xpanelFiles.trash.deletePermanentlyTitle')}
+        description={translate(locale, 'xpanelFiles.trash.actionPermanentlyDeletesSelectedItem')}
         targetLabel={purgeTarget?.map(item => item.originalPath).join(', ') ?? ''}
-        confirmLabel={bi(locale, 'Delete permanently', 'حذف نهائي')}
+        confirmLabel={translate(locale, 'xpanelFiles.trash.deletePermanently')}
         destructive
         onConfirm={handleConfirmPurge}
       />
@@ -346,14 +335,10 @@ export function TrashPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setOverwriteTarget(null)
         }}
-        title={bi(locale, 'Replace the current files?', 'استبدال الملفات الحالية؟')}
-        description={bi(
-          locale,
-          'A file that is now at the original place is replaced by the one from the trash.',
-          'يحل الملف المستعاد من السلة محل أي ملف موجود الآن في المكان الأصلي.',
-        )}
+        title={translate(locale, 'xpanelFiles.trash.replaceCurrentFiles')}
+        description={translate(locale, 'xpanelFiles.trash.fileNowOriginalPlaceReplaced')}
         targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ') ?? ''}
-        confirmLabel={bi(locale, 'Restore and replace', 'استعادة مع الاستبدال')}
+        confirmLabel={translate(locale, 'xpanelFiles.trash.restoreReplace')}
         destructive
         onConfirm={() => handleRestore(overwriteTarget ?? [], true)}
       />
@@ -363,12 +348,8 @@ export function TrashPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!emptyBusy) setEmptyDialogOpen(open)
         }}
-        title={bi(locale, 'Empty Trash', 'إفراغ سلة المحذوفات')}
-        description={bi(
-          locale,
-          'Permanently remove trashed files.',
-          'إزالة الملفات المحذوفة نهائياً.',
-        )}
+        title={translate(locale, 'xpanelFiles.trash.emptyTrashTitle')}
+        description={translate(locale, 'xpanelFiles.trash.permanentlyRemoveTrashedFilesAction')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEmptyDialogOpen(false)} disabled={emptyBusy}>
@@ -382,21 +363,21 @@ export function TrashPage(props: WorkspacePageProps) {
                 void handleEmptyTrash()
               }}
             >
-              {bi(locale, 'Empty trash', 'إفراغ السلة')}
+              {translate(locale, 'xpanelFiles.trash.emptyTrash')}
             </Button>
           </>
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Removal scope', 'نطاق الإزالة')}>
+          <Field label={translate(locale, 'xpanelFiles.trash.removalScope')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={emptyScope}
                 onValueChange={val => setEmptyScope(val as 'all' | 'older')}
                 options={[
-                  { value: 'all', label: bi(locale, 'All items in Trash', 'جميع العناصر في السلة') },
-                  { value: 'older', label: bi(locale, 'Items older than N days', 'العناصر الأقدم من عدد أيام محدد') },
+                  { value: 'all', label: translate(locale, 'xpanelFiles.trash.allItemsTrash') },
+                  { value: 'older', label: translate(locale, 'xpanelFiles.trash.itemsOlderNDays') },
                 ]}
               />
             )}
@@ -404,8 +385,8 @@ export function TrashPage(props: WorkspacePageProps) {
 
           {emptyScope === 'older' && (
             <Field
-              label={bi(locale, 'Older than (days)', 'أقدم من (أيام)')}
-              hint={bi(locale, 'Integer from 0 to 36500.', 'عدد صحيح من 0 إلى 36500.')}
+              label={translate(locale, 'xpanelFiles.trash.olderDays')}
+              hint={translate(locale, 'xpanelFiles.trash.integer036500')}
             >
               {({ id, describedBy }) => (
                 <Input

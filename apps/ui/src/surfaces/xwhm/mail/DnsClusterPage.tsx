@@ -19,16 +19,16 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { CompareZones } from './CompareZones.tsx'
+import './messages.ts'
 
 interface ClusterMember {
   readonly name: string
@@ -96,22 +96,22 @@ interface AxfrPeer {
 function axfrStatus(locale: 'en' | 'ar', application: string): { readonly tone: StatusTone; readonly label: string } {
   switch (application) {
     case 'applied':
-      return { tone: 'ok', label: bi(locale, 'Applied', 'مطبّق') }
+      return { tone: 'ok', label: translate(locale, 'xwhmMail.dnsCluster.applied') }
     case 'single_node':
-      return { tone: 'neutral', label: bi(locale, 'No peers', 'لا يوجد أقران') }
+      return { tone: 'neutral', label: translate(locale, 'xwhmMail.dnsCluster.noPeers') }
     case 'pending':
-      return { tone: 'info', label: bi(locale, 'Saved, not applied yet', 'محفوظ ولم يُطبَّق بعد') }
+      return { tone: 'info', label: translate(locale, 'xwhmMail.dnsCluster.savedNotAppliedYet') }
     case 'drift':
-      return { tone: 'warn', label: bi(locale, 'PowerDNS runs other settings', 'يعمل PowerDNS بإعدادات أخرى') }
+      return { tone: 'warn', label: translate(locale, 'xwhmMail.dnsCluster.powerdnsRunsOtherSettings') }
     default:
-      return { tone: 'neutral', label: bi(locale, 'PowerDNS could not be read', 'تعذّرت قراءة PowerDNS') }
+      return { tone: 'neutral', label: translate(locale, 'xwhmMail.dnsCluster.powerdnsCouldNotRead') }
   }
 }
 
 function axfrAnswer(locale: 'en' | 'ar', value: boolean | null | undefined) {
-  if (value === true) return <StatusBadge tone="ok" label={bi(locale, 'On', 'مفعّل')} />
-  if (value === false) return <StatusBadge tone="warn" label={bi(locale, 'Off', 'متوقف')} />
-  return <StatusBadge tone="neutral" label={bi(locale, 'Unknown', 'غير معروف')} />
+  if (value === true) return <StatusBadge tone="ok" label={translate(locale, 'xwhmMail.dnsCluster.on')} />
+  if (value === false) return <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.dnsCluster.off')} />
+  return <StatusBadge tone="neutral" label={translate(locale, 'common.unknown')} />
 }
 
 export default function DnsClusterPage({ surface, section, page }: WorkspacePageProps) {
@@ -205,10 +205,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         expectedRevision: settingsForm.values.revision,
       })
       settingsForm.markSaved()
-      pushToast({ title: bi(locale, 'Cluster settings saved', 'تم حفظ إعدادات الكتلة'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.clusterSettingsSaved'), tone: 'ok' })
       await loadCluster()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Save failed', 'فشل الحفظ'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.common.saveFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setSavingSettings(false)
     }
@@ -233,7 +233,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       setMAddress('')
       setMPin('')
       setMToken('')
-      pushToast({ title: bi(locale, 'Cluster member added', 'تمت إضافة عضو الكتلة'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.clusterMemberAdded'), tone: 'ok' })
       await loadCluster()
     } catch (err) {
       setMemberError(extractErrorMessage(err, locale).message)
@@ -245,10 +245,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
   const handleResetMember = async (name: string) => {
     try {
       await apiPost<DnsClusterResponse>(`/api/server/dns-cluster/members/${encodeURIComponent(name)}/reset`, {})
-      pushToast({ title: bi(locale, 'Member re-enabled', 'تمت إعادة تفعيل العضو'), description: name, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.memberReenabled'), description: name, tone: 'ok' })
       await loadCluster()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Reset failed', 'فشلت إعادة التفعيل'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.resetFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     }
   }
 
@@ -264,10 +264,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       setIssuedToken(next.token ?? null)
       setInName('')
       setInAddress('')
-      pushToast({ title: bi(locale, 'Inbound token issued', 'تم إصدار رمز الوارد'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.inboundTokenIssued'), tone: 'ok' })
       await loadCluster()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Failed to issue token', 'فشل إصدار الرمز'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.failedIssueToken'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setIssuingInbound(false)
     }
@@ -285,9 +285,9 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         force: false,
       })
       setSyncResult(res)
-      pushToast({ title: bi(locale, 'DNS sync completed', 'اكتملت مزامنة DNS'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.dnsSyncCompleted'), tone: 'ok' })
     } catch (err) {
-      pushToast({ title: bi(locale, 'Sync failed', 'فشلت المزامنة'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.syncFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setSyncing(false)
     }
@@ -302,14 +302,14 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         policy: { peers },
       })
       pushToast({
-        title: bi(locale, 'PowerDNS peers saved', 'تم حفظ أقران PowerDNS'),
-        description: bi(locale, 'Apply them to change the running server.', 'طبّقها ليتغيّر الخادم العامل.'),
+        title: translate(locale, 'xwhmMail.dnsCluster.powerdnsPeersSaved'),
+        description: translate(locale, 'xwhmMail.dnsCluster.applyThemChangeRunningServer'),
         tone: 'ok',
       })
       await loadCluster()
       return true
     } catch (err) {
-      pushToast({ title: bi(locale, 'Failed to save the peers', 'فشل حفظ الأقران'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.failedSavePeers'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
       return false
     } finally {
       setSavingPeers(false)
@@ -330,10 +330,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     setSavingPeers(true)
     try {
       await apiPost('/api/server/sec/dns-cluster/apply', { expectedRevision: secCluster.revision })
-      pushToast({ title: bi(locale, 'PowerDNS cluster config applied', 'تم تطبيق إعدادات كتلة PowerDNS'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.powerdnsClusterConfigApplied'), tone: 'ok' })
       await loadCluster()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Apply failed', 'فشل التطبيق'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.common.applyFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setSavingPeers(false)
     }
@@ -342,20 +342,20 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
   const memberColumns = useMemo<DataTableColumn<ClusterMember>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Member host', 'اسم المضيف'),
+      header: translate(locale, 'xwhmMail.dnsCluster.memberHost'),
       cell: r => <Bdi className="font-mono font-medium text-text">{r.name}</Bdi>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'address',
-      header: bi(locale, 'Address', 'العنوان'),
+      header: translate(locale, 'xwhmMail.dnsCluster.address'),
       cell: r => <Bdi className="font-mono text-[13px]">{`${r.address}:${r.port}`}</Bdi>,
       mobileRole: 'secondary',
     },
     {
       id: 'role',
-      header: bi(locale, 'Role', 'الدور'),
+      header: translate(locale, 'xwhmMail.dnsCluster.role'),
       cell: r => <StatusBadge tone="info" label={r.role} />,
       sortValue: r => r.role,
     },
@@ -366,10 +366,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge
             tone={r.runtime?.state === 'ok' ? 'ok' : r.runtime?.state ? 'warn' : 'neutral'}
-            label={r.runtime?.state ?? bi(locale, 'Saved', 'محفوظ')}
+            label={r.runtime?.state ?? translate(locale, 'xwhmMail.dnsCluster.saved')}
           />
           {r.runtime?.pending && (
-            <StatusBadge tone="info" label={bi(locale, 'Changes pending', 'تغييرات بانتظار المزامنة')} />
+            <StatusBadge tone="info" label={translate(locale, 'xwhmMail.dnsCluster.changesPending')} />
           )}
         </div>
       ),
@@ -383,7 +383,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       cell: r => (
         <div className="inline-flex items-center justify-end gap-2">
           <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => void handleResetMember(r.name)}>
-            {bi(locale, 'Reset', 'إعادة ضبط')}
+            {translate(locale, 'common.reset')}
           </Button>
           <Button variant="ghost" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveMember(r)}>
             <Trash2 className="size-4 text-bad" aria-hidden="true" />
@@ -405,11 +405,11 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         getRowId={r => r.name}
         getRowLabel={r => r.name}
         searchable
-        emptyTitle={bi(locale, 'No cluster members configured', 'لا يوجد أعضاء في الكتلة')}
-        emptyDescription={bi(locale, 'Add a cluster member using its TLS pin and inbound token.', 'أضف عضو كتلة باستخدام بصمة TLS ورمز الوصول.')}
+        emptyTitle={translate(locale, 'xwhmMail.dnsCluster.noClusterMembersConfigured')}
+        emptyDescription={translate(locale, 'xwhmMail.dnsCluster.addClusterMemberUsingTls')}
         emptyAction={
           <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setAddMemberOpen(true)}>
-            {bi(locale, 'Add cluster member', 'إضافة عضو كتلة')}
+            {translate(locale, 'xwhmMail.dnsCluster.addClusterMember')}
           </Button>
         }
       />
@@ -417,13 +417,13 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       {cluster && (
         <Card>
           <CardHeader
-            title={bi(locale, 'Cluster synchronization settings', 'إعدادات مزامنة الكتلة')}
+            title={translate(locale, 'xwhmMail.dnsCluster.clusterSynchronizationSettings')}
           />
           <CardBody>
             <div className="ds-form">
               <Field
-                label={bi(locale, 'This server TLS pin (SPKI SHA-256)', 'بصمة TLS لهذا الخادم (SPKI SHA-256)')}
-                hint={bi(locale, 'Give this pin to the other members when they add this server.', 'أعطِ هذه البصمة للأعضاء الآخرين عند إضافتهم لهذا الخادم.')}
+                label={translate(locale, 'xwhmMail.dnsCluster.serverTlsPinSpkiSha256')}
+                hint={translate(locale, 'xwhmMail.dnsCluster.givePinOtherMembersWhen')}
               >
                 {({ id, describedBy }) => cluster.pin ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -436,25 +436,25 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                         const pin = cluster.pin
                         if (!pin) return
                         navigator.clipboard.writeText(pin).then(
-                          () => pushToast({ tone: 'ok', title: bi(locale, 'Pin copied', 'تم نسخ البصمة') }),
-                          () => pushToast({ tone: 'bad', title: bi(locale, 'The pin could not be copied', 'تعذّر نسخ البصمة') }),
+                          () => pushToast({ tone: 'ok', title: translate(locale, 'xwhmMail.dnsCluster.pinCopied') }),
+                          () => pushToast({ tone: 'bad', title: translate(locale, 'xwhmMail.dnsCluster.pinCouldNotCopied') }),
                         )
                       }}
                     >
-                      {bi(locale, 'Copy', 'نسخ')}
+                      {translate(locale, 'xwhmMail.dnsCluster.copy')}
                     </Button>
                   </div>
                 ) : (
-                  <p id={id} className="text-[13px] text-muted">{bi(locale, 'The pin of this server could not be read.', 'تعذّرت قراءة بصمة هذا الخادم.')}</p>
+                  <p id={id} className="text-[13px] text-muted">{translate(locale, 'xwhmMail.dnsCluster.pinServerCouldNotRead')}</p>
                 )}
               </Field>
               <LiveFormNotice form={settingsForm} />
               <Switch
                 checked={enabled}
                 onCheckedChange={setEnabled}
-                label={bi(locale, 'Enable DNS cluster synchronization', 'تفعيل مزامنة كتلة DNS')}
+                label={translate(locale, 'xwhmMail.dnsCluster.enableDnsClusterSynchronization')}
               />
-              <Field label={bi(locale, 'Failure threshold before disabling a member', 'حد الإخفاقات قبل تعطيل العضو')}>
+              <Field label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
                 {({ id, describedBy, invalid }) => (
                   <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={1000} technicalLtr value={threshold} onChange={e => setThreshold(e.target.value)} />
                 )}
@@ -480,13 +480,13 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         searchable={false}
         toolbarExtra={
           <Button variant="primary" size="sm" leadingIcon={<KeyRound className="size-4" />} onClick={() => { setIssuedToken(null); setInboundOpen(true) }}>
-            {bi(locale, 'Issue inbound token', 'إصدار رمز وارد')}
+            {translate(locale, 'xwhmMail.dnsCluster.issueInboundToken')}
           </Button>
         }
         columns={[
-          { id: 'name', header: bi(locale, 'Member host', 'المضيف'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
-          { id: 'address', header: bi(locale, 'Address', 'العنوان'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
-          { id: 'hint', header: bi(locale, 'Token hint', 'تلميح الرمز'), cell: r => <Bdi className="font-mono">…{r.hint}</Bdi>, mobileRole: 'metric' },
+          { id: 'name', header: translate(locale, 'xwhmMail.dnsCluster.memberHostHeader'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
+          { id: 'address', header: translate(locale, 'xwhmMail.dnsCluster.address'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
+          { id: 'hint', header: translate(locale, 'xwhmMail.dnsCluster.tokenHint'), cell: r => <Bdi className="font-mono">…{r.hint}</Bdi>, mobileRole: 'metric' },
           {
             id: 'actions',
             header: t('common.actions'),
@@ -494,7 +494,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
             mobileRole: 'actions',
             cell: r => (
               <Button variant="danger" size="sm" onClick={() => setRevokeInbound(r)}>
-                {bi(locale, 'Revoke', 'إلغاء')}
+                {translate(locale, 'xwhmMail.dnsCluster.revoke')}
               </Button>
             ),
           },
@@ -507,13 +507,13 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     <div className="space-y-6">
       <Card>
         <CardHeader
-          title={bi(locale, 'Manual DNS synchronization', 'مزامنة DNS اليدوية')}
-          subtitle={bi(locale, 'Push or pull zone copies across connected cluster members.', 'دفع أو سحب نسخ المناطق عبر أعضاء الكتلة المتصلين.')}
+          title={translate(locale, 'xwhmMail.dnsCluster.manualDnsSynchronization')}
+          subtitle={translate(locale, 'xwhmMail.dnsCluster.pushPullZoneCopiesAcross')}
         />
         <CardBody>
           <div className="ds-form">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Sync mode', 'وضع المزامنة')}>
+              <Field label={translate(locale, 'xwhmMail.dnsCluster.syncMode')}>
                 {({ id, describedBy, invalid }) => (
                   <Select
                     id={id}
@@ -522,16 +522,16 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                     value={syncMode}
                     onValueChange={v => setSyncMode(v as typeof syncMode)}
                     options={[
-                      { value: 'all-all', label: bi(locale, 'All zones to all members', 'كل المناطق إلى كل الأعضاء') },
-                      { value: 'one-all', label: bi(locale, 'One zone to all members', 'منطقة واحدة إلى كل الأعضاء') },
-                      { value: 'all-here', label: bi(locale, 'All zones to this server', 'كل المناطق إلى هذا الخادم') },
-                      { value: 'one-here', label: bi(locale, 'One zone to this server', 'منطقة واحدة إلى هذا الخادم') },
+                      { value: 'all-all', label: translate(locale, 'xwhmMail.dnsCluster.allZonesAllMembers') },
+                      { value: 'one-all', label: translate(locale, 'xwhmMail.dnsCluster.oneZoneAllMembers') },
+                      { value: 'all-here', label: translate(locale, 'xwhmMail.dnsCluster.allZonesServer') },
+                      { value: 'one-here', label: translate(locale, 'xwhmMail.dnsCluster.oneZoneServer') },
                     ]}
                   />
                 )}
               </Field>
               {syncMode.startsWith('one-') && (
-                <Field label={bi(locale, 'Zone name', 'اسم المنطقة')}>
+                <Field label={translate(locale, 'xwhmMail.dnsCluster.zoneName')}>
                   {({ id, describedBy, invalid }) => (
                     <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} technicalLtr value={syncZone} onChange={e => setSyncZone(e.target.value)} placeholder="example.com" />
                   )}
@@ -541,7 +541,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
             <Switch
               checked={syncMissing}
               onCheckedChange={setSyncMissing}
-              label={bi(locale, 'Include zones not yet configured on this server', 'تضمين المناطق غير المهيأة على هذا الخادم بعد')}
+              label={translate(locale, 'xwhmMail.dnsCluster.includeZonesNotYetConfigured')}
             />
             {syncResult !== null && (
               <pre className="rounded-control bg-code text-code-text p-3 text-[12px] overflow-x-auto font-mono">
@@ -552,20 +552,20 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         </CardBody>
         <CardFooter>
           <Button variant="primary" loading={syncing} onClick={() => void handleRunSync()}>
-            {bi(locale, 'Synchronize now', 'مزامنة الآن')}
+            {translate(locale, 'xwhmMail.dnsCluster.synchronizeNow')}
           </Button>
         </CardFooter>
       </Card>
 
       <Card>
         <CardHeader
-          title={bi(locale, 'PowerDNS AXFR / NOTIFY peers', 'أقران PowerDNS AXFR / NOTIFY')}
-          subtitle={bi(locale, 'Secondary nameservers allowed to transfer zones directly via AXFR.', 'خوادم الأسماء الثانوية المسموح لها بنقل المناطق عبر AXFR.')}
+          title={translate(locale, 'xwhmMail.dnsCluster.powerdnsAxfrNotifyPeers')}
+          subtitle={translate(locale, 'xwhmMail.dnsCluster.secondaryNameserversAllowedTransferZones')}
           actions={
             <div className="flex flex-wrap items-center gap-2">
               {secCluster && <StatusBadge {...axfrStatus(locale, secCluster.observation?.application ?? 'unavailable')} />}
               <Button variant="primary" size="sm" loading={savingPeers} onClick={() => void handleApplyAxfr()}>
-                {bi(locale, 'Apply to PowerDNS', 'تطبيق على PowerDNS')}
+                {translate(locale, 'xwhmMail.dnsCluster.applyPowerdns')}
               </Button>
             </div>
           }
@@ -580,10 +580,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
               getRowLabel={r => r.name}
               searchable={false}
               columns={[
-                { id: 'name', header: bi(locale, 'Peer name', 'اسم النظير'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
-                { id: 'address', header: bi(locale, 'IP address', 'عنوان IP'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
-                { id: 'transfer', header: bi(locale, 'Zone transfer', 'نقل المناطق'), cell: r => axfrAnswer(locale, r.transferAllowed) },
-                { id: 'notify', header: bi(locale, 'Change notices', 'إشعارات التغيير'), cell: r => axfrAnswer(locale, r.notified) },
+                { id: 'name', header: translate(locale, 'xwhmMail.dnsCluster.peerName'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
+                { id: 'address', header: translate(locale, 'xwhmMail.dnsCluster.ipAddress'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
+                { id: 'transfer', header: translate(locale, 'xwhmMail.dnsCluster.zoneTransfer'), cell: r => axfrAnswer(locale, r.transferAllowed) },
+                { id: 'notify', header: translate(locale, 'xwhmMail.dnsCluster.changeNotices'), cell: r => axfrAnswer(locale, r.notified) },
                 {
                   id: 'actions',
                   header: t('common.actions'),
@@ -608,14 +608,14 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
               ]}
             />
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-              <Field label={bi(locale, 'Peer FQDN', 'اسم المضيف')}>
+              <Field label={translate(locale, 'xwhmMail.dnsCluster.peerFqdn')}>
                 {({ id }) => <Input id={id} technicalLtr value={peerName} onChange={e => setPeerName(e.target.value)} placeholder="ns2.example.com" />}
               </Field>
-              <Field label={bi(locale, 'Peer IP', 'عنوان IP')}>
+              <Field label={translate(locale, 'xwhmMail.dnsCluster.peerIp')}>
                 {({ id }) => <Input id={id} technicalLtr value={peerAddress} onChange={e => setPeerAddress(e.target.value)} placeholder="203.0.113.20" />}
               </Field>
               <Button variant="secondary" loading={savingPeers} onClick={() => void handleAddAxfrPeer()}>
-                {bi(locale, 'Add AXFR peer', 'إضافة نظير AXFR')}
+                {translate(locale, 'xwhmMail.dnsCluster.addAxfrPeer')}
               </Button>
             </div>
           </div>
@@ -625,9 +625,9 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
   )
 
   const tabItems: TabItem[] = [
-    { value: 'members', label: bi(locale, 'Cluster members', 'أعضاء الكتلة'), content: membersTab },
-    { value: 'inbound', label: bi(locale, 'Inbound tokens', 'رموز الوارد'), content: inboundTab },
-    { value: 'sync', label: bi(locale, 'Sync & PowerDNS AXFR', 'المزامنة و AXFR'), content: syncTab },
+    { value: 'members', label: translate(locale, 'xwhmMail.dnsCluster.clusterMembers'), content: membersTab },
+    { value: 'inbound', label: translate(locale, 'xwhmMail.dnsCluster.inboundTokens'), content: inboundTab },
+    { value: 'sync', label: translate(locale, 'xwhmMail.dnsCluster.syncPowerdnsAxfr'), content: syncTab },
   ]
 
   return (
@@ -642,7 +642,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
           />
         }
         primaryAction={{
-          label: bi(locale, 'Add cluster member', 'إضافة عضو كتلة'),
+          label: translate(locale, 'xwhmMail.dnsCluster.addClusterMember'),
           icon: <Plus className="size-4" />,
           onClick: () => setAddMemberOpen(true),
         }}
@@ -663,7 +663,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       <Dialog
         open={addMemberOpen}
         onOpenChange={setAddMemberOpen}
-        title={bi(locale, 'Add DNS cluster member', 'إضافة عضو كتلة DNS')}
+        title={translate(locale, 'xwhmMail.dnsCluster.addDnsClusterMember')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddMemberOpen(false)} disabled={addingMember}>{t('common.cancel')}</Button>
@@ -673,36 +673,36 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Member hostname', 'اسم مضيف العضو')} required>
+            <Field label={translate(locale, 'xwhmMail.dnsCluster.memberHostname')} required>
               {({ id }) => <Input id={id} technicalLtr value={mName} onChange={e => setMName(e.target.value)} placeholder="ns2.example.com" />}
             </Field>
-            <Field label={bi(locale, 'Address', 'العنوان')} required>
+            <Field label={translate(locale, 'xwhmMail.dnsCluster.address')} required>
               {({ id }) => <Input id={id} technicalLtr value={mAddress} onChange={e => setMAddress(e.target.value)} placeholder="203.0.113.20" />}
             </Field>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Port', 'المنفذ')} required>
+            <Field label={translate(locale, 'xwhmMail.dnsCluster.port')} required>
               {({ id }) => <Input id={id} type="number" min={1} max={65535} technicalLtr value={mPort} onChange={e => setMPort(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Role', 'الدور')} required>
+            <Field label={translate(locale, 'xwhmMail.dnsCluster.role')} required>
               {({ id }) => (
                 <Select
                   id={id}
                   value={mRole}
                   onValueChange={v => setMRole(v as typeof mRole)}
                   options={[
-                    { value: 'synchronize', label: bi(locale, 'Synchronize', 'مزامنة') },
-                    { value: 'write-only', label: bi(locale, 'Write-only', 'كتابة فقط') },
-                    { value: 'standalone', label: bi(locale, 'Standalone', 'مستقل') },
+                    { value: 'synchronize', label: translate(locale, 'xwhmMail.dnsCluster.synchronize') },
+                    { value: 'write-only', label: translate(locale, 'xwhmMail.dnsCluster.writeonly') },
+                    { value: 'standalone', label: translate(locale, 'xwhmMail.dnsCluster.standalone') },
                   ]}
                 />
               )}
             </Field>
           </div>
-          <Field label={bi(locale, 'Member TLS pin', 'بصمة TLS للعضو')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsCluster.memberTlsPin')} required>
             {({ id }) => <Input id={id} technicalLtr value={mPin} onChange={e => setMPin(e.target.value)} />}
           </Field>
-          <Field label={bi(locale, 'Inbound token from member', 'رمز الوارد من العضو')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsCluster.inboundTokenMember')} required>
             {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={mToken} onChange={e => setMToken(e.target.value)} />}
           </Field>
           {memberError && <ErrorState message={memberError} />}
@@ -712,13 +712,13 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       <Dialog
         open={inboundOpen}
         onOpenChange={setInboundOpen}
-        title={bi(locale, 'Issue inbound cluster token', 'إصدار رمز وارد للكتلة')}
+        title={translate(locale, 'xwhmMail.dnsCluster.issueInboundClusterToken')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setInboundOpen(false)}>{t('common.close')}</Button>
             {!issuedToken && (
               <Button variant="primary" loading={issuingInbound} onClick={() => void handleIssueInbound()}>
-                {bi(locale, 'Issue token', 'إصدار الرمز')}
+                {translate(locale, 'xwhmMail.dnsCluster.issueToken')}
               </Button>
             )}
           </>
@@ -728,16 +728,16 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
           {issuedToken ? (
             <div className="rounded-control border border-ok-line bg-ok-soft p-4 space-y-2">
               <p className="text-[13px] font-semibold text-text">
-                {bi(locale, 'Copy this token now. It is never displayed again.', 'انسخ هذا الرمز الآن، فلن يُعرض مرة أخرى.')}
+                {translate(locale, 'xwhmMail.dnsCluster.copyTokenNowNeverDisplayed')}
               </p>
               <p className="font-mono text-[13px] break-all text-text"><Bdi>{issuedToken}</Bdi></p>
             </div>
           ) : (
             <>
-              <Field label={bi(locale, 'Remote hostname', 'اسم المضيف البعيد')} required>
+              <Field label={translate(locale, 'xwhmMail.dnsCluster.remoteHostname')} required>
                 {({ id }) => <Input id={id} technicalLtr value={inName} onChange={e => setInName(e.target.value)} placeholder="ns1.example.com" />}
               </Field>
-              <Field label={bi(locale, 'Remote IP address', 'عنوان IP البعيد')} required>
+              <Field label={translate(locale, 'xwhmMail.dnsCluster.remoteIpAddress')} required>
                 {({ id }) => <Input id={id} technicalLtr value={inAddress} onChange={e => setInAddress(e.target.value)} placeholder="203.0.113.10" />}
               </Field>
             </>
@@ -749,8 +749,8 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         reversible={false}
         open={Boolean(removeMember)}
         onOpenChange={(open) => { if (!open) setRemoveMember(null) }}
-        title={bi(locale, 'Remove cluster member', 'إزالة عضو الكتلة')}
-        description={bi(locale, 'This server no longer sends DNS changes to this member. This cannot be undone, but you can add the member again.', 'لن يرسل هذا الخادم تغييرات DNS إلى هذا العضو. لا يمكن التراجع، لكن يمكنك إضافة العضو من جديد.')}
+        title={translate(locale, 'xwhmMail.dnsCluster.removeClusterMember')}
+        description={translate(locale, 'xwhmMail.dnsCluster.serverNoLongerSendsDns')}
         targetLabel={removeMember?.name ?? ''}
         destructive
         onConfirm={async () => {
@@ -758,7 +758,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
           await apiDelete<DnsClusterResponse>(`/api/server/dns-cluster/members/${encodeURIComponent(removeMember.name)}`, {
             expectedRevision: cluster.revision,
           })
-          pushToast({ title: bi(locale, 'Member removed', 'تمت إزالة العضو'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.memberRemoved'), tone: 'ok' })
           await loadCluster()
         }}
       />
@@ -767,8 +767,8 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         reversible={false}
         open={Boolean(revokeInbound)}
         onOpenChange={(open) => { if (!open) setRevokeInbound(null) }}
-        title={bi(locale, 'Revoke inbound token', 'إلغاء رمز الوارد')}
-        description={bi(locale, 'This server stops accepting DNS changes from this peer. The token cannot be brought back, but you can issue a new one.', 'يتوقف هذا الخادم عن قبول تغييرات DNS من هذا النظير. لا يمكن إعادة الرمز، لكن يمكنك إصدار رمز جديد.')}
+        title={translate(locale, 'xwhmMail.dnsCluster.revokeInboundToken')}
+        description={translate(locale, 'xwhmMail.dnsCluster.serverStopsAcceptingDnsChanges')}
         targetLabel={revokeInbound?.name ?? ''}
         destructive
         onConfirm={async () => {
@@ -776,7 +776,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
           await apiDelete<DnsClusterResponse>(`/api/server/dns-cluster/inbound/${encodeURIComponent(revokeInbound.name)}`, {
             expectedRevision: cluster.revision,
           })
-          pushToast({ title: bi(locale, 'Inbound token revoked', 'تم إلغاء رمز الوارد'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.inboundTokenRevoked'), tone: 'ok' })
           await loadCluster()
         }}
       />

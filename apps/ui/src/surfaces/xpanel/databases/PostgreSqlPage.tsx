@@ -33,13 +33,14 @@ import {
   trashPostgresDatabase,
   validateOwnedSuffix,
 } from './api.ts'
-import { useDbI18n } from './i18n.ts'
 import type {
   PostgresLiveDatabase,
   PostgresSavedDatabase,
   PostgresSavedUser,
   WorkspacePageProps,
 } from './types.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 function isLivePostgresDatabase(
   db: PostgresLiveDatabase | PostgresSavedDatabase,
@@ -68,7 +69,7 @@ interface PostgresRoleTableRow {
 }
 
 export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale, t, tPage, tSection, td } = useDbI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { principal } = useAuth()
   const { pushToast } = useToast()
 
@@ -132,12 +133,12 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
   }, [workspace, loadError, page.disposition])
 
   const serverStateLabel = useMemo(() => {
-    if (!workspace) return td('pg.serverUnavailable')
-    if (workspace.state === 'read' || workspace.state === undefined) return td('pg.serverRunning')
-    if (workspace.state === 'stopped') return td('pg.serverStopped')
-    if (workspace.state === 'not-installed') return td('pg.serverNotInstalled')
-    return td('pg.serverUnavailable')
-  }, [workspace, td])
+    if (!workspace) return t('xpanelDatabases.pg.serverUnavailable')
+    if (workspace.state === 'read' || workspace.state === undefined) return t('xpanelDatabases.pg.serverRunning')
+    if (workspace.state === 'stopped') return t('xpanelDatabases.pg.serverStopped')
+    if (workspace.state === 'not-installed') return t('xpanelDatabases.pg.serverNotInstalled')
+    return t('xpanelDatabases.pg.serverUnavailable')
+  }, [workspace, t])
 
   const savedUsers = useMemo<readonly PostgresSavedUser[]>(
     () => workspace?.saved?.users ?? workspace?.users ?? [],
@@ -227,11 +228,11 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     e.preventDefault()
     if (dbSaving || !canManage) return
     if (validateOwnedSuffix(resolvedUsername, dbSuffix, 'postgresql', false)) {
-      setDbError(td('mariadb.invalidName'))
+      setDbError(t('xpanelDatabases.mariadb.invalidName'))
       return
     }
     if (!dbOwner) {
-      setDbError(td('pg.noRolesHint'))
+      setDbError(t('xpanelDatabases.pg.noRolesHint'))
       return
     }
     const fullName = `${resolvedUsername}_${dbSuffix.trim().toLowerCase()}`
@@ -239,7 +240,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     setDbError(null)
     try {
       await createPostgresDatabase(fullName, dbOwner)
-      pushToast({ title: td('pg.dbCreated', { name: fullName }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.pg.dbCreated', { name: fullName }), tone: 'ok' })
       setCreateDbOpen(false)
       setDbSuffix('')
       await loadWorkspace()
@@ -256,7 +257,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     const clean = roleSuffix.trim().toLowerCase()
     const suffixOnly = clean.startsWith(`${resolvedUsername}_`) ? clean.slice(resolvedUsername.length + 1) : clean
     if (validateOwnedSuffix(resolvedUsername, suffixOnly, 'postgresql', true)) {
-      setRoleError(td('mariadb.invalidName'))
+      setRoleError(t('xpanelDatabases.mariadb.invalidName'))
       return
     }
     if (rolePassword.length < 8 || rolePassword.length > 256) {
@@ -270,7 +271,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await createPostgresUser(fullName, secret)
       setRolePassword('')
-      pushToast({ title: td('pg.roleCreated', { name: fullName }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.pg.roleCreated', { name: fullName }), tone: 'ok' })
       setCreateRoleOpen(false)
       setRoleSuffix('')
       setDbOwner(prev => prev || fullName)
@@ -295,7 +296,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await resetPostgresUserPassword(passwordTarget.id, secret)
       setNextPassword('')
-      pushToast({ title: td('pg.passwordUpdated', { name: passwordTarget.name }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.pg.passwordUpdated', { name: passwordTarget.name }), tone: 'ok' })
       setPasswordTarget(null)
     } catch (err) {
       setPasswordError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
@@ -309,23 +310,23 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     setRestoringId(db.id)
     try {
       await restorePostgresDatabase(db.id, db.trashedAt)
-      pushToast({ title: td('pg.restored', { name: db.name }), tone: 'ok' })
+      pushToast({ title: t('xpanelDatabases.pg.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
       pushToast({
-        title: td('mariadb.restore'),
+        title: t('xpanelDatabases.mariadb.restore'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: 'bad',
       })
     } finally {
       setRestoringId(null)
     }
-  }, [loadWorkspace, pushToast, t, td])
+  }, [loadWorkspace, pushToast, t])
 
   const dbColumns = useMemo<DataTableColumn<PostgresDbTableRow>[]>(() => [
     {
       id: 'name',
-      header: td('common.database'),
+      header: t('xpanelDatabases.common.database'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -336,7 +337,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'owner',
-      header: td('common.owner'),
+      header: t('xpanelDatabases.common.owner'),
       sortValue: row => row.owner,
       mobileRole: 'secondary',
       cell: row => (
@@ -347,7 +348,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: td('common.size'),
+      header: t('xpanelDatabases.common.size'),
       numeric: true,
       sortValue: row => row.sizeBytes ?? -1,
       mobileRole: 'metric',
@@ -359,7 +360,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'status',
-      header: td('common.status'),
+      header: t('xpanelDatabases.common.status'),
       cell: (row) => {
         const tone: StatusTone = row.statusKind === 'active'
           ? 'ok'
@@ -369,18 +370,18 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
               ? 'info'
               : 'neutral'
         const label = row.statusKind === 'active'
-          ? td('common.active')
+          ? t('xpanelDatabases.common.active')
           : row.statusKind === 'trashed'
-            ? td('common.trashed')
+            ? t('xpanelDatabases.common.trashed')
             : row.statusKind === 'pending'
-              ? td('pg.pendingSync')
-              : td('pg.unsavedOnServer')
+              ? t('xpanelDatabases.pg.pendingSync')
+              : t('xpanelDatabases.pg.unsavedOnServer')
         return <StatusBadge tone={tone} label={label} />
       },
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: (row) => {
@@ -397,7 +398,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                 disabled={!canManage || restoringId !== null}
                 onClick={() => { void handleRestore(saved) }}
               >
-                {td('mariadb.restore')}
+                {t('xpanelDatabases.mariadb.restore')}
               </Button>
               <Button
                 variant="danger"
@@ -406,7 +407,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                 disabled={!canManage}
                 onClick={() => setPurgeTarget(saved)}
               >
-                {td('mariadb.purge')}
+                {t('xpanelDatabases.mariadb.purge')}
               </Button>
             </div>
           )
@@ -419,17 +420,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             disabled={!canManage}
             onClick={() => setTrashTarget(saved)}
           >
-            {td('mariadb.moveToTrash')}
+            {t('xpanelDatabases.mariadb.moveToTrash')}
           </Button>
         )
       },
     },
-  ], [canManage, handleRestore, locale, restoringId, t, td])
+  ], [canManage, handleRestore, locale, restoringId, t])
 
   const roleColumns = useMemo<DataTableColumn<PostgresRoleTableRow>[]>(() => [
     {
       id: 'name',
-      header: td('common.user'),
+      header: t('xpanelDatabases.common.user'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -440,11 +441,11 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'login',
-      header: td('pg.canLogin'),
+      header: t('xpanelDatabases.pg.canLogin'),
       mobileRole: 'secondary',
       cell: (row) => {
         if (row.login === null) {
-          return <StatusBadge tone="info" label={td('pg.pendingSync')} />
+          return <StatusBadge tone="info" label={t('xpanelDatabases.pg.pendingSync')} />
         }
         return row.login
           ? <StatusBadge tone="ok" label={t('common.yes')} />
@@ -453,7 +454,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'owned',
-      header: td('pg.ownedCount'),
+      header: t('xpanelDatabases.pg.ownedCount'),
       numeric: true,
       sortValue: row => row.ownedCount,
       mobileRole: 'metric',
@@ -461,12 +462,12 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: td('common.actions'),
+      header: t('xpanelDatabases.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: (row) => {
         if (!row.saved) {
-          return <StatusBadge tone="neutral" label={td('pg.unsavedOnServer')} />
+          return <StatusBadge tone="neutral" label={t('xpanelDatabases.pg.unsavedOnServer')} />
         }
         const saved = row.saved
         return (
@@ -482,7 +483,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                 setPasswordTarget(saved)
               }}
             >
-              {td('mariadb.resetPassword')}
+              {t('xpanelDatabases.mariadb.resetPassword')}
             </Button>
             <ActionMenu
               label={saved.name}
@@ -501,7 +502,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         )
       },
     },
-  ], [canManage, locale, t, td])
+  ], [canManage, locale, t])
 
   const quotaDisplay = useMemo(() => {
     if (!workspace) return '—'
@@ -510,14 +511,14 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       const activeCount = dbRows.filter(r => r.statusKind !== 'trashed').length
       return formatNumber(activeCount, locale)
     }
-    if (limit.max === null) return td('common.unlimited', { used: formatNumber(limit.used, locale) })
-    return td('common.quotaUsed', { used: formatNumber(limit.used, locale), max: formatNumber(limit.max, locale) })
-  }, [workspace, dbRows, locale, td])
+    if (limit.max === null) return t('xpanelDatabases.common.unlimited', { used: formatNumber(limit.used, locale) })
+    return t('xpanelDatabases.common.quotaUsed', { used: formatNumber(limit.used, locale), max: formatNumber(limit.max, locale) })
+  }, [workspace, dbRows, locale, t])
 
   const tabItems: TabItem[] = [
     {
       value: 'databases',
-      label: `${td('tabs.pgDatabases')} (${formatNumber(dbRows.length, locale)})`,
+      label: `${t('xpanelDatabases.tabs.pgDatabases')} (${formatNumber(dbRows.length, locale)})`,
       content: (
         <div className="space-y-6">
           <DataTable
@@ -525,12 +526,12 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             columns={dbColumns}
             getRowId={row => row.key}
             getRowLabel={row => row.name}
-            searchPlaceholder={td('common.searchDatabases')}
+            searchPlaceholder={t('xpanelDatabases.common.searchDatabases')}
             searchMatcher={(row, q) =>
               row.name.toLowerCase().includes(q) || row.owner.toLowerCase().includes(q)
             }
-            emptyTitle={td('pg.noDatabasesTitle')}
-            emptyDescription={td('pg.noDatabasesDesc')}
+            emptyTitle={t('xpanelDatabases.pg.noDatabasesTitle')}
+            emptyDescription={t('xpanelDatabases.pg.noDatabasesDesc')}
             emptyAction={
               savedUsers.length > 0 ? (
                 <Button
@@ -543,7 +544,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                     setCreateDbOpen(true)
                   }}
                 >
-                  {td('pg.createDb')}
+                  {t('xpanelDatabases.pg.createDb')}
                 </Button>
               ) : (
                 <Button
@@ -556,18 +557,18 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                     setCreateRoleOpen(true)
                   }}
                 >
-                  {td('pg.createRole')}
+                  {t('xpanelDatabases.pg.createRole')}
                 </Button>
               )
             }
           />
 
           <Card>
-            <CardHeader title={td('common.status')} />
+            <CardHeader title={t('xpanelDatabases.common.status')} />
             <CardBody>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
-                  <div className="text-[13px] text-muted">{td('common.status')}</div>
+                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.status')}</div>
                   <div className="mt-1">
                     <StatusBadge
                       tone={workspace?.state === 'read' || workspace?.state === undefined ? 'ok' : workspace?.state === 'unavailable' ? 'neutral' : 'warn'}
@@ -576,17 +577,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                   </div>
                 </div>
                 <div>
-                  <div className="text-[13px] text-muted">{td('common.version')}</div>
+                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.version')}</div>
                   <div className="mt-1 font-mono text-[14px] text-text">
                     <Bdi>{workspace?.version ?? '—'}</Bdi>
                   </div>
                 </div>
                 <div>
-                  <div className="text-[13px] text-muted">{td('common.quota')}</div>
+                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.quota')}</div>
                   <div className="mt-1 text-[14px] font-medium text-text tabular-nums">{quotaDisplay}</div>
                 </div>
                 <div>
-                  <div className="text-[13px] text-muted">{td('common.observedAt')}</div>
+                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.observedAt')}</div>
                   <div className="mt-1 text-[14px] text-text-2 tabular-nums">
                     <Bdi>{formatDateTime(workspace?.observedAt, locale)}</Bdi>
                   </div>
@@ -599,14 +600,14 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       value: 'users',
-      label: `${td('tabs.pgUsers')} (${formatNumber(roleRows.length, locale)})`,
+      label: `${t('xpanelDatabases.tabs.pgUsers')} (${formatNumber(roleRows.length, locale)})`,
       content: (
         <DataTable
           rows={roleRows}
           columns={roleColumns}
           getRowId={row => row.key}
           getRowLabel={row => row.name}
-          searchPlaceholder={td('common.searchUsers')}
+          searchPlaceholder={t('xpanelDatabases.common.searchUsers')}
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
           toolbarExtra={
             <Button
@@ -619,11 +620,11 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                 setCreateRoleOpen(true)
               }}
             >
-              {td('pg.createRole')}
+              {t('xpanelDatabases.pg.createRole')}
             </Button>
           }
-          emptyTitle={td('pg.noRolesTitle')}
-          emptyDescription={td('pg.noRolesDesc')}
+          emptyTitle={t('xpanelDatabases.pg.noRolesTitle')}
+          emptyDescription={t('xpanelDatabases.pg.noRolesDesc')}
           emptyAction={
             <Button
               variant="primary"
@@ -635,7 +636,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                 setCreateRoleOpen(true)
               }}
             >
-              {td('pg.createRole')}
+              {t('xpanelDatabases.pg.createRole')}
             </Button>
           }
         />
@@ -656,7 +657,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: td('pg.createDb'),
+          label: t('xpanelDatabases.pg.createDb'),
           icon: <Database className="size-4" />,
           disabled: !canManage || savedUsers.length === 0,
           onClick: () => {
@@ -668,7 +669,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'create-role',
-            label: td('pg.createRole'),
+            label: t('xpanelDatabases.pg.createRole'),
             icon: <UserPlus className="size-4" />,
             disabled: !canManage,
             onSelect: () => {
@@ -706,8 +707,8 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!dbSaving) setCreateDbOpen(open)
         }}
-        title={td('pg.createDb')}
-        description={td('pg.createDbDesc')}
+        title={t('xpanelDatabases.pg.createDb')}
+        description={t('xpanelDatabases.pg.createDbDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateDbOpen(false)} disabled={dbSaving}>
@@ -721,7 +722,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       >
         <form id="pg-create-db-form" className="ds-form" onSubmit={(e) => { void handleCreateDatabase(e) }} noValidate>
           {dbError && <ErrorState message={dbError} />}
-          <Field label={td('mariadb.dbSuffixLabel')} required>
+          <Field label={t('xpanelDatabases.mariadb.dbSuffixLabel')} required>
             {({ id, invalid }) => (
               <div className="flex items-center gap-2">
                 <span className="rounded-control border border-line bg-subtle px-3 py-2 font-mono text-[14px] leading-[22px] text-text-2 shrink-0">
@@ -731,7 +732,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                   id={id}
                   value={dbSuffix}
                   onChange={e => setDbSuffix(e.target.value)}
-                  placeholder={td('mariadb.dbSuffixPlaceholder')}
+                  placeholder={t('xpanelDatabases.mariadb.dbSuffixPlaceholder')}
                   aria-invalid={invalid || undefined}
                   technicalLtr
                   maxLength={63}
@@ -742,14 +743,14 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={td('pg.ownerLabel')} required>
+          <Field label={t('xpanelDatabases.pg.ownerLabel')} required>
             {({ id }) => (
               <Select
                 id={id}
                 value={dbOwner}
                 onValueChange={setDbOwner}
                 options={savedUsers.map(u => ({ value: u.name, label: u.name }))}
-                placeholder={td('mariadb.selectUserPrompt')}
+                placeholder={t('xpanelDatabases.mariadb.selectUserPrompt')}
               />
             )}
           </Field>
@@ -765,8 +766,8 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             if (!open) setRolePassword('')
           }
         }}
-        title={td('pg.createRole')}
-        description={td('pg.createRoleDesc')}
+        title={t('xpanelDatabases.pg.createRole')}
+        description={t('xpanelDatabases.pg.createRoleDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateRoleOpen(false)} disabled={roleSaving}>
@@ -781,9 +782,9 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         <form id="pg-create-role-form" className="ds-form" onSubmit={(e) => { void handleCreateRole(e) }} noValidate>
           {roleError && <ErrorState message={roleError} />}
           <Field
-            label={td('pg.roleSuffixLabel')}
+            label={t('xpanelDatabases.pg.roleSuffixLabel')}
             required
-            hint={td('pg.roleHint', { name: `${resolvedUsername}_${roleSuffix.trim().toLowerCase()}` })}
+            hint={t('xpanelDatabases.pg.roleHint', { name: `${resolvedUsername}_${roleSuffix.trim().toLowerCase()}` })}
           >
             {({ id, describedBy, invalid }) => (
               <div className="flex items-center gap-2">
@@ -794,7 +795,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                   id={id}
                   value={roleSuffix}
                   onChange={e => setRoleSuffix(e.target.value)}
-                  placeholder={td('mariadb.userNamePlaceholder')}
+                  placeholder={t('xpanelDatabases.mariadb.userNamePlaceholder')}
                   aria-describedby={describedBy}
                   aria-invalid={invalid || undefined}
                   technicalLtr
@@ -806,7 +807,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={td('common.password')} required hint={td('mariadb.passwordHint')}>
+          <Field label={t('xpanelDatabases.common.password')} required hint={t('xpanelDatabases.mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -836,8 +837,8 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             setNextPassword('')
           }
         }}
-        title={td('pg.resetPasswordTitle')}
-        description={passwordTarget ? td('pg.resetPasswordDesc', { name: passwordTarget.name }) : undefined}
+        title={t('xpanelDatabases.pg.resetPasswordTitle')}
+        description={passwordTarget ? t('xpanelDatabases.pg.resetPasswordDesc', { name: passwordTarget.name }) : undefined}
         footer={
           <>
             <Button variant="secondary" onClick={() => setPasswordTarget(null)} disabled={passwordSaving}>
@@ -851,7 +852,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       >
         <form id="pg-password-form" className="ds-form" onSubmit={(e) => { void handlePasswordSubmit(e) }} noValidate>
           {passwordError && <ErrorState message={passwordError} />}
-          <Field label={td('common.newPassword')} required hint={td('mariadb.passwordHint')}>
+          <Field label={t('xpanelDatabases.common.newPassword')} required hint={t('xpanelDatabases.mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -878,15 +879,15 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
-        title={td('pg.trashTitle')}
-        description={trashTarget ? td('pg.trashDesc', { name: trashTarget.name }) : ''}
+        title={t('xpanelDatabases.pg.trashTitle')}
+        description={trashTarget ? t('xpanelDatabases.pg.trashDesc', { name: trashTarget.name }) : ''}
         targetLabel={trashTarget?.name ?? ''}
-        confirmLabel={td('mariadb.moveToTrash')}
+        confirmLabel={t('xpanelDatabases.mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
           await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt)
-          pushToast({ title: td('pg.trashed', { name: trashTarget.name }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.pg.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
       />
@@ -896,15 +897,15 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
-        title={td('pg.purgeTitle')}
-        description={purgeTarget ? td('pg.purgeDesc', { name: purgeTarget.name }) : ''}
+        title={t('xpanelDatabases.pg.purgeTitle')}
+        description={purgeTarget ? t('xpanelDatabases.pg.purgeDesc', { name: purgeTarget.name }) : ''}
         targetLabel={purgeTarget?.name ?? ''}
-        confirmLabel={td('mariadb.purge')}
+        confirmLabel={t('xpanelDatabases.mariadb.purge')}
         destructive
         onConfirm={async () => {
           if (!purgeTarget) return
           await purgePostgresDatabase(purgeTarget.id)
-          pushToast({ title: td('pg.purged', { name: purgeTarget.name }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.pg.purged', { name: purgeTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
       />
@@ -914,15 +915,15 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={deleteRoleTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteRoleTarget(null) }}
-        title={td('pg.deleteRoleTitle')}
-        description={deleteRoleTarget ? td('pg.deleteRoleDesc', { name: deleteRoleTarget.name }) : ''}
+        title={t('xpanelDatabases.pg.deleteRoleTitle')}
+        description={deleteRoleTarget ? t('xpanelDatabases.pg.deleteRoleDesc', { name: deleteRoleTarget.name }) : ''}
         targetLabel={deleteRoleTarget?.name ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
           if (!deleteRoleTarget) return
           await deletePostgresUser(deleteRoleTarget.id)
-          pushToast({ title: td('pg.roleDeleted', { name: deleteRoleTarget.name }), tone: 'ok' })
+          pushToast({ title: t('xpanelDatabases.pg.roleDeleted', { name: deleteRoleTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
       />

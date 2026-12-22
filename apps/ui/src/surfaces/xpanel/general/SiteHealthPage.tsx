@@ -14,16 +14,16 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   type AccountHomePayload,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 type HealthState = 'ok' | 'problem' | 'unavailable'
 type HealthCheckId = 'dns' | 'http' | 'certificate' | 'php'
@@ -73,9 +73,9 @@ function checkLabel(checkId: HealthCheckId, locale: LocaleCode): string {
     case 'dns':
       return 'DNS'
     case 'http':
-      return bi(locale, 'HTTP response', 'استجابة HTTP')
+      return translate(locale, 'xpanelGeneral.siteHealth.httpResponse')
     case 'certificate':
-      return bi(locale, 'SSL certificate', 'شهادة SSL')
+      return translate(locale, 'xpanelGeneral.siteHealth.sslCertificate')
     case 'php':
       return 'PHP'
   }
@@ -84,81 +84,81 @@ function checkLabel(checkId: HealthCheckId, locale: LocaleCode): string {
 function causeLabel(cause: string, detail: Record<string, unknown>, locale: LocaleCode): string {
   switch (cause) {
     case 'matches':
-      return bi(locale, 'DNS records match the account IP addresses', 'سجلات DNS تطابق عناوين IP للحساب')
+      return translate(locale, 'xpanelGeneral.siteHealth.dnsRecordsMatchAccountIp')
     case 'lookup_failed':
-      return bi(locale, 'DNS resolver lookup failed', 'تعذر استعلام DNS من الخادم')
+      return translate(locale, 'xpanelGeneral.siteHealth.dnsResolverLookupFailed')
     case 'name_not_found':
-      return bi(locale, 'Domain name returned NXDOMAIN', 'اسم النطاق غير موجود (NXDOMAIN)')
+      return translate(locale, 'xpanelGeneral.siteHealth.domainNameReturnedNxdomain')
     case 'no_address':
-      return bi(locale, 'No A or AAAA records found', 'لا توجد سجلات A أو AAAA')
+      return translate(locale, 'xpanelGeneral.siteHealth.noAaaaRecordsFound')
     case 'points_elsewhere':
-      return bi(locale, 'A record points to a different IPv4 address', 'سجل A يشير إلى عنوان IPv4 مختلف')
+      return translate(locale, 'xpanelGeneral.siteHealth.recordPointsDifferentIpv4Address')
     case 'no_ipv4':
-      return bi(locale, 'Missing A (IPv4) record', 'سجل A (IPv4) مفقود')
+      return translate(locale, 'xpanelGeneral.siteHealth.missingIpv4Record')
     case 'ipv6_unexpected':
-      return bi(locale, 'Unexpected AAAA record found', 'تم العثور على سجل AAAA غير متوقع')
+      return translate(locale, 'xpanelGeneral.siteHealth.unexpectedAaaaRecordFound')
     case 'ipv6_points_elsewhere':
-      return bi(locale, 'AAAA record points to a different IPv6 address', 'سجل AAAA يشير إلى عنوان IPv6 مختلف')
+      return translate(locale, 'xpanelGeneral.siteHealth.aaaaRecordPointsDifferentIpv6')
     case 'no_ipv6':
-      return bi(locale, 'Missing AAAA (IPv6) record', 'سجل AAAA (IPv6) مفقود')
+      return translate(locale, 'xpanelGeneral.siteHealth.missingAaaaIpv6Record')
     case 'extra_addresses':
-      return bi(locale, 'Multiple IP addresses returned for domain', 'توجد عناوين IP إضافية للنطاق')
+      return translate(locale, 'xpanelGeneral.siteHealth.multipleIpAddressesReturnedDomain')
     case 'reachable': {
       const code = typeof detail.status === 'number' ? ` (${detail.status})` : ''
-      return bi(locale, `Backend responded normally${code}`, `استجاب الخادم بشكل سليم${code}`)
+      return translate(locale, 'xpanelGeneral.siteHealth.backendRespondedNormallyCode', { code })
     }
     case 'client_error': {
       const code = typeof detail.status === 'number' ? ` (${detail.status})` : ''
-      return bi(locale, `Site returned a client error${code}`, `أعاد الموقع خطأ عميل${code}`)
+      return translate(locale, 'xpanelGeneral.siteHealth.siteReturnedClientErrorCode', { code })
     }
     case 'server_error': {
       const code = typeof detail.status === 'number' ? ` (${detail.status})` : ''
-      return bi(locale, `Site returned a server error${code}`, `أعاد الموقع خطأ خادم${code}`)
+      return translate(locale, 'xpanelGeneral.siteHealth.siteReturnedServerErrorCode', { code })
     }
     case 'redirect_site':
-      return bi(locale, 'Redirect domain (no local document root probe)', 'نطاق إعادة توجيه (لا يتطلب فحص مجلد محلي)')
+      return translate(locale, 'xpanelGeneral.siteHealth.redirectDomainNoLocalDocument')
     case 'site_unresolved':
-      return bi(locale, 'Site target could not be resolved', 'تعذر تحديد هدف الموقع')
+      return translate(locale, 'xpanelGeneral.siteHealth.siteTargetCouldNotResolved')
     case 'inactive_site':
-      return bi(locale, 'Site is currently inactive or suspended', 'الموقع غير نشط أو معلّق حالياً')
+      return translate(locale, 'xpanelGeneral.siteHealth.siteCurrentlyInactiveSuspended')
     case 'proxied_site':
-      return bi(locale, 'Another server answers for this site, so its response is not checked here', 'خادم آخر يجيب عن هذا الموقع، لذلك لا تُفحص استجابته من هنا')
+      return translate(locale, 'xpanelGeneral.siteHealth.anotherServerAnswersSiteResponse')
     case 'probe_failed':
-      return bi(locale, 'Local backend probe could not connect', 'تعذر الاتصال بالخادم المحلي')
+      return translate(locale, 'xpanelGeneral.siteHealth.localBackendProbeCouldNot')
     case 'missing':
-      return bi(locale, 'No saved SSL certificate covers this domain', 'لا توجد شهادة SSL محفوظة تغطي هذا النطاق')
+      return translate(locale, 'xpanelGeneral.siteHealth.noSavedSslCertificateCovers')
     case 'invalid_record':
-      return bi(locale, 'Certificate expiry date record is invalid', 'سجل تاريخ انتهاء الشهادة غير صالح')
+      return translate(locale, 'xpanelGeneral.siteHealth.certificateExpiryDateRecordInvalid')
     case 'expired':
-      return bi(locale, 'SSL certificate has expired', 'انتهت صلاحية شهادة SSL')
+      return translate(locale, 'xpanelGeneral.siteHealth.sslCertificateHasExpired')
     case 'expiring': {
       const days = typeof detail.daysLeft === 'number' ? detail.daysLeft : null
       return days !== null
-        ? bi(locale, `Certificate expires in ${days} days`, `تنتهي الشهادة خلال ${days} يوماً`)
-        : bi(locale, 'Certificate is expiring soon', 'الشهادة قريبة من الانتهاء')
+        ? translate(locale, 'xpanelGeneral.siteHealth.certificateExpiresDaysDays', { days })
+        : translate(locale, 'xpanelGeneral.siteHealth.certificateExpiringSoon')
     }
     case 'valid': {
       const days = typeof detail.daysLeft === 'number' ? detail.daysLeft : null
       return days !== null
-        ? bi(locale, `Valid certificate (${days} days remaining)`, `شهادة صالحة (${days} يوماً متبقياً)`)
-        : bi(locale, 'Valid certificate', 'شهادة صالحة')
+        ? translate(locale, 'xpanelGeneral.siteHealth.validCertificateDaysDaysRemaining', { days })
+        : translate(locale, 'xpanelGeneral.siteHealth.validCertificate')
     }
     case 'not_php':
-      return bi(locale, 'Static or proxy site (PHP not required)', 'موقع ثابت أو وكيل (لا يتطلب PHP)')
+      return translate(locale, 'xpanelGeneral.siteHealth.staticProxySitePhpNot')
     case 'supported': {
       const ver = typeof detail.version === 'string' ? `PHP ${detail.version}` : 'PHP'
-      return bi(locale, `${ver} is supported`, `إصدار ${ver} مدعوم`)
+      return translate(locale, 'xpanelGeneral.siteHealth.verSupported', { ver })
     }
     case 'unsupported': {
       const ver = typeof detail.version === 'string' ? `PHP ${detail.version}` : 'PHP'
-      return bi(locale, `${ver} is not in supported host versions`, `إصدار ${ver} غير مدعوم على الخادم`)
+      return translate(locale, 'xpanelGeneral.siteHealth.verNotSupportedHostVersions', { ver })
     }
     case 'not_installed': {
       const ver = typeof detail.version === 'string' ? `PHP ${detail.version}` : 'PHP'
-      return bi(locale, `${ver} is selected but not installed on this server`, `إصدار ${ver} محدد للموقع لكنه غير مثبّت على الخادم`)
+      return translate(locale, 'xpanelGeneral.siteHealth.verSelectedButNotInstalled', { ver })
     }
     case 'runtime_unread':
-      return bi(locale, 'The PHP runtime on this server could not be read', 'تعذرت قراءة إصدار PHP المثبّت على الخادم')
+      return translate(locale, 'xpanelGeneral.siteHealth.phpRuntimeServerCouldNot')
     default:
       return cause
   }
@@ -198,10 +198,10 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
         0,
       )
       pushToast({
-        title: bi(locale, 'Health check completed', 'اكتمل فحص صحة المواقع'),
+        title: translate(locale, 'xpanelGeneral.siteHealth.healthCheckCompleted'),
         description: problems === 0
-          ? bi(locale, 'No issues found across checked domains.', 'لم يتم العثور على مشاكل في النطاقات المفحوصة.')
-          : bi(locale, `${formatNumber(problems, locale)} issue(s) need attention.`, `تم رصد ${formatNumber(problems, locale)} مشكلة تتطلب المراجعة.`),
+          ? translate(locale, 'xpanelGeneral.siteHealth.noIssuesFoundAcrossChecked')
+          : translate(locale, 'xpanelGeneral.siteHealth.problemsIssueSNeedAttention', { problems: formatNumber(problems, locale) }),
         tone: problems === 0 ? 'ok' : 'warn',
       })
     } catch (err) {
@@ -243,41 +243,41 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'domains-checked',
-      label: bi(locale, 'Domains checked', 'النطاقات المفحوصة'),
+      label: translate(locale, 'xpanelGeneral.siteHealth.domainsChecked'),
       value: health ? formatNumber(health.domains.length, locale) : formatNumber(home?.domains.length ?? 0, locale),
       helper: health?.truncated
-        ? bi(locale, `Showing first ${formatNumber(health.domains.length, locale)} of ${formatNumber(health.total, locale)}`, `عرض أول ${formatNumber(health.domains.length, locale)} من ${formatNumber(health.total, locale)}`)
+        ? translate(locale, 'xpanelGeneral.siteHealth.showingFirstDomainscountTotal', { domainsCount: formatNumber(health.domains.length, locale), total: formatNumber(health.total, locale) })
         : undefined,
     },
     {
       id: 'healthy',
-      label: bi(locale, 'Passing checks', 'فحوصات سليمة'),
+      label: translate(locale, 'xpanelGeneral.siteHealth.passingChecks'),
       value: health ? formatNumber(okCount, locale) : '—',
       badge: health ? { tone: 'ok', label: t('common.active') } : undefined,
     },
     {
       id: 'problems',
-      label: bi(locale, 'Issues found', 'مشاكل مرصودة'),
+      label: translate(locale, 'xpanelGeneral.siteHealth.issuesFound'),
       value: health ? formatNumber(problemCount, locale) : '—',
       badge: health
         ? {
             tone: problemCount > 0 ? 'bad' : 'ok',
-            label: problemCount > 0 ? bi(locale, 'Action needed', 'تتطلب إجراء') : bi(locale, 'All clear', 'سليم'),
+            label: problemCount > 0 ? translate(locale, 'xpanelGeneral.siteHealth.actionNeeded') : translate(locale, 'xpanelGeneral.siteHealth.allClear'),
           }
         : undefined,
     },
     {
       id: 'checked-at',
-      label: bi(locale, 'Last checked', 'آخر فحص'),
+      label: translate(locale, 'xpanelGeneral.siteHealth.lastChecked'),
       value: health ? <Bdi>{formatDateTime(health.checkedAt, locale)}</Bdi> : '—',
-      helper: bi(locale, 'Read-only probes', 'فحص قراءة فقط'),
+      helper: translate(locale, 'xpanelGeneral.siteHealth.readonlyProbes'),
     },
   ], [health, home?.domains.length, locale, okCount, problemCount, t])
 
   const columns = useMemo<DataTableColumn<HealthFindingRow>[]>(() => [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xpanelGeneral.common.domain'),
       sortValue: row => row.domainName,
       mobileRole: 'primary',
       cell: row => (
@@ -288,14 +288,14 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'check',
-      header: bi(locale, 'Check', 'الفحص'),
+      header: translate(locale, 'xpanelGeneral.siteHealth.check'),
       sortValue: row => row.checkId,
       mobileRole: 'secondary',
       cell: row => <span className="font-medium text-text-2">{checkLabel(row.checkId, locale)}</span>,
     },
     {
       id: 'result',
-      header: bi(locale, 'Result', 'النتيجة'),
+      header: translate(locale, 'xpanelGeneral.siteHealth.result'),
       sortValue: row => row.state,
       mobileRole: 'metric',
       cell: row => (
@@ -303,9 +303,9 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
           tone={row.state === 'ok' ? 'ok' : row.state === 'problem' ? 'bad' : 'neutral'}
           label={
             row.state === 'ok'
-              ? bi(locale, 'Healthy', 'سليم')
+              ? translate(locale, 'xpanelGeneral.siteHealth.healthy')
               : row.state === 'problem'
-                ? bi(locale, 'Problem', 'مشكلة')
+                ? translate(locale, 'xpanelGeneral.siteHealth.problem')
                 : t('common.unavailable')
           }
         />
@@ -322,7 +322,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'fix',
-      header: bi(locale, 'Fix', 'الإصلاح'),
+      header: translate(locale, 'xpanelGeneral.siteHealth.fix'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -330,7 +330,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
           to={`${row.fix}?domain=${encodeURIComponent(row.domainName)}`}
           className={`ds-btn ds-btn--sm ${row.state === 'problem' ? 'ds-btn--primary' : 'ds-btn--secondary'}`}
         >
-          <span>{row.state === 'problem' ? bi(locale, 'Fix issue', 'إصلاح') : bi(locale, 'Open tool', 'فتح الأداة')}</span>
+          <span>{row.state === 'problem' ? translate(locale, 'xpanelGeneral.siteHealth.fixIssue') : translate(locale, 'xpanelGeneral.siteHealth.openTool')}</span>
           <ExternalLink className="size-3.5" aria-hidden="true" />
         </Link>
       ),
@@ -344,7 +344,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={health ? <LiveReadState state="verified" /> : error ? <LiveReadState state="unavailable" /> : undefined}
         primaryAction={{
-          label: checking ? bi(locale, 'Checking...', 'جارٍ الفحص...') : bi(locale, 'Check again', 'إعادة الفحص'),
+          label: checking ? translate(locale, 'xpanelGeneral.siteHealth.checking') : translate(locale, 'xpanelGeneral.siteHealth.checkAgain'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           disabled: checking || loading,
           onClick: () => { void runHealthCheck() },
@@ -377,7 +377,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
             getRowId={row => row.id}
             getRowLabel={row => `${row.domainName} ${row.checkId}`}
             searchable
-            searchPlaceholder={bi(locale, 'Search domain or check...', 'ابحث عن نطاق أو فحص...')}
+            searchPlaceholder={translate(locale, 'xpanelGeneral.siteHealth.searchDomainCheck')}
             searchMatcher={(row, q) =>
               row.domainName.toLowerCase().includes(q)
               || checkLabel(row.checkId, locale).toLowerCase().includes(q)
@@ -391,32 +391,32 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
                   size="sm"
                   onClick={() => setProblemsOnly(false)}
                 >
-                  {bi(locale, `All (${formatNumber(allFindings.length, locale)})`, `الكل (${formatNumber(allFindings.length, locale)})`)}
+                  {translate(locale, 'xpanelGeneral.siteHealth.allAllfindingscount', { allFindingsCount: formatNumber(allFindings.length, locale) })}
                 </Button>
                 <Button
                   variant={problemsOnly ? 'primary' : 'secondary'}
                   size="sm"
                   onClick={() => setProblemsOnly(true)}
                 >
-                  {bi(locale, `Issues (${formatNumber(problemCount, locale)})`, `المشاكل (${formatNumber(problemCount, locale)})`)}
+                  {translate(locale, 'xpanelGeneral.siteHealth.issuesProblemcount', { problemCount: formatNumber(problemCount, locale) })}
                 </Button>
               </div>
             }
             emptyTitle={
               problemsOnly
-                ? bi(locale, 'No health issues detected', 'لم يتم رصد مشاكل')
-                : bi(locale, 'No domains to check', 'لا توجد نطاقات للفحص')
+                ? translate(locale, 'xpanelGeneral.siteHealth.noHealthIssuesDetected')
+                : translate(locale, 'xpanelGeneral.siteHealth.noDomainsCheck')
             }
             emptyDescription={
               problemsOnly
-                ? bi(locale, 'All checked DNS, HTTP, SSL, and PHP probes passed.', 'جميع فحوصات DNS وHTTP وSSL وPHP سليمة.')
-                : bi(locale, 'Add a domain to run site health diagnostics.', 'أضف نطاقاً لتشغيل فحوصات الصحة.')
+                ? translate(locale, 'xpanelGeneral.siteHealth.allCheckedDnsHttpSsl')
+                : translate(locale, 'xpanelGeneral.siteHealth.addDomainRunSiteHealth')
             }
           />
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Verification scope', 'نطاق التحقق')}
+              title={translate(locale, 'xpanelGeneral.siteHealth.verificationScope')}
               actions={<ShieldCheck className="size-5 text-accent" aria-hidden="true" />}
             />
             <CardBody>
@@ -424,25 +424,25 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">DNS</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
-                    {bi(locale, 'Compares A and AAAA records seen by the system resolver with saved account IP addresses.', 'يقارن سجلات A وAAAA عبر محلل النظام بعناوين IP المحفوظة للحساب.')}
+                    {translate(locale, 'xpanelGeneral.siteHealth.comparesAaaaRecordsSeenSystem')}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">HTTP</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
-                    {bi(locale, 'Requests each site once on this server without changing its content or settings.', 'يطلب كل موقع مرة واحدة على هذا الخادم دون تعديل محتواه أو إعداداته.')}
+                    {translate(locale, 'xpanelGeneral.siteHealth.requestsEachSiteOnceServer')}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">SSL</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
-                    {bi(locale, 'Checks saved certificate coverage and expiry warning threshold (14 days).', 'يتحقق من تغطية الشهادة المحفوظة وتاريخ انتهائها (تحذير قبل 14 يوماً).')}
+                    {translate(locale, 'xpanelGeneral.siteHealth.checksSavedCertificateCoverageExpiry')}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">PHP</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
-                    {bi(locale, 'Checks that the saved PHP version of each site is installed on this server.', 'يتحقق من أن إصدار PHP المحفوظ لكل موقع مثبّت على هذا الخادم.')}
+                    {translate(locale, 'xpanelGeneral.siteHealth.checksSavedPhpVersionEach')}
                   </dd>
                 </div>
               </dl>

@@ -23,16 +23,16 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 type CheckState = 'pass' | 'warn' | 'fail' | 'unknown';
 
@@ -165,17 +165,13 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       });
       pushToast({
         tone: res.timedOut ? 'warn' : 'ok',
-        title: bi(locale, 'DNS and mail quality check completed', 'اكتمل فحص جودة البريد وDNS'),
-        description: bi(
-          locale,
-          `Checked ${formatNumber(res.results.length, locale)} domain(s).`,
-          `تم فحص ${formatNumber(res.results.length, locale)} نطاق.`,
-        ),
+        title: translate(locale, 'xwhmMail.mailQuality.dnsMailQualityCheckCompleted'),
+        description: translate(locale, 'xwhmMail.mailQuality.checkedResultscountDomainS', { resultsCount: formatNumber(res.results.length, locale) }),
       });
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Quality check failed', 'فشل فحص الجودة'),
+        title: translate(locale, 'xwhmMail.mailQuality.qualityCheckFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -189,7 +185,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       await apiPost('/api/dns/email-auth/batch', domains ? { domains } : {});
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'SPF/DKIM/DMARC records provisioned', 'تم تجهيز سجلات SPF/DKIM/DMARC'),
+        title: translate(locale, 'xwhmMail.mailQuality.spfDkimDmarcRecordsProvisioned'),
       });
       if (domains && domains.length > 0) {
         void handleRunChecks(domains);
@@ -197,7 +193,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Email auth provisioning failed', 'فشل تجهيز سجلات توثيق البريد'),
+        title: translate(locale, 'xwhmMail.mailQuality.emailAuthProvisioningFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -213,7 +209,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       } catch {
         pushToast({
           tone: 'bad',
-          title: bi(locale, 'Invalid JSON payload', 'صيغة JSON غير صالحة'),
+          title: translate(locale, 'xwhmMail.mailQuality.invalidJsonPayload'),
         });
         return;
       }
@@ -233,13 +229,13 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       ipForm.markSaved();
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Outbound mail IP policy saved', 'تم حفظ سياسة عناوين IP للبريد الصادر'),
+        title: translate(locale, 'xwhmMail.mailQuality.outboundMailIpPolicySaved'),
       });
       await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save mail IP policy', 'تعذر حفظ سياسة عناوين IP للبريد'),
+        title: translate(locale, 'xwhmMail.mailQuality.failedSaveMailIpPolicy'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -248,7 +244,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   };
 
   const stateBadge = (outcome?: QualityCheckOutcome) => {
-    if (!outcome) return <StatusBadge tone="neutral" label={bi(locale, 'Pending', 'قيد الانتظار')} />;
+    if (!outcome) return <StatusBadge tone="neutral" label={translate(locale, 'common.pending')} />;
     const tone =
       outcome.state === 'pass'
         ? 'ok'
@@ -268,7 +264,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   const columns: DataTableColumn<CombinedDomainRow>[] = [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
         <div className="space-y-2">
@@ -319,7 +315,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
             loading={checking}
             onClick={() => void handleRunChecks([r.domain])}
           >
-            {bi(locale, 'Check', 'فحص')}
+            {translate(locale, 'xwhmMail.mailQuality.check')}
           </Button>
           <Button
             size="sm"
@@ -327,7 +323,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
             loading={provisioningAuth}
             onClick={() => void handleProvisionAuth([r.domain])}
           >
-            {bi(locale, 'Fix DNS', 'إصلاح DNS')}
+            {translate(locale, 'xwhmMail.mailQuality.fixDns')}
           </Button>
         </div>
       ),
@@ -348,18 +344,14 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
               tone="info"
               label={
                 checkedAt
-                  ? bi(
-                      locale,
-                      `Checked ${formatTimestamp(checkedAt, locale)}`,
-                      `تم الفحص ${formatTimestamp(checkedAt, locale)}`,
-                    )
+                  ? translate(locale, 'xwhmMail.mailQuality.checkedCheckedat', { checkedAt: formatTimestamp(checkedAt, locale) })
                   : `HELO ${quality.helo}`
               }
             />
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Check deliverability', 'فحص قابلية التسليم'),
+          label: translate(locale, 'xwhmMail.mailQuality.checkDeliverability'),
           icon: <ShieldCheck className="size-4" />,
           onClick: () => void handleRunChecks(rows.map((r) => r.domain)),
           disabled: checking || rows.length === 0,
@@ -367,7 +359,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
         secondaryActions={[
           {
             id: 'provision-auth',
-            label: bi(locale, 'Provision missing auth DNS', 'تجهيز سجلات التوثيق الناقصة'),
+            label: translate(locale, 'xwhmMail.mailQuality.provisionMissingAuthDns'),
             onSelect: () => void handleProvisionAuth(),
             disabled: provisioningAuth,
           },
@@ -382,7 +374,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load mail quality inventory', 'تعذر تحميل جرد جودة البريد')}
+          title={translate(locale, 'xwhmMail.mailQuality.unableLoadMailQualityInventory')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -395,7 +387,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
           items={[
             {
               value: 'checks',
-              label: bi(locale, 'Domain deliverability', 'قابلية تسليم النطاقات'),
+              label: translate(locale, 'xwhmMail.mailQuality.domainDeliverability'),
               content: (
                 <DataTable
                   rows={rows}
@@ -404,43 +396,35 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                   getRowLabel={(r) => r.domain}
                   selectable
                   searchable
-                  searchPlaceholder={bi(locale, 'Search domain or account', 'ابحث بالنطاق أو الحساب')}
+                  searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}
                   searchMatcher={(r, q) =>
                     r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
                   }
                   bulkActions={[
                     {
                       id: 'check-selected',
-                      label: bi(locale, 'Run check', 'تشغيل الفحص'),
+                      label: translate(locale, 'xwhmMail.mailQuality.runCheck'),
                       onAction: (selected) => void handleRunChecks(selected.map((r) => r.domain)),
                     },
                     {
                       id: 'auth-selected',
-                      label: bi(locale, 'Provision SPF/DKIM/DMARC', 'تجهيز SPF/DKIM/DMARC'),
+                      label: translate(locale, 'xwhmMail.mailQuality.provisionSpfDkimDmarc'),
                       onAction: (selected) => void handleProvisionAuth(selected.map((r) => r.domain)),
                     },
                   ]}
-                  emptyTitle={bi(locale, 'No hosted domains', 'لا توجد نطاقات مستضافة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Domains added to accounts will appear here for MX, SPF, DKIM, DMARC, and PTR diagnostics.',
-                    'تظهر النطاقات المضافة للحسابات هنا لفحص MX وSPF وDKIM وDMARC وPTR.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmMail.mailQuality.noHostedDomains')}
+                  emptyDescription={translate(locale, 'xwhmMail.mailQuality.domainsAddedAccountsAppearHere')}
                 />
               ),
             },
             {
               value: 'ips',
-              label: bi(locale, 'Outbound IP & HELO policy', 'سياسة IP الصادر وHELO'),
+              label: translate(locale, 'xwhmMail.mailQuality.outboundIpHeloPolicy'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Outbound mail IP binding policy', 'سياسة ربط عناوين IP للبريد الصادر')}
-                    subtitle={bi(
-                      locale,
-                      'Configured directly via JSON outbound IP policy.',
-                      'يُضبط مباشرة عبر سياسة عناوين IP الصادرة بصيغة JSON.',
-                    )}
+                    title={translate(locale, 'xwhmMail.mailQuality.outboundMailIpBindingPolicy')}
+                    subtitle={translate(locale, 'xwhmMail.mailQuality.configuredDirectlyViaJsonOutbound')}
                     actions={
                       <Button
                         size="sm"
@@ -460,15 +444,15 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                         }}
                       >
                         {useRawJson
-                          ? bi(locale, 'Structured editor', 'المحرر المنظم')
-                          : bi(locale, 'Raw JSON editor', 'محرر JSON مباشر')}
+                          ? translate(locale, 'xwhmMail.mailQuality.structuredEditor')
+                          : translate(locale, 'xwhmMail.mailQuality.rawJsonEditor')}
                       </Button>
                     }
                   />
                   <CardBody>
                     <LiveFormNotice form={ipForm} className="mb-4" />
                     {useRawJson ? (
-                      <Field label={bi(locale, 'Mail IP policy JSON', 'بيانات JSON لسياسة IP البريد')}>
+                      <Field label={translate(locale, 'xwhmMail.mailQuality.mailIpPolicyJson')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -483,7 +467,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                     ) : (
                       <div className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={bi(locale, 'IP selection mode', 'وضع اختيار IP')}>
+                          <Field label={translate(locale, 'xwhmMail.mailQuality.ipSelectionMode')}>
                             {({ id, describedBy }) => (
                               <Select
                                 id={id}
@@ -495,25 +479,25 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                                 options={[
                                   {
                                     value: 'server-default',
-                                    label: bi(locale, 'Server default IP', 'عنوان IP الافتراضي للخادم'),
+                                    label: translate(locale, 'xwhmMail.mailQuality.serverDefaultIp'),
                                   },
                                   {
                                     value: 'account-ip',
-                                    label: bi(locale, 'Dedicated account IP', 'عنوان IP المخصص للحساب'),
+                                    label: translate(locale, 'xwhmMail.mailQuality.dedicatedAccountIp'),
                                   },
                                   {
                                     value: 'domain-ip',
-                                    label: bi(locale, 'Domain IP', 'عنوان IP النطاق'),
+                                    label: translate(locale, 'xwhmMail.mailQuality.domainIp'),
                                   },
                                   {
                                     value: 'custom-map',
-                                    label: bi(locale, 'Custom domain map', 'خريطة نطاقات مخصصة'),
+                                    label: translate(locale, 'xwhmMail.mailQuality.customDomainMap'),
                                   },
                                 ]}
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Default outbound IPv4', 'عنوان IPv4 الافتراضي للصادر')}>
+                          <Field label={translate(locale, 'xwhmMail.mailQuality.defaultOutboundIpv4')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -525,7 +509,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Default outbound IPv6', 'عنوان IPv6 الافتراضي للصادر')}>
+                          <Field label={translate(locale, 'xwhmMail.mailQuality.defaultOutboundIpv6')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -536,7 +520,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Default HELO hostname', 'اسم مضيف HELO الافتراضي')}>
+                          <Field label={translate(locale, 'xwhmMail.mailQuality.defaultHeloHostname')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -552,11 +536,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
 
                         <div className="space-y-2">
                           <span className="text-muted text-[12px]">
-                            {bi(
-                              locale,
-                              `Domain overrides (${formatNumber(ipPolicy.domainOverrides.length, locale)}) — edit full per-domain overrides in Raw JSON editor if needed.`,
-                              `استثناءات النطاقات (${formatNumber(ipPolicy.domainOverrides.length, locale)}) — استخدم محرر JSON المباشر لتعديل استثناءات النطاقات التفصيلية.`,
-                            )}
+                            {translate(locale, 'xwhmMail.mailQuality.domainOverridesDomainoverridescountEditFull', { domainOverridesCount: formatNumber(ipPolicy.domainOverrides.length, locale) })}
                           </span>
                         </div>
                       </div>
