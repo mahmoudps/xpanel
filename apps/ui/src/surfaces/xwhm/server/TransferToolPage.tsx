@@ -12,6 +12,7 @@ import {
   DateCell,
   ErrorState,
   Field,
+  FormScope,
   Input,
   IsolatedText,
   LiveReadState,
@@ -22,6 +23,7 @@ import {
   Switch,
   Tabs,
   Wizard,
+  useForm,
   useToast,
   type DataTableColumn,
   type RowAction,
@@ -319,6 +321,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [sshHost, setSshHost] = useState('')
   const [sshPort, setSshPort] = useState('22')
   const [sshFingerprint, setSshFingerprint] = useState('')
+  const sshForm = useForm()
   const [sshHostKeys, setSshHostKeys] = useState<readonly { readonly type: string; readonly fingerprint: string }[] | null>(null)
   const [sshInventory, setSshInventory] = useState<SourceInventory | null>(null)
   const [sshPackages, setSshPackages] = useState<readonly CpanelSourcePackage[] | null>(null)
@@ -947,173 +950,176 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             onFetch={handleAccountFetch}
           />
 
-          <div className="border-t border-line pt-4 ds-form">
-            <h3 className="text-[15px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.transferTool.fetchOverSsh')}
-            </h3>
-            <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[84rem]/wizard:grid-cols-3">
-              <Field label={translate(locale, 'xwhmServer.transferTool.remoteHost')}>
-                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
-              </Field>
-              <Field
-                label={translate(locale, 'xwhmServer.transferTool.sshPort')}
-                error={validPort ? null : translate(locale, 'xwhmServer.common.enterPort165535')}
-              >
-                {({ id, describedBy, invalid }) => (
-                  <Input
-                    id={id}
-                    type="number"
-                    technicalLtr
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid || undefined}
-                    min={1}
-                    max={65535}
-                    disabled={submitting}
-                    value={sshPort}
-                    onChange={event => {
-                      setSshPort(event.target.value)
-                      changeSource()
-                    }}
-                  />
-                )}
-              </Field>
-              <Field className="@min-[32rem]/wizard:col-span-2 @min-[84rem]/wizard:col-span-1" label={translate(locale, 'xwhmServer.transferTool.hostKeyFingerprint')}>
-                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
-              </Field>
-            </div>
-            <p className="text-sm text-muted">
-              <IsolatedText
-                text={translate(locale, 'xwhmServer.transferTool.sourceAcceptsServerThroughTransfer')}
-                tokens={['/root/.ssh/authorized_keys']}
-              />
-            </p>
-            {transferKey && (
-              <div className="grid gap-2">
-                <Bdi className="font-mono text-sm break-all">{transferKey.publicKey}</Bdi>
-                <span className="text-sm text-muted">
-                  {translate(locale, 'xwhmServer.transferTool.fingerprint')}: <Bdi>{transferKey.fingerprint}</Bdi>
-                </span>
+          {/* Another way in, like the sign-in above: what is missing here holds back its own buttons only. */}
+          <FormScope form={sshForm}>
+            <div className="border-t border-line pt-4 ds-form">
+              <h3 className="text-[15px] font-semibold text-text">
+                {translate(locale, 'xwhmServer.transferTool.fetchOverSsh')}
+              </h3>
+              <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[84rem]/wizard:grid-cols-3">
+                <Field label={translate(locale, 'xwhmServer.transferTool.remoteHost')}>
+                  {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
+                </Field>
+                <Field
+                  label={translate(locale, 'xwhmServer.transferTool.sshPort')}
+                  error={validPort ? null : translate(locale, 'xwhmServer.common.enterPort165535')}
+                >
+                  {({ id, describedBy, invalid }) => (
+                    <Input
+                      id={id}
+                      type="number"
+                      technicalLtr
+                      aria-describedby={describedBy}
+                      aria-invalid={invalid || undefined}
+                      min={1}
+                      max={65535}
+                      disabled={submitting}
+                      value={sshPort}
+                      onChange={event => {
+                        setSshPort(event.target.value)
+                        changeSource()
+                      }}
+                    />
+                  )}
+                </Field>
+                <Field className="@min-[32rem]/wizard:col-span-2 @min-[84rem]/wizard:col-span-1" label={translate(locale, 'xwhmServer.transferTool.hostKeyFingerprint')}>
+                  {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
+                </Field>
               </div>
-            )}
-            {sshHostKeys && (
-              <div className="grid gap-2" aria-live="polite">
-                <p className="text-sm text-text">
-                  {sshHostKeys.length > 0
-                    ? translate(locale, 'xwhmServer.transferTool.compareHostKeysSourceBefore')
-                    : translate(locale, 'xwhmServer.transferTool.sourceOfferedNoHostKey')}
-                </p>
-                <ul className="grid gap-2 p-0 list-none">
-                  {sshHostKeys.map((key) => (
-                    <li key={key.fingerprint} className="flex flex-wrap items-center gap-2">
-                      <Bdi>{key.type}</Bdi>
-                      <Bdi>{key.fingerprint}</Bdi>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        aria-pressed={sshFingerprint === key.fingerprint}
-                        disabled={submitting} onClick={() => changeSource(key.fingerprint)}
-                      >
-                        {translate(locale, 'xwhmServer.transferTool.trustKey')}
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
+              <p className="text-sm text-muted">
+                <IsolatedText
+                  text={translate(locale, 'xwhmServer.transferTool.sourceAcceptsServerThroughTransfer')}
+                  tokens={['/root/.ssh/authorized_keys']}
+                />
+              </p>
+              {transferKey && (
+                <div className="grid gap-2">
+                  <Bdi className="font-mono text-sm break-all">{transferKey.publicKey}</Bdi>
+                  <span className="text-sm text-muted">
+                    {translate(locale, 'xwhmServer.transferTool.fingerprint')}: <Bdi>{transferKey.fingerprint}</Bdi>
+                  </span>
+                </div>
+              )}
+              {sshHostKeys && (
+                <div className="grid gap-2" aria-live="polite">
+                  <p className="text-sm text-text">
+                    {sshHostKeys.length > 0
+                      ? translate(locale, 'xwhmServer.transferTool.compareHostKeysSourceBefore')
+                      : translate(locale, 'xwhmServer.transferTool.sourceOfferedNoHostKey')}
+                  </p>
+                  <ul className="grid gap-2 p-0 list-none">
+                    {sshHostKeys.map((key) => (
+                      <li key={key.fingerprint} className="flex flex-wrap items-center gap-2">
+                        <Bdi>{key.type}</Bdi>
+                        <Bdi>{key.fingerprint}</Bdi>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-pressed={sshFingerprint === key.fingerprint}
+                          disabled={submitting} onClick={() => changeSource(key.fingerprint)}
+                        >
+                          {translate(locale, 'xwhmServer.transferTool.trustKey')}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={() => void handleShowTransferKey()}>
+                  {translate(locale, 'xwhmServer.transferTool.showTransferKey')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={submitting}
+                  disabled={submitting || !canScan}
+                  onClick={() => void handleSshScan()}
+                >
+                  {translate(locale, 'xwhmServer.transferTool.scanHostKeys')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={submitting}
+                  disabled={submitting || !pinnedSource}
+                  onClick={() => void handleSshAccounts()}
+                >
+                  {t('xwhmServer.sourcePlan.discover')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={submitting}
+                  disabled={submitting || !canReadCpanel}
+                  onClick={() => void handleSshPackages()}
+                >
+                  {translate(locale, 'xwhmServer.transferTool.listSourcePackages')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={submitting}
+                  disabled={submitting || !canReadCpanel}
+                  onClick={() => void handleSshSettings()}
+                >
+                  {translate(locale, 'xwhmServer.transferTool.reviewSourceServerSettings')}
+                </Button>
               </div>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => void handleShowTransferKey()}>
-                {translate(locale, 'xwhmServer.transferTool.showTransferKey')}
-              </Button>
-              <Button
-                variant="secondary"
-                loading={submitting}
-                disabled={submitting || !canScan}
-                onClick={() => void handleSshScan()}
-              >
-                {translate(locale, 'xwhmServer.transferTool.scanHostKeys')}
-              </Button>
-              <Button
-                variant="secondary"
-                loading={submitting}
-                disabled={submitting || !pinnedSource}
-                onClick={() => void handleSshAccounts()}
-              >
-                {t('xwhmServer.sourcePlan.discover')}
-              </Button>
-              <Button
-                variant="secondary"
-                loading={submitting}
-                disabled={submitting || !canReadCpanel}
-                onClick={() => void handleSshPackages()}
-              >
-                {translate(locale, 'xwhmServer.transferTool.listSourcePackages')}
-              </Button>
-              <Button
-                variant="secondary"
-                loading={submitting}
-                disabled={submitting || !canReadCpanel}
-                onClick={() => void handleSshSettings()}
-              >
-                {translate(locale, 'xwhmServer.transferTool.reviewSourceServerSettings')}
-              </Button>
-            </div>
-            {sshInventory && (
-              <TransferSourcePlan
-                key={JSON.stringify([sshHost, sshPort, sshFingerprint, cpanelTargetUser])}
-                endpoint={sshSource()}
-                inventory={sshInventory}
-                target={cpanelTargetUser}
-                busy={submitting}
-                enabled={Boolean(workspace?.capabilities.cpanelImport)}
-                onBusy={setSubmitting}
-                onStarted={id => { setSelectedImportId(id); void loadAll() }}
-              />
-            )}
-            {sshPackages && (
-              <DataTable
-                rows={sshPackages}
-                columns={sshPackageColumns}
-                getRowId={p => p.name}
-                getRowLabel={p => p.name}
-                selectable
-                searchable={sshPackages.length > 10}
-                bulkActions={[{
-                  id: 'make-plans',
-                  label: translate(locale, 'xwhmServer.transferTool.makePlansSelectedPackages'),
-                  onAction: rows => void handleImportPackages(rows.map(p => p.name)),
-                }]}
-                emptyTitle={translate(locale, 'xwhmServer.transferTool.sourceHasNoPackages')}
-                emptyDescription={translate(locale, 'xwhmServer.transferTool.packageWhoseNamePlanHere')}
-              />
-            )}
-            {sshSettings && (
-              <>
+              {sshInventory && (
+                <TransferSourcePlan
+                  key={JSON.stringify([sshHost, sshPort, sshFingerprint, cpanelTargetUser])}
+                  endpoint={sshSource()}
+                  inventory={sshInventory}
+                  target={cpanelTargetUser}
+                  busy={submitting}
+                  enabled={Boolean(workspace?.capabilities.cpanelImport)}
+                  onBusy={setSubmitting}
+                  onStarted={id => { setSelectedImportId(id); void loadAll() }}
+                />
+              )}
+              {sshPackages && (
                 <DataTable
-                  rows={sshSettings.items.filter(i => i.state !== 'not-mapped')}
-                  columns={settingColumns}
-                  getRowId={i => i.id}
-                  getRowLabel={i => settingLabel(i, locale)}
+                  rows={sshPackages}
+                  columns={sshPackageColumns}
+                  getRowId={p => p.name}
+                  getRowLabel={p => p.name}
                   selectable
+                  searchable={sshPackages.length > 10}
                   bulkActions={[{
-                    id: 'take-settings',
-                    label: translate(locale, 'xwhmServer.transferTool.takeSelectedSettings'),
-                    onAction: rows => void handleApplySettings(rows),
+                    id: 'make-plans',
+                    label: translate(locale, 'xwhmServer.transferTool.makePlansSelectedPackages'),
+                    onAction: rows => void handleImportPackages(rows.map(p => p.name)),
                   }]}
-                  emptyTitle={translate(locale, 'xwhmServer.transferTool.noSourceSettingHasEquivalent')}
-                  emptyDescription={translate(locale, 'xwhmServer.transferTool.packagesBecomePlansThroughPackage')}
+                  emptyTitle={translate(locale, 'xwhmServer.transferTool.sourceHasNoPackages')}
+                  emptyDescription={translate(locale, 'xwhmServer.transferTool.packageWhoseNamePlanHere')}
                 />
-                <DataTable
-                  rows={sshSettings.items.filter(i => i.state === 'not-mapped')}
-                  columns={unmappedSettingColumns}
-                  getRowId={i => i.id}
-                  getRowLabel={i => i.source.join(', ')}
-                  searchable
-                  scrollRegionLabel={translate(locale, 'xwhmServer.transferTool.sourceSettingsNotTaken')}
-                  emptyTitle={translate(locale, 'xwhmServer.transferTool.everySourceSettingHasEquivalent')}
-                />
-              </>
-            )}
-          </div>
+              )}
+              {sshSettings && (
+                <>
+                  <DataTable
+                    rows={sshSettings.items.filter(i => i.state !== 'not-mapped')}
+                    columns={settingColumns}
+                    getRowId={i => i.id}
+                    getRowLabel={i => settingLabel(i, locale)}
+                    selectable
+                    bulkActions={[{
+                      id: 'take-settings',
+                      label: translate(locale, 'xwhmServer.transferTool.takeSelectedSettings'),
+                      onAction: rows => void handleApplySettings(rows),
+                    }]}
+                    emptyTitle={translate(locale, 'xwhmServer.transferTool.noSourceSettingHasEquivalent')}
+                    emptyDescription={translate(locale, 'xwhmServer.transferTool.packagesBecomePlansThroughPackage')}
+                  />
+                  <DataTable
+                    rows={sshSettings.items.filter(i => i.state === 'not-mapped')}
+                    columns={unmappedSettingColumns}
+                    getRowId={i => i.id}
+                    getRowLabel={i => i.source.join(', ')}
+                    searchable
+                    scrollRegionLabel={translate(locale, 'xwhmServer.transferTool.sourceSettingsNotTaken')}
+                    emptyTitle={translate(locale, 'xwhmServer.transferTool.everySourceSettingHasEquivalent')}
+                  />
+                </>
+              )}
+            </div>
+          </FormScope>
         </div>
       ),
     },
@@ -1272,7 +1278,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId, cleanup, mailRouting])
+  ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, sshForm, activeImport, plans, selectedPlanId, cleanup, mailRouting])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {
