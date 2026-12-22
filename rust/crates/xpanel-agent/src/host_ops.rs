@@ -455,6 +455,25 @@ pub(crate) fn count_ssh_sessions() -> Option<usize> {
     Some(n)
 }
 
+/// How sshd lets people in now, from its effective configuration: `sshd -T` counts every file the
+/// daemon reads, the panel's and the others. `None` when it did not answer.
+fn ssh_sign_in(effective: &str) -> Option<Value> {
+    let value = |key: &str| {
+        effective
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
+            .map(str::trim)
+    };
+    Some(serde_json::json!({
+        "passwordAuth": value("passwordauthentication")? == "yes",
+        "rootLogin": match value("permitrootlogin")? {
+            // The older name of the same setting, which some versions print.
+            "without-password" => "prohibit-password",
+            other => other,
+        },
+    }))
+}
+
 /// The SSH page's host facts: the daemon's unit state, sign-in counts from its journal and
 /// the open sessions. A journal that cannot be read is an error, never a zero count.
 pub async fn ssh_counters(executor: &LinuxHostExecutor) -> Result<Value> {
@@ -502,6 +521,12 @@ pub async fn ssh_counters(executor: &LinuxHostExecutor) -> Result<Value> {
         counts.push(count_ssh_logins(&res.stdout));
     }
     let sessions = count_ssh_sessions();
+    let effective = executor
+        .run_command(&["/usr/sbin/sshd", "-T"].map(str::to_owned))
+        .await
+        .ok()
+        .filter(|r| r.ok)
+        .and_then(|r| ssh_sign_in(&r.stdout));
     Ok(serde_json::json!({
         "observedAt": now_iso_millis_utc(),
         "service": {
@@ -509,6 +534,7 @@ pub async fn ssh_counters(executor: &LinuxHostExecutor) -> Result<Value> {
             "substate": prop("SubState"),
             "enabled": prop("UnitFileState"),
         },
+        "signIn": effective,
         "today": counts[0],
         "total": counts[1],
         "openSessions": match sessions {
@@ -970,6 +996,17 @@ pub async fn whmcs_provision(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sshd_reports_its_effective_sign_in_settings() {
+        let seen =
+            ssh_sign_in("port 22\npasswordauthentication no\npermitrootlogin without-password\n");
+        assert_eq!(
+            seen,
+            Some(serde_json::json!({ "passwordAuth": false, "rootLogin": "prohibit-password" }))
+        );
+        assert_eq!(ssh_sign_in("port 22\n"), None);
+    }
 
     const K1: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo laptop";

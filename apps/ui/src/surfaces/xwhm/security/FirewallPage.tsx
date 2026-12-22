@@ -14,6 +14,8 @@ import {
   Input,
   LiveFormNotice,
   Select,
+  RunningBadge,
+  runningState,
   StatusBadge,
   Switch,
   Tabs,
@@ -28,7 +30,7 @@ import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChan
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
-import type { WorkspacePageProps } from './types.ts'
+import { readFirewall, type FirewallObservation, type WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
 interface FirewallRule {
@@ -54,6 +56,7 @@ interface FirewallStateResponse {
   readonly prefixLists: readonly PrefixList[]
   readonly revision: string
   readonly enabled: boolean
+  readonly observation: FirewallObservation | null
   readonly blockPing: boolean
   readonly session: { readonly ip: string | null }
   readonly pending: PendingChange | null
@@ -90,6 +93,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
   })
   const fw = data?.fw ?? null
+  const kernel = readFirewall(fw?.observation)
   const bans = data?.bans ?? null
   const pending = fw?.pending
   const { canConfirm, notice } = useConfirmationWindow(pending, 'rules', loadData)
@@ -465,9 +469,10 @@ export function FirewallPage(props: WorkspacePageProps) {
       {...props}
       statusPill={
         fw && !stale ? (
-          <StatusBadge
-            tone={fw.enabled ? 'ok' : 'warn'}
-            label={fw.enabled ? t('xwhmSecurity.firewall.activeNftables') : t('common.disabled')}
+          <RunningBadge
+            state={runningState(fw.enabled, kernel?.filtering)}
+            running={t('xwhmSecurity.firewall.activeNftables')}
+            off={t('common.disabled')}
           />
         ) : <StatusBadge tone="warn" label={t('xwhmSecurity.common.unverified')} />
       }

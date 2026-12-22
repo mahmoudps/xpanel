@@ -15,6 +15,7 @@ export {
   type DataTableProps,
   type SortDirection,
 } from './DataTable.tsx'
+export { RunningBadge, runningState, runningTone, type RunningState } from './RunningBadge.tsx'
 export { Dialog, type DialogProps } from './Dialog.tsx'
 export { Drawer, type DrawerProps } from './Drawer.tsx'
 export { EmptyState, type EmptyStateProps } from './EmptyState.tsx'

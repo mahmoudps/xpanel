@@ -919,17 +919,31 @@ pub(crate) async fn read(
 ) -> Result<Value, ApiError> {
     let _guard = FIREWALL_LOCK.lock().await;
     expire(state).await?;
+    // What the host runs beside what is saved; `null` when the host did not answer.
+    let observation = match op {
+        "export" | "staged" => None,
+        _ => Some(
+            state
+                .forward_agent_json(Some(caller), Method::GET, "/host/firewall/status", None)
+                .await
+                .unwrap_or(Value::Null),
+        ),
+    };
     let store = state.store.clone();
     let op = op.to_owned();
     let owner = confirmation_owner(caller)?;
     let db = state.db.clone();
-    blocking(move || match op.as_str() {
+    let mut out = blocking(move || match op.as_str() {
         "flood" => flood_view(&store, Some(&owner), None, db.as_deref()),
         "export" => Ok(export_bundle(&load(&store)?)),
         "staged" => Ok(json!({ "staged": view(&store, &owner, client_ip.as_deref())?["staged"] })),
         _ => view(&store, &owner, client_ip.as_deref()),
     })
-    .await
+    .await?;
+    if let Some(observation) = observation {
+        out["observation"] = observation;
+    }
+    Ok(out)
 }
 
 /// Serialize each mutation through host application, audit and recovery scheduling.

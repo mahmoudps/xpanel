@@ -847,7 +847,6 @@
     "floodProtectionDisabledEnableConnection": "الحماية من الإغراق معطلة؛ فعّل حدود معدل الاتصال.",
     "floodProtectionStatusUnavailable": "حالة الحماية من الإغراق غير متاحة.",
     "webApplicationFirewallModsecurity": "جدار حماية تطبيقات الويب (ModSecurity)",
-    "modsecurityPolicyEnabledAwaitingHost": "سياسة ModSecurity مفعّلة وبانتظار التحقق من موصل المضيف.",
     "modsecurityWafFilteringEnabled": "تصفية جدار حماية تطبيقات الويب مفعّلة.",
     "modsecurityCurrentlyDisabledWafPolicy": "ModSecurity معطّل حاليًا في سياسة WAF.",
     "wafStateUnavailable": "حالة WAF غير متاحة.",
@@ -870,7 +869,15 @@
     "okProtectedAttentionAttention": "{ok} محمي · {attention} يحتاج انتباهًا",
     "searchSecurityChecks": "ابحث في فحوصات الأمان...",
     "filterPosture": "تصفية حسب الحالة",
-    "allChecks": "جميع الفحوصات"
+    "allChecks": "جميع الفحوصات",
+    "firewallSavedNotLoaded": "الجدار الناري محفوظ كمفعّل لكن قواعده غير محمّلة على الخادم. افتح صفحة الجدار الناري وطبّقه مجددًا.",
+    "autobanSavedNotLoaded": "الحظر التلقائي محفوظ كمفعّل لكن الخادم لا يرفض العناوين المحظورة. افتح صفحة كشف التسلل واحفظه مجددًا.",
+    "floodSavedNotLoaded": "الحماية من الإغراق محفوظة كمفعّلة لكن حدودها غير محمّلة على الخادم. افتح صفحتها وطبّقها مجددًا.",
+    "modsecurityDetectsOnly": "يعمل ModSecurity ويسجّل الهجمات لكنه لا يحجبها.",
+    "administratorSecondFactor": "العامل الثاني للمدير",
+    "administratorHasSecondFactor": "يدخل المدير بعامل ثانٍ.",
+    "administratorHasNoSecondFactor": "لا يملك المدير عاملًا ثانيًا. ننصح بتفعيله، فكلمة المرور المسروقة وحدها تفتح الخادم.",
+    "checksRunning": "الفحوص قيد التشغيل…"
   },
   "ftpServer": {
     "ftpSettingsSaved": "تم حفظ إعدادات خادم FTP",
@@ -952,7 +959,8 @@
     "ruleId199999": "معرّف القاعدة (1-99999)",
     "descriptionNote": "وصف القاعدة",
     "blockXssQueryPattern": "منع نمط XSS في الاستعلام",
-    "secruleDirective": "توجيه SecRule"
+    "secruleDirective": "توجيه SecRule",
+    "savedOnNotRunning": "محفوظ كمفعّل لكنه لا يعمل: {reason}"
   },
   "ssh": {
     "sshPolicyVerifiedApplied": "تم التحقق من سياسة SSH وتطبيقها",

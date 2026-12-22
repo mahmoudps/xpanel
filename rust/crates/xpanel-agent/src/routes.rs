@@ -305,6 +305,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(host_mail_quality_no_mail_handler),
         )
         // Host security, SSH, firewall, configuration & repair
+        .route("/host/firewall/status", get(firewall_status_handler))
         .route("/host/firewall/bans", get(firewall_bans_handler))
         .route("/host/firewall/bans/unban", post(firewall_unban_handler))
         .route("/host/service-manager", get(service_manager_handler))
@@ -5166,6 +5167,21 @@ async fn terminal_close_delete_handler(
 // ============================================================================
 // Firewall, Service Manager, Security, SSL, Host Mail & Control Snapshots
 // ============================================================================
+
+async fn firewall_status_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let seen = crate::firewall_services::observe_firewall(&state.executor).await;
+        Ok(json_response(StatusCode::OK, &seen))
+    })
+    .await
+}
 
 async fn firewall_bans_handler(
     State(state): State<Arc<AgentAppState>>,

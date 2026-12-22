@@ -847,7 +847,6 @@
     "floodProtectionDisabledEnableConnection": "Flood protection is disabled; enable connection rate caps.",
     "floodProtectionStatusUnavailable": "Flood protection status unavailable.",
     "webApplicationFirewallModsecurity": "Web application firewall (ModSecurity)",
-    "modsecurityPolicyEnabledAwaitingHost": "ModSecurity policy enabled, awaiting host connector verification.",
     "modsecurityWafFilteringEnabled": "ModSecurity WAF filtering is enabled.",
     "modsecurityCurrentlyDisabledWafPolicy": "ModSecurity is currently disabled in WAF policy.",
     "wafStateUnavailable": "WAF state unavailable.",
@@ -870,7 +869,15 @@
     "okProtectedAttentionAttention": "{ok} protected · {attention} attention",
     "searchSecurityChecks": "Search security checks...",
     "filterPosture": "Filter by posture",
-    "allChecks": "All checks"
+    "allChecks": "All checks",
+    "firewallSavedNotLoaded": "The firewall is saved as on, but its rules are not loaded on the server. Open the firewall page and apply it again.",
+    "autobanSavedNotLoaded": "Autoban is saved as on, but the server does not refuse the banned addresses. Open intrusion detection and save it again.",
+    "floodSavedNotLoaded": "Flood protection is saved as on, but its limits are not loaded on the server. Open flood protection and apply it again.",
+    "modsecurityDetectsOnly": "ModSecurity runs and records attacks, but does not block them.",
+    "administratorSecondFactor": "Administrator second factor",
+    "administratorHasSecondFactor": "The administrator signs in with a second factor.",
+    "administratorHasNoSecondFactor": "The administrator has no second factor. We recommend one: a stolen password alone opens the server.",
+    "checksRunning": "Running the checks…"
   },
   "ftpServer": {
     "ftpSettingsSaved": "FTP settings saved",
@@ -952,7 +959,8 @@
     "ruleId199999": "Rule ID (1-99999)",
     "descriptionNote": "Description note",
     "blockXssQueryPattern": "Block XSS query pattern",
-    "secruleDirective": "SecRule directive"
+    "secruleDirective": "SecRule directive",
+    "savedOnNotRunning": "Saved on, not running: {reason}"
   },
   "ssh": {
     "sshPolicyVerifiedApplied": "SSH policy verified & applied",

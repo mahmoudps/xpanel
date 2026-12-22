@@ -10,7 +10,7 @@ vi.mock('../lib/live-resource.ts', async (original) => ({
   ...await original<typeof import('../lib/live-resource.ts')>(),
   useLiveResource: () => ({
     data: {
-      autoban: { state: 'default', policy: { enabled: false }, banned: [] },
+      autoban: { state: 'default', enforcement: 'disabled', policy: { enabled: false }, banned: [] },
       intrusion: { state: observation.state, jails: [], unsupportedJails: 0, jailsTruncated: false },
     },
     stale: observation.stale,

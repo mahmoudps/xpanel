@@ -2,25 +2,29 @@ import { useMemo, useState } from 'react'
 import { ArrowRight, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router'
 import {
-  Bdi,
   DataTable,
+  runningState,
   Select,
   StatusBadge,
   type DataTableColumn,
+  type RunningState,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
-import type { SecurityCheckItem, WorkspacePageProps } from './types.ts'
+import { floodRunning, hasFloodState, type FloodResponse } from './flood-policy.ts'
+import {
+  autobanState, readFirewall, type AutobanEnforcement, type FirewallObservation, type SecurityCheckItem,
+  type WorkspacePageProps,
+} from './types.ts'
 import './messages.ts'
 
 interface SshResp {
-  readonly settings: {
-    readonly passwordAuth: boolean
-    readonly rootLogin: string
-  }
+  readonly host: {
+    readonly signIn: { readonly passwordAuth: boolean; readonly rootLogin: string } | null
+  } | null
 }
 
 interface OverviewResp {
@@ -36,17 +40,16 @@ interface OverviewResp {
 
 interface FirewallResp {
   readonly enabled: boolean
-  readonly blockPing: boolean
+  readonly observation: FirewallObservation | null
   readonly rules: readonly unknown[]
 }
 
 interface WafResp {
-  readonly policy: { readonly modsecurity: boolean; readonly requestsPerSecond: number | null } | null
-  readonly observation?: { readonly active?: { readonly modsecurity?: boolean | null } }
-}
-
-interface FloodResp {
-  readonly policy: { readonly enabled: boolean } | null
+  readonly policy: { readonly modsecurity: boolean } | null
+  readonly observation: {
+    readonly modsecurity: { readonly state: string; readonly message?: string } | null
+    readonly active: { readonly modsecurity: boolean | null; readonly engine: 'On' | 'DetectionOnly' | null }
+  } | null
 }
 
 interface AccessSummaryResp {
@@ -56,6 +59,7 @@ interface AccessSummaryResp {
 }
 
 interface SshAutobanResp {
+  readonly enforcement: AutobanEnforcement
   readonly policy: { readonly enabled: boolean; readonly failures: number } | null
   readonly banned: readonly unknown[]
 }
@@ -67,14 +71,15 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
 
   const { data, loading, error, reload: loadData } = useLiveResource(
     async (signal) => {
-      const [sshRes, ovRes, fwRes, wafRes, flRes, accRes, abRes] = await Promise.allSettled([
+      const [sshRes, ovRes, fwRes, wafRes, flRes, accRes, abRes, factorRes] = await Promise.allSettled([
         apiGet<SshResp>('/api/server/ssh', { signal }),
         apiGet<OverviewResp>('/api/server/overview', { signal }),
         apiGet<FirewallResp>('/api/firewall', { signal }),
         apiGet<WafResp>('/api/server/sec/waf', { signal }),
-        apiGet<FloodResp>('/api/server/sec/flood', { signal }),
+        apiGet<FloodResponse>('/api/server/sec/flood', { signal }),
         apiGet<AccessSummaryResp>('/api/server/security/access-summary', { signal }),
         apiGet<SshAutobanResp>('/api/server/sec/ssh-autoban', { signal }),
+        apiGet<{ readonly secondFactor: boolean }>('/api/server/root-password', { signal }),
       ])
       if (sshRes.status === 'rejected' && ovRes.status === 'rejected') throw sshRes.reason
       const value = <T,>(res: PromiseSettledResult<T>): T | null => (res.status === 'fulfilled' ? res.value : null)
@@ -86,6 +91,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         flood: value(flRes),
         accessSummary: value(accRes),
         autoban: value(abRes),
+        rootFactor: value(factorRes),
       }
     },
   )
@@ -96,26 +102,38 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
   const flood = data?.flood ?? null
   const accessSummary = data?.accessSummary ?? null
   const autoban = data?.autoban ?? null
+  const rootFactor = data?.rootFactor ?? null
 
   const checks = useMemo<SecurityCheckItem[]>(() => {
     const list: SecurityCheckItem[] = []
 
-    // The sshd settings the panel applies (/api/server/ssh).
-    const passwordAuth = ssh?.settings.passwordAuth
-    const rootLogin = ssh?.settings.rootLogin
+    // What a switch protects, as the host runs it; a saved choice alone protects nothing.
+    const add = (
+      check: Pick<SecurityCheckItem, 'id' | 'title' | 'category' | 'route'>,
+      state: RunningState,
+      summary: Record<'running' | 'off' | 'unknown', string> & { readonly 'not-running'?: string },
+      off: 'warn' | 'bad' = 'warn',
+    ) => list.push({
+      ...check,
+      status: state === 'running' ? 'ok' : state === 'off' ? off : state === 'not-running' ? 'bad' : 'info',
+      summary: summary[state] ?? t('states.savedNotRunning'),
+      observed: state === 'unknown' ? null : state === 'running' ? t('common.enabled') : t('common.disabled'),
+    })
 
+    // sshd's effective settings, whichever file sets them.
+    const signIn = ssh?.host?.signIn
+    const rootLogin = signIn?.rootLogin
     list.push({
       id: 'ssh-password',
       title: t('xwhmSecurity.securityAdvisor.sshPasswordAuthentication'),
       category: 'ssh',
-      status: passwordAuth === false ? 'ok' : passwordAuth === true ? 'warn' : 'info',
-      summary:
-        passwordAuth === false
-          ? t('xwhmSecurity.securityAdvisor.passwordAuthenticationDisabledKeybasedSsh')
-          : passwordAuth === true
-            ? t('xwhmSecurity.securityAdvisor.passwordAuthenticationEnabledSshdPrefer')
-            : t('xwhmSecurity.securityAdvisor.hostSshObservationPendingUnavailable'),
-      observed: passwordAuth === undefined ? null : passwordAuth ? 'yes' : 'no',
+      status: !signIn ? 'info' : signIn.passwordAuth ? 'warn' : 'ok',
+      summary: !signIn
+        ? t('xwhmSecurity.securityAdvisor.hostSshObservationPendingUnavailable')
+        : signIn.passwordAuth
+          ? t('xwhmSecurity.securityAdvisor.passwordAuthenticationEnabledSshdPrefer')
+          : t('xwhmSecurity.securityAdvisor.passwordAuthenticationDisabledKeybasedSsh'),
+      observed: !signIn ? null : signIn.passwordAuth ? t('common.enabled') : t('common.disabled'),
       route: '/whm/security/ssh',
     })
 
@@ -124,83 +142,104 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       title: t('xwhmSecurity.securityAdvisor.sshRootLoginPolicy'),
       category: 'ssh',
       status: rootLogin === undefined ? 'info' : rootLogin === 'yes' ? 'bad' : 'ok',
-      summary:
-        rootLogin !== undefined && rootLogin !== 'yes'
-          ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninRestricted')
-          : rootLogin === 'yes'
-            ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninPermitted')
-            : t('xwhmSecurity.securityAdvisor.rootLoginPolicyObservationUnavailable'),
-      observed: rootLogin ?? null,
+      summary: rootLogin === undefined
+        ? t('xwhmSecurity.securityAdvisor.rootLoginPolicyObservationUnavailable')
+        : rootLogin === 'yes'
+          ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninPermitted')
+          : t('xwhmSecurity.securityAdvisor.directRootPasswordSigninRestricted'),
+      observed: rootLogin === undefined ? null : `PermitRootLogin ${rootLogin}`,
+      technical: true,
       route: '/whm/security/ssh',
     })
 
-    list.push({
-      id: 'firewall-state',
-      title: t('xwhmSecurity.securityAdvisor.hostFirewallNftables'),
-      category: 'firewall',
-      status: firewall?.enabled ? 'ok' : firewall ? 'bad' : 'info',
-      summary: firewall?.enabled
-        ? t('xwhmSecurity.securityAdvisor.firewallRulesetActiveCountRules', {
-            count: formatNum(firewall.rules.length),
-          })
-        : firewall
-          ? t('xwhmSecurity.securityAdvisor.hostFirewallCurrentlyDisabled')
-          : t('xwhmSecurity.securityAdvisor.firewallStateUnavailable'),
-      observed: firewall ? (firewall.enabled ? 'enabled' : 'disabled') : null,
-      route: '/whm/security/firewall',
-    })
+    add(
+      {
+        id: 'firewall-state',
+        title: t('xwhmSecurity.securityAdvisor.hostFirewallNftables'),
+        category: 'firewall',
+        route: '/whm/security/firewall',
+      },
+      firewall ? runningState(firewall.enabled, readFirewall(firewall.observation)?.filtering) : 'unknown',
+      {
+        running: t('xwhmSecurity.securityAdvisor.firewallRulesetActiveCountRules', {
+          count: formatNum(firewall?.rules.length ?? 0),
+        }),
+        off: t('xwhmSecurity.securityAdvisor.hostFirewallCurrentlyDisabled'),
+        'not-running': t('xwhmSecurity.securityAdvisor.firewallSavedNotLoaded'),
+        unknown: t('xwhmSecurity.securityAdvisor.firewallStateUnavailable'),
+      },
+      'bad',
+    )
 
-    list.push({
-      id: 'ssh-autoban',
-      title: t('xwhmSecurity.securityAdvisor.sshIntrusionAutoban'),
-      category: 'ssh',
-      status: autoban?.policy?.enabled ? 'ok' : autoban ? 'warn' : 'info',
-      summary: autoban?.policy?.enabled
-        ? t('xwhmSecurity.securityAdvisor.autobanEnabledFailuresFailuresThreshold', {
-            failures: formatNum(autoban.policy.failures),
-          })
-        : autoban
-          ? t('xwhmSecurity.securityAdvisor.sshBruteforceAutobanDisabled')
-          : t('xwhmSecurity.securityAdvisor.sshAutobanStatusUnavailable'),
-      observed: autoban ? `${formatNum(autoban.banned.length)} banned` : null,
-      route: '/whm/security/intrusion',
-    })
+    add(
+      {
+        id: 'ssh-autoban',
+        title: t('xwhmSecurity.securityAdvisor.sshIntrusionAutoban'),
+        category: 'ssh',
+        route: '/whm/security/intrusion',
+      },
+      autoban?.policy ? autobanState[autoban.enforcement] : 'unknown',
+      {
+        running: t('xwhmSecurity.securityAdvisor.autobanEnabledFailuresFailuresThreshold', {
+          failures: formatNum(autoban?.policy?.failures ?? 0),
+        }),
+        off: t('xwhmSecurity.securityAdvisor.sshBruteforceAutobanDisabled'),
+        'not-running': t('xwhmSecurity.securityAdvisor.autobanSavedNotLoaded'),
+        unknown: t('xwhmSecurity.securityAdvisor.sshAutobanStatusUnavailable'),
+      },
+    )
 
-    list.push({
-      id: 'flood-protection',
-      title: t('xwhmSecurity.securityAdvisor.kernelFloodRateProtection'),
-      category: 'flood',
-      status: flood?.policy?.enabled ? 'ok' : flood ? 'warn' : 'info',
-      summary: flood?.policy?.enabled
-        ? t('xwhmSecurity.securityAdvisor.connectionRateLimitsActiveNftables')
-        : flood
-          ? t('xwhmSecurity.securityAdvisor.floodProtectionDisabledEnableConnection')
-          : t('xwhmSecurity.securityAdvisor.floodProtectionStatusUnavailable'),
-      observed: flood?.policy ? (flood.policy.enabled ? 'enabled' : 'disabled') : null,
-      route: '/whm/security/flood',
-    })
+    add(
+      {
+        id: 'flood-protection',
+        title: t('xwhmSecurity.securityAdvisor.kernelFloodRateProtection'),
+        category: 'flood',
+        route: '/whm/security/flood',
+      },
+      hasFloodState(flood) ? floodRunning(flood) : 'unknown',
+      {
+        running: t('xwhmSecurity.securityAdvisor.connectionRateLimitsActiveNftables'),
+        off: t('xwhmSecurity.securityAdvisor.floodProtectionDisabledEnableConnection'),
+        'not-running': t('xwhmSecurity.securityAdvisor.floodSavedNotLoaded'),
+        unknown: t('xwhmSecurity.securityAdvisor.floodProtectionStatusUnavailable'),
+      },
+    )
 
-    list.push({
-      id: 'waf-modsecurity',
-      title: t('xwhmSecurity.securityAdvisor.webApplicationFirewallModsecurity'),
-      category: 'waf',
-      status: waf?.policy?.modsecurity
-        ? waf.observation?.active?.modsecurity === false
-          ? 'warn'
-          : 'ok'
-        : waf
-          ? 'warn'
-          : 'info',
-      summary: waf?.policy?.modsecurity
-        ? waf.observation?.active?.modsecurity === false
-          ? t('xwhmSecurity.securityAdvisor.modsecurityPolicyEnabledAwaitingHost')
-          : t('xwhmSecurity.securityAdvisor.modsecurityWafFilteringEnabled')
-        : waf
-          ? t('xwhmSecurity.securityAdvisor.modsecurityCurrentlyDisabledWafPolicy')
-          : t('xwhmSecurity.securityAdvisor.wafStateUnavailable'),
-      observed: waf?.policy ? (waf.policy.modsecurity ? 'on' : 'off') : null,
-      route: '/whm/security/waf',
-    })
+    const wafSeen = waf?.observation
+    add(
+      {
+        id: 'waf-modsecurity',
+        title: t('xwhmSecurity.securityAdvisor.webApplicationFirewallModsecurity'),
+        category: 'waf',
+        route: '/whm/security/waf',
+      },
+      waf?.policy ? runningState(waf.policy.modsecurity, wafSeen?.active.modsecurity) : 'unknown',
+      {
+        running: wafSeen?.active.engine === 'DetectionOnly'
+          ? t('xwhmSecurity.securityAdvisor.modsecurityDetectsOnly')
+          : t('xwhmSecurity.securityAdvisor.modsecurityWafFilteringEnabled'),
+        off: t('xwhmSecurity.securityAdvisor.modsecurityCurrentlyDisabledWafPolicy'),
+        'not-running': wafSeen?.modsecurity?.message
+          ? t('xwhmSecurity.waf.savedOnNotRunning', { reason: wafSeen.modsecurity.message })
+          : undefined,
+        unknown: t('xwhmSecurity.securityAdvisor.wafStateUnavailable'),
+      },
+    )
+
+    // Every sign-in may keep a password alone: a second factor is recommended, never required.
+    if (rootFactor) {
+      list.push({
+        id: 'administrator-second-factor',
+        title: t('xwhmSecurity.securityAdvisor.administratorSecondFactor'),
+        category: 'access',
+        status: rootFactor.secondFactor ? 'ok' : 'warn',
+        summary: rootFactor.secondFactor
+          ? t('xwhmSecurity.securityAdvisor.administratorHasSecondFactor')
+          : t('xwhmSecurity.securityAdvisor.administratorHasNoSecondFactor'),
+        observed: rootFactor.secondFactor ? t('common.enabled') : t('common.disabled'),
+        route: '/whm/security/sign-in',
+      })
+    }
 
     const allowCount =
       (accessSummary?.listeners.xpanel ?? 0) +
@@ -225,6 +264,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
               })
             : t('xwhmSecurity.securityAdvisor.allPanelListenersCurrentlyOpen'),
       observed: accessSummary ? `xWHM:${formatNum(accessSummary.listeners.xwhm)}` : null,
+      technical: true,
       route: '/whm/security/panel-access',
     })
 
@@ -254,7 +294,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
     })
 
     return list
-  }, [ssh, overview, firewall, waf, flood, accessSummary, autoban, t, formatNum])
+  }, [ssh, overview, firewall, waf, flood, accessSummary, autoban, rootFactor, t, formatNum])
 
   const filtered = useMemo(() => {
     if (statusFilter === 'all') return checks
@@ -290,8 +330,8 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         mobileRole: 'secondary',
         cell: (row) =>
           row.observed ? (
-            <span className="font-mono text-[13px] text-text-2">
-              <Bdi>{row.observed}</Bdi>
+            <span className={`text-[13px] text-text-2 ${row.technical ? 'font-mono' : ''}`.trim()}>
+              <bdi dir={row.technical ? 'ltr' : undefined}>{row.observed}</bdi>
             </span>
           ) : (
             <span className="text-muted">—</span>
@@ -302,6 +342,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         header: t('xwhmSecurity.securityAdvisor.posture'),
         sortValue: (row) => row.status,
         mobileRole: 'metric',
+        className: 'sm:w-44',
         cell: (row) => {
           const tone: StatusTone = row.status
           const label =
@@ -325,7 +366,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
             <div className="flex justify-end">
               <Link
                 to={row.route}
-                className="ds-btn ds-btn--secondary ds-btn--sm inline-flex items-center gap-1.5 no-underline"
+                className="ds-btn ds-btn--secondary ds-btn--sm inline-flex items-center gap-1.5 whitespace-nowrap no-underline"
               >
                 <span>{t('xwhmSecurity.securityAdvisor.open')}</span>
                 <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
@@ -343,13 +384,20 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
     <SecurityPageShell
       {...props}
       statusPill={
-        <StatusBadge
-          tone={overallTone}
-          label={t('xwhmSecurity.securityAdvisor.okProtectedAttentionAttention', {
-            ok: formatNum(counts.ok),
-            attention: formatNum(counts.warn + counts.bad),
-          })}
-        />
+        // Nothing is counted before the checks ran: a zero would read as a verdict.
+        loading ? (
+          <StatusBadge tone="neutral" label={t('xwhmSecurity.securityAdvisor.checksRunning')} />
+        ) : !data ? (
+          <StatusBadge tone="neutral" label={t('xwhmSecurity.common.unverified')} />
+        ) : (
+          <StatusBadge
+            tone={overallTone}
+            label={t('xwhmSecurity.securityAdvisor.okProtectedAttentionAttention', {
+              ok: formatNum(counts.ok),
+              attention: formatNum(counts.warn + counts.bad),
+            })}
+          />
+        )
       }
       loading={loading}
       error={error}
