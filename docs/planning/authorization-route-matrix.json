@@ -10692,6 +10692,20 @@
       "enforcementPoint": "rust/crates/xpanel-agent/src/listener.rs:authenticateService"
     },
     {
+      "method": "GET",
+      "path": "/internal/host-changes",
+      "surface": "agent",
+      "resource": "agent.events",
+      "requiredScope": "x-xpanel-agent-token",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "service credential token",
+      "allowedPrincipals": [
+        "api-service"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-agent/src/listener.rs:authenticateService"
+    },
+    {
       "method": "POST",
       "path": "/reconcile",
       "surface": "agent",

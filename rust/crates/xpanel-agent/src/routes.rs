@@ -63,7 +63,8 @@ use crate::peer_auth::{
     authenticate_service_token,
 };
 use crate::ports::{
-    AccountRecord, AgentDbPort, LiveEventScope, is_valid_username, now_iso_millis_utc, now_iso_utc,
+    AccountRecord, AgentDbPort, LiveEvent, LiveEventScope, is_valid_username, now_iso_millis_utc,
+    now_iso_utc,
 };
 use crate::reconciler::HostReconciler;
 use crate::ssl_store;
@@ -1062,6 +1063,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
 
     let streaming_routes = Router::new()
         .route("/internal/events", get(internal_events_handler))
+        .route("/internal/host-changes", get(internal_host_changes_handler))
         .route(
             "/terminal/sessions/{id}/stream",
             get(terminal_stream_handler),
@@ -1453,7 +1455,21 @@ async fn internal_events_handler(
     uri: Uri,
 ) -> RouteResult<Response> {
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    let rx = state.reconciler.subscribe();
+    Ok(event_stream(state.reconciler.subscribe()))
+}
+
+async fn internal_host_changes_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    Ok(event_stream(state.reconciler.host_changes.subscribe()))
+}
+
+/// Every event `rx` receives as one JSON line, with a keepalive each 20 seconds of silence.
+fn event_stream(rx: tokio::sync::broadcast::Receiver<LiveEvent>) -> Response {
     let initial = serde_json::json!({
         "type": "ready",
         "observedAt": now_iso_millis_utc(),
@@ -1504,7 +1520,7 @@ async fn internal_events_handler(
     );
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(resp)
+    resp
 }
 
 #[derive(Debug, Default, Deserialize)]

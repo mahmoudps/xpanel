@@ -259,43 +259,56 @@ impl AgentClient {
         Err(map_agent_problem(resp.status, &resp.body))
     }
 
-    /// Subscribes to `GET /internal/events` NDJSON stream on `/run/xpanel/agent.sock`
-    /// and forwards parsed `LiveEvent` records into `hub` with exponential backoff (`1s..30s`).
+    /// Forwards the agent's events into `hub` until the API stops. The agent samples the host only
+    /// while someone reads `/internal/host-changes`, so that stream is open only while a live
+    /// client is connected; saved-state events always come, because the hub keeps their history.
     pub fn spawn_event_subscriber(
         self: Arc<Self>,
         hub: Arc<crate::ws::LiveEventHub>,
-        mut shutdown: watch::Receiver<bool>,
+        shutdown: watch::Receiver<bool>,
     ) {
+        let (agent, events, stop) = (self.clone(), hub.clone(), shutdown.clone());
+        tokio::spawn(async move { agent.follow("/internal/events", &events, stop).await });
+        let mut stop = shutdown.clone();
         tokio::spawn(async move {
-            let mut retry_ms = 1_000u64;
-            loop {
-                if *shutdown.borrow() {
-                    break;
-                }
-                let connected = self
-                    .pump_event_stream(&hub, &mut retry_ms, &mut shutdown)
-                    .await;
-                if *shutdown.borrow() {
-                    break;
-                }
-                if !connected {
-                    tracing::debug!(retry_ms, "agent event stream disconnected; retrying");
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(retry_ms)) => {}
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() {
-                            break;
-                        }
-                    }
-                }
-                retry_ms = (retry_ms * 2).min(30_000);
+            let follow = || self.follow("/internal/host-changes", &hub, shutdown.clone());
+            tokio::select! {
+                () = while_watched(hub.watch_clients(), follow) => {}
+                _ = stop.wait_for(|stopping| *stopping) => {}
             }
         });
     }
 
+    /// Reads one NDJSON stream of `/run/xpanel/agent.sock` into `hub`, connecting again with
+    /// exponential backoff (`1s..30s`), until the API stops.
+    async fn follow(
+        &self,
+        path: &str,
+        hub: &crate::ws::LiveEventHub,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        let mut retry_ms = 1_000u64;
+        while !*shutdown.borrow() {
+            let connected = self
+                .pump_event_stream(path, hub, &mut retry_ms, &mut shutdown)
+                .await;
+            if *shutdown.borrow() {
+                return;
+            }
+            if !connected {
+                tracing::debug!(path, retry_ms, "agent event stream disconnected; retrying");
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(retry_ms)) => {}
+                _ = shutdown.changed() => {}
+            }
+            retry_ms = (retry_ms * 2).min(30_000);
+        }
+    }
+
     async fn pump_event_stream(
         &self,
+        path: &str,
         hub: &crate::ws::LiveEventHub,
         retry_ms: &mut u64,
         shutdown: &mut watch::Receiver<bool>,
@@ -303,7 +316,7 @@ impl AgentClient {
         let resp = match self
             .open_stream(
                 Method::GET,
-                "/internal/events",
+                path,
                 None,
                 None,
                 &[],
@@ -317,7 +330,7 @@ impl AgentClient {
 
         if resp.status() != StatusCode::OK {
             if resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN {
-                tracing::warn!(status = %resp.status(), "agent /internal/events rejected token");
+                tracing::warn!(status = %resp.status(), path, "agent event stream rejected token");
                 *retry_ms = 30_000;
             }
             return false;
@@ -385,6 +398,20 @@ impl AgentClient {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Runs `work` while at least one client is connected and drops it when the last one leaves.
+/// Returns when `work` itself ends.
+async fn while_watched<F: Future<Output = ()>>(
+    mut clients: watch::Receiver<usize>,
+    work: impl Fn() -> F,
+) {
+    while clients.wait_for(|count| *count > 0).await.is_ok() {
+        tokio::select! {
+            () = work() => return,
+            _ = clients.wait_for(|count| *count == 0) => {}
         }
     }
 }
@@ -548,6 +575,48 @@ fn map_agent_problem(status: StatusCode, body: &[u8]) -> XpanelError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn host_changes_are_followed_only_while_a_client_is_connected() {
+        let (count, clients) = watch::channel(0usize);
+        let (running, mut state) = watch::channel(0i32);
+        let (running, starts) = (
+            Arc::new(running),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let work = {
+            let (running, starts) = (running.clone(), starts.clone());
+            move || {
+                let (running, starts) = (running.clone(), starts.clone());
+                async move {
+                    struct Leave(Arc<watch::Sender<i32>>);
+                    impl Drop for Leave {
+                        fn drop(&mut self) {
+                            self.0.send_modify(|n| *n -= 1);
+                        }
+                    }
+                    starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    running.send_modify(|n| *n += 1);
+                    let _leave = Leave(running.clone());
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
+        let task = tokio::spawn(while_watched(clients, work));
+        tokio::task::yield_now().await;
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for expected in 1..=2 {
+            count.send_replace(1);
+            state.wait_for(|n| *n == 1).await.unwrap();
+            // A second tab keeps the one stream.
+            count.send_replace(2);
+            count.send_replace(0);
+            state.wait_for(|n| *n == 0).await.unwrap();
+            assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), expected);
+        }
+        drop(count);
+        task.await.unwrap();
+    }
 
     #[test]
     fn host_software_changes_wait_as_long_as_the_reconcile_they_run() {

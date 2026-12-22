@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::AppState;
 use crate::config::is_mailbox_principal_username;
@@ -424,6 +424,8 @@ struct HubInner {
 
 pub struct LiveEventHub {
     inner: Mutex<HubInner>,
+    /// How many clients are registered, for work that runs only while someone watches.
+    connected: watch::Sender<usize>,
     active_network_clients: AtomicUsize,
     pending_upgrades: AtomicUsize,
     heartbeat_interval: Duration,
@@ -450,6 +452,7 @@ impl LiveEventHub {
                 next_client_id: 1,
                 clients: std::collections::HashMap::new(),
             }),
+            connected: watch::Sender::new(0),
             active_network_clients: AtomicUsize::new(0),
             pending_upgrades: AtomicUsize::new(0),
             heartbeat_interval: Duration::from_millis(WS_HEARTBEAT_INTERVAL_MS),
@@ -458,7 +461,18 @@ impl LiveEventHub {
     }
 
     pub fn client_count(&self) -> usize {
-        self.inner.lock().map(|g| g.clients.len()).unwrap_or(0)
+        *self.connected.borrow()
+    }
+
+    pub fn watch_clients(&self) -> watch::Receiver<usize> {
+        self.connected.subscribe()
+    }
+
+    fn count_clients(&self, inner: &HubInner) {
+        self.connected.send_if_modified(|count| {
+            let now = inner.clients.len();
+            std::mem::replace(count, now) != now
+        });
     }
 
     pub fn latest_seq(&self) -> u64 {
@@ -529,6 +543,7 @@ impl LiveEventHub {
         for id in dead {
             guard.clients.remove(&id);
         }
+        self.count_clients(&guard);
         scheduled
     }
 
@@ -619,6 +634,7 @@ impl LiveEventHub {
                 features: None,
             },
         );
+        self.count_clients(&guard);
         (id, rx)
     }
 
@@ -708,6 +724,7 @@ impl LiveEventHub {
     fn unregister(&self, id: u64) {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.clients.remove(&id);
+        self.count_clients(&guard);
     }
 }
 
@@ -1268,6 +1285,29 @@ mod tests {
                 .events
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_client_count_follows_every_connection_that_opens_leaves_or_dies() {
+        let hub = LiveEventHub::default();
+        let watched = hub.watch_clients();
+        let (first, _tab) = hub.register(user("a1", None));
+        let (_, closed) = hub.register(user("a1", None));
+        assert_eq!((*watched.borrow(), hub.client_count()), (2, 2));
+        drop(closed);
+        hub.broadcast(LiveEvent {
+            id: "e1".into(),
+            at: "2026-12-22T00:00:00Z".into(),
+            kind: STATE_CHANGED.into(),
+            scope: LiveEventScope {
+                account_id: Some("a1".into()),
+                ..Default::default()
+            },
+            data: serde_json::json!({}),
+        });
+        assert_eq!(*watched.borrow(), 1);
+        hub.unregister(first);
+        assert_eq!(*watched.borrow(), 0);
     }
 
     #[test]

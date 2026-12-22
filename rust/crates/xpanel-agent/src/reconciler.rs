@@ -1222,6 +1222,8 @@ pub struct HostReconciler {
     pub os: SupportedOs,
     pub journal: ReconcilerJournal,
     pub events_tx: broadcast::Sender<LiveEvent>,
+    /// What `host_observer` samples; the API listens only while a browser is connected.
+    pub host_changes: broadcast::Sender<LiveEvent>,
     lock: Mutex<()>,
 }
 
@@ -1241,6 +1243,7 @@ impl HostReconciler {
             os,
             journal,
             events_tx,
+            host_changes: broadcast::channel(64).0,
             lock: Mutex::new(()),
         }
     }
