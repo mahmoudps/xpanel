@@ -956,14 +956,14 @@ fn mailbox_quota(m: &Value) -> Limit {
 
 /// What an import made beside the account, removed again when the import does not happen.
 #[derive(Default)]
-struct Made {
-    plan: Option<String>,
-    feature_list: Option<String>,
+pub(crate) struct Made {
+    pub(crate) plan: Option<String>,
+    pub(crate) feature_list: Option<String>,
     reseller: Option<String>,
 }
 
 impl Made {
-    fn undo(&self, store: &StateStore, opts: &MutationOptions) {
+    pub(crate) fn undo(&self, store: &StateStore, opts: &MutationOptions) {
         if let Some(p) = &self.plan {
             let _ = store.delete_plan(p, opts);
         }
@@ -1289,6 +1289,32 @@ fn source_plan(
     plan_named(store, name, acc, opts)
 }
 
+/// The global feature list a new plan takes: the one called `named` when there is one, else the
+/// first. A server with none, as a fresh install is, gets a `default` list with every feature on,
+/// made now. Returns its id and whether it was made now, so a failed import takes it back.
+pub(crate) fn feature_list_for_new_plan(
+    store: &StateStore,
+    named: Option<&str>,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<(String, bool)> {
+    let mut lists = store.list_feature_lists(Some(None))?;
+    if lists.is_empty() {
+        let made = store.create_feature_list(
+            &xpanel_state::NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            opts,
+        )?;
+        return Ok((made.id, true));
+    }
+    let at = named
+        .and_then(|n| lists.iter().position(|f| f.name.eq_ignore_ascii_case(n)))
+        .unwrap_or(0);
+    Ok((lists.swap_remove(at).id, false))
+}
+
 /// The global plan called `name`, or a new one with the limits, shell and features `limits`
 /// states over this server's defaults. Returns its id and what was made now.
 fn plan_named(
@@ -1318,20 +1344,11 @@ fn plan_named(
             id
         }
         None => {
-            let lists = store.list_feature_lists(Some(None))?;
-            let named = acc["featureList"]
-                .as_str()
-                .and_then(|n| lists.iter().position(|f| f.name.eq_ignore_ascii_case(n)));
-            lists
-                .into_iter()
-                .nth(named.unwrap_or(0))
-                .ok_or_else(|| {
-                    unchanged(
-                        ErrorCode::PreconditionFailed,
-                        "this server has no feature list for a new plan",
-                    )
-                })?
-                .id
+            let (id, new) = feature_list_for_new_plan(store, acc["featureList"].as_str(), opts)?;
+            if new {
+                made.feature_list = Some(id.clone());
+            }
+            id
         }
     };
     // A value the archive does not state, or states in a form not read here, keeps the default.
@@ -2663,6 +2680,36 @@ pub(crate) async fn rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_plan_on_a_server_without_a_feature_list_gets_a_default_one_an_undo_takes_back() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-feature-list");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let opts = MutationOptions::default();
+        let (plan, made) = plan_named(&store, "gold", &json!({}), &opts).unwrap();
+        let lists = store.list_feature_lists(Some(None)).unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(
+            (lists[0].name.as_str(), lists[0].disabled.len()),
+            ("default", 0)
+        );
+        assert_eq!(made.feature_list.as_deref(), Some(lists[0].id.as_str()));
+        assert_eq!(
+            store.get_plan(&plan).unwrap().unwrap().feature_list_id,
+            lists[0].id
+        );
+        made.undo(&store, &opts);
+        assert!(store.list_plans(None).unwrap().is_empty());
+        assert!(store.list_feature_lists(Some(None)).unwrap().is_empty());
+        // Once the server has a list, a new plan takes it and makes none.
+        let (_, first) = plan_named(&store, "gold", &json!({}), &opts).unwrap();
+        let (_, second) = plan_named(&store, "silver", &json!({}), &opts).unwrap();
+        assert!(first.feature_list.is_some() && second.feature_list.is_none());
+        assert_eq!(store.list_feature_lists(Some(None)).unwrap().len(), 1);
+    }
 
     #[test]
     fn an_import_is_recorded_imported_only_after_the_host_applied_its_certificates() {

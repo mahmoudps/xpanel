@@ -602,6 +602,8 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
     }
     let plan_name = params["plan"].as_str().unwrap_or_default();
     let opts = MutationOptions::default();
+    // The plan and feature list made here, taken back when the account is not saved.
+    let mut made = crate::cpanel_imports::Made::default();
     let plan_id = match store
         .list_plans(None)?
         .into_iter()
@@ -609,18 +611,21 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
     {
         Some(p) => p.id,
         None if params["createPlan"] == true => {
-            let features = store
-                .list_feature_lists(Some(None))?
-                .into_iter()
-                .next()
-                .ok_or_else(|| precondition("this server has no feature list for a new plan"))?;
+            let (features, new) =
+                crate::cpanel_imports::feature_list_for_new_plan(store, None, &opts)?;
+            if new {
+                made.feature_list = Some(features.clone());
+            }
             let mut raw = b["plan"].clone();
             raw["name"] = json!(plan_name);
             raw["ownerId"] = Value::Null;
-            raw["featureListId"] = json!(features.id);
-            let new: NewPlan = serde_json::from_value(raw)
-                .map_err(|_| precondition("the source plan cannot be created here"))?;
-            store.create_plan(&new, &opts)?.id
+            raw["featureListId"] = json!(features);
+            let plan = serde_json::from_value::<NewPlan>(raw)
+                .map_err(|_| precondition("the source plan cannot be created here"))
+                .and_then(|new| store.create_plan(&new, &opts))
+                .inspect_err(|_| made.undo(store, &opts))?;
+            made.plan = Some(plan.id.clone());
+            plan.id
         }
         None => {
             return Err(precondition(format!(
@@ -628,33 +633,37 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
             )));
         }
     };
-    let (account, _) = store.create_account(
-        &NewAccount {
-            username: target.to_owned(),
-            primary_domain: primary.clone(),
-            plan_id: plan_id.clone(),
-            owner_id: None,
-            contact_email: b["account"]["contactEmail"]
-                .as_str()
-                .map_or_else(|| format!("{target}@{primary}"), str::to_owned),
-            ipv4: crate::resolve_create_ipv4(
-                store,
-                &if params["dedicatedIpv4"] == true {
-                    json!({"ipAssignment":"dedicated:auto"})
-                } else {
-                    json!({})
-                },
-                None,
-                &plan_id,
-            )?,
-            ipv6: None,
-            extra_ips: None,
-            shell: xpanel_core::ShellAccess::None,
-            home_base: None,
-            php: default_php_settings(store),
+    let ipv4 = crate::resolve_create_ipv4(
+        store,
+        &if params["dedicatedIpv4"] == true {
+            json!({"ipAssignment":"dedicated:auto"})
+        } else {
+            json!({})
         },
-        &opts,
-    )?;
+        None,
+        &plan_id,
+    )
+    .inspect_err(|_| made.undo(store, &opts))?;
+    let (account, _) = store
+        .create_account(
+            &NewAccount {
+                username: target.to_owned(),
+                primary_domain: primary.clone(),
+                plan_id: plan_id.clone(),
+                owner_id: None,
+                contact_email: b["account"]["contactEmail"]
+                    .as_str()
+                    .map_or_else(|| format!("{target}@{primary}"), str::to_owned),
+                ipv4,
+                ipv6: None,
+                extra_ips: None,
+                shell: xpanel_core::ShellAccess::None,
+                home_base: None,
+                php: default_php_settings(store),
+            },
+            &opts,
+        )
+        .inspect_err(|_| made.undo(store, &opts))?;
     let summary = match build(
         store,
         &account,
@@ -666,7 +675,8 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
     ) {
         Ok(s) => s,
         Err(mut e) => {
-            // Nothing reached the host yet: taking the saved account back undoes the import.
+            // Nothing reached the host yet: taking the saved account back, and what was made for
+            // it, undoes the import.
             if store.delete_account(&account.id, &opts).is_err() {
                 e.message = format!(
                     "{}; the partly saved account {target} could not be taken back, review it before retrying",
@@ -675,6 +685,8 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
                 e.detail
                     .insert("verificationRequired".to_owned(), json!(true));
                 e.detail.insert("stateChanged".to_owned(), json!(true));
+            } else {
+                made.undo(store, &opts);
             }
             return Err(e);
         }
@@ -2332,6 +2344,68 @@ mod tests {
             state_gid: None,
         });
         (dir, store, Db::open_test().unwrap())
+    }
+
+    #[test]
+    fn a_transfer_makes_the_first_feature_list_and_takes_it_back_on_failure() {
+        let (_dir, store, _db) = scratch();
+        store
+            .save_ip_pool(
+                &[xpanel_state::ServerIpEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    address: "192.0.2.10".to_owned(),
+                    version: 4,
+                    prefix_length: 24,
+                    interface_name: "eth0".to_owned(),
+                    role: xpanel_state::IpRole::Shared,
+                    owner_kind: xpanel_state::IpOwnerKind::Root,
+                    owner_id: None,
+                    ptr_hostname: None,
+                    is_primary: true,
+                    notes: String::new(),
+                    reserved: None,
+                    public_address: None,
+                    releasing: None,
+                }],
+                &MutationOptions::default(),
+            )
+            .unwrap();
+        let plan = serde_json::to_value(NewPlan {
+            name: String::new(),
+            owner_id: None,
+            feature_list_id: String::new(),
+            resources: crate::default_resource_limits(),
+            caps: crate::default_plan_caps(),
+            dedicated_ip: false,
+            shell: xpanel_core::ShellAccess::None,
+            default_mailbox_quota_mb: xpanel_core::Limit::Bounded(1024),
+            enforce_bandwidth: None,
+            updated_at: None,
+            updated_by: None,
+        })
+        .unwrap();
+        let params = |dedicated: bool| {
+            json!({
+                "source": "shop", "target": "shop", "plan": "moved", "createPlan": true,
+                "dedicatedIpv4": dedicated,
+                "bundle": { "account": { "primaryDomain": "shop.example.test" }, "plan": plan },
+            })
+        };
+        // No dedicated address here: the account is refused, and the plan and list made for it go.
+        assert!(import_account(&store, &params(true)).is_err());
+        assert!(store.list_plans(None).unwrap().is_empty());
+        assert!(store.list_feature_lists(Some(None)).unwrap().is_empty());
+        import_account(&store, &params(false)).unwrap();
+        let lists = store.list_feature_lists(Some(None)).unwrap();
+        assert_eq!(
+            (lists.len(), lists[0].name.as_str(), lists[0].disabled.len()),
+            (1, "default", 0)
+        );
+        let plan = store.list_plans(None).unwrap().remove(0);
+        assert_eq!(
+            (plan.name.as_str(), plan.feature_list_id.as_str()),
+            ("moved", lists[0].id.as_str())
+        );
     }
 
     #[test]

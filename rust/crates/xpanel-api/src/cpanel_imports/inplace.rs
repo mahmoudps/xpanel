@@ -414,6 +414,25 @@ mod tests {
     }
 
     #[test]
+    fn a_conversion_on_a_server_without_a_feature_list_gives_the_new_plan_a_default_one() {
+        let dir = crate::test_dir::TestDir::new("xpanel-inplace-feature-list");
+        let store = store(&dir);
+        let opts = MutationOptions::default();
+        for list in store.list_feature_lists(Some(None)).unwrap() {
+            store.delete_feature_list(&list.id, &opts).unwrap();
+        }
+        import(&store, &root(), &request(body())).unwrap();
+        let lists = store.list_feature_lists(Some(None)).unwrap();
+        assert_eq!(
+            (lists.len(), lists[0].name.as_str(), lists[0].disabled.len()),
+            (1, "default", 0)
+        );
+        let account = store.get_account("bob").unwrap().unwrap();
+        let plan = store.get_plan(&account.plan_id).unwrap().unwrap();
+        assert_eq!(plan.feature_list_id, lists[0].id);
+    }
+
+    #[test]
     fn an_adopted_account_is_saved_with_its_uid_and_home_and_answered_once_in_state() {
         let dir = crate::test_dir::TestDir::new("xpanel-inplace-import");
         let store = store(&dir);
