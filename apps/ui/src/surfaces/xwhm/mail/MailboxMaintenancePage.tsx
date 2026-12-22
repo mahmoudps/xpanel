@@ -180,7 +180,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       sortValue: (r) => r.savedQuotaMb ?? -1,
       cell: (r) =>
         r.savedQuotaMb !== null
-          ? `${formatNumber(r.savedQuotaMb, locale)} MB`
+          ? formatBytes(r.savedQuotaMb * 1_048_576, locale)
           : translate(locale, 'xwhmMail.mailboxMaintenance.unlimited'),
     },
   ];
