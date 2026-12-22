@@ -207,16 +207,15 @@ export function SitePublisherPage(props: WorkspacePageProps) {
     }
   }, [t])
 
-  const preflightKey = `${selectedDomainId}|${template}|${pageLang}|${title}|${message}|${email}|${phone}`
-  const runPreflight = useCallback(async () => {
-    if (!selectedDomainId || !publisherView?.capabilities.canPublish) {
-      return { ok: false, message: t('wizard.preflightWarning') }
-    }
-    if (!title.trim() || !message.trim()) {
-      return { ok: false, message: t('wizard.preflightWarning') }
-    }
-    return { ok: true, message: t('wizard.preflightPassed') }
-  }, [selectedDomainId, publisherView?.capabilities.canPublish, title, message, t])
+  // What still keeps the page from being published: the badge above the steps names it.
+  const missing = !publisherView
+    ? (viewLoadError ? parseApiError(viewLoadError, t('states.errorDefaultBody')).message : t('wizard.preflightChecking'))
+    : !title.trim()
+        ? t('xpanelDomains.sitePublisher.enterHeading')
+        : !message.trim()
+            ? t('xpanelDomains.sitePublisher.enterMessage')
+            : null
+  const runPreflight = async () => ({ ok: !missing, message: missing ?? t('wizard.preflightPassed') })
 
   return (
     <div className="space-y-6">
@@ -265,7 +264,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
           <LiveFormNotice form={draft} />
 
           <Wizard
-            preflightKey={preflightKey}
+            preflightKey={missing ?? ''}
             onPreflight={runPreflight}
             submitLabel={t('xpanelDomains.sitePublisher.publishNow')}
             submitting={publishing}

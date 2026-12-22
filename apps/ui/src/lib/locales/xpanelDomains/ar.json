@@ -348,6 +348,8 @@
     "langAr": "العربية (RTL)",
     "pageTitle": "العنوان",
     "pageMessage": "الرسالة",
+    "enterHeading": "أدخل العنوان.",
+    "enterMessage": "أدخل الرسالة.",
     "contactEmail": "البريد الإلكتروني للتواصل",
     "contactPhone": "رقم الهاتف للتواصل",
     "generatePreview": "إنشاء معاينة",
