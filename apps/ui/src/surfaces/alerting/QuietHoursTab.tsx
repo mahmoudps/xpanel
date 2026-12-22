@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '../../components/Button.tsx'
 import { Form } from '../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../components/Card.tsx'
+import { Columns } from '../../components/Columns.tsx'
 import { Field } from '../../components/Field.tsx'
 import { Input } from '../../components/Input.tsx'
 import { Switch } from '../../components/Switch.tsx'
@@ -72,11 +73,15 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
 
   return (
     <Form className="flex flex-col gap-6" onSubmit={e => { e.preventDefault(); void save() }}>
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <Columns>
         <Card>
           <CardHeader title={t('alerting.quiet.title')} subtitle={t('alerting.quiet.subtitle')} />
           <CardBody className="flex flex-col gap-4">
-            <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
+            <div className="flex flex-wrap gap-x-8 gap-y-2">
+              <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
+              <Switch checked={allowCritical} disabled={!quietOn} onCheckedChange={setAllowCritical}
+                label={t('alerting.quiet.allowCritical')} description={t('alerting.quiet.allowCriticalHelp')} />
+            </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
                 {({ id, describedBy, invalid }) => (
@@ -91,8 +96,6 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
                 )}
               </Field>
             </div>
-            <Switch checked={allowCritical} disabled={!quietOn} onCheckedChange={setAllowCritical}
-              label={t('alerting.quiet.allowCritical')} description={t('alerting.quiet.allowCriticalHelp')} />
           </CardBody>
         </Card>
         <Card>
@@ -106,11 +109,11 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
             </Field>
           </CardBody>
         </Card>
-      </div>
+      </Columns>
       <Card>
         <CardHeader title={t('alerting.quiet.mutedTitle')} subtitle={t('alerting.quiet.mutedSubtitle')} />
         <CardBody>
-          <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <ul className="grid grid-cols-1 gap-x-12 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
             {mutable.map(r => (
               <li key={r.id}>
                 <Switch checked={muted.includes(r.id)} label={ruleTitle(t, r.id)}

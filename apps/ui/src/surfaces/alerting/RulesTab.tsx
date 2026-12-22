@@ -197,27 +197,29 @@ export function RulesTab({ base, view, onChanged }: {
       {view.state === 'invalid' ? (
         <ErrorState tone="warn" title={t('alerting.rules.invalidTitle')} message={t('alerting.rules.invalidBody')} />
       ) : null}
-      <div className="flex flex-wrap items-center gap-4">
-        <p className="text-sm text-muted">
-          {view.editable
-            ? view.updatedAt
-              ? t('alerting.rules.updated', { at: formatDateTime(view.updatedAt, locale), by: view.updatedBy ?? '—' })
-              : t('alerting.rules.defaults')
-            : t('alerting.rules.readOnly')}
-        </p>
-        {view.editable ? (
-          <Button className="ms-auto" variant="primary" leadingIcon={<Save className="size-4" aria-hidden="true" />}
-            loading={saving} disabled={!dirty || hasErrors} onClick={requestSave}>
-            {t('alerting.rules.save')}
-          </Button>
-        ) : null}
-      </div>
       <DataTable
         rows={rows}
         columns={columns}
         getRowId={r => r.spec.id}
         getRowLabel={r => ruleTitle(t, r.spec.id)}
         pageSize={50}
+        toolbarExtra={(
+          <>
+            <p className="text-sm text-muted">
+              {view.editable
+                ? view.updatedAt
+                  ? t('alerting.rules.updated', { at: formatDateTime(view.updatedAt, locale), by: view.updatedBy ?? '—' })
+                  : t('alerting.rules.defaults')
+                : t('alerting.rules.readOnly')}
+            </p>
+            {view.editable ? (
+              <Button size="sm" variant="primary" leadingIcon={<Save className="size-4" aria-hidden="true" />}
+                loading={saving} disabled={!dirty || hasErrors} onClick={requestSave}>
+                {t('alerting.rules.save')}
+              </Button>
+            ) : null}
+          </>
+        )}
         scrollRegionLabel={t('alerting.tabs.rules')}
         emptyTitle={t('alerting.rules.emptyTitle')}
       />
