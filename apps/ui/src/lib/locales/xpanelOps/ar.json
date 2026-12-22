@@ -358,7 +358,9 @@
     "removePackage": "حذف الحزمة",
     "packageRemovedSitesStop": "تُحذف الحزمة من حسابك، وتتوقف المواقع التي تستخدمها حتى تثبّتها من جديد.",
     "phpPackages": "حزم PHP",
-    "perlModules": "وحدات Perl"
+    "perlModules": "وحدات Perl",
+    "uploadUpToServerLimit": "{limit} على الأكثر، وهو حد الرفع في الخادم.",
+    "uploadRunsAtServerLimit": "حد الخادم {limit}، لذلك يعمل الموقع بهذا الحد."
   },
   "perlModules": {
     "startedBackground": "بدأت العملية في الخلفية",
@@ -482,7 +484,6 @@
     "serverModsecurity": "جدار ModSecurity",
     "owaspCrsVersion": "إصدار قواعد OWASP",
     "rateLimitReqS": "حد الطلبات/ث",
-    "maxRequestBody": "أقصى حجم للطلب",
     "wafProtection": "حماية WAF",
     "wafSettingUpdated": "تم تحديث حماية WAF",
     "blockedRule": "قاعدة الحظر",

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Limit, OsFamily, Result, XpanelError};
+use xpanel_core::{ErrorCode, OsFamily, Result, XpanelError};
 use xpanel_os::types::{
     EdgeExtras, ModsecurityRuleEngine, ModsecuritySettings, RatePer, VendorRuleFile,
     WafGlobalPolicy, WafRateLimit, WafSitePolicy,
@@ -254,10 +254,6 @@ pub fn read_edge_waf(
                 deny_status: Some(waf.denied_response),
             }),
             modsecurity: modsec,
-            client_max_body_mb: Some(
-                waf.max_body_mb
-                    .map_or(Limit::Unlimited, |mb| Limit::Bounded(mb.into())),
-            ),
             ..Default::default()
         },
         sites,

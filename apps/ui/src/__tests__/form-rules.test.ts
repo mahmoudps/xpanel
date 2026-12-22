@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCertificatePem, isContainerName, isDomain, isEmail, isEnvText, isNetwork, isPlanName, isPortRange, isUsername, isWholeNumber, parseLimit, privateKeyProblem } from '../lib/form-rules.ts'
+import { isCertificatePem, isContainerName, isDomain, isEmail, isEnvText, isNetwork, isPhpSizeAbove, isPlanName, isPortRange, isUsername, isWholeNumber, parseLimit, privateKeyProblem } from '../lib/form-rules.ts'
 
 const pem = (label: string, body = 'AAAA') => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`
 
@@ -22,6 +22,11 @@ describe('form rules', () => {
     expect(isWholeNumber('10', 1, 10)).toBe(true)
     expect(['0', '11', '1.5', '-1', ''].some(value => isWholeNumber(value, 1, 10))).toBe(false)
     expect([parseLimit(' Unlimited '), parseLimit('5'), parseLimit('5.5'), parseLimit('')]).toEqual(['unlimited', 5, null, null])
+  })
+
+  it('compares a php.ini size with a limit in MiB', () => {
+    expect(['129M', '1G', '1g', '131073K', '134217729'].every(value => isPhpSizeAbove(value, 128))).toBe(true)
+    expect(['', '128M', '64m', '134217728', '1T', 'x'].some(value => isPhpSizeAbove(value, 128))).toBe(false)
   })
 
   it('takes a single address or a network from its first address', () => {

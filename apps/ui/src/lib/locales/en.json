@@ -51,7 +51,9 @@
       "hours": "{count}h",
       "minutes": "{count}m",
       "seconds": "{count}s"
-    }
+    },
+    "largestUpload": "Largest upload to a site",
+    "changeOnWebServer": "Change in Web server"
   },
   "shell": {
     "technologyBy": "Technology by",

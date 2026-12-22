@@ -6,6 +6,13 @@
 //! put behind `<IfModule mod_php.c>`, every other byte of the file stays, and the settings go
 //! to the `.user.ini` beside the file, which PHP-FPM reads for that folder and the ones below.
 
+use serde_json::json;
+use xpanel_core::telemetry::BYTES_PER_MB;
+use xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES;
+use xpanel_os::validate::parse_ini_size;
+
+use super::{ReadResult, clip};
+
 /// The file with its PHP lines guarded, and what became of their settings.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Guarded {
@@ -254,6 +261,41 @@ pub(super) fn merged_user_ini(existing: &[u8], carried: &[(String, String)]) -> 
     Some(out)
 }
 
+/// Whether a `.user.ini` sets an upload size above `limit_mb`.
+fn uploads_above(ini: &[u8], limit_mb: u64) -> bool {
+    String::from_utf8_lossy(ini).lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+            UPLOAD_SIZE_DIRECTIVES.contains(&key.trim())
+                && parse_ini_size(value.trim().trim_matches(['"', '\'']))
+                    .is_some_and(|bytes| bytes > limit_mb * BYTES_PER_MB)
+        })
+    })
+}
+
+/// Names each `.user.ini` that asks for a larger upload than this server lets in: PHP would take
+/// it, but nginx answers it with 413.
+pub(super) fn note_large_uploads(read: &mut ReadResult, limit_mb: u64) {
+    let files: Vec<&str> = read
+        .user_ini
+        .iter()
+        .filter(|f| uploads_above(&f.body, limit_mb))
+        .map(|f| f.rel.as_str())
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let message = format!(
+        "{} ask for larger uploads than this server's limit of {limit_mb} MiB; nginx refuses what is above it",
+        clip(&files.join(", "), 400)
+    );
+    let code = "php-uploads-limited";
+    read.unmapped
+        .push(json!({ "tag": "partial", "code": code, "message": message }));
+    if let Some(warnings) = read.plan["warnings"].as_array_mut() {
+        warnings.push(json!({ "code": code, "message": message }));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +418,39 @@ mod tests {
             String::from_utf8(merged_user_ini(b"", &carried[..1]).unwrap()).unwrap(),
             "; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\nmemory_limit = 300M\n"
         );
+    }
+
+    #[test]
+    fn a_user_ini_that_asks_for_a_larger_upload_than_the_server_takes_is_named() {
+        let file = |rel: &str, body: &str| crate::cpanel_import::UserIniFile {
+            rel: rel.to_owned(),
+            mode: 0o644,
+            mtime: 0,
+            body: body.as_bytes().to_vec(),
+            made: false,
+        };
+        let mut read = ReadResult {
+            plan: json!({ "warnings": [] }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: Default::default(),
+            user_ini: vec![
+                file(
+                    "public_html/.user.ini",
+                    "memory_limit = 64M\npost_max_size = '512M'\n",
+                ),
+                file("public_html/shop/.user.ini", "upload_max_filesize=128M\n"),
+                file("public_html/app/.user.ini", "; upload_max_filesize\n"),
+            ],
+        };
+        note_large_uploads(&mut read, 128);
+        assert_eq!(read.unmapped.len(), 1);
+        assert_eq!(read.plan["warnings"][0]["code"], "php-uploads-limited");
+        let said = read.plan["warnings"][0]["message"].as_str().unwrap();
+        assert!(
+            said.starts_with("public_html/.user.ini ask for larger uploads"),
+            "{said}"
+        );
+        assert!(said.contains("128 MiB"), "{said}");
     }
 }

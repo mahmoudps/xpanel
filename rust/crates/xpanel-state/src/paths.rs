@@ -126,6 +126,10 @@ pub fn feature_list_backup(id: &str) -> String {
     format!("{}/{id}.json", feature_list_backups_dir())
 }
 
+pub fn upload_limit_backup(id: &str) -> String {
+    server_file(&format!("upload-limit-backups/{id}.json"))
+}
+
 /// DNS zones and certificates: an account's in its folder, the server's in the server scope.
 pub fn zones_dir(scope: Scope) -> String {
     format!("{}/zones", scope_dir(scope))

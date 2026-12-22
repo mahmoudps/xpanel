@@ -15,6 +15,7 @@ import {
   StatusBadge,
   Switch,
   Tabs,
+  useForm,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -141,6 +142,7 @@ export function WebServerPage(props: WorkspacePageProps) {
 
   const [tab, setTab] = useState<'engine' | 'directives' | 'stack'>('engine')
   const [saving, setSaving] = useState(false)
+  const edgeCheck = useForm()
 
   const { data, loading, error, reload: loadData } = useLiveResource(
     async (signal) => {
@@ -271,7 +273,7 @@ export function WebServerPage(props: WorkspacePageProps) {
   const [previewPending, setPreviewPending] = useState(false)
 
   const handleSaveSettings = async () => {
-    if (!settingsResp?.settings) return
+    if (!settingsResp?.settings || !edgeCheck.check()) return
     const protocols: string[] = []
     if (tls12) protocols.push('TLSv1.2')
     if (tls13) protocols.push('TLSv1.3')
@@ -570,7 +572,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       )}
                     </Card>
 
-                    <Card>
+                    <Card form={edgeCheck}>
                       <CardHeader
                         title={t('xwhmSecurity.webServer.nginxEdgeTuning')}
                         subtitle={t('xwhmSecurity.webServer.edgeWorkerProcessesConnectionsKeepalive')}
@@ -612,6 +614,24 @@ export function WebServerPage(props: WorkspacePageProps) {
                               )}
                             </Field>
                           </div>
+                          <Field
+                            label={`${t('common.largestUpload')} (MiB)`}
+                            hint={t('xwhmSecurity.webServer.largestUploadSetsNginxPhp')}
+                            required
+                          >
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="number"
+                                min={1}
+                                max={10240}
+                                step={1}
+                                value={clientMaxBodyMb}
+                                onChange={(e) => setClientMaxBodyMb(e.target.value)}
+                                technicalLtr
+                              />
+                            )}
+                          </Field>
                           <Switch
                             checked={multiAccept}
                             onCheckedChange={setMultiAccept}
@@ -645,17 +665,6 @@ export function WebServerPage(props: WorkspacePageProps) {
                               type="number"
                               value={timeoutSec}
                               onChange={(e) => setTimeoutSec(e.target.value)}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
-                        <Field label={t('xwhmSecurity.webServer.maximumUploadBodyMib')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="number"
-                              value={clientMaxBodyMb}
-                              onChange={(e) => setClientMaxBodyMb(e.target.value)}
                               technicalLtr
                             />
                           )}

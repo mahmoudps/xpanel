@@ -24,6 +24,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
+import { LargestUpload } from '../LargestUpload.tsx'
 import { PhpGuardian } from '../server/HostWatch.tsx'
 import {
   ApiErrorBanner,
@@ -115,6 +116,8 @@ interface PhpManagePayload {
 interface PhpIniPayload {
   readonly version: string | null
   readonly ini: Record<string, string>
+  /** The web server's largest upload, which every pool takes for both upload sizes. */
+  readonly clientMaxBodyMb: number
   readonly previewText: string
   readonly revision: string
   readonly updatedAt: string | null
@@ -122,8 +125,6 @@ interface PhpIniPayload {
 
 const INI_KEYS = [
   'memory_limit',
-  'upload_max_filesize',
-  'post_max_size',
   'max_execution_time',
   'max_input_vars',
   'display_errors',
@@ -698,6 +699,11 @@ export function PhpPage(props: WorkspacePageProps) {
                               )}
                             </Field>
                           ))}
+                          <LargestUpload
+                            mb={iniData?.clientMaxBodyMb}
+                            label="upload_max_filesize, post_max_size"
+                            className="sm:col-span-2"
+                          />
                         </div>
                         <div className="flex flex-wrap gap-2">
                           <Button

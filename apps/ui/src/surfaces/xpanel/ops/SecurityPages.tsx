@@ -10,7 +10,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { isCertificatePem, PASSWORD_MIN, privateKeyMessage } from '../../../lib/form-rules.ts'
-import { formatBytes, formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatDateTime, formatDuration, formatMib, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -925,7 +925,6 @@ interface AccountWafView {
   readonly server: {
     readonly requestsPerSecond: number
     readonly burst: number
-    readonly maxBodyMb: number
     readonly deniedResponse: number
     readonly modsecurity: boolean
     readonly lists: { readonly addresses: number; readonly paths: number; readonly userAgents: number }
@@ -934,6 +933,7 @@ interface AccountWafView {
     readonly crsVersion: string | null
     readonly active: { readonly lists: boolean | null; readonly modsecurity: boolean | null }
   } | null
+  readonly clientMaxBodyMb: number
   readonly revision: string
   readonly domains: readonly { readonly domain: string; readonly modsecurity: boolean }[]
 }
@@ -967,8 +967,8 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'body',
-      label: translate(locale, 'xpanelOps.security.maxRequestBody'),
-      value: data?.server ? formatBytes(data.server.maxBodyMb * 1024 ** 2, locale) : '—',
+      label: t('common.largestUpload'),
+      value: data ? formatMib(data.clientMaxBodyMb, locale) : '—',
     },
   ], [data, locale, t])
 

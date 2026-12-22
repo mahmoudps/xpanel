@@ -1924,7 +1924,6 @@ pub struct PanelTemporaryLogins {
 pub struct SecWafPolicy {
     pub requests_per_second: Option<u32>,
     pub burst: Option<u32>,
-    pub max_body_mb: Option<u32>,
     pub denied_response: u16,
     pub deny_ips: Vec<String>,
     pub deny_paths: Vec<String>,
@@ -1937,7 +1936,6 @@ impl Default for SecWafPolicy {
         Self {
             requests_per_second: None,
             burst: None,
-            max_body_mb: Some(128),
             denied_response: 403,
             deny_ips: Vec::new(),
             deny_paths: Vec::new(),

@@ -65,6 +65,11 @@ export function formatBytes(
   return isolate(bytesText(bytes, locale, mode, fractionDigits), locale)
 }
 
+/** A size that is set in MiB, exactly as it is set: `formatBytes` rounds. */
+export function formatMib(mib: number, locale: LocaleCode): string {
+  return isolate(`${formatNumber(mib, locale)}\u00a0MiB`, locale)
+}
+
 /**
  * How full a file system is, as `df` and the disk alerts count it: used of what programs may use.
  * The blocks kept for root are left out, so `usedBytes / totalBytes` is always a little lower.

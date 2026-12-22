@@ -4,6 +4,7 @@
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::{
     Account, ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, SiteType,
     XpanelError,
@@ -578,6 +579,8 @@ pub fn render_apache_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Re
         "HostnameLookups Off".to_string(),
         "KeepAlive Off".to_string(),
         format!("Timeout {}", w.timeout_sec),
+        // Apache refuses more than 1 GiB on its own.
+        format!("LimitRequestBody {}", w.client_max_body_mb * BYTES_PER_MB),
     ]);
     if let Some(mem_mb) = w.rlimit_mem_mb {
         lines.push(format!("RLimitMEM {}", mem_mb * 1_048_576));
@@ -1754,6 +1757,12 @@ pub fn render_ols_server_base(settings: &ServerSettings, os: &XpanelOsProfile) -
         "accessControl",
         &[ols_kv("allow", "ALL, 127.0.0.1T, ::1T")?],
     ));
+    // OpenLiteSpeed refuses more than 2047 MiB on its own.
+    let upload_mb = assert_web_directives(settings)?.client_max_body_mb;
+    lines.extend(ols_block(
+        "tuning",
+        &[ols_kv("maxReqBodySize", &format!("{upload_mb}M"))?],
+    ));
     Ok(format!("{}\n", lines.join("\n")))
 }
 
@@ -2021,6 +2030,20 @@ mod ols_tests {
                 .unwrap();
         assert_eq!(file.path, "/usr/local/lsws/conf/httpd_config.conf");
         assert_eq!(file.mode, 0o644);
+        // Neither engine keeps a limit of its own below the one nginx holds.
+        let mut large = settings(Engine::Openlitespeed);
+        large.web = Some(crate::types::ServerWebSettings {
+            client_max_body_mb: 4096,
+            ..Default::default()
+        });
+        let ols = render_ols_server_base(&large, &os).unwrap();
+        assert!(ols.contains("maxReqBodySize          4096M\n"), "{ols}");
+        large.engine = Engine::Apache;
+        let apache = render_apache_base(&large, &os).unwrap().content;
+        assert!(
+            apache.contains("\nLimitRequestBody 4294967296\n"),
+            "{apache}"
+        );
         let processor = |tag: &str| {
             format!(
                 "extprocessor lsphp-alice-{tag} {{
@@ -2066,6 +2089,9 @@ group                   nogroup
 useIpInProxyHeader      2
 accessControl {{
   allow                   ALL, 127.0.0.1T, ::1T
+}}
+tuning {{
+  maxReqBodySize          128M
 }}
 
 listener xpanel-backend {{

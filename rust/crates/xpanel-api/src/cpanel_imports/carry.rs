@@ -657,7 +657,8 @@ pub(super) fn remote_hosts(
 
 /// The PHP settings a site set at the source (`domains[].phpIni`) that a site may set here,
 /// added to its PHP settings, each checked on its own; every other one is named.
-pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, report: &mut Report) {
+/// An upload size above the server's largest upload stays the site's own and runs as that limit.
+pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, upload_mb: u64, report: &mut Report) {
     let name = domain["name"].as_str().unwrap_or_default();
     for (key, raw) in domain["phpIni"].as_object().into_iter().flatten() {
         let subject = format!("{name} {key}");
@@ -675,7 +676,15 @@ pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, report: &mut Report
         match xpanel_os::validate::sanitize_php_ini(&one, None) {
             Ok(clean) => {
                 let here = clean.get(key).cloned().unwrap_or_default();
-                if here == value {
+                if xpanel_os::validate::assert_upload_sizes(&clean, upload_mb).is_err() {
+                    report.converted(
+                        "php-setting",
+                        &subject,
+                        Some(value),
+                        &format!("{upload_mb}M"),
+                        "php-setting-limited: this is the largest upload this server allows a site",
+                    );
+                } else if here == value {
                     report.same("php-setting", &subject, Some(value), &here);
                 } else {
                     report.converted(
@@ -1310,6 +1319,33 @@ mod tests {
             { "part": "$header_from:", "match": "matches", "val": "^a" },
         ], "actions": [{ "action": "save", "dest": "/dev/null" }] });
         assert!(cpanel_rule(&regex).is_err());
+    }
+
+    #[test]
+    fn an_upload_size_above_the_servers_limit_is_kept_and_reported_as_the_limit() {
+        let mut php = PhpSettings {
+            version: "8.3".to_owned(),
+            handler: xpanel_core::PhpHandler::Fpm,
+            fpm: crate::server_php::built_in_pool(),
+            ini: BTreeMap::new(),
+        };
+        let site = json!({ "name": "a.test",
+            "phpIni": { "upload_max_filesize": "512M", "post_max_size": "64M" } });
+        let mut report = Report::new("bob");
+        php_ini(&mut php, &site, 128, &mut report);
+        assert_eq!(php.ini["upload_max_filesize"], "512M");
+        let mut result = json!({});
+        report.append_to(&mut result);
+        let row = |key: &str| {
+            let rows = result["mapping"].as_array().unwrap();
+            rows.iter()
+                .find(|r| r.to_string().contains(key))
+                .unwrap()
+                .to_string()
+        };
+        assert!(row("upload_max_filesize").contains("php-setting-limited"));
+        assert!(row("upload_max_filesize").contains("\"128M\""));
+        assert!(!row("post_max_size").contains("php-setting-limited"));
     }
 
     #[test]

@@ -7,6 +7,8 @@ use xpanel_core::rules::{
     DB_NAME_MAX, DB_USER_MAX, DOMAIN_LABEL_MAX, DOMAIN_MAX, EMAIL_LOCAL_MAX, EMAIL_MAX,
     NameValidator, USERNAME_MAX,
 };
+use xpanel_core::telemetry::BYTES_PER_MB;
+use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
 use xpanel_core::{
     ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, XpanelError,
 };
@@ -2750,6 +2752,35 @@ pub fn sanitize_php_ini(
     Ok(out)
 }
 
+/// Refuses a site's own upload size above the server's largest upload, which nginx enforces.
+pub fn assert_upload_sizes(ini: &BTreeMap<String, String>, limit_mb: u64) -> Result<()> {
+    for key in UPLOAD_SIZE_DIRECTIVES {
+        if let Some(value) = ini.get(key)
+            && parse_ini_size(value).is_some_and(|bytes| bytes > limit_mb * BYTES_PER_MB)
+        {
+            return Err(validation_err(format!(
+                "{key} {value} is above this server's upload limit of {limit_mb} MiB"
+            ))
+            .on_field(key));
+        }
+    }
+    Ok(())
+}
+
+/// The upload sizes PHP runs a site with: its own where lower, else the server's largest upload.
+pub fn limit_upload_sizes(ini: &mut BTreeMap<String, String>, limit_mb: u64) {
+    let mut most = (limit_mb * BYTES_PER_MB, format!("{limit_mb}M"));
+    for key in UPLOAD_SIZE_DIRECTIVES {
+        let own = ini.get(key).and_then(|v| Some((parse_ini_size(v)?, v)));
+        if let Some((bytes, value)) = own
+            && bytes < most.0
+        {
+            most = (bytes, value.clone());
+        }
+        ini.insert(key.to_owned(), most.1.clone());
+    }
+}
+
 pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSettings> {
     if let Limit::Bounded(0) = php_workers_cap {
         return Err(validation_err("plan phpWorkers cap is invalid"));
@@ -2950,7 +2981,7 @@ pub fn validate_server_web_settings(w: &ServerWebSettings) -> Result<ServerWebSe
             "timeoutSec must be an integer from 1 to 3600",
         ));
     }
-    if !(1..=10240).contains(&w.client_max_body_mb) {
+    if !(1..=MAX_UPLOAD_MB).contains(&w.client_max_body_mb) {
         return Err(validation_err(
             "clientMaxBodyMb must be an integer from 1 to 10240",
         ));
@@ -3294,6 +3325,42 @@ pub fn to_systemd_io_device(d: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_uploads_within_the_servers_limit_and_never_a_file_above_its_request() {
+        let sized = |own: &[(&str, &str)]| {
+            let mut ini: BTreeMap<String, String> = own
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            limit_upload_sizes(&mut ini, 128);
+            assert!(sanitize_php_ini(&ini, None).is_ok(), "{ini:?}");
+            (
+                ini["upload_max_filesize"].clone(),
+                ini["post_max_size"].clone(),
+            )
+        };
+        let pair = |upload: &str, post: &str| (upload.to_owned(), post.to_owned());
+        assert_eq!(sized(&[]), pair("128M", "128M"));
+        assert_eq!(
+            sized(&[("upload_max_filesize", "32M")]),
+            pair("32M", "128M")
+        );
+        assert_eq!(sized(&[("post_max_size", "16m")]), pair("16m", "16m"));
+        assert_eq!(
+            sized(&[("upload_max_filesize", "1G"), ("post_max_size", "2G")]),
+            pair("128M", "128M")
+        );
+
+        let own = |v: &str| BTreeMap::from([("upload_max_filesize".to_owned(), v.to_owned())]);
+        assert!(assert_upload_sizes(&own("128M"), 128).is_ok());
+        let refused = assert_upload_sizes(&own("129M"), 128).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "upload_max_filesize 129M is above this server's upload limit of 128 MiB"
+        );
+        assert_eq!(refused.detail["field"], "upload_max_filesize");
+    }
 
     #[test]
     fn database_names_may_hold_capitals_but_not_the_username() {

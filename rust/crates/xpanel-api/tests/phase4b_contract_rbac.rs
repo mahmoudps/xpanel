@@ -857,6 +857,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                                 .collect(),
                             mariadb_read: true,
                             events_run: true,
+                            upload_mb: 128,
                         };
                         let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req, &server)
                             .unwrap();
@@ -10421,6 +10422,41 @@ async fn server_php_settings_are_saved_bound_and_applied() {
         BTreeMap::from([("memory_limit".to_owned(), "256M".to_owned())])
     );
 
+    // Both upload sizes follow the web server's largest upload: shown here, never saved here.
+    assert_eq!(applied["clientMaxBodyMb"], json!(128));
+    let preview = applied["previewText"].as_str().unwrap();
+    assert!(
+        preview.contains("post_max_size = 128M\nupload_max_filesize = 128M\n"),
+        "{preview}"
+    );
+    for path in ["/api/server/php/ini/preview", "/api/server/php/ini/apply"] {
+        let mut body = json!({ "version": "8.3", "ini": { "post_max_size": "8M" } });
+        if path.ends_with("apply") {
+            body["expectedRevision"] = applied["revision"].clone();
+        }
+        let (st, refused) = call(Method::POST, path, Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(refused.to_string().contains("Web server page"), "{refused}");
+    }
+
+    // The firewall shows the same value read-only and refuses it as a field of its own.
+    let (_, waf) = call(Method::GET, "/api/server/sec/waf", None).await;
+    assert_eq!(waf["clientMaxBodyMb"], json!(128));
+    assert!(waf["policy"].get("maxBodyMb").is_none(), "{waf}");
+    let mut policy = waf["policy"].clone();
+    policy["maxBodyMb"] = json!(64);
+    let (st, refused) = call(
+        Method::PUT,
+        "/api/server/sec/waf",
+        Some(json!({ "expectedRevision": waf["revision"], "policy": policy })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().contains("unknown field maxBodyMb"),
+        "{refused}"
+    );
+
     // Function exceptions: granted, then revoked, each bound to the list read.
     let (_, manage) = call(Method::GET, "/api/server/php/manage", None).await;
     let (st, granted) = call(Method::POST, "/api/server/php/exceptions", Some(json!({ "account": "alice", "functions": ["exec"], "reason": "image tool", "expectedRevision": manage["exceptionsRevision"] }))).await;
@@ -10511,6 +10547,59 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "above the plan memory: {over}");
+    let (st, over) = authed_request(
+        &router,
+        EntryPoint::Xpanel,
+        Method::POST,
+        "/api/account/php/ini/apply",
+        &cookie,
+        Some(&csrf),
+        Some(json!({ "domainId": view["domainId"], "ini": { "upload_max_filesize": "129M" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{over}");
+    assert!(
+        over.to_string()
+            .contains("upload_max_filesize 129M is above this server's upload limit of 128 MiB"),
+        "{over}"
+    );
+    assert_eq!(
+        over["fields"][0]["field"],
+        json!("upload_max_filesize"),
+        "{over}"
+    );
+    // The domain's own route takes no larger value either, and leaves the site as it was.
+    let (_, workspace) = authed_request(
+        &router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/domains",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    let mut php = workspace["domains"]
+        .as_array()
+        .and_then(|l| l.iter().find(|d| d["id"] == view["domainId"]))
+        .map(|d| d["php"].clone())
+        .unwrap();
+    php["ini"] = json!({ "post_max_size": "1G" });
+    let (st, over) = authed_request(
+        &router,
+        EntryPoint::Xpanel,
+        Method::PATCH,
+        &format!("/api/domains/{}", view["domainId"].as_str().unwrap()),
+        &cookie,
+        Some(&csrf),
+        Some(json!({ "expectedRevision": workspace["revision"], "php": php })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{over}");
+    assert!(
+        over.to_string().contains("upload limit of 128 MiB"),
+        "{over}"
+    );
     let (st, applied) = authed_request(&router, EntryPoint::Xpanel, Method::POST, "/api/account/php/ini/apply", &cookie, Some(&csrf), Some(json!({ "domainId": view["domainId"], "ini": { "memory_limit": "256M", "max_execution_time": "60" } }))).await;
     assert_eq!(st, StatusCode::OK, "{applied}");
     let store = test_store(&fix);

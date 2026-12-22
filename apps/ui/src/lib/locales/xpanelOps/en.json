@@ -358,7 +358,9 @@
     "removePackage": "Remove package",
     "packageRemovedSitesStop": "The package is removed from your account. Sites that load it stop working until you install it again.",
     "phpPackages": "PHP packages",
-    "perlModules": "Perl modules"
+    "perlModules": "Perl modules",
+    "uploadUpToServerLimit": "At most {limit}, the server's upload limit.",
+    "uploadRunsAtServerLimit": "The server's limit is {limit}, so the site runs with that."
   },
   "perlModules": {
     "startedBackground": "Started in the background",
@@ -482,7 +484,6 @@
     "serverModsecurity": "Server ModSecurity",
     "owaspCrsVersion": "OWASP CRS version",
     "rateLimitReqS": "Rate limit (req/s)",
-    "maxRequestBody": "Max request body",
     "wafProtection": "WAF protection",
     "wafSettingUpdated": "WAF setting updated",
     "blockedRule": "Blocked rule",

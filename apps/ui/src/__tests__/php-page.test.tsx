@@ -20,7 +20,7 @@ const payloads: Record<string, unknown> = {
     state: 'read', revision: 'r1', defaultVersion: '8.3', versions: [], installable: [], domains: [],
     exceptions: [], exceptionsRevision: 'e1',
   },
-  '/api/server/php/ini': { version: '8.3', ini: {}, previewText: '', revision: 'i1', updatedAt: null },
+  '/api/server/php/ini': { version: '8.3', ini: {}, clientMaxBodyMb: 128, previewText: '', revision: 'i1', updatedAt: null },
 }
 
 function serve(failing: readonly string[]) {

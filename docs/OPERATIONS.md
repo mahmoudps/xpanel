@@ -347,6 +347,26 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **Service passwords.** Mailbox, FTP and Web Disk passwords are stored as `{SHA512-CRYPT}` hashes, the one scheme every supported Dovecot and Pure-FTPd reads (EL 9 Dovecot has no `ARGON2ID`). Panel sign-ins stay Argon2id. Hashes saved as `{ARGON2ID}` before this still verify in the panel and on Dovecot builds with libsodium; a new password replaces them.
 - **Directory Privacy.** The folder's `.htaccess` gets a `# BEGIN xPanel directory-privacy` block and the users go to `~/.htpasswds/<folder>/passwd` as SHA-512-crypt hashes. Both files are written by the confined account file helper, as the account and beneath its home, never by root. A hand-edited block, other access rules at the same level or an unknown password file line stop the save until reviewed.
 
+### Largest upload to a site
+
+xWHM → Service configuration → Web server, tab *Engine & workers*, holds the one limit for every site: `clientMaxBodyMb`
+of the web server settings, 1 to 10240 MiB, 128 when it was never saved.
+
+- nginx has it once, as `client_max_body_size` of its `http` block; no site block repeats it. Apache (`LimitRequestBody`)
+  and OpenLiteSpeed (`maxReqBodySize`) get the same value, because each refuses large requests on its own (1 GiB and
+  2047 MiB).
+- Every PHP pool gets it as `post_max_size` and `upload_max_filesize`, phpMyAdmin's included. A site may set lower values
+  on its PHP page. A higher one is refused with the limit in the message; one saved before the limit was lowered stays
+  saved, runs as the limit, and the page says so. The server's php.ini holds neither value.
+- A `.user.ini` can lower them for its folder. PHP also takes a higher value there, but nginx still answers a larger
+  request with 413; the review of an import names such files (`php-uploads-limited`).
+- The firewall pages show the value and do not set it. The panel's own ports (2083, 2087, 2096), Web Disk and CalDAV keep
+  limits of their own.
+
+The first start of a release with this setting moves the firewall's former `maxBodyMb` into it (no limit becomes 10240)
+and drops the two values from the server's php.ini; what it replaced is in `server/upload-limit-backups/`. A server that
+is not set up yet keeps the value in the firewall's file until a start finds its settings.
+
 ### Web application firewall
 
 ModSecurity runs in nginx, in front of every hosted website. Requests to the panels, the Web Disk and

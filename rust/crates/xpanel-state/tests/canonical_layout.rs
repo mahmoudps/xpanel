@@ -14,7 +14,7 @@ use xpanel_state::{
     MailRoutingState, MutationOptions, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
     NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser, NginxWorkers,
     PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry, ServerSettings,
-    ServiceUserServices, StateStore, TeamFile,
+    ServerWebSettings, ServiceUserServices, StateStore, TeamFile,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -986,6 +986,112 @@ fn feature_list_cutover_keeps_originals_and_changes_each_scope_once() {
     ] {
         assert!(xpanel_state::validate::validate_feature_keys(&[key.to_owned()]).is_err());
     }
+}
+
+fn web_settings(client_max_body_mb: u64) -> ServerWebSettings {
+    serde_json::from_value(serde_json::json!({
+        "timeoutSec": 300, "clientMaxBodyMb": client_max_body_mb, "tlsProtocols": ["TLSv1.3"],
+        "tlsCiphers": "HIGH", "gzip": { "enabled": true, "level": 1 },
+        "directoryIndex": ["index.php"], "rlimitMemMb": null, "rlimitCpuSec": null,
+        "includes": { "apachePreMain": "", "apachePreVhost": "", "apachePostVhost": "", "nginxHttp": "" },
+    }))
+    .unwrap()
+}
+
+/// The firewall's file as releases before the one upload limit wrote it.
+fn write_firewall(root: &Path, limit: serde_json::Value) {
+    fs::create_dir_all(root.join("server")).unwrap();
+    let record = serde_json::json!({ "version": 1, "updatedAt": "2026-12-01T00:00:00.000Z",
+        "policy": { "requestsPerSecond": 20, "burst": 5, "maxBodyMb": limit, "deniedResponse": 403,
+            "denyIps": [], "denyPaths": [], "denyUserAgents": [], "modsecurity": true } });
+    fs::write(root.join("server/sec-waf.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn the_firewalls_body_limit_becomes_the_web_servers_largest_upload_once() {
+    for (limit, saved_web, expected) in [
+        (serde_json::json!(64), Some(web_settings(512)), 64),
+        (serde_json::json!(64), None, 64),
+        (serde_json::Value::Null, Some(web_settings(512)), 10_240),
+        (serde_json::json!(40_000), None, 10_240),
+    ] {
+        let tmp = TempStateDir::new();
+        let store = StateStore::from_root(tmp.path());
+        let opts = MutationOptions::default();
+        // Written as an earlier release did: the server's php.ini still holds the two sizes.
+        let mut settings = sample_server_settings();
+        settings.web = saved_web.clone();
+        store.save_server_settings(&settings, None, &opts).unwrap();
+        let rel = paths::server_record(ServerRecord::Settings);
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(tmp.path().join(&rel)).unwrap()).unwrap();
+        record["settings"]["phpIni"] = serde_json::json!({ "8.3": {
+            "memory_limit": "256M", "upload_max_filesize": "2M", "post_max_size": "8M" } });
+        store.write_json(&rel, &record, 0o600, &opts).unwrap();
+        write_firewall(tmp.path(), limit.clone());
+
+        assert!(store.migrate_upload_limit(&web_settings(128)).unwrap());
+        let after = store.get_server_settings().unwrap().unwrap().settings;
+        assert_eq!(after.web.unwrap().client_max_body_mb, expected, "{limit}");
+        assert_eq!(
+            after.php_ini.unwrap()["8.3"],
+            BTreeMap::from([("memory_limit".to_owned(), "256M".to_owned())])
+        );
+        let firewall = fs::read_to_string(tmp.path().join("server/sec-waf.json")).unwrap();
+        assert!(!firewall.contains("maxBodyMb"));
+        assert_eq!(store.get_sec_waf().unwrap().unwrap().policy.burst, Some(5));
+
+        // The replaced values stay in a backup, and a later start changes nothing.
+        let backups: Vec<_> = fs::read_dir(tmp.path().join("server/upload-limit-backups"))
+            .unwrap()
+            .collect::<std::io::Result<_>>()
+            .unwrap();
+        assert_eq!(backups.len(), 1);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(backups[0].path()).unwrap()).unwrap();
+        assert_eq!(kept["maxBodyMb"], limit);
+        assert_eq!(
+            kept["clientMaxBodyMb"],
+            serde_json::json!(saved_web.map(|w| w.client_max_body_mb))
+        );
+        assert_eq!(kept["phpIni"]["8.3"]["post_max_size"], "8M");
+        let revision = store.authority().unwrap().revision;
+        assert!(!store.migrate_upload_limit(&web_settings(128)).unwrap());
+        assert_eq!(store.authority().unwrap().revision, revision);
+    }
+}
+
+#[test]
+fn the_firewalls_body_limit_waits_for_the_server_settings_and_then_moves() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    write_firewall(tmp.path(), serde_json::json!(64));
+    assert!(!store.migrate_upload_limit(&web_settings(128)).unwrap());
+    let firewall = fs::read_to_string(tmp.path().join("server/sec-waf.json")).unwrap();
+    assert!(firewall.contains("\"maxBodyMb\":64"));
+    assert!(store.get_sec_waf().unwrap().is_some(), "still readable");
+
+    store
+        .save_server_settings(&sample_server_settings(), None, &MutationOptions::default())
+        .unwrap();
+    assert!(store.migrate_upload_limit(&web_settings(128)).unwrap());
+    let web = store.get_server_settings().unwrap().unwrap().settings.web;
+    assert_eq!(web.unwrap().client_max_body_mb, 64);
+}
+
+#[test]
+fn the_servers_php_ini_takes_no_upload_size_of_its_own() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let mut settings = sample_server_settings();
+    settings.php_ini = Some(BTreeMap::from([(
+        "8.3".to_owned(),
+        BTreeMap::from([("post_max_size".to_owned(), "8M".to_owned())]),
+    )]));
+    let refused = store
+        .save_server_settings(&settings, None, &MutationOptions::default())
+        .unwrap_err();
+    assert!(refused.message.contains("Web server page"), "{refused:?}");
 }
 
 #[test]

@@ -1526,6 +1526,7 @@ fn build(
         .collect();
     let planned = list(&plan["domains"]);
     let primary = account.primary_domain.clone();
+    let upload_mb = crate::server_settings::largest_upload_mb(store)?;
     if let Some(p) = planned.iter().find(|d| d["name"] == primary.as_str()) {
         let root = doc_root(p)?;
         let (pid, _) = domains[&primary].clone();
@@ -1537,7 +1538,7 @@ fn build(
                     .get_domain_by_id(&pid)?
                     .ok_or_else(|| unchanged(ErrorCode::NotFound, "domain not found"))?
                     .php;
-                carry::php_ini(&mut php, p, &mut report);
+                carry::php_ini(&mut php, p, upload_mb, &mut report);
                 Ok(php)
             })
             .transpose()?;
@@ -1571,7 +1572,7 @@ fn build(
         let kind_name = d["kind"].as_str().unwrap_or_default();
         report.same("domain", &name, Some(kind_name), kind_name);
         let mut php = php_for(store, observed, d["phpVersion"].as_str());
-        carry::php_ini(&mut php, &d, &mut report);
+        carry::php_ini(&mut php, &d, upload_mb, &mut report);
         let created = store.create_domain(
             &NewDomain {
                 account_id: aid.clone(),

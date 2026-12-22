@@ -876,7 +876,9 @@ The same plan fields carry these for every panel; a reader fills them from what 
   the files (`htaccess-php-settings`), the settings a `.user.ini` cannot hold (`php_admin_*`, a setting inside
   `<Files>` or another section; `php-settings-not-carried`), a file above every site's folder, where PHP-FPM reads
   no `.user.ini` (`php-settings-above-site`), and a file whose sections do not pair up, which is left as it is
-  (`htaccess-php-unread`). A sync writes no new `.user.ini`.
+  (`htaccess-php-unread`). A sync writes no new `.user.ini`. A `.user.ini` that asks for a larger upload than this
+  server lets in stays as it is and is named (`php-uploads-limited`); a domain's own size above the limit is kept and
+  reported as the limit it runs with (`php-setting-limited`).
 - **Hard links in the first walk.** The walk that surveys an archive before it is read (`Walk::tar`) took a hard
   link's size for data, as the `tar` crate does: the lab's cPanel account (1.4 GB, two linked mails) stopped there
   with "numeric field was not a number". It reads a hard link as the entry without data that

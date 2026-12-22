@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
+use xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES;
 use xpanel_core::{
     AccountStatus, ApacheMpm, DomainKind, EntryPoint, ErrorCode, Id, Limit, Result, SiteType,
     XpanelError,
@@ -2888,6 +2889,17 @@ pub fn validate_server_php_ini(
     Ok(out)
 }
 
+/// The two upload sizes are not values of the server's php.ini: every pool takes them from the
+/// largest upload of the web server settings.
+pub fn refuse_server_upload_sizes(ini: &BTreeMap<String, String>) -> Result<()> {
+    if UPLOAD_SIZE_DIRECTIVES.iter().any(|k| ini.contains_key(*k)) {
+        return Err(validation(
+            "post_max_size and upload_max_filesize follow the largest upload to a site; change it on the Web server page",
+        ));
+    }
+    Ok(())
+}
+
 fn assert_php_version_shape(version: &str) -> Result<()> {
     let parts: Vec<&str> = version.split('.').collect();
     if parts.len() != 2
@@ -4208,7 +4220,6 @@ pub fn validate_sec_waf_policy(p: &SecWafPolicy) -> Result<SecWafPolicy> {
     Ok(SecWafPolicy {
         requests_per_second: p.requests_per_second,
         burst: p.burst,
-        max_body_mb: p.max_body_mb,
         denied_response: p.denied_response,
         deny_ips,
         deny_paths: p.deny_paths.clone(),
