@@ -485,7 +485,6 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
 const UNCONVERTED = {
-  'xpanel/general': `/home?view=overview`,
   'xwhm/monitoring': `/whm/monitoring/processes`,
   'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
     /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy

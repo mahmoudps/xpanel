@@ -58,7 +58,7 @@ const BOUNDED = {
 // Lists the server itself keeps short, or that are short on every server: the call, how many, and which list if not all.
 const SHORT_LISTS = [
   [/plugin/, 5], [/\/server\/support$/, 10], [/\/mail-log\/monitor/, 10], [/\/change-log$/, 10, 'entries'], [/\/isolation\/policy$/, 5], [/\/intrusion$/, 16, 'jails'],
-  [/\/(?:antivirus|virus-scan)$/, 10, 'scans'], [/\/web-stack$/, 3, 'profiles'], [/\/backups\/workspace/, 4, 'destinations'], [/\/host-tools\/swap$/, 2], [/\/account\/website-backups/, 10, 'backups'], [/\/server\/assistant$/, 1, 'allowList'],
+  [/\/(?:antivirus|virus-scan)$/, 10, 'scans'], [/\/web-stack$/, 3, 'profiles'], [/\/backups\/workspace/, 4, 'destinations'], [/\/host-tools\/swap$/, 2], [/\/account\/website-backups/, 10, 'backups'], [/\/account\/home$/, 8, 'recentAudit'], [/\/server\/assistant$/, 1, 'allowList'],
   [/\/transfers\/credentials$/, 3], [/\/backups\/workspace/, 3, 'profiles'],
 ]
 // Real answers that name what else runs on this machine and change from run to run: the audit uses generated ones.
