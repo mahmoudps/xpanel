@@ -95,6 +95,16 @@ async function exercise(browser, language, theme) {
               messages: [], page: { totalMatches: 0, nextCursor: null },
             } })
           }
+          if (path === '/api/webmail/search' && url.searchParams.get('q') === 'linked') {
+            return route.fulfill({ json: {
+              context: { mailbox, folder, query: 'linked', uidValidity: 7 },
+              messages: rows.slice(2, 4), page: { limit: 25, totalMatches: 2, nextCursor: null },
+            } })
+          }
+          if (path === '/api/webmail/search-message') {
+            const found = rows.find(item => item.uid === Number(url.searchParams.get('uid')))
+            return route.fulfill({ json: { context: { mailbox, folder, uidValidity: 7 }, message: { ...found, body: 'Example text' }, bodyTruncated: false } })
+          }
           const row = rows.find(item => path === '/api/webmail/inbox/' + item.uid)
           if (row) {
             opened.push(row.uid)
@@ -168,6 +178,14 @@ async function exercise(browser, language, theme) {
     await button(list, ar ? 'مسح البحث' : 'Clear search').click()
     await expect(list).toContainText(range(25, 26))
     await expect(search).toBeFocused()
+    // A search opened by a link offers what the same results offer inside the page.
+    await page.goto(origin + '/mail/inbox?q=linked')
+    await expect(list).toContainText(range(2, 2))
+    await expect(article).toHaveAccessibleName('Subject #3')
+    await expect(button(list, ar ? 'تمييز بنجمة' : 'Star message')).toHaveCount(2)
+    for (const name of ar ? ['نقل إلى', 'نقل إلى المهملات'] : ['Move to', 'Move to Trash']) await expect(button(article, name)).toBeEnabled()
+    await list.locator('[data-row-select]').first().check()
+    for (const name of ar ? ['الأرشيف', 'حذف'] : ['Archive', 'Delete']) await expect(button(main.locator('[data-bulk-bar]'), name)).toBeEnabled()
     await page.goto(origin + '/mail/inbox?uid=2')
     await expect(article).toHaveAccessibleName('Subject #2')
     await button(list, ar ? 'تحديث' : 'Refresh').click()
