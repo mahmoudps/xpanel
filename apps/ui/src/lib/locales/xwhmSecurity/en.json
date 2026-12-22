@@ -50,13 +50,13 @@
     "selectHostedAccountScanUsing": "Select a hosted account to scan using the configured directory scope.",
     "targetAccount": "Target account",
     "infectedFileFindings": "Infected file findings",
-    "quarantine": "Quarantine"
+    "quarantine": "Quarantine",
+    "lastScansShown": "The last 10 scans"
   },
   "common": {
     "saveFailed": "Save failed",
     "account": "Account",
     "result": "Result",
-    "actions": "Actions",
     "unverified": "Unverified",
     "confirmConnectivity": "Confirm connectivity",
     "saveRefused": "Save refused",
@@ -90,7 +90,8 @@
     "notInstalled": "Not installed",
     "protected": "Protected",
     "removeRule": "Remove rule",
-    "tlsCipherSuite": "TLS cipher suite"
+    "tlsCipherSuite": "TLS cipher suite",
+    "partlyDone": "Done: {done} of {total}. Not confirmed: {names}. {reason}"
   },
   "trafficEvidence": {
     "observedTraffic": "Observed traffic",
@@ -239,8 +240,8 @@
     "enforceMinimumPasswordScoresSession": "Enforce minimum password scores, session timeouts, and security question IP checks.",
     "defaultMinimumPasswordStrength0100": "Default minimum password strength (0-100)",
     "roundedUpMultiples5": "Rounded up to multiples of 5.",
-    "sessionIdleTimeoutMinMax": "Session idle timeout (min, max 30)",
-    "absoluteSessionLifetimeHoursMax": "Absolute session lifetime (hours, max 24)",
+    "idleTimeoutMinMax": "Idle timeout (min, max 30)",
+    "sessionLimitHoursMax": "Session limit (hours, max 24)",
     "settingCouldNotRead": "This setting could not be read.",
     "requireSecurityQuestionsUnverifiedIp": "Require security questions on unverified IP addresses",
     "clearUsersSecurityQuestions": "Clear a user's security questions",
@@ -309,6 +310,7 @@
     "selectAccount": "Select account",
     "noteOptional": "Note (optional)",
     "addException": "Add exception",
+    "noExceptions": "No exceptions. The switches apply to every account.",
     "removeAccount": "Remove {account}",
     "accountIsolationPoliciesApplied": "Account isolation policies applied",
     "loginViewInstalled": "The login view is installed",
@@ -594,7 +596,6 @@
     "source": "Source",
     "any": "Any",
     "action": "Action",
-    "controls": "Controls",
     "moveRuleUp": "Move rule up",
     "moveRuleDown": "Move rule down",
     "deleteRule": "Delete rule",
@@ -647,6 +648,25 @@
     "comment": "Comment",
     "deleteFirewallRule": "Delete firewall rule",
     "firewallChangesOnceRuleComes": "The firewall changes at once. The rule comes back by itself unless you confirm the connection in time."
+  },
+  "prefixLists": {
+    "savedLists": "Saved prefix lists",
+    "noLists": "No saved lists yet.",
+    "newList": "New list",
+    "editName": "Edit {name}",
+    "openName": "Open {name}",
+    "entriesCount": "Addresses: {count}",
+    "noRule": "No rule",
+    "nameRule": "Use lowercase letters, digits and _, up to 24, starting with a letter.",
+    "nameTaken": "This list is already saved. Open it to see its addresses; yours are added to them.",
+    "ruleDecides": "The rule of this list decides. To change it, delete the rule under Firewall rules, then choose here.",
+    "removesCount": "Saved addresses this removes: {count}",
+    "removeTitle": "Remove saved addresses from {name}: {count}",
+    "removedLoseAccess": "These addresses lose the access this list gives them. The firewall changes at once. The list comes back by itself unless you confirm the connection in time.",
+    "removedNotBlocked": "This list no longer blocks these addresses. The firewall changes at once. The list comes back by itself unless you confirm the connection in time.",
+    "removedNoRule": "No active rule uses this list, so nothing changes for these addresses now. The list comes back by itself unless you confirm the connection in time.",
+    "typedIsLost": "What you typed in the list form is lost.",
+    "emptyList": "An empty list matches no address: its rule opens nothing and blocks nothing."
   },
   "panelAccess": {
     "panelIpAllowlistsSaved": "Panel IP allowlists saved",
@@ -879,7 +899,6 @@
     "review": "Review",
     "actionNeeded": "Action needed",
     "informational": "Informational",
-    "remediation": "Remediation",
     "open": "Open",
     "okProtectedAttentionAttention": "{ok} protected · {attention} attention",
     "searchSecurityChecks": "Search security checks...",
@@ -1038,7 +1057,8 @@
     "opensshPublicKey": "OpenSSH public key",
     "startsSshed25519Sshrsa": "Paste the whole public key on one line. It starts with ssh-ed25519, ssh-rsa or ecdsa-sha2.",
     "removeRootSshKey": "Remove root SSH key",
-    "whoeverUsesKeyNoLonger": "Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again."
+    "whoeverUsesKeyNoLonger": "Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again.",
+    "newestAttemptsShown": "The newest 200 of the last 24 hours"
   },
   "firewallDraft": {
     "rulesWaitingReview": "Rules waiting for review",

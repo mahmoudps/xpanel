@@ -16,6 +16,7 @@ import {
 import { apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
+import { ConfirmationBand } from './shared.tsx'
 import './messages.ts'
 
 const LISTENERS = ['xpanel', 'xwhm', 'xmail'] as const
@@ -82,22 +83,19 @@ export function PanelAddress({ host, onChanged }: { readonly host: PanelBindingV
   return (
     <div className="space-y-6">
       {(moving || applied) && (
-        <Card className="border-warn-line bg-warn-soft">
-          <CardHeader
-            title={t('xwhmSecurity.panelAddress.confirmNewAddress')}
-            subtitle={deadline && <>{t('xwhmSecurity.panelAddress.withoutConfirmationPreviousAddressReturns')} <Bdi>{formatTs(deadline)}</Bdi></>}
-            actions={
-              <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" loading={busy === 'revert'} onClick={() => void settle('revert')}>{t('xwhmSecurity.panelAddress.returnPreviousAddress')}</Button>
-                <Button variant="primary" loading={busy === 'confirm'} disabled={host.applying} onClick={() => void settle('confirm')}>{t('xwhmSecurity.panelAddress.keepAddress')}</Button>
-              </div>
-            }
-          />
-          <CardBody className="space-y-2">
-            <p>{t('xwhmSecurity.panelAddress.openXwhmNewAddressSign')}</p>
-            {applied && <a className="inline-flex min-h-10 items-center font-medium text-accent" href={`${applied.origins.xwhm}/security/panel-access`}><Bdi>{applied.origins.xwhm}</Bdi></a>}
-          </CardBody>
-        </Card>
+        <ConfirmationBand
+          title={t('xwhmSecurity.panelAddress.confirmNewAddress')}
+          action={
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" loading={busy === 'revert'} onClick={() => void settle('revert')}>{t('xwhmSecurity.panelAddress.returnPreviousAddress')}</Button>
+              <Button variant="primary" loading={busy === 'confirm'} disabled={host.applying} onClick={() => void settle('confirm')}>{t('xwhmSecurity.panelAddress.keepAddress')}</Button>
+            </div>
+          }
+        >
+          {deadline && <p data-ds-ts="true">{t('xwhmSecurity.panelAddress.withoutConfirmationPreviousAddressReturns')} <Bdi className="whitespace-nowrap">{formatTs(deadline)}</Bdi></p>}
+          <p>{t('xwhmSecurity.panelAddress.openXwhmNewAddressSign')}</p>
+          {applied && <a className="inline-flex min-h-10 items-center font-medium text-accent" href={`${applied.origins.xwhm}/security/panel-access`}><Bdi>{applied.origins.xwhm}</Bdi></a>}
+        </ConfirmationBand>
       )}
       <Card>
         <CardHeader title={t('xwhmSecurity.panelAddress.panelAddress')} subtitle={t('xwhmSecurity.panelAddress.leaveNameEmptyUseServers')} />

@@ -14,9 +14,11 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { runOnAll } from './bulk.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -62,6 +64,9 @@ interface DomainProxyDetail {
   readonly rules: readonly DomainRuleRow[]
 }
 
+/** The most accounts one request may change. */
+const CACHE_LIMIT = 100
+
 export function NginxProxyPage(props: WorkspacePageProps) {
   const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
@@ -105,22 +110,29 @@ export function NginxProxyPage(props: WorkspacePageProps) {
     async (op: 'purge' | 'enable' | 'disable', rows: readonly ProxyAccountRow[]) => {
       setSaving(true)
       try {
-        const res = await apiPost<NginxProxyOverview & { changed: number; reconcile?: string | null }>(
-          '/api/server/nginx-proxy/cache',
-          {
+        const outcome = await runOnAll(
+          rows,
+          CACHE_LIMIT,
+          batch => apiPost<NginxProxyOverview & { changed: number; reconcile?: string | null }>('/api/server/nginx-proxy/cache', {
             op,
-            accounts: rows.map((r) => ({ username: r.username, expectedRevision: r.cache.revision })),
+            accounts: batch.map((r) => ({ username: r.username, expectedRevision: r.cache.revision })),
+          }),
+          (row) => row.username,
+          (replies) => {
+            const reconcile = replies.at(-1)?.reconcile
+            return {
+              tone: 'ok',
+              title: t('xwhmSecurity.nginxProxy.edgeCacheUpdatedCountAccounts', {
+                count: formatNum(replies.reduce((sum, reply) => sum + reply.changed, 0)),
+              }),
+              description: reconcile ? describeReconcile(reconcile, locale).label : undefined,
+            }
           },
+          t('xwhmSecurity.nginxProxy.cacheUpdateFailed'),
+          locale,
         )
         await loadOverview()
-        const rec = res.reconcile ? describeReconcile(res.reconcile, locale) : null
-        pushToast({
-          tone: 'ok',
-          title: t('xwhmSecurity.nginxProxy.edgeCacheUpdatedCountAccounts', {
-            count: formatNum(res.changed),
-          }),
-          description: rec?.label,
-        })
+        pushToast(outcome)
       } catch (err) {
         pushToast({
           tone: 'bad',
@@ -255,34 +267,37 @@ export function NginxProxyPage(props: WorkspacePageProps) {
             <span className="text-muted">—</span>
           ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={saving}
-              onClick={() => void handleBulkCache('purge', [row])}
-            >
-              {t('xwhmSecurity.nginxProxy.purge')}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void openDomain(row.primaryDomain)}
-            >
-              {t('xwhmSecurity.nginxProxy.rules')}
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, formatNum, formatTs, saving, handleBulkCache],
+    [t, formatNum, formatTs],
   )
+
+  const accountActions: readonly RowAction<ProxyAccountRow>[] = [
+    {
+      id: 'purge',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={saving}
+          onClick={() => void handleBulkCache('purge', [row])}
+        >
+          {t('xwhmSecurity.nginxProxy.purge')}
+        </Button>
+      ),
+    },
+    {
+      id: 'rules',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => void openDomain(row.primaryDomain)}
+        >
+          {t('xwhmSecurity.nginxProxy.rules')}
+        </Button>
+      ),
+    },
+  ]
 
   const bulkActions = useMemo<DataTableBulkAction<ProxyAccountRow>[]>(
     () => [
@@ -330,27 +345,25 @@ export function NginxProxyPage(props: WorkspacePageProps) {
           </span>
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<Globe className="size-3.5" aria-hidden="true" />}
-              onClick={() => void openDomain(row.name)}
-            >
-              {t('xwhmSecurity.nginxProxy.manageRules')}
-            </Button>
-          </div>
-        ),
-      },
     ],
     [t],
   )
+
+  const domainActions: readonly RowAction<ProxyDomainRow>[] = [
+    {
+      id: 'rules',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Globe className="size-3.5" aria-hidden="true" />}
+          onClick={() => void openDomain(row.name)}
+        >
+          {t('xwhmSecurity.nginxProxy.manageRules')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <SecurityPageShell
@@ -377,6 +390,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
               <DataTable
                 rows={overview?.accounts ?? []}
                 columns={accountColumns}
+                rowActions={accountActions}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.username}
                 selectable
@@ -397,6 +411,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
               <DataTable
                 rows={overview?.domains ?? []}
                 columns={domainColumns}
+                rowActions={domainActions}
                 getRowId={(row) => row.name}
                 getRowLabel={(row) => row.name}
                 searchPlaceholder={t('xwhmSecurity.common.searchDomains')}
@@ -444,9 +459,10 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                         <div className="font-mono text-[13px] font-semibold text-text">
                           <Bdi>{rule.path}</Bdi>
                         </div>
-                        <div className="font-mono text-[12px] text-muted truncate">
+                        <div className="font-mono text-[12px] text-muted wrap-anywhere">
                           <Bdi>{rule.target}</Bdi>
                         </div>
+                        {rule.refusal && <p className="mt-1 text-[13px] text-bad">{rule.refusal}</p>}
                       </div>
                       <Button
                         variant="ghost"

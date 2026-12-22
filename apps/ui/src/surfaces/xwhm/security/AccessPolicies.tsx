@@ -77,7 +77,7 @@ const GROUP = '/api/server/sec/admin-group'
 
 /** Hosting accounts that may become root with sudo. */
 export function AdminGroup() {
-  const { locale, t } = useI18n()
+  const { locale } = useI18n()
   const { pushToast } = useToast()
   const { data, error, reload } = useLiveResource(
     (signal) => apiGet<GroupView>(GROUP, { signal }),
@@ -120,15 +120,15 @@ export function AdminGroup() {
         columns={[
           { id: 'user', header: translate(locale, 'xwhmSecurity.accessPolicies.membersGroup', { group: data.group }), mobileRole: 'primary', sortValue: (row) => row.username, cell: (row) => <Bdi className="font-mono font-medium text-text">{row.username}</Bdi> },
           { id: 'kind', header: translate(locale, 'xwhmSecurity.common.kind'), mobileRole: 'secondary', cell: (row) => row.account ? translate(locale, 'xwhmSecurity.accessPolicies.hostingAccount') : translate(locale, 'xwhmSecurity.accessPolicies.systemUserManagedServer') },
-          {
-            id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-            cell: (row) => row.account && (
-              <Button size="sm" variant="danger" leadingIcon={<UserMinus className="size-4" />} onClick={() => setPending({ action: 'remove', username: row.username })}>
-                {translate(locale, 'xwhmSecurity.common.remove')}
-              </Button>
-            ),
-          },
         ]}
+        rowActions={[{
+          id: 'remove',
+          action: (row) => row.account && (
+            <Button size="sm" variant="danger" leadingIcon={<UserMinus className="size-4" />} onClick={() => setPending({ action: 'remove', username: row.username })}>
+              {translate(locale, 'xwhmSecurity.common.remove')}
+            </Button>
+          ),
+        }]}
       />
       <ConfirmDialog
         reversible

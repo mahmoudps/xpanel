@@ -487,11 +487,6 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 const UNCONVERTED = {
   'xpanel/general': `/home?view=overview`,
   'xwhm/monitoring': `/whm/monitoring/processes`,
-  'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
-    /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
-    /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
-    /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
-    /whm/security/sign-in`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview

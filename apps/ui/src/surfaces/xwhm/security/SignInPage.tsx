@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Plus, RefreshCw, Save, ShieldCheck, Trash2, Unlock } from 'lucide-react'
+import { ArrowRight, Plus, RefreshCw, Save, ShieldCheck, Trash2, Unlock } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -19,6 +19,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -481,28 +482,26 @@ export function SignInPage(props: WorkspacePageProps) {
           </span>
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={saving}
-              leadingIcon={<Unlock className="size-3.5" aria-hidden="true" />}
-              onClick={() => void handleUnlock(row)}
-            >
-              {t('xwhmSecurity.signIn.unlock')}
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, formatNum, formatTs, saving, handleUnlock],
+    [t, formatNum, formatTs],
   )
+
+  const lockoutActions: readonly RowAction<LockoutEntry>[] = [
+    {
+      id: 'unlock',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={saving}
+          leadingIcon={<Unlock className="size-3.5" aria-hidden="true" />}
+          onClick={() => void handleUnlock(row)}
+        >
+          {t('xwhmSecurity.signIn.unlock')}
+        </Button>
+      ),
+    },
+  ]
 
   const oidcColumns = useMemo<DataTableColumn<OidcProviderView>[]>(
     () => [
@@ -531,28 +530,26 @@ export function SignInPage(props: WorkspacePageProps) {
           </div>
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={saving}
-              aria-label={t('xwhmSecurity.signIn.removeProvider')}
-              onClick={() => void handleRemoveProvider(row.id)}
-            >
-              <Trash2 className="size-4 text-bad" aria-hidden="true" />
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, saving, handleRemoveProvider],
+    [t],
   )
+
+  const providerActions: readonly RowAction<OidcProviderView>[] = [
+    {
+      id: 'remove',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={saving}
+          aria-label={t('xwhmSecurity.signIn.removeProvider')}
+          onClick={() => void handleRemoveProvider(row.id)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <SecurityPageShell
@@ -572,12 +569,12 @@ export function SignInPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={tab === 'policy' ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !signInView,
         onClick: () => void handleSavePolicy(),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'add-oidc',
@@ -606,7 +603,6 @@ export function SignInPage(props: WorkspacePageProps) {
             content: (
               <div className="space-y-6">
                 <FactGrid
-                  columns={4}
                   items={[
                     {
                       id: 'mfa-mode',
@@ -645,7 +641,7 @@ export function SignInPage(props: WorkspacePageProps) {
                     <CardBody>
                       <div className="ds-form">
                         <LiveFormNotice form={policyNotice} />
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-3 gap-4">
                           <Field label={t('xwhmSecurity.signIn.userAttempts')}>
                             {({ id }) => (
                               <Input
@@ -681,7 +677,7 @@ export function SignInPage(props: WorkspacePageProps) {
                           </Field>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-3 gap-4">
                           <Field label={t('xwhmSecurity.signIn.ipAttempts')}>
                             {({ id }) => (
                               <Input
@@ -757,8 +753,8 @@ export function SignInPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={t('xwhmSecurity.signIn.sessionIdleTimeoutMinMax')}>
+                        <div className="grid grid-cols-1 items-end gap-4 border-t border-line pt-4 sm:grid-cols-2">
+                          <Field label={t('xwhmSecurity.signIn.idleTimeoutMinMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -771,7 +767,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={t('xwhmSecurity.signIn.absoluteSessionLifetimeHoursMax')}>
+                          <Field label={t('xwhmSecurity.signIn.sessionLimitHoursMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -785,17 +781,19 @@ export function SignInPage(props: WorkspacePageProps) {
                             )}
                           </Field>
                         </div>
-                        <Switch
-                          checked={verifiedIpSignIn}
-                          disabled={!questionsResp}
-                          description={questionsResp ? undefined : t('xwhmSecurity.signIn.settingCouldNotRead')}
-                          onCheckedChange={setVerifiedIpSignIn}
-                          label={t('xwhmSecurity.signIn.requireSecurityQuestionsUnverifiedIp')}
-                        />
-                        <div>
-                          <Button variant="secondary" size="sm" disabled={saving} onClick={() => setResetOpen(true)}>
-                            {t('xwhmSecurity.signIn.clearUsersSecurityQuestions')}
-                          </Button>
+                        <div className="ds-form border-t border-line pt-4">
+                          <Switch
+                            checked={verifiedIpSignIn}
+                            disabled={!questionsResp}
+                            description={questionsResp ? undefined : t('xwhmSecurity.signIn.settingCouldNotRead')}
+                            onCheckedChange={setVerifiedIpSignIn}
+                            label={t('xwhmSecurity.signIn.requireSecurityQuestionsUnverifiedIp')}
+                          />
+                          <div>
+                            <Button variant="secondary" size="sm" disabled={saving} onClick={() => setResetOpen(true)}>
+                              {t('xwhmSecurity.signIn.clearUsersSecurityQuestions')}
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </CardBody>
@@ -820,6 +818,7 @@ export function SignInPage(props: WorkspacePageProps) {
               <DataTable
                 rows={lockouts?.lockouts ?? []}
                 columns={lockoutColumns}
+                rowActions={lockoutActions}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.username ?? row.ip ?? row.id}
                 searchPlaceholder={t('xwhmSecurity.signIn.searchLockedAccountsIps')}
@@ -844,6 +843,7 @@ export function SignInPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={oidcResp?.providers ?? []}
                   columns={oidcColumns}
+                  rowActions={providerActions}
                   getRowId={(row) => row.id}
                   getRowLabel={(row) => row.label}
                   searchPlaceholder={t('xwhmSecurity.signIn.searchOidcProviders')}
@@ -872,7 +872,7 @@ export function SignInPage(props: WorkspacePageProps) {
                       })}
                     />
                     <CardBody>
-                      <div className="space-y-2">
+                      <div className="grid gap-4 @min-[50rem]/page:grid-cols-2">
                         {oidcResp.identities.map((ident) => (
                           <div
                             key={ident.id}
@@ -882,7 +882,9 @@ export function SignInPage(props: WorkspacePageProps) {
                               <ShieldCheck className="size-4 text-accent" aria-hidden="true" />
                               <div>
                                 <div className="text-[14px] font-semibold text-text">
-                                  <Bdi>{ident.principal ?? '—'}</Bdi> → <Bdi>{ident.label}</Bdi>
+                                  <Bdi>{ident.principal ?? '—'}</Bdi>
+                                  <ArrowRight className="mx-1 inline size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+                                  <Bdi>{ident.label}</Bdi>
                                 </div>
                                 <div className="text-[12px] text-muted font-mono">
                                   <Bdi>{ident.providerId}</Bdi>

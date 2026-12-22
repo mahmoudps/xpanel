@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
 import {
-  Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Form, Input, LiveFormNotice, RunningBadge, StatusBadge, Switch,
+  Bdi, Button, Card, CardFooter, Dialog, Field, Form, Input, LiveFormNotice, RunningBadge, StatusBadge, Switch,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
@@ -13,7 +13,7 @@ import {
   trafficChange, type Adjustment, type FloodChange, type FloodPolicy, type FloodResponse, type LimitName,
 } from './flood-policy.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
-import { SecurityPageShell } from './shared.tsx'
+import { ConfirmationBand, SecurityPageShell, WithStatus } from './shared.tsx'
 import { TrafficEvidence } from './TrafficEvidence.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import './messages.ts'
@@ -80,7 +80,6 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     if (!limits.enabled) return t('xwhmSecurity.floodProtection.off')
     return limits[key] === null ? t('xwhmSecurity.floodProtection.noLimit') : <Bdi>{formatNum(limits[key])}</Bdi>
   }
-  const warning = t('xwhmSecurity.floodProtection.peopleBehindProxyNatMay')
 
   const preview = async (reset: boolean, adapt?: Adjustment) => {
     if (!data || locked || (!reset && !canReview)) return
@@ -239,92 +238,93 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     >
       {message && <p role="alert" className="text-bad">{message}</p>}
       {pending && !stale && (
-        <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center gap-4">
-          <div className="min-w-0 grow basis-64 space-y-2 text-[14px]" role="status">
-            <p className="font-semibold">{pending.kind === 'rules'
-              ? t('xwhmSecurity.floodProtection.firewallRuleChangeNeedsConfirmation')
-              : canConfirm ? t('xwhmSecurity.floodProtection.checkAccessPanelHostedSites') : notice}</p>
-            <p data-ds-ts="true">
-              {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline, locale)}</Bdi>
-            </p>
-          </div>
-          {pending.kind === 'rules' ? (
+        <ConfirmationBand
+          title={pending.kind === 'rules'
+            ? t('xwhmSecurity.floodProtection.firewallRuleChangeNeedsConfirmation')
+            : canConfirm ? t('xwhmSecurity.floodProtection.checkAccessPanelHostedSites') : notice}
+          action={pending.kind === 'rules' ? (
             <a className="ds-btn ds-btn--secondary" href="/whm/security/firewall">{t('xwhmSecurity.floodProtection.reviewFirewallRules')}</a>
           ) : canConfirm && (
             <Button variant="primary" loading={busy} onClick={() => void confirm()} leadingIcon={<CheckCircle2 className="size-4" />}>
               {t('xwhmSecurity.common.confirmConnectivity')}
             </Button>
           )}
-        </div>
+        >
+          <p data-ds-ts="true">
+            {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi className="whitespace-nowrap">{formatDeadline(pending.deadline, locale)}</Bdi>
+          </p>
+        </ConfirmationBand>
       )}
       {data && (
-        <Form onSubmit={event => { event.preventDefault(); void preview(false) }}>
-          <Card>
-            <CardBody className="space-y-6">
-              <LiveFormNotice form={form} />
-              {!stale && <TrafficEvidence data={data} now={now} dirty={form.dirty} disabled={!canReview}
-                review={action => { void preview(false, action) }} />}
-              <div className="grid gap-4 md:grid-cols-2">
-                <Switch
-                  checked={form.values.enabled}
-                  disabled={locked}
-                  onCheckedChange={value => form.set('enabled', value)}
-                  label={t('xwhmSecurity.floodProtection.enableFloodProtection')}
-                  description={t('xwhmSecurity.floodProtection.limitsApplyPerSourceAddress')}
-                />
-                <Switch
-                  checked={form.values.adaptive}
-                  disabled={locked}
-                  onCheckedChange={value => form.set('adaptive', value)}
-                  label={t('xwhmSecurity.floodProtection.adaptiveLimits')}
-                  description={t('xwhmSecurity.floodProtection.useServerDefaultsEmptyFields')}
-                />
-              </div>
-
-              {noLimits && touched.length === limitNames.length && (
-                <p role="alert" className="text-[14px] text-bad">
-                  {t('xwhmSecurity.floodProtection.setLimitEnableAdaptiveLimits')}
-                </p>
-              )}
-              <fieldset className="min-w-0 space-y-4">
-                <legend className="font-semibold">{t('xwhmSecurity.floodProtection.networkTransportL3L4')}</legend>
-                {!stale && needsNetworkReview(data) && (
-                  <p className="text-sm font-medium" role="status">{t('xwhmSecurity.floodProtection.someSavedNetworkLimitsInactive')}</p>
-                )}
-                <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.icmpEchoUdpPorts53')}</p>
+        <WithStatus status={!stale && (
+          <TrafficEvidence data={data} now={now} dirty={form.dirty} disabled={!canReview}
+            review={action => { void preview(false, action) }} />
+        )}>
+          <Form onSubmit={event => { event.preventDefault(); void preview(false) }}>
+            <Card>
+              <div className="space-y-6">
+                <LiveFormNotice form={form} />
                 <div className="grid gap-4 md:grid-cols-2">
-                  {input('pingPerSecond')}
-                  {input('udpPacketsPerSecond')}
+                  <Switch
+                    checked={form.values.enabled}
+                    disabled={locked}
+                    onCheckedChange={value => form.set('enabled', value)}
+                    label={t('xwhmSecurity.floodProtection.enableFloodProtection')}
+                    description={t('xwhmSecurity.floodProtection.limitsApplyPerSourceAddress')}
+                  />
+                  <Switch
+                    checked={form.values.adaptive}
+                    disabled={locked}
+                    onCheckedChange={value => form.set('adaptive', value)}
+                    label={t('xwhmSecurity.floodProtection.adaptiveLimits')}
+                    description={t('xwhmSecurity.floodProtection.useServerDefaultsEmptyFields')}
+                  />
                 </div>
-                <div className="grid gap-4 md:grid-cols-3">
-                  {input('connectionsPerAddress')}
-                  {input('newConnectionsPerSecond')}
-                  {input('newConnectionsBurst')}
-                </div>
-              </fieldset>
-              <fieldset className="min-w-0 space-y-4">
-                <legend className="font-semibold">{t('xwhmSecurity.floodProtection.hostedWebsitesL7')}</legend>
-                <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.nginxReturnsHttp429Excess')}</p>
-                <div className="grid gap-4 md:grid-cols-3">
-                  {input('webConnectionsPerAddress')}
-                  {input('webRequestsPerSecond')}
-                  {input('webRequestBurst')}
-                </div>
-              </fieldset>
-              <p className="text-[14px] text-text-2">{warning}</p>
-            </CardBody>
-            <CardFooter>
-              <Button type="submit" variant="primary" loading={busy} disabled={!canReview}>{reviewLabel}</Button>
-            </CardFooter>
-          </Card>
-        </Form>
+
+                {noLimits && touched.length === limitNames.length && (
+                  <p role="alert" className="text-[14px] text-bad">
+                    {t('xwhmSecurity.floodProtection.setLimitEnableAdaptiveLimits')}
+                  </p>
+                )}
+                <fieldset className="min-w-0 space-y-4">
+                  <legend className="font-semibold">{t('xwhmSecurity.floodProtection.networkTransportL3L4')}</legend>
+                  {!stale && needsNetworkReview(data) && (
+                    <p className="text-sm font-medium" role="status">{t('xwhmSecurity.floodProtection.someSavedNetworkLimitsInactive')}</p>
+                  )}
+                  <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.icmpEchoUdpPorts53')}</p>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {input('pingPerSecond')}
+                    {input('udpPacketsPerSecond')}
+                  </div>
+                  <div className="grid items-end gap-4 md:grid-cols-3">
+                    {input('connectionsPerAddress')}
+                    {input('newConnectionsPerSecond')}
+                    {input('newConnectionsBurst')}
+                  </div>
+                </fieldset>
+                <fieldset className="min-w-0 space-y-4">
+                  <legend className="font-semibold">{t('xwhmSecurity.floodProtection.hostedWebsitesL7')}</legend>
+                  <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.nginxReturnsHttp429Excess')}</p>
+                  <div className="grid items-end gap-4 md:grid-cols-3">
+                    {input('webConnectionsPerAddress')}
+                    {input('webRequestsPerSecond')}
+                    {input('webRequestBurst')}
+                  </div>
+                </fieldset>
+              </div>
+              <CardFooter>
+                <Button type="submit" variant="primary" loading={busy} disabled={!canReview}>{reviewLabel}</Button>
+              </CardFooter>
+            </Card>
+          </Form>
+        </WithStatus>
       )}
 
       <Dialog
         open={Boolean(currentReview)}
         onOpenChange={open => { if (!open && !busy) setReview(null) }}
         title={currentReview?.change.policy ? t('xwhmSecurity.floodProtection.reviewFloodLimits') : t('xwhmSecurity.floodProtection.restoreServerDefaults')}
-        description={warning}
+        description={t('xwhmSecurity.floodProtection.peopleBehindProxyNatMay')}
         footer={
           <>
             <Button disabled={busy} onClick={() => setReview(null)}>{t('common.cancel')}</Button>

@@ -11,6 +11,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
@@ -210,34 +211,32 @@ export function ServicesPage(props: WorkspacePageProps) {
         mobileRole: 'metric',
         cell: (row) => <StatusBadge tone={hostServiceTone(row.state)} label={stateLabel(locale, row.state)} />,
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => {
-          // Nothing to run: not installed, not checked, or a PHP version no site uses.
-          if (!expectedServices([row]).length) return <span className="text-muted">—</span>
-          // Starting a stopped service interrupts nobody, so it runs at once.
-          const stopped = row.state === 'inactive'
-          return (
-            <div className="flex justify-end">
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={starting === row.id}
-                leadingIcon={stopped ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
-                onClick={() => stopped ? void startCore(row) : setPendingAction({ kind: 'core-restart', id: row.id, label: row.label })}
-              >
-                {t(stopped ? 'xwhmSecurity.services.start' : 'xwhmSecurity.services.restart')}
-              </Button>
-            </div>
-          )
-        },
-      },
     ],
-    [t, formatNum, locale, starting, startCore],
+    [t, formatNum, locale],
   )
+
+  const coreActions: readonly RowAction<HostServiceRow>[] = [
+    {
+      id: 'power',
+      action: (row) => {
+        // Nothing to run: not installed, not checked, or a PHP version no site uses.
+        if (!expectedServices([row]).length) return null
+        // Starting a stopped service interrupts nobody, so it runs at once.
+        const stopped = row.state === 'inactive'
+        return (
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={starting === row.id}
+            leadingIcon={stopped ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
+            onClick={() => stopped ? void startCore(row) : setPendingAction({ kind: 'core-restart', id: row.id, label: row.label })}
+          >
+            {t(stopped ? 'xwhmSecurity.services.start' : 'xwhmSecurity.services.restart')}
+          </Button>
+        )
+      },
+    },
+  ]
 
   const unitColumns = useMemo<DataTableColumn<ServiceManagerUnit>[]>(
     () => [
@@ -276,58 +275,48 @@ export function ServicesPage(props: WorkspacePageProps) {
           />
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => {
-          const canManage = Boolean(manager?.manage)
-          const items = [
-            ...(row.restart
-              ? [
-                  {
-                    id: 'restart',
-                    label: t('xwhmSecurity.services.restartUnit'),
-                    disabled: !canManage,
-                    onSelect: () => setPendingAction({ kind: 'unit', action: 'restart', unit: row.unit }),
-                  },
-                ]
-              : []),
-            ...(row.bootEditable && row.boot === 'disabled'
-              ? [
-                  {
-                    id: 'enable',
-                    label: t('xwhmSecurity.services.enableBoot'),
-                    disabled: !canManage,
-                    onSelect: () => void enableOnBoot(row.unit),
-                  },
-                ]
-              : []),
-            ...(row.bootEditable && row.boot === 'enabled'
-              ? [
-                  {
-                    id: 'disable',
-                    label: t('xwhmSecurity.services.disableBoot'),
-                    disabled: !canManage,
-                    destructive: true,
-                    onSelect: () => setPendingAction({ kind: 'unit', action: 'disable', unit: row.unit }),
-                  },
-                ]
-              : []),
-          ]
-          return items.length > 0 ? (
-            <div className="flex justify-end">
-              <ActionMenu items={items} />
-            </div>
-          ) : (
-            <span className="text-[12px] text-muted">{t('xwhmSecurity.common.protected')}</span>
-          )
-        },
-      },
     ],
-    [enableOnBoot, t, manager?.manage],
+    [locale, t],
   )
+
+  const canManage = Boolean(manager?.manage)
+  const unitActions: readonly RowAction<ServiceManagerUnit>[] = [
+    {
+      id: 'manage',
+      action: (row) => {
+        const items = [
+          ...(row.restart
+            ? [{
+                id: 'restart',
+                label: t('xwhmSecurity.services.restartUnit'),
+                disabled: !canManage,
+                onSelect: () => setPendingAction({ kind: 'unit', action: 'restart', unit: row.unit }),
+              }]
+            : []),
+          ...(row.bootEditable && row.boot === 'disabled'
+            ? [{
+                id: 'enable',
+                label: t('xwhmSecurity.services.enableBoot'),
+                disabled: !canManage,
+                onSelect: () => void enableOnBoot(row.unit),
+              }]
+            : []),
+          ...(row.bootEditable && row.boot === 'enabled'
+            ? [{
+                id: 'disable',
+                label: t('xwhmSecurity.services.disableBoot'),
+                disabled: !canManage,
+                destructive: true,
+                onSelect: () => setPendingAction({ kind: 'unit', action: 'disable', unit: row.unit }),
+              }]
+            : []),
+        ]
+        return items.length > 0
+          ? <ActionMenu items={items} />
+          : <span className="text-[12px] text-muted">{t('xwhmSecurity.common.protected')}</span>
+      },
+    },
+  ]
 
   const confirmCopy = useMemo(() => {
     if (!pendingAction) return null
@@ -405,6 +394,7 @@ export function ServicesPage(props: WorkspacePageProps) {
               <DataTable
                 rows={filteredCore}
                 columns={coreColumns}
+                rowActions={coreActions}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.label}
                 searchPlaceholder={t('xwhmSecurity.services.searchCoreServices')}
@@ -433,26 +423,27 @@ export function ServicesPage(props: WorkspacePageProps) {
             }),
             content:
               manager && manager.state === 'read' ? (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] leading-[20px] text-muted">
-                    <span data-ds-ts="true">
-                      {t('xwhmSecurity.services.observed')} <Bdi>{formatTs(manager.observedAt)}</Bdi>
-                    </span>
-                    {manager.bootTime !== null && (
-                      <span>
-                        {t('xwhmSecurity.services.bootTime')} <Bdi>{formatTs(manager.bootTime * 1000)}</Bdi>
+                <DataTable
+                  rows={manager.units}
+                  columns={unitColumns}
+                  rowActions={unitActions}
+                  getRowId={(row) => row.unit}
+                  getRowLabel={(row) => row.unit}
+                  searchPlaceholder={t('xwhmSecurity.services.searchSystemdUnits')}
+                  searchMatcher={(row, q) => row.unit.toLowerCase().includes(q)}
+                  toolbarExtra={
+                    <div className="flex flex-wrap gap-x-6 gap-y-1 text-[13px] text-muted">
+                      <span data-ds-ts="true">
+                        {t('xwhmSecurity.services.observed')} <Bdi>{formatTs(manager.observedAt)}</Bdi>
                       </span>
-                    )}
-                  </div>
-                  <DataTable
-                    rows={manager.units}
-                    columns={unitColumns}
-                    getRowId={(row) => row.unit}
-                    getRowLabel={(row) => row.unit}
-                    searchPlaceholder={t('xwhmSecurity.services.searchSystemdUnits')}
-                    searchMatcher={(row, q) => row.unit.toLowerCase().includes(q)}
-                  />
-                </div>
+                      {manager.bootTime !== null && (
+                        <span data-ds-ts="true">
+                          {t('xwhmSecurity.services.bootTime')} <Bdi>{formatTs(manager.bootTime * 1000)}</Bdi>
+                        </span>
+                      )}
+                    </div>
+                  }
+                />
               ) : (
                 <HostNoticeCard
                   title={t('xwhmSecurity.services.systemdUnitInventoryUnavailable')}

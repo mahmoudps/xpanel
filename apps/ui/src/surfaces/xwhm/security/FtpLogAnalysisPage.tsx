@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {
   Bdi,
+  CutNotice,
   DataTable,
   Select,
   StatusBadge,
@@ -44,6 +45,7 @@ interface FtpLogActivityResponse {
   readonly observedAt: string
   readonly matched?: number
   readonly omittedEvents?: number
+  readonly lineLimitReached?: boolean
   readonly events: readonly FtpLogEvent[]
   readonly summary: {
     readonly events?: number
@@ -190,6 +192,8 @@ export function FtpLogAnalysisPage(props: WorkspacePageProps) {
                     .map(value => ({ value, label: kindLabel(value) })),
                 ]}
               />
+              {Boolean(data?.omittedEvents) && <CutNotice shown={data?.events.length} />}
+              {data?.lineLimitReached && <CutNotice />}
             </div>
           }
           emptyTitle={t('xwhmSecurity.ftpLogAnalysis.noFtpEventsLast24')}

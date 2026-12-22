@@ -11,6 +11,7 @@ import {
   Field,
   Form,
   Input,
+  ScrollRegion,
   useToast,
 } from '../../../components/index.ts'
 import { apiDelete, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -90,9 +91,12 @@ export function StagedRulesCard({ staged, revision, locked, onChanged }: {
         </p>
         {staged.stale && <ErrorState tone="warn" title={t('xwhmSecurity.firewallDraft.activeRulesChangedAfterFile')} />}
         {listed.length > 0 && (
-          <ul className="max-h-60 space-y-1 overflow-y-auto" tabIndex={0} aria-label={t('xwhmSecurity.firewallDraft.newChangedRules')}>
-            {listed.map(rule => <li key={rule.id}><Bdi className="font-mono text-[13px] wrap-anywhere">{ruleText(rule)}</Bdi></li>)}
-          </ul>
+          <ScrollRegion label={t('xwhmSecurity.firewallDraft.newChangedRules')}>
+            {/* The order of rules matters: they are read down the first column, then the second. */}
+            <ul className="gap-x-6 space-y-1 sm:columns-2">
+              {listed.map(rule => <li key={rule.id}><Bdi className="font-mono text-[13px] wrap-anywhere">{ruleText(rule)}</Bdi></li>)}
+            </ul>
+          </ScrollRegion>
         )}
       </CardBody>
       <ConfirmDialog
