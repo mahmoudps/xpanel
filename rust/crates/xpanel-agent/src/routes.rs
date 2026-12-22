@@ -12284,6 +12284,47 @@ pub(crate) mod tests {
         (state, raw_db)
     }
 
+    /// On xWHM the login of an account is the reseller root made of it, or nobody.
+    #[tokio::test]
+    async fn an_accounts_login_is_a_reseller_on_xwhm_only_with_reseller_access() {
+        const BOB: &str = "55555555-5555-4555-8555-555555555555";
+        let dir = crate::test_dir::TestDir::new("xpanel-route-test");
+        let (state, _raw_db) = test_state(&dir);
+        let role_on = async |entry_point: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-xpanel-principal-id", HeaderValue::from_static(BOB));
+            headers.insert(
+                "x-xpanel-entry-point",
+                HeaderValue::from_static(entry_point),
+            );
+            crate::peer_auth::authenticate_caller(&headers, state.db.as_ref(), state.store.as_ref())
+                .await
+                .map(|c| (c.role.as_str(), c.reseller_id, c.account_id.is_some()))
+                .map_err(|e| e.code)
+        };
+        let account = Ok(("user", None, true));
+        assert_eq!(role_on("xpanel").await, account);
+        assert_eq!(role_on("xwhm").await, Err(ErrorCode::Unauthenticated));
+
+        let save = |id: &str, suspended: bool| {
+            let file = dir.join("resellers/bob/reseller.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let record = serde_json::json!({ "id": id, "username": "bob", "suspended": suspended });
+            std::fs::write(file, record.to_string()).unwrap();
+        };
+        save(BOB, false);
+        assert_eq!(
+            role_on("xwhm").await,
+            Ok(("reseller", Some(BOB.to_owned()), false))
+        );
+        assert_eq!(role_on("xpanel").await, account);
+        save(BOB, true);
+        assert_eq!(role_on("xwhm").await, Err(ErrorCode::Unauthenticated));
+        // A record of the same name that is not this login's.
+        save("66666666-6666-4666-8666-666666666666", false);
+        assert_eq!(role_on("xwhm").await, Err(ErrorCode::Unauthenticated));
+    }
+
     #[tokio::test]
     async fn account_scope_db_dump_and_ops_health_fail_closed() {
         let dir = crate::test_dir::TestDir::new("xpanel-route-test");

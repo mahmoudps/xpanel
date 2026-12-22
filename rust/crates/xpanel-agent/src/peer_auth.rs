@@ -16,7 +16,8 @@ use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use xpanel_core::{AuditOutcome, ErrorCode, Id, Result};
+use xpanel_core::authz::account_login_resells;
+use xpanel_core::{AuditOutcome, EntryPoint, ErrorCode, Id, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_peer_identity::{
     KernelPeerCredentials, LinuxPeerIdentityVerifier, PeerIdentityVerifier, UnixSocketPeerRelation,
@@ -326,6 +327,9 @@ pub async fn authenticate_caller(
                 "an enabled authenticated principal is required",
             )
         })?;
+    let on_xwhm = headers
+        .get("x-xpanel-entry-point")
+        .is_some_and(|v| v.as_bytes() == EntryPoint::Xwhm.as_str().as_bytes());
     let role = match principal.kind.as_str() {
         "root" => CallerRole::Root,
         "reseller" => {
@@ -348,7 +352,25 @@ pub async fn authenticate_caller(
             if !is_active_account_status(acc.account.status) {
                 return Err(xpanel_err(ErrorCode::Forbidden, "account is not active"));
             }
-            CallerRole::User
+            // On xWHM an account's own login is the reseller root made of the account, or nobody.
+            if on_xwhm {
+                if !store.get_reseller(&principal.id)?.is_some_and(|r| {
+                    account_login_resells(
+                        &principal.id,
+                        r.suspended,
+                        acc.account.status,
+                        acc.account.owner_id.as_deref(),
+                    )
+                }) {
+                    return Err(xpanel_err(
+                        ErrorCode::Unauthenticated,
+                        "reseller identity is not available",
+                    ));
+                }
+                CallerRole::Reseller
+            } else {
+                CallerRole::User
+            }
         }
         _ => {
             return Err(xpanel_err(
@@ -365,8 +387,8 @@ pub async fn authenticate_caller(
         } else {
             None
         },
+        account_id: principal.account_id.filter(|_| role == CallerRole::User),
         role,
-        account_id: principal.account_id,
     })
 }
 

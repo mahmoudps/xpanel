@@ -106,6 +106,9 @@ never make another token: `/api/auth/*` refuses bearer credentials.
 On xPanel the account plan must permit `api-tokens` to list, create or rename tokens. If that permission is
 removed, a signed-in owner can still revoke a known token with `POST /api/auth/api-tokens/{id}/revoke`.
 
+A token acts in the role that issued it: the token an account makes on xPanel does not open xWHM, although an account with
+reseller access has one login for both, and the token it makes on xWHM does not open xPanel.
+
 `GET /api/audit` and `GET /api/jobs` answer one page with `total` and `nextCursor`; `q` searches the whole list, an audit
 entry by its name in either language, its action code, actor, target and address. `GET /api/audit/export?format=csv|json`
 streams every entry the same filters match, and `GET /api/audit/integrity` checks the hash chain of the whole log.

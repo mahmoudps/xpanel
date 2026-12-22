@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UnixStream;
 use tokio::sync::watch;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::{EntryPoint, ErrorCode, Result, XpanelError};
 
 pub const MAX_AGENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_AGENT_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
@@ -41,6 +41,9 @@ pub struct AgentClient {
     token: String,
     pub timeout: Duration,
     pub strict_socket_ownership: bool,
+    /// The listener whose callers this client speaks for: on xWHM the agent knows an account's
+    /// login only as a reseller.
+    entry_point: Option<EntryPoint>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,7 +67,13 @@ impl AgentClient {
             token: trimmed,
             timeout: Duration::from_millis(DEFAULT_AGENT_TIMEOUT_MS),
             strict_socket_ownership: true,
+            entry_point: None,
         })
+    }
+
+    pub fn for_entry_point(mut self, entry_point: EntryPoint) -> Self {
+        self.entry_point = Some(entry_point);
+        self
     }
 
     pub fn with_strict_ownership(mut self, strict: bool) -> Self {
@@ -182,6 +191,9 @@ impl AgentClient {
 
         if let Some(pid) = principal_id {
             builder = builder.header("x-xpanel-principal-id", pid);
+            if let Some(ep) = self.entry_point {
+                builder = builder.header("x-xpanel-entry-point", ep.as_str());
+            }
         }
         for (k, v) in extra_headers {
             builder = builder.header(*k, *v);

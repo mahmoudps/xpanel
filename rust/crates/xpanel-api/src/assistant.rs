@@ -416,7 +416,7 @@ impl Session {
             allowed_ips: vec![],
             accounts: vec![],
             domains: vec![],
-            subject: api_tokens::TokenSubject::Principal {},
+            subject: api_tokens::TokenSubject::Principal { reseller: false },
             expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(20))
                 .format(&Rfc3339)
                 .map_err(|_| unavailable())?,

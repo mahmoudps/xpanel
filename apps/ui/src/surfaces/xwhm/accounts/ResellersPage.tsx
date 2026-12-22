@@ -4,6 +4,7 @@ import {
   ActionMenu,
   Bdi,
   Button,
+  Combobox,
   ConfirmDialog,
   DataTable,
   Dialog,
@@ -13,6 +14,7 @@ import {
   Input,
   LiveReadState,
   PageHeader,
+  Select,
   StatusBadge,
   Switch,
   TableSkeleton,
@@ -63,6 +65,8 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [createOpen, setCreateOpen] = useState(false)
+  const [newLogin, setNewLogin] = useState<'account' | 'own'>('account')
+  const [newAccountId, setNewAccountId] = useState('')
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newEmail, setNewEmail] = useState('')
@@ -101,6 +105,14 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     return map
   }, [accounts])
 
+  // An account another reseller owns cannot get access: its owner can set its password.
+  const promotable = useMemo(() => {
+    const taken = new Set(resellers.map(r => r.username))
+    return accounts
+      .filter(a => a.status === 'active' && !a.ownerId && !taken.has(a.username))
+      .map(a => ({ value: a.id, label: a.username, description: a.primaryDomain }))
+  }, [accounts, resellers])
+
   const parseLimit = (raw: string): LimitValue | null => {
     const tVal = raw.trim().toLowerCase()
     if (tVal === 'unlimited') return 'unlimited'
@@ -130,8 +142,9 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     setCreating(true)
     try {
       await apiPost('/api/resellers', {
-        username: newUsername.trim().toLowerCase(),
-        password: newPassword,
+        ...(newLogin === 'account'
+          ? { accountId: newAccountId }
+          : { username: newUsername.trim().toLowerCase(), password: newPassword }),
         acl: newAcl,
         maxAccounts,
         totalDiskMb,
@@ -142,6 +155,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         ...(newEmail.trim() ? { contactEmail: newEmail.trim() } : {}),
       })
       setCreateOpen(false)
+      setNewAccountId('')
       setNewUsername('')
       setNewPassword('')
       setNewEmail('')
@@ -291,6 +305,12 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             tone={r.suspended ? 'warn' : 'ok'}
             label={r.suspended ? translate(locale, 'xwhmAccounts.common.suspended') : t('common.active')}
           />
+          {r.signIn === 'account' && (
+            <StatusBadge tone="neutral" label={translate(locale, 'xwhmAccounts.resellers.signsInAsAccount')} />
+          )}
+          {r.signIn === 'none' && (
+            <StatusBadge tone="bad" label={translate(locale, 'xwhmAccounts.resellers.cannotSignIn')} />
+          )}
           {(r.oversell.disk || r.oversell.bandwidth) && (
             <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.resellers.oversell')} />
           )}
@@ -402,7 +422,12 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={creating}>
               {t('common.cancel')}
             </Button>
-            <Button variant="primary" loading={creating} onClick={() => void handleCreate()}>
+            <Button
+              variant="primary"
+              loading={creating}
+              disabled={newLogin === 'account' && !newAccountId}
+              onClick={() => void handleCreate()}
+            >
               {t('common.create')}
             </Button>
           </>
@@ -410,18 +435,52 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={t('auth.usernameLabel')} required>
-              {({ id }) => <Input id={id} technicalLtr maxLength={16} value={newUsername} onChange={e => setNewUsername(e.target.value)} />}
+            <Field label={translate(locale, 'xwhmAccounts.resellers.login')} required>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={newLogin}
+                  onValueChange={value => setNewLogin(value as 'account' | 'own')}
+                  options={[
+                    { value: 'account', label: translate(locale, 'xwhmAccounts.resellers.loginAccount') },
+                    { value: 'own', label: translate(locale, 'xwhmAccounts.resellers.loginOwn') },
+                  ]}
+                />
+              )}
             </Field>
+            {newLogin === 'account' ? (
+              <Field
+                label={translate(locale, 'xwhmAccounts.common.account')}
+                hint={translate(locale, 'xwhmAccounts.resellers.loginAccountHint')}
+                required
+              >
+                {({ id }) => (
+                  <Combobox
+                    id={id}
+                    value={newAccountId}
+                    onChange={setNewAccountId}
+                    options={promotable}
+                    placeholder={translate(locale, 'xwhmAccounts.resellers.chooseAccount')}
+                    emptyMessage={translate(locale, 'xwhmAccounts.resellers.noAccountToPromote')}
+                  />
+                )}
+              </Field>
+            ) : (
+              <Field label={t('auth.usernameLabel')} required>
+                {({ id }) => <Input id={id} technicalLtr maxLength={16} value={newUsername} onChange={e => setNewUsername(e.target.value)} />}
+              </Field>
+            )}
+            {newLogin === 'own' && (
+              <Field label={t('auth.passwordLabel')} required>
+                {({ id }) => (
+                  <Input id={id} type="password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} onGenerate={setNewPassword} />
+                )}
+              </Field>
+            )}
             <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
               {({ id }) => <Input id={id} type="email" technicalLtr value={newEmail} onChange={e => setNewEmail(e.target.value)} />}
             </Field>
           </div>
-          <Field label={t('auth.passwordLabel')} required>
-            {({ id }) => (
-              <Input id={id} type="password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} onGenerate={setNewPassword} />
-            )}
-          </Field>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccounts')}>
               {({ id }) => <Input id={id} technicalLtr value={newMaxAccounts} onChange={e => setNewMaxAccounts(e.target.value)} />}
@@ -535,7 +594,9 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={translate(locale, 'xwhmAccounts.resellers.deleteReseller')}
-        description={translate(locale, 'xwhmAccounts.resellers.resellerDeletedNoLongerSign')}
+        description={translate(locale, deleteTarget?.signIn === 'account'
+          ? 'xwhmAccounts.resellers.accessRemovedAccountStays'
+          : 'xwhmAccounts.resellers.resellerDeletedNoLongerSign')}
         targetLabel={deleteTarget?.username ?? ''}
         destructive
         confirmLabel={t('common.delete')}

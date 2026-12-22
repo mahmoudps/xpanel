@@ -138,6 +138,8 @@ export interface ResellerRecord {
   readonly suspended?: boolean
   readonly createdAt?: string
   readonly lastSignInAt?: string | null
+  /** The login that opens xWHM: the hosting account's, the reseller's own, or none. */
+  readonly signIn?: 'account' | 'own' | 'none'
 }
 
 export interface ResellerAclListRecord {

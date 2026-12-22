@@ -3,7 +3,8 @@
 
 use crate::validation::is_uuid;
 use crate::{
-    EntryPoint, ErrorCode, Limit, Principal, Result, TeamPrincipal, TeamRole, XpanelError,
+    AccountStatus, EntryPoint, ErrorCode, Limit, Principal, Result, TeamPrincipal, TeamRole,
+    XpanelError,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,21 @@ pub fn validate_reseller_acl_list(name: &str, acl: &[&str]) -> Result<ResellerAc
         name: name.to_string(),
         acl: assert_reseller_acl(acl)?,
     })
+}
+
+/// Whether the login `login_id` of a hosting account acts as a reseller on xWHM. Root gave the
+/// account reseller access, so a reseller record carries the login's id (`suspended` is that
+/// record's). An account that is not active does not, nor one that another reseller holds: that
+/// reseller may set the account's password, and would sign in with its privileges.
+pub fn account_login_resells(
+    login_id: &str,
+    suspended: bool,
+    account_status: AccountStatus,
+    account_owner: Option<&str>,
+) -> bool {
+    !suspended
+        && account_status == AccountStatus::Active
+        && account_owner.is_none_or(|owner| owner == login_id)
 }
 
 // ---- Account visibility & Reseller ACL enforcement ------------------------------------------

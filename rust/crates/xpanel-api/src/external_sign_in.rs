@@ -37,7 +37,6 @@ use crate::auth::{
     check_login_lockout, check_panel_second_factor, client_ip_or_loopback, confirm_own_password,
     finish_panel_sign_in, panel_second_factor_enrolled, query_map, random_token_b64url,
 };
-use crate::config::entry_point_admits_principal;
 use crate::routes::{ApiError, CallerContext, json_response, reject_unknown_keys};
 use crate::session::{format_ms_iso, now_ms, parse_cookies, sha256_hex};
 
@@ -715,16 +714,17 @@ async fn confirmed(
     provider(state, &flow.provider.id).await?;
     let db = state.require_db()?;
     let (issuer, subject) = (flow.provider.issuer.clone(), identity.subject.clone());
-    let principal = blocking(
+    let linked = blocking(
         move || match find_external_identity(&db, &issuer, &subject)? {
             Some(linked) => get_principal(&db, &linked.principal_id),
             None => Ok(None),
         },
     )
-    .await?
-    .filter(|p| {
-        !p.disabled && entry_point_admits_principal(entry_point, p.kind.as_str(), &p.username)
-    });
+    .await?;
+    let principal = match linked {
+        Some(p) if !p.disabled => state.admitted(p).await?,
+        _ => None,
+    };
     Ok(Some((key, flow, identity, principal)))
 }
 

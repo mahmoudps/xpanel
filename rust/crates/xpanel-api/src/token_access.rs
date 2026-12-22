@@ -71,7 +71,11 @@ impl CallerContext {
 
     pub(crate) fn owns_token_subject(&self, subject: &TokenSubject) -> bool {
         match subject {
-            TokenSubject::Principal {} => self.team.is_none() && !self.is_mailbox,
+            TokenSubject::Principal { reseller } => {
+                self.team.is_none()
+                    && !self.is_mailbox
+                    && *reseller == self.principal.is_account_reseller()
+            }
             TokenSubject::Team {
                 member_id,
                 account_id,
@@ -189,7 +193,9 @@ impl AppState {
             return Ok(subject);
         }
         if !caller.is_mailbox {
-            return Ok(TokenSubject::Principal {});
+            return Ok(TokenSubject::Principal {
+                reseller: caller.principal.is_account_reseller(),
+            });
         }
         let db = self.require_db()?;
         let sid = caller.session_id.clone().ok_or_else(denied)?;
@@ -247,7 +253,7 @@ impl AppState {
             }
             Some(policy)
         };
-        if let Principal::Reseller { id, username } = &caller.principal {
+        if let Principal::Reseller { id, username, .. } = &caller.principal {
             let store = self.store.clone();
             let id = id.clone();
             let reseller = tokio::task::spawn_blocking(move || store.get_reseller(&id))

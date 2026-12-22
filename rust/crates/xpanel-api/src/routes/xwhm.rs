@@ -4121,6 +4121,23 @@ async fn resellers_list(
     {
         items.retain(|r| r.get("id").and_then(Value::as_str) == Some(caller.principal_id()));
     }
+    let db = state.require_db()?;
+    let res = tokio::task::spawn_blocking(move || {
+        use xpanel_db::repos::principals::{PrincipalKind, get_principal};
+        for reseller in res["resellers"].as_array_mut().into_iter().flatten() {
+            let id = reseller["id"].as_str().unwrap_or_default();
+            // How the reseller signs in: the login of its hosting account, its own, or none.
+            reseller["signIn"] = json!(match get_principal(&db, id)?.map(|p| p.kind) {
+                Some(PrincipalKind::User) => "account",
+                Some(_) => "own",
+                None => "none",
+            });
+        }
+        Ok::<_, xpanel_core::XpanelError>(res)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
+    .map_err(ApiError::from_xpanel)?;
     Ok(json_response(res))
 }
 

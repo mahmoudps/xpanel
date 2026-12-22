@@ -75,6 +75,8 @@ pub struct ResellerRecord {
     pub allow_overselling: bool,
     #[serde(default)]
     pub limits: Option<serde_json::Value>,
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
