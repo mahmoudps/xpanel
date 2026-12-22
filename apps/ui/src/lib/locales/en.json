@@ -1166,7 +1166,7 @@
       "restore_mail": "Mail restore",
       "restore_databases": "Database restore",
       "restore_panel": "Panel settings restore",
-      "transfer_account": "Moving {account}",
+      "transfer_run": "Server transfer",
       "backup_website": "Website backup",
       "restore_website": "Website restore",
       "restore_website-extract": "Website copy to a new folder",

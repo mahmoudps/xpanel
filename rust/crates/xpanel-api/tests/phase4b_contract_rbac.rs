@@ -27923,6 +27923,12 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let (st, started) = root(Method::PATCH, item.clone(), Some(run.clone())).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
     assert_eq!(started["session"]["state"], json!("applying"));
+    // The run is a job the CLI and the pages follow; it stops between two accounts.
+    let run_job = started["job"]["id"].as_str().unwrap().to_owned();
+    assert!(Uuid::parse_str(&run_job).is_ok(), "{started}");
+    assert_eq!(started["job"]["kind"], json!("transfer.run"));
+    assert_eq!(started["job"]["cancellable"], json!(true));
+    assert_eq!(started["session"]["job"], json!(run_job));
     let mut session = Value::Null;
     for _ in 0..400 {
         let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
@@ -27935,6 +27941,35 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let s = &session["session"];
     assert_eq!(s["state"], json!("completed"), "{session}");
     assert_eq!(s["progress"]["carol"]["phase"], json!("done"), "{session}");
+    // The job ended with the run: its meter counts the moved accounts, its result says what moved.
+    let (st, read) = root(Method::GET, format!("/api/jobs/{run_job}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{read}");
+    let ended = &read["job"];
+    assert_eq!(ended["status"], json!("succeeded"), "{read}");
+    assert_eq!(
+        (
+            &ended["meter"]["done"],
+            &ended["meter"]["total"],
+            &ended["meter"]["unit"]
+        ),
+        (&json!(1), &json!(1), &json!("accounts")),
+        "{read}"
+    );
+    assert_eq!(
+        ended["result"],
+        json!({ "state": "completed", "moved": 1, "failed": 0, "accounts": 1 })
+    );
+    let (st, body) = root(
+        Method::POST,
+        format!("/api/jobs/{run_job}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "a finished run does not stop: {body}"
+    );
     assert_eq!(s["progress"]["carol"]["bytes"], json!(2048), "{session}");
     assert!(
         s["progress"]["carol"]["phaseStartedAt"].is_string(),
@@ -28084,6 +28119,51 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
         s["results"]["carol"] = json!({ "createdAccountId": left });
     }
     fs::write(&file, saved.to_string()).unwrap();
+    // The finished job's session runs again: a stop of that job reaches no other run.
+    let (st, body) = root(
+        Method::POST,
+        format!("/api/jobs/{run_job}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    // A stop of the running run's job is the run's own stop after its current account.
+    let running = Uuid::new_v4().to_string();
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        &db,
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some(running.clone()),
+            kind: "transfer.run".into(),
+            actor: "root".into(),
+            detail: BTreeMap::from([
+                ("session".to_owned(), session["session"]["id"].clone()),
+                ("cancellable".to_owned(), json!(true)),
+            ]),
+            max_attempts: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    xpanel_db::repos::jobs::update_job_progress(&db, &running, 0, None).unwrap();
+    for s in saved["sessions"].as_array_mut().into_iter().flatten() {
+        assert!(s["stopRequestedAt"].is_null());
+        s["job"] = json!(running);
+    }
+    fs::write(&file, saved.to_string()).unwrap();
+    let (st, body) = root(
+        Method::POST,
+        format!("/api/jobs/{running}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["job"]["id"], json!(running));
+    assert_eq!(body["job"]["cancelRequested"], json!(true), "{body}");
+    let stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(
+        stored["sessions"][0]["stopRequestedAt"].is_string(),
+        "{stored}"
+    );
     let (_, listed) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
     let stopped = listed["sessions"]
         .as_array()
@@ -28095,6 +28175,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     assert_eq!(stopped["session"]["state"], json!("failed"), "{stopped}");
     let (st, body) = root(Method::PATCH, item.clone(), Some(json!({ "expectedRevision": stopped["revision"], "action": "retry", "digest": reviewed["digest"] }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let retried = body["job"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        retried != run_job && retried != running,
+        "a retry is a job of its own: {body}"
+    );
     let mut resumed = Value::Null;
     for _ in 0..400 {
         let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;

@@ -4007,6 +4007,15 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
     let (summary, summary_values) = job.summary_in(locale);
     view["summary"] = json!(summary);
     view["summaryValues"] = json!(summary_values);
+    // The reason a job failed, in the reader's language where the catalog has it.
+    if locale != Locale::En
+        && let Some(text) = job
+            .error
+            .as_deref()
+            .and_then(|e| xpanel_core::translator(locale).translation(e))
+    {
+        view["error"] = json!(text);
+    }
     let detail = &job.detail;
     let mut steps = detail.get("steps").cloned().unwrap_or_else(|| json!([]));
     // A step keeps the message behind its title; a record written before that keeps its title.
@@ -12095,6 +12104,20 @@ mod job_view_tests {
         let view = job_view(&job(BTreeMap::new()), Locale::Ar);
         assert_eq!(view["summary"], "Upgrade MariaDB from 10.11 to 11.4");
         assert_eq!(view["summaryValues"], json!([]));
+    }
+
+    #[test]
+    fn a_job_error_is_served_in_the_reader_language_where_the_catalog_has_it() {
+        let mut record = job(BTreeMap::new());
+        record.error = Some("only a running transfer can be stopped".to_owned());
+        assert_eq!(
+            job_view(&record, Locale::Ar)["error"],
+            "لا يمكن إيقاف إلا عملية نقل قيد التشغيل"
+        );
+        assert_eq!(
+            job_view(&record, Locale::En)["error"],
+            "only a running transfer can be stopped"
+        );
     }
 
     #[test]

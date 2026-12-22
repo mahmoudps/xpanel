@@ -1166,7 +1166,7 @@
       "restore_mail": "استعادة البريد",
       "restore_databases": "استعادة قواعد البيانات",
       "restore_panel": "استعادة إعدادات اللوحة",
-      "transfer_account": "نقل الحساب {account}",
+      "transfer_run": "نقل الحسابات من خادم آخر",
       "backup_website": "نسخ احتياطي للموقع",
       "restore_website": "استعادة الموقع",
       "restore_website-extract": "نسخ الموقع إلى مجلد جديد",

@@ -2552,14 +2552,19 @@ async fn jobs_cancel(
         "jobs.cancel",
     )
     .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/jobs/{id}/cancel"),
-            Some(json!({})),
-        )
-        .await?;
+    // A server transfer runs in this process and stops after its current account.
+    let res = if crate::transfer_runs::stop_job(&state, &caller, &id).await? {
+        json!({ "job": { "id": id } })
+    } else {
+        state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                &format!("/jobs/{id}/cancel"),
+                Some(json!({})),
+            )
+            .await?
+    };
     super::job_reply(&state, &caller, &headers, res).await
 }
 
@@ -8891,21 +8896,10 @@ async fn transfers_sessions_update(
         Some("run" | "retry") => {
             let res =
                 crate::transfer_runs::start(&state, &caller, &id, &Value::Object(parsed)).await?;
-            return Ok(json_status(res, StatusCode::ACCEPTED));
+            return super::agent_reply(&state, &caller, &headers, res, StatusCode::ACCEPTED).await;
         }
         Some("stop") => {
-            let res = crate::transfer_runs::stop(&state.store, &id, &Value::Object(parsed))
-                .map_err(ApiError::from_xpanel)?;
-            crate::transfer_runs::audit(
-                state.clone(),
-                caller.clone(),
-                "transfer.run.stop_requested".to_owned(),
-                format!("transfer:{id}"),
-                json!({ "session": id }),
-                true,
-            )
-            .await;
-            res
+            crate::transfer_runs::stop(&state, &caller, &id, &Value::Object(parsed)).await?
         }
         Some("revert-preview" | "revert") => {
             crate::live_transfer::revert_cutover(&state, &caller, &id, &Value::Object(parsed))

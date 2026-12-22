@@ -81509,6 +81509,9 @@
                                   "null"
                                 ]
                               },
+                              "job": {
+                                "type": "string"
+                              },
                               "log": {
                                 "items": {
                                   "type": "object"
