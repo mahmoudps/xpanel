@@ -67,7 +67,7 @@ fn failed_job(job: &DurableJobRecord) -> Value {
 pub async fn summary(state: &AgentAppState) -> Value {
     let exec = &state.executor;
     let (release_file, uptime, services, generation, drift, jobs) = tokio::join!(
-        exec.read_file("/etc/os-release"),
+        exec.read_file(crate::executor::OS_RELEASE),
         exec.read_file("/proc/uptime"),
         read_host_services(exec),
         state.db.latest_active_generation(),

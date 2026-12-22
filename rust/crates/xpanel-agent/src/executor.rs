@@ -31,6 +31,8 @@ pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
 pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// The file `/etc/os-release` links to on every supported system; `read_file` follows no link.
+pub(crate) const OS_RELEASE: &str = "/usr/lib/os-release";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1551,6 +1553,13 @@ mod tests {
             Some("value")
         );
         assert_eq!(exec.read_file(&path("absent")).await.unwrap(), None);
+        assert!(
+            exec.read_file(super::OS_RELEASE)
+                .await
+                .unwrap()
+                .unwrap()
+                .contains("PRETTY_NAME=")
+        );
         for refused in ["link", "large", "."] {
             let err = exec.read_file(&path(refused)).await.unwrap_err();
             assert_eq!(

@@ -1101,7 +1101,7 @@ async fn read_host_identity(
     store: &FileDesiredStateStore,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::new();
-    if let Ok(Some(os_rel)) = executor.read_file("/etc/os-release").await {
+    if let Ok(Some(os_rel)) = executor.read_file(crate::executor::OS_RELEASE).await {
         for line in os_rel.lines() {
             if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
                 map.insert(
