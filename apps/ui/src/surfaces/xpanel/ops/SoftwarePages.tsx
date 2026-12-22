@@ -1668,7 +1668,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       onRetry={domainsError ? reloadDomains : load}
     >
       {view && (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <Card>
             <CardHeader
               title={<TechnicalCode>{view.context.path}</TechnicalCode>}
