@@ -12,7 +12,6 @@ import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
-import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
@@ -160,25 +159,9 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
       cell: row => <span className="text-[13px] text-text-2">{row.comment || '—'}</span>,
     },
     {
-      id: 'firewall',
-      header: t('xpanelDatabases.remote.firewall'),
-      cell: row =>
-        row.firewall === 'verified'
-          ? <StatusBadge tone="ok" label={t('xpanelDatabases.remote.tcpVerified')} />
-          : <StatusBadge tone="neutral" label={t('common.unavailable')} />,
-    },
-    {
-      id: 'grants',
-      header: t('xpanelDatabases.remote.grants'),
-      mobileRole: 'metric',
-      cell: row =>
-        row.grants === 'verified'
-          ? <StatusBadge tone="ok" label={t('xpanelDatabases.remote.verified')} />
-          : <StatusBadge tone="neutral" label={t('common.unavailable')} />,
-    },
-    {
       id: 'createdAt',
       header: t('xpanelDatabases.remote.addedAt'),
+      mobileRole: 'metric',
       sortValue: row => row.createdAt,
       cell: row => (
         <span className="text-[13px] text-text-2 tabular-nums">
