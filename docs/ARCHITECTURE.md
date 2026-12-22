@@ -74,6 +74,14 @@ A suspended or trashed account does not open xWHM, and neither does one that ano
 could set its password. An API token acts only in the role that issued it. The agent applies the same rule to the
 `x-xpanel-entry-point` the API names.
 
+A reseller works within the totals root set. Its accounts' allocations (plan and own limits) stay within its disk and
+bandwidth totals. A total it may oversell, both with `allow-oversell` or one through its `oversell` switch, holds what
+the accounts really use instead, read from the host at each change that takes more of it. If the host does not answer,
+that change is refused. Without `allow-unlimited-plans` a reseller leaves no limit off: not on a plan, not through a
+plan it assigns, not as an account's own limit. I/O speed does not count, because it has no limit by default, nor does
+the default mailbox size, because the account's disk limit holds it. Both rules refuse only a new change: what is past
+them already stays and may shrink.
+
 Each listener serves its own HTML shell (`index.html`, `xwhm.html`, `xmail.html`, one page with that panel's title and
 colours). A path with a dot names a file, so a missing file answers 404; `/robots.txt` refuses indexing.
 

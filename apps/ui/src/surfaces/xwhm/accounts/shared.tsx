@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { SelectOption } from '../../../components/Select.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
@@ -301,6 +302,29 @@ export const PLAN_RESOURCE_FIELDS: readonly {
   { key: 'maxProcesses', label: 'xwhmAccounts.planFields.resources.maxProcesses', min: 10, max: 4_194_304, scale: 1 },
   { key: 'cpuPercent', label: 'xwhmAccounts.planFields.resources.cpuPercent', min: 1, max: 409_600, scale: 1 },
 ]
+
+/** I/O speed has no limit unless someone sets one, so leaving it off is no privilege. */
+export const isIoLimit = (key: string): boolean => key.startsWith('io')
+
+/** Whether a plan leaves off a limit that a reseller needs `allow-unlimited-plans` for. */
+export const isUnlimitedPlan = (plan: Pick<PlanRecord, 'resources' | 'caps'>): boolean =>
+  Object.entries({ ...plan.resources, ...plan.caps }).some(([key, limit]) => limit === 'unlimited' && !isIoLimit(key))
+
+/** The plans of a choice; one the reader's privileges do not cover is shown and cannot be chosen, unless it is `kept`. */
+export function planOptions(plans: readonly PlanRecord[], canUnlimited: boolean, locale: LocaleCode, kept?: string): SelectOption[] {
+  return plans.map((plan) => {
+    const disabled = !canUnlimited && plan.id !== kept && isUnlimitedPlan(plan)
+    return {
+      value: plan.id,
+      label: disabled ? `${plan.name} (${translate(locale, 'xwhmAccounts.common.unlimited')})` : plan.name,
+      disabled,
+    }
+  })
+}
+
+/** Why some plans of a choice cannot be chosen; nothing when all can. */
+export const planOptionsHint = (options: readonly SelectOption[], locale: LocaleCode): string | undefined =>
+  options.some(option => option.disabled) ? translate(locale, 'xwhmAccounts.common.unlimitedPlansNeedPrivilege') : undefined
 
 export const PLAN_CAP_FIELDS: readonly {
   readonly key: keyof PlanCapsData

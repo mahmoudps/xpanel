@@ -40,6 +40,8 @@ import {
   extractErrorMessage,
   formatMibLimit,
   isValidHandoffGrant,
+  planOptions,
+  planOptionsHint,
   QuotaBar,
   submitXpanelHandoff,
   type AccountRecord,
@@ -171,6 +173,10 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     setNewPassword('')
   }, [])
 
+  const planChoices = useMemo(
+    () => planOptions(plans, canUnlimited, locale, editing?.planId),
+    [plans, canUnlimited, locale, editing?.planId],
+  )
   const parseOverrideInput = (raw: string): LimitValue | null | 'invalid' => {
     const trimmed = raw.trim().toLowerCase()
     if (!trimmed) return null
@@ -183,7 +189,9 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   }
 
   const overrideProblem = (raw: string) =>
-    (parseOverrideInput(raw) === 'invalid' ? translate(locale, 'xwhmAccounts.accounts.enterPositiveIntegerMibUnlimited') : null)
+    (parseOverrideInput(raw) !== 'invalid' ? null
+      : raw.trim().toLowerCase() === 'unlimited' ? translate(locale, 'xwhmAccounts.accounts.unlimitedOverrideNeedsPrivilege')
+        : translate(locale, 'xwhmAccounts.accounts.enterPositiveIntegerMibUnlimited'))
 
   const handleSaveAccount = async () => {
     if (!editing || savingEdit) return
@@ -700,14 +708,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         {editing && (
           <div className="space-y-6">
             <div className="ds-form">
-              <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')}>
-                {({ id }) => (
+              <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')} hint={canChangePlan ? planOptionsHint(planChoices, locale) : undefined}>
+                {({ id, describedBy }) => (
                   <Select
                     id={id}
+                    ariaDescribedBy={describedBy}
                     value={editPlanId}
                     onValueChange={setEditPlanId}
                     disabled={!canChangePlan}
-                    options={plans.map(p => ({ value: p.id, label: p.name }))}
+                    options={planChoices}
                   />
                 )}
               </Field>

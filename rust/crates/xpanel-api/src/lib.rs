@@ -66,6 +66,7 @@ mod panel_languages;
 mod plugin_generator;
 pub(crate) mod proxy_projects;
 pub(crate) mod registered_apps;
+mod reseller_limits;
 mod root_password;
 pub mod routes;
 mod security_questions;
@@ -2238,6 +2239,7 @@ impl AppState {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
+        reseller_limits::assert_real_use(self, caller, op, &params).await?;
         // Hooks that come before an account change may stop it; nothing is saved then.
         let hooks = lifecycle_hooks::AccountChange::before(self, caller, op, &params).await?;
         match self.save_store_mutation(caller, op, params).await {
@@ -6702,6 +6704,36 @@ fn remove_certificate(
     }))
 }
 
+/// The account's own limits after `body`. Only the keys sent change: a value sets the override,
+/// null clears it.
+fn merged_account_limits(
+    account: &xpanel_state::StoredAccount,
+    body: &Value,
+) -> xpanel_core::Result<Option<AccountLimits>> {
+    let patch: AccountLimits = serde_json::from_value(body.clone()).map_err(|e| {
+        XpanelError::new(
+            ErrorCode::Validation,
+            format!("invalid account limits: {e}"),
+        )
+    })?;
+    xpanel_state::validate::validate_account_limits(&patch)?;
+    let mut merged = account.limits.clone().unwrap_or_default();
+    for (current, sent) in [
+        (&mut merged.resources, patch.resources),
+        (&mut merged.caps, patch.caps),
+    ] {
+        let Some(sent) = sent else { continue };
+        let map = current.get_or_insert_with(Default::default);
+        for (key, value) in sent {
+            match value {
+                Some(limit) => map.insert(key, Some(limit)),
+                None => map.remove(&key),
+            };
+        }
+    }
+    xpanel_state::validate::validate_account_limits(&merged)
+}
+
 /// A reseller record lives by the login of its account, so the access goes before the account.
 fn assert_no_reseller_access(store: &StateStore, account_id: &str) -> xpanel_core::Result<()> {
     if let Some(account) = store.get_account_by_id(account_id)?
@@ -6905,6 +6937,14 @@ fn dispatch_store_mutate(
                 .unwrap_or_else(|| format!("{username}@{primary_domain}"));
             let owner_id =
                 opt_str_param(body, "ownerId").or_else(|| parse_reseller_id_or_none(Some(caller)));
+            if let Some(plan) = store.get_plan(&plan_id)? {
+                reseller_limits::assert_limited(
+                    store,
+                    caller,
+                    None,
+                    (&plan.resources, &plan.caps),
+                )?;
+            }
             let mail_auth = parse_mail_auth_options(body)?;
             let ipv4 = resolve_create_ipv4(store, body, owner_id.as_deref(), &plan_id)?;
             let shell = body
@@ -6970,11 +7010,9 @@ fn dispatch_store_mutate(
             let next_plan_id = opt_str_param(body, "planId");
             if let Some(ref plan_id) = next_plan_id {
                 if let Principal::Reseller { id, .. } = &caller.principal
-                    && !store.get_reseller(id)?.is_some_and(|r| {
-                        r.acl
-                            .iter()
-                            .any(|a| a == xpanel_core::authz::ResellerAcl::ChangePlan.as_str())
-                    })
+                    && !store
+                        .get_reseller(id)?
+                        .is_some_and(|r| r.holds(xpanel_core::authz::ResellerAcl::ChangePlan))
                 {
                     return Err(XpanelError::new(
                         ErrorCode::Forbidden,
@@ -6996,6 +7034,14 @@ fn dispatch_store_mutate(
             let asked: Option<ShellAccess> = body
                 .get("shell")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if plan.id != existing.plan_id {
+                reseller_limits::assert_limited(
+                    store,
+                    caller,
+                    None,
+                    (&plan.resources, &plan.caps),
+                )?;
+            }
             if asked == Some(ShellAccess::Jailed) && plan.shell != ShellAccess::Jailed {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
@@ -7145,29 +7191,22 @@ fn dispatch_store_mutate(
             let mut acc = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            let patch: AccountLimits = serde_json::from_value(body.clone()).map_err(|e| {
-                XpanelError::new(
-                    ErrorCode::Validation,
-                    format!("invalid account limits: {e}"),
-                )
-            })?;
-            xpanel_state::validate::validate_account_limits(&patch)?;
-            // Only the keys sent change: a value sets the override, null clears it.
-            let mut merged = acc.limits.clone().unwrap_or_default();
-            for (current, sent) in [
-                (&mut merged.resources, patch.resources),
-                (&mut merged.caps, patch.caps),
-            ] {
-                let Some(sent) = sent else { continue };
-                let map = current.get_or_insert_with(Default::default);
-                for (key, value) in sent {
-                    match value {
-                        Some(limit) => map.insert(key, Some(limit)),
-                        None => map.remove(&key),
-                    };
-                }
-            }
-            let limits = xpanel_state::validate::validate_account_limits(&merged)?;
+            let limits = merged_account_limits(&acc, body)?;
+            let plan = store
+                .get_plan(&acc.plan_id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "plan not found"))?;
+            let effective = |limits: &Option<AccountLimits>| {
+                let mut account = acc.clone();
+                account.limits.clone_from(limits);
+                xpanel_state::validate::effective_plan(&plan, &account)
+            };
+            let after = effective(&limits);
+            reseller_limits::assert_limited(
+                store,
+                caller,
+                Some(&effective(&acc.limits)),
+                (&after.resources, &after.caps),
+            )?;
             store.assert_reseller_account_quota_for_change(
                 &acc,
                 acc.owner_id.as_deref(),
@@ -7388,6 +7427,7 @@ fn dispatch_store_mutate(
                 .get("defaultMailboxQuotaMb")
                 .and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())
                 .unwrap_or(Limit::Bounded(1024));
+            reseller_limits::assert_limited(store, caller, None, (&resources, &caps))?;
             let plan = store.create_plan(
                 &NewPlan {
                     name,
@@ -7422,6 +7462,13 @@ fn dispatch_store_mutate(
             let patch: PlanPatch = serde_json::from_value(body.clone()).map_err(|e| {
                 XpanelError::new(ErrorCode::Validation, format!("invalid plan patch: {e}"))
             })?;
+            let next = store.patched_plan(id, &patch)?;
+            reseller_limits::assert_limited(
+                store,
+                caller,
+                Some(&existing),
+                (&next.resources, &next.caps),
+            )?;
             let plan = store.update_plan(id, &patch, &opts)?;
             Ok(json!({ "plan": plan }))
         }

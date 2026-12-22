@@ -28,6 +28,9 @@ import {
   extractErrorMessage,
   formatLimitValue,
   formatMibLimit,
+  isUnlimitedPlan,
+  planOptions,
+  planOptionsHint,
   type PlanRecord,
   type ResellerRecord,
   type WorkspacePageProps,
@@ -74,7 +77,8 @@ export function createdAccount(reply: AccountCreateReply | null | undefined, use
 export default function CreateAccountPage({ surface, section, page }: WorkspacePageProps) {
   const navigate = useNavigate()
   const { locale, t, tPage, tSection } = useI18n()
-  const { principal } = useAuth()
+  const { principal, canAccessRoles } = useAuth()
+  const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
   const { pushToast } = useToast()
 
   const isRoot = principal?.kind === 'root'
@@ -120,7 +124,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
   // Preselect the first visible plan once the choices arrive; the user's own pick is never replaced.
   useEffect(() => {
-    const first = choices?.plans[0]
+    const first = choices?.plans.find(p => canUnlimited || !isUnlimitedPlan(p))
     if (first && !planId) {
       setPlanId(first.id)
       setShell(first.shell)
@@ -146,6 +150,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     if (ipAllocation && !ipAllocation.dedicated.entitled && ipMode !== 'shared') setIpMode('shared')
   }, [ipAllocation, ipMode])
 
+  const planChoices = useMemo(() => planOptions(plans, canUnlimited, locale), [plans, canUnlimited, locale])
   const selectedPlan = useMemo(() => plans.find(p => p.id === planId) ?? null, [plans, planId])
 
   const ready = Boolean(preflight?.username.status === 'available' && preflight.primaryDomain.status === 'available'
@@ -399,17 +404,18 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       content: (
         <div className="ds-form">
           {stepError && <ErrorState message={stepError} />}
-          <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')} required>
-            {({ id }) => (
+          <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')} required hint={planOptionsHint(planChoices, locale)}>
+            {({ id, describedBy }) => (
               <Select
                 id={id}
+                ariaDescribedBy={describedBy}
                 value={planId}
                 onValueChange={(nextId) => {
                   setPlanId(nextId)
                   const p = plans.find(item => item.id === nextId)
                   if (p) setShell(p.shell)
                 }}
-                options={plans.map(p => ({ value: p.id, label: p.name }))}
+                options={planChoices}
                 placeholder={translate(locale, 'xwhmAccounts.createAccount.selectPlan')}
               />
             )}

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xpanel_core::{
     Account, AccountStatus, ApacheMpm, Engine, EntryPoint, FpmMode, Id, Limit, PhpHandler,
-    PlanCaps, ResourceLimits, ShellAccess, SiteType,
+    PlanCaps, ResourceLimits, ShellAccess, SiteType, authz::ResellerAcl,
 };
 
 // ---------------------------------------------------------------------------
@@ -512,6 +512,22 @@ pub struct Reseller {
     pub suspended: Option<bool>,
 }
 
+impl Reseller {
+    pub fn holds(&self, acl: ResellerAcl) -> bool {
+        self.acl.iter().any(|a| a == acl.as_str())
+    }
+
+    /// The totals its accounts' allocations may pass: both with the `allow-oversell` privilege,
+    /// or the ones root opened on its limits. What the accounts really use is held to them then.
+    pub fn may_oversell(&self) -> ResellerOversell {
+        let both = self.holds(ResellerAcl::AllowOversell);
+        ResellerOversell {
+            disk: both || self.oversell.disk,
+            bandwidth: both || self.oversell.bandwidth,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewReseller {
@@ -579,6 +595,33 @@ pub struct ResellerUsage {
     pub accounts: usize,
     pub disk_mb: Limit,
     pub bandwidth_mb: Limit,
+}
+
+impl ResellerUsage {
+    /// What one more account on `plan` takes of its owner's totals.
+    pub const fn of_new_account(plan: &Plan) -> Self {
+        Self {
+            accounts: 1,
+            disk_mb: plan.resources.disk_mb,
+            bandwidth_mb: plan.resources.bandwidth_mb_month,
+        }
+    }
+
+    /// What a change from `before` to `self` takes more, nothing for a total it does not raise.
+    pub fn more_than(&self, before: &Self) -> Self {
+        let more = |after, before| match (after, before) {
+            (_, Limit::Unlimited) => Limit::Bounded(0),
+            (Limit::Unlimited, _) => Limit::Unlimited,
+            (Limit::Bounded(after), Limit::Bounded(before)) => {
+                Limit::Bounded(after.saturating_sub(before))
+            }
+        };
+        Self {
+            accounts: self.accounts.saturating_sub(before.accounts),
+            disk_mb: more(self.disk_mb, before.disk_mb),
+            bandwidth_mb: more(self.bandwidth_mb, before.bandwidth_mb),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useId, useMemo, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
   ActionMenu,
@@ -33,6 +33,7 @@ import {
   extractErrorMessage,
   formatLimitValue,
   formatMibLimit,
+  isIoLimit,
   PLAN_CAP_FIELDS,
   PLAN_RESOURCE_FIELDS,
   type AccountRecord,
@@ -92,6 +93,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
   const isRoot = principal?.kind === 'root'
   const canListAccounts = canAccessRoles(['root', 'reseller:list-accounts'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
+  const unlimitedNoteId = useId()
 
   const { data, loading, error: loadError, reload: load } = useLiveResource(
     async (signal) => {
@@ -324,7 +326,10 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     onChange: (next: LimitValue) => void,
     { min, max, scale = 1 }: PlanLimitBounds,
     problem: string | null = null,
+    // Whether the limit may be left off without the privilege, or is off in the saved plan already.
+    free = false,
   ) => {
+    const locked = !canUnlimited && !free
     const isUnlimited = value === 'unlimited'
     const numericVal = isUnlimited ? '' : String(Math.round((value / scale) * 100) / 100)
     return (
@@ -349,20 +354,26 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
             />
           )}
         </Field>
-        {canUnlimited && (
-          <label className="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[28px] text-[13px] text-text-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={isUnlimited}
-              onChange={e => onChange(e.target.checked ? 'unlimited' : min)}
-              className="size-4 accent-accent cursor-pointer"
-            />
-            <span>{translate(locale, 'xwhmAccounts.common.unlimited')}</span>
-          </label>
-        )}
+        <label className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[28px] text-[13px] ${locked ? 'text-muted cursor-not-allowed' : 'text-text-2 cursor-pointer'}`}>
+          <input
+            type="checkbox"
+            checked={isUnlimited}
+            disabled={locked}
+            aria-describedby={locked ? unlimitedNoteId : undefined}
+            onChange={e => onChange(e.target.checked ? 'unlimited' : min)}
+            className="size-4 accent-accent cursor-pointer disabled:cursor-not-allowed"
+          />
+          <span>{translate(locale, 'xwhmAccounts.common.unlimited')}</span>
+        </label>
       </div>
     )
   }
+
+  const unlimitedNote = !canUnlimited && (
+    <p id={unlimitedNoteId} className="text-[13px] leading-(--ds-lh-13) text-muted">
+      {translate(locale, 'xwhmAccounts.plans.unlimitedNeedsPrivilege')}
+    </p>
+  )
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -451,6 +462,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                 label: translate(locale, 'xwhmAccounts.plans.resources'),
                 content: (
                   <div className="space-y-4">
+                    {unlimitedNote}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {PLAN_RESOURCE_FIELDS.map(f => (
                         <div key={f.key}>
@@ -459,6 +471,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                             resources[f.key],
                             next => setResources(prev => ({ ...prev, [f.key]: next })),
                             f,
+                            null,
+                            isIoLimit(f.key) || editingPlan?.resources[f.key] === 'unlimited',
                           )}
                         </div>
                       ))}
@@ -481,25 +495,31 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                 value: 'caps',
                 label: translate(locale, 'xwhmAccounts.plans.serviceLimits'),
                 content: (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {PLAN_CAP_FIELDS.map(f => (
-                      <div key={f.key}>
+                  <div className="space-y-4">
+                    {unlimitedNote}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {PLAN_CAP_FIELDS.map(f => (
+                        <div key={f.key}>
+                          {renderLimitInput(
+                            translate(locale, f.label),
+                            caps[f.key],
+                            next => setCaps(prev => ({ ...prev, [f.key]: next })),
+                            f,
+                            null,
+                            editingPlan?.caps[f.key] === 'unlimited',
+                          )}
+                        </div>
+                      ))}
+                      <div>
                         {renderLimitInput(
-                          translate(locale, f.label),
-                          caps[f.key],
-                          next => setCaps(prev => ({ ...prev, [f.key]: next })),
-                          f,
+                          translate(locale, 'xwhmAccounts.plans.defaultMailboxQuotaMib'),
+                          defaultMailboxQuotaMb,
+                          setDefaultMailboxQuotaMb,
+                          MAILBOX_QUOTA_BOUNDS,
+                          quotaOverDisk ? translate(locale, 'xwhmAccounts.plans.mailboxQuotaOverDisk') : null,
+                          true,
                         )}
                       </div>
-                    ))}
-                    <div>
-                      {renderLimitInput(
-                        translate(locale, 'xwhmAccounts.plans.defaultMailboxQuotaMib'),
-                        defaultMailboxQuotaMb,
-                        setDefaultMailboxQuotaMb,
-                        MAILBOX_QUOTA_BOUNDS,
-                        quotaOverDisk ? translate(locale, 'xwhmAccounts.plans.mailboxQuotaOverDisk') : null,
-                      )}
                     </div>
                   </div>
                 ),

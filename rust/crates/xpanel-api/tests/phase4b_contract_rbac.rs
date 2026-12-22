@@ -199,9 +199,12 @@ fn rename_leftover_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
 }
 
 /// The agent's live quota read: user quotas enforced on /home.
-fn quota_answer(head: &str) -> Option<(u16, String)> {
+fn quota_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     if head.starts_with("GET /host/quota ") || head.starts_with("GET /host/quota?") {
-        let users = json!([{ "username": "alice", "usedBytes": 4096 }]);
+        // A test states what an account uses in `used-bytes`: its name, a blank and the bytes.
+        let used = fs::read_to_string(drop_log.with_file_name("used-bytes")).unwrap_or_default();
+        let (name, bytes) = used.split_once(' ').unwrap_or(("alice", "4096"));
+        let users = json!([{ "username": name, "usedBytes": bytes.parse::<u64>().unwrap() }]);
         return Some((
             200,
             json!({ "state": "read", "reason": null,
@@ -466,7 +469,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         .or_else(|| inplace_agent_answer(&drop_log, &head))
                         .or_else(|| identity_provider_answer(&drop_log, &head))
                         .or_else(|| rename_leftover_answer(&drop_log, &head))
-                        .or_else(|| quota_answer(&head)),
+                        .or_else(|| quota_answer(&drop_log, &head)),
                 };
                 if let Some((status, body)) = answer {
                     let resp = format!(
@@ -5818,6 +5821,268 @@ async fn only_an_active_account_with_reseller_access_is_a_reseller() {
         reads(EntryPoint::Xpanel, &secrets[0].1).await,
         StatusCode::OK
     );
+}
+
+/// A signed-in xWHM session as one call.
+fn whm_call(
+    fix: &TestFixture,
+    username: &str,
+) -> impl AsyncFn(Method, &str, Option<Value>) -> (StatusCode, Value) {
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(fix, EntryPoint::Xwhm, username);
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    async move |method, path: &str, body| {
+        authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            method,
+            path,
+            &cookie,
+            Some(&csrf),
+            body,
+        )
+        .await
+    }
+}
+
+fn change_reseller(fix: &TestFixture, id: &str, patch: xpanel_state::ResellerPatch) {
+    test_store(fix)
+        .update_reseller(id, &patch, &MutationOptions::default())
+        .unwrap();
+}
+
+/// Without `allow-unlimited-plans` a reseller leaves no limit off: not on a plan, not through a
+/// plan it assigns, not as an account's own limit. What is unlimited already stays.
+#[tokio::test]
+async fn a_reseller_needs_its_privilege_for_an_unlimited_limit() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let account = seed_reseller_account(&fix);
+    let root = whm_call(&fix, "root");
+    let reseller = whm_call(&fix, "resellerb");
+    let grant = |more: &[&str]| {
+        let held = test_store(&fix)
+            .get_reseller(&fix.reseller_b_id)
+            .unwrap()
+            .unwrap();
+        let acl = more.iter().map(|a| (*a).to_owned()).chain(held.acl);
+        change_reseller(
+            &fix,
+            &fix.reseller_b_id,
+            xpanel_state::ResellerPatch {
+                acl: Some(acl.collect()),
+                ..Default::default()
+            },
+        );
+    };
+    let refused = |(st, res): (StatusCode, Value), limit: &str| {
+        assert_eq!(st, StatusCode::FORBIDDEN, "{limit}: {res}");
+        let text = res["detail"].as_str().unwrap();
+        assert!(text.contains(&format!(": {limit} has no limit")), "{res}");
+    };
+    let plan = |name: &str, over: Value| {
+        let mut resources = json!(default_limits());
+        let mut caps = json!(default_caps());
+        for (key, limit) in over.as_object().unwrap() {
+            let group = if resources.get(key).is_some() {
+                &mut resources
+            } else {
+                &mut caps
+            };
+            group[key] = limit.clone();
+        }
+        Some(json!({ "name": name, "featureListId": fix.reseller_b_fl_id,
+            "resources": resources, "caps": caps }))
+    };
+
+    let plans = "/api/plans";
+    for (key, limit) in [("diskMb", "disk space"), ("mailboxes", "mailboxes")] {
+        let body = plan("Open", json!({ key: "unlimited" }));
+        refused(reseller(Method::POST, plans, body).await, limit);
+    }
+    // I/O speed has no limit by default, so it is no privilege.
+    let (st, res) = reseller(
+        Method::POST,
+        plans,
+        plan("Fast", json!({ "ioReadBps": "unlimited" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    let fast_id = res["plan"]["id"].as_str().unwrap().to_owned();
+    let fast = format!("{plans}/{fast_id}");
+    let open = |key: &str| Some(json!({ "resources": { key: "unlimited" } }));
+    refused(
+        reseller(Method::PATCH, &fast, open("memoryMb")).await,
+        "memory",
+    );
+    // A limit root left off stays off, and the plan can still change.
+    let databases = json!({ "databases": "unlimited" });
+    let (st, res) = root(
+        Method::PATCH,
+        &fast,
+        Some(json!({ "caps": databases.clone() })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let kept = json!({ "caps": databases, "resources": { "diskMb": 1500 } });
+    let (st, res) = reseller(Method::PATCH, &fast, Some(kept)).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+
+    let new_account = |name: &str| {
+        Some(
+            json!({ "username": name, "primaryDomain": format!("{name}.example.test"),
+            "planId": fast_id, "password": TEST_PASSWORD }),
+        )
+    };
+    let accounts = "/api/accounts";
+    refused(
+        reseller(Method::POST, accounts, new_account("newone")).await,
+        "databases",
+    );
+    let preflight = format!(
+        "{accounts}/preflight?username=newone&primaryDomain=newone.example.test&planId={fast_id}"
+    );
+    let (_, room) = reseller(Method::GET, &preflight, None).await;
+    assert_eq!(room["capacity"]["status"], "exceeds", "{room}");
+    let reason = room["capacity"]["reason"].as_str().unwrap();
+    assert!(reason.contains("databases has no limit"), "{room}");
+    grant(&["change-plan"]);
+    let one = format!("{accounts}/{account}");
+    let to_fast = json!({ "planId": fast_id });
+    refused(
+        reseller(Method::PATCH, &one, Some(to_fast.clone())).await,
+        "databases",
+    );
+    let limits = format!("{one}/limits");
+    refused(
+        reseller(Method::PATCH, &limits, open("bandwidthMbMonth")).await,
+        "monthly bandwidth",
+    );
+
+    grant(&["allow-unlimited-plans"]);
+    let (st, res) = reseller(Method::PATCH, &one, Some(to_fast)).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let (st, res) = reseller(Method::POST, accounts, new_account("newone")).await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    let body = plan("Open", json!({ "mailboxes": "unlimited" }));
+    let (st, res) = reseller(Method::POST, plans, body).await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+}
+
+/// What a reseller allocates stays within its totals. Where it may oversell, what its accounts
+/// really use does.
+#[tokio::test]
+async fn a_resellers_totals_hold_its_allocations_or_its_real_use() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let account = seed_reseller_account(&fix);
+    let root = whm_call(&fix, "root");
+    let reseller = whm_call(&fix, "resellerb");
+    let store = test_store(&fix);
+    let acl = store.get_reseller(&fix.reseller_b_id).unwrap().unwrap().acl;
+    let set = |patch| change_reseller(&fix, &fix.reseller_b_id, patch);
+    // Its plan gives an account 1024 MB of disk; one account holds it already.
+    set(xpanel_state::ResellerPatch {
+        total_disk_mb: Some(Limit::Bounded(2048)),
+        total_bandwidth_mb: Some(Limit::Unlimited),
+        ..Default::default()
+    });
+    let create = async |name: &str| {
+        let body = json!({ "username": name, "primaryDomain": format!("{name}.example.test"),
+            "planId": fix.reseller_b_plan_id, "password": TEST_PASSWORD });
+        reseller(Method::POST, "/api/accounts", Some(body)).await
+    };
+    let over = |(st, res): (StatusCode, Value), why: &str| {
+        assert!(st.is_client_error(), "{why}: {st} {res}");
+        assert_eq!(res["code"], "LIMIT_EXCEEDED", "{res}");
+        assert!(res["detail"].as_str().unwrap().contains(why), "{res}");
+    };
+    let (st, res) = create("second").await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    over(create("third").await, "reseller disk limit exceeded");
+
+    // The plan carries its accounts' allocations: raising it counts, lowering it never does.
+    let plan = format!("/api/plans/{}", fix.reseller_b_plan_id);
+    let disk = |mb: Value| Some(json!({ "resources": { "diskMb": mb } }));
+    over(
+        reseller(Method::PATCH, &plan, disk(json!(1025))).await,
+        "reseller disk limit exceeded",
+    );
+    set(xpanel_state::ResellerPatch {
+        total_disk_mb: Some(Limit::Bounded(1000)),
+        ..Default::default()
+    });
+    let (st, res) = reseller(Method::PATCH, &plan, disk(json!(1000))).await;
+    assert_eq!(st, StatusCode::OK, "past the total, it may shrink: {res}");
+    let limits = format!("/api/accounts/{account}/limits");
+    over(
+        root(Method::PATCH, &limits, disk(json!("unlimited"))).await,
+        "an unlimited disk plan cannot fit",
+    );
+
+    // Either permission to oversell holds the total to what the accounts really use.
+    let used = |mb: u64| {
+        let bytes = format!("rbmail {}", mb * 1024 * 1024);
+        fs::write(fix._sandbox.root.join("used-bytes"), bytes).unwrap();
+    };
+    let oversell = ResellerOversell {
+        disk: true,
+        bandwidth: false,
+    };
+    let by_privilege: Vec<String> = acl
+        .iter()
+        .cloned()
+        .chain(["allow-oversell".into()])
+        .collect();
+    for (names, smaller, patch) in [
+        (
+            ["third", "never"],
+            900,
+            xpanel_state::ResellerPatch {
+                acl: Some(by_privilege.clone()),
+                ..Default::default()
+            },
+        ),
+        (
+            ["fourth", "nomore"],
+            800,
+            xpanel_state::ResellerPatch {
+                acl: Some(acl.clone()),
+                oversell: Some(oversell),
+                ..Default::default()
+            },
+        ),
+    ] {
+        set(patch);
+        used(999);
+        let (st, res) = create(names[0]).await;
+        assert_eq!(st, StatusCode::CREATED, "{res}");
+        used(1000);
+        let why = "really use 1000 MB of its disk total of 1000 MB";
+        over(create(names[1]).await, why);
+        let preflight = format!(
+            "/api/accounts/preflight?username=late&primaryDomain=late.example.test&planId={}",
+            fix.reseller_b_plan_id
+        );
+        let (_, room) = reseller(Method::GET, &preflight, None).await;
+        assert_eq!(room["capacity"]["status"], "exceeds", "{room}");
+        assert!(room["capacity"]["reason"].as_str().unwrap().contains(why));
+        let (st, res) = reseller(Method::PATCH, &plan, disk(json!(smaller))).await;
+        assert_eq!(st, StatusCode::OK, "at its total it may shrink: {res}");
+        let larger = disk(json!(smaller + 1));
+        over(reseller(Method::PATCH, &plan, larger).await, why);
+    }
+
+    // A use the host cannot tell is not taken for room.
+    used(1);
+    set(xpanel_state::ResellerPatch {
+        acl: Some(by_privilege),
+        total_bandwidth_mb: Some(Limit::Bounded(1)),
+        ..Default::default()
+    });
+    let (st, res) = create("unknown").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    let text = res["detail"].as_str().unwrap();
+    assert!(text.contains("bandwidth use"), "{res}");
+    assert!(store.get_account("unknown").unwrap().is_none());
 }
 
 /// A login name belongs to one identity: a new reseller or account never saves without its login.

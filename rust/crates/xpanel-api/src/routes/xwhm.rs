@@ -2981,12 +2981,14 @@ async fn accounts_preflight(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let query = q.unwrap_or_default();
     let mut res = state
         .store_read(
             "accounts.preflight",
-            json!({ "caller": caller, "query": q.unwrap_or_default() }),
+            json!({ "caller": caller, "query": query }),
         )
         .await?;
+    crate::reseller_limits::preflight_real_use(&state, &caller, &query, &mut res).await;
     translate_texts(&mut res, &["reason"], reader_locale(&headers));
     Ok(json_response(res))
 }

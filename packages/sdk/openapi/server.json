@@ -29150,7 +29150,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
