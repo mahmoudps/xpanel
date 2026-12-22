@@ -2279,10 +2279,17 @@ async fn handle_team_password_set(
 
 async fn handle_auth_logout(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
     let ep = state.entry_point();
-    if let Ok(caller) = state
+    let caller = match state
         .authenticate_allow_unverified(headers, &axum::http::Method::POST, "/api/auth/logout")
         .await
     {
+        Ok(caller) => Some(caller),
+        // The session has ended: its cookie goes.
+        Err(e) if e.code == ErrorCode::Unauthenticated.as_str() => None,
+        // A live session ends only at this panel's own request, like every other change.
+        Err(e) => return Err(e),
+    };
+    if let Some(caller) = caller {
         if let Some(sid) = caller.session_id.clone()
             && let Some(db) = state.db.as_ref()
         {

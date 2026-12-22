@@ -414,7 +414,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
-      await apiPost('/api/auth/logout', {})
+      try {
+        await apiPost('/api/auth/logout', {})
+      } catch (err) {
+        // A sign-in in another tab replaced the session this page knew: read its token once.
+        if (!(err instanceof ApiError) || err.status !== 403) throw err
+        await apiGet('/api/auth/me')
+        await apiPost('/api/auth/logout', {})
+      }
     } catch {
       // Clear local session state even if server session already ended.
     } finally {

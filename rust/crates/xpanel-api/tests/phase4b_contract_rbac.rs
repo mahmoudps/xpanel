@@ -5238,6 +5238,76 @@ async fn an_account_creation_leaves_a_job_with_its_steps_and_its_error() {
     );
 }
 
+#[tokio::test]
+async fn signing_out_needs_the_origin_and_the_csrf_token_of_a_live_session() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xpanel;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let sign_out = async |origin: Option<&str>, csrf: Option<&str>| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/logout")
+            .header(
+                header::HOST,
+                ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+            )
+            .header(header::COOKIE, &cookie)
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        if let Some(csrf) = csrf {
+            request = request.header("x-xpanel-csrf", csrf);
+        }
+        let resp = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        (
+            resp.status(),
+            resp.headers().contains_key(header::SET_COOKIE),
+        )
+    };
+    let live = async || {
+        authed_request(
+            &router,
+            ep,
+            Method::GET,
+            "/api/auth/me",
+            &cookie,
+            None,
+            None,
+        )
+        .await
+        .0
+    };
+    let refused = (StatusCode::FORBIDDEN, false);
+    let own = Some(ORIGIN_XPANEL);
+    assert_eq!(
+        sign_out(Some("https://other.example.test"), Some(&csrf)).await,
+        refused
+    );
+    assert_eq!(sign_out(None, Some(&csrf)).await, refused);
+    assert_eq!(sign_out(own, None).await, refused);
+    assert_eq!(sign_out(own, Some("0".repeat(64).as_str())).await, refused);
+    assert_eq!(live().await, StatusCode::OK);
+    let done = (StatusCode::OK, true);
+    assert_eq!(sign_out(own, Some(&csrf)).await, done);
+    assert_eq!(live().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        sign_out(own, None).await,
+        done,
+        "the session has ended already"
+    );
+    assert_eq!(
+        sign_out(Some("https://other.example.test"), None).await,
+        refused
+    );
+}
 
 #[tokio::test]
 async fn service_user_create_derives_login_from_local_part_and_domain_id() {
