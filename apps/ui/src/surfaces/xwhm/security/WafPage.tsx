@@ -301,7 +301,7 @@ export function WafPage(props: WorkspacePageProps) {
         mobileRole: 'primary',
         cell: (row) => (
           <span className="font-mono font-semibold text-text">
-            <Bdi>{formatNum(row.id)}</Bdi>
+            <Bdi>{String(row.id)}</Bdi>
           </span>
         ),
       },
@@ -349,7 +349,7 @@ export function WafPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [t, formatNum, saving, handleRemoveRule],
+    [t, saving, handleRemoveRule],
   )
 
   const obs = wafResp?.observation
