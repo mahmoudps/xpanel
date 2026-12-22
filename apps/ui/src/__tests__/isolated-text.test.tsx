@@ -5,7 +5,9 @@ import { Bdi, IsolatedText } from '../components/Bdi.tsx'
 describe('Bdi', () => {
   it('lets a host name or a path break after a dot or a slash, and never inside a number', () => {
     expect(renderToString(<Bdi>{'panel.example.test'}</Bdi>)).toBe('<bdi dir="ltr">panel.<wbr/>example.<wbr/>test</bdi>')
-    expect(renderToString(<Bdi>{'/etc/nginx'}</Bdi>)).toBe('<bdi dir="ltr">/<wbr/>etc/<wbr/>nginx</bdi>')
+    expect(renderToString(<Bdi>{'/etc/nginx'}</Bdi>)).toBe('<bdi dir="ltr">/etc/<wbr/>nginx</bdi>')
+    // The start of a name never stands alone on a line.
+    expect(renderToString(<Bdi>{'.htaccess'}</Bdi>)).toBe('<bdi dir="ltr">.htaccess</bdi>')
     for (const whole of ['43.9 GiB / 149.9 GiB', '198.51.100.20', '2026-12-22 05:12 UTC']) {
       expect(renderToString(<Bdi>{whole}</Bdi>)).toBe(`<bdi dir="ltr">${whole}</bdi>`)
     }

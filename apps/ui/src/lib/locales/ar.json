@@ -181,6 +181,8 @@
   },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",
+    "onlyFirstShown": "يظهر أول {count} فقط",
+    "olderLinesNotRead": "لم تُقرأ أسطر السجل الأقدم",
     "sortColumn": "ترتيب حسب",
     "ascending": "تصاعدي",
     "descending": "تنازلي",
