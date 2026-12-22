@@ -463,6 +463,22 @@
     "serverStopsAcceptingDnsChanges": "يتوقف هذا الخادم عن قبول تغييرات DNS من هذا النظير. لا يمكن إعادة الرمز، لكن يمكنك إصدار رمز جديد.",
     "inboundTokenRevoked": "تم إلغاء رمز الوارد"
   },
+  "bulk": {
+    "chosenOfAll": "المختار {chosen} من {all}",
+    "chooseZonesPreviewApply": "اختر المناطق، ثم عاين ما سيتغير، ثم طبّقه.",
+    "allZones": "كل المناطق ({count})",
+    "allShown": "كل المناطق الظاهرة ({count})",
+    "noZone": "لا توجد منطقة مطابقة.",
+    "zonesThatChange": "المناطق التي ستتغير: {count}",
+    "stoppedEarly": "توقف الإجراء قبل اكتماله",
+    "withoutResult": "بلا نتيجة: {count}",
+    "finished": "المكتمل: {count}",
+    "updated": "المحدَّث: {count}",
+    "changedSincePreview": "تغيّر بعد المعاينة وبقي كما هو: {count}",
+    "waitingMailboxes": "صناديق البريد التي تلي هذه المهمة: {count}. أبقِ هذه الصفحة مفتوحة.",
+    "notChecked": "لم يُفحص: {domains}",
+    "notCheckedMore": "لم يُفحص: {domains} و{count} غيرها"
+  },
   "shared": {
     "appliedHost": "مطبّق على الخادم",
     "pendingApply": "بانتظار التطبيق",
@@ -849,9 +865,7 @@
     "keyTag": "وسم المفتاح",
     "algorithm": "الخوارزمية",
     "bulkTtlUpdate": "تحديث TTL الجماعي",
-    "previewApplyUniformTtlAcross": "معاينة وتطبيق مدة بقاء TTL موحدة على ما يصل إلى 32 منطقة.",
     "targetTtlSeconds": "قيمة TTL المستهدفة (بالثواني)",
-    "selectedZonesBulkttlzonescountBulkttlzonesBulkttlzonescount2": "المناطق المحددة ({bulkTtlZonesCount}): {bulkTtlZones}{bulkTtlZonesCount2}",
     "previewTtlChanges": "معاينة التغييرات",
     "orphanedZoneCleanup": "تنظيف المناطق اليتيمة",
     "findRemoveDnsZonesWithout": "البحث عن مناطق DNS غير المرتبطة بنطاق مستضاف نشط وإزالتها.",

@@ -27,6 +27,7 @@ import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
+import { changeDomains, domainsToast, type DomainAction } from './bulk.ts'
 import {
   CutNotice,
   buildBreadcrumbs,
@@ -323,23 +324,11 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
   }
 
   const runBulkAction = async (
-    action: 'stop' | 'start' | 'backup' | 'delete',
+    action: DomainAction,
     selectedRows: readonly WhmDomain[],
   ) => {
-    const targets = selectedRows.slice(0, 25).map(row => ({ id: row.id }))
     try {
-      const res = await apiPost<{
-        summary: { applied: number; refused: number; reviewRequired: number; notAttempted: number }
-      }>('/api/domains/bulk-actions', {
-        action,
-        domains: targets,
-      })
-      const { applied, refused, reviewRequired } = res.summary
-      pushToast({
-        title: translate(locale, 'xwhmMail.domains.bulkDomainActionCompleted'),
-        description: translate(locale, 'xwhmMail.domains.appliedAppliedRefusedRefusedReview', { applied: formatNumber(applied, locale), refused: formatNumber(refused, locale), reviewRequired: formatNumber(reviewRequired, locale) }),
-        tone: reviewRequired > 0 || refused > 0 ? 'warn' : 'ok',
-      })
+      pushToast(domainsToast(await changeDomains(action, selectedRows.map(row => row.id)), locale))
       await loadData()
     } catch (err) {
       const info = extractErrorMessage(err, locale)

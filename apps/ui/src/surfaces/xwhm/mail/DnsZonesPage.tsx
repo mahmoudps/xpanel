@@ -24,6 +24,7 @@ import { isDomain, isNetwork } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { BulkTtlCard } from './BulkTtlCard.tsx'
 import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
   CutNotice,
@@ -208,9 +209,6 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const toolsData = toolsResource.data ?? null
   const [toolsActing, setToolsLoading] = useState(false)
   const toolsLoading = toolsActing || (toolsRequested && toolsResource.loading)
-  const [bulkTtlValue, setBulkTtlValue] = useState('3600')
-  const bulkTtlZones = useMemo(() => (toolsData?.zones ?? []).slice(0, 10).map(z => z.zone), [toolsData])
-  const [bulkTtlPreview, setBulkTtlPreview] = useState<readonly { zone: string; state: string; changes: number; revision: string | null }[] | null>(null)
   const [compareRows, setCompareRows] = useState<readonly { zone: string; drift: readonly string[]; saved: { stateSerial: number | null }; live: { state: string; serial: number | null } }[]>([])
   const [nsRows, setNsRows] = useState<readonly { zone: string; soa: string; nameservers: readonly { host: string; result: string }[] }[]>([])
   // The server reads one page of the zones for each of the two reports and names how many there are.
@@ -444,44 +442,6 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       pushToast({ title: translate(locale, 'xwhmMail.dnsZones.dnssecRequestFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setDnssecLoading(false)
-    }
-  }
-
-  const runBulkTtlPreview = async () => {
-    const ttl = Number.parseInt(bulkTtlValue, 10)
-    if (!Number.isSafeInteger(ttl) || ttl < 1 || bulkTtlZones.length === 0) return
-    setToolsLoading(true)
-    try {
-      const res = await apiPost<{ zones: readonly { zone: string; state: string; changes: number; revision: string | null }[] }>(
-        '/api/server/dns-tools/ttl/preview',
-        { ttl, zones: bulkTtlZones.slice(0, 32) },
-      )
-      setBulkTtlPreview(res.zones)
-    } catch (err) {
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlPreviewFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
-    } finally {
-      setToolsLoading(false)
-    }
-  }
-
-  const runBulkTtlApply = async () => {
-    if (!bulkTtlPreview) return
-    const ttl = Number.parseInt(bulkTtlValue, 10)
-    const ready = bulkTtlPreview.filter(z => z.state === 'ready' && z.revision)
-    if (ready.length === 0) return
-    setToolsLoading(true)
-    try {
-      await apiPost('/api/server/dns-tools/ttl/apply', {
-        ttl,
-        zones: ready.map(z => ({ zone: z.zone, expectedZoneRevision: z.revision })),
-      })
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlUpdated'), tone: 'ok' })
-      setBulkTtlPreview(null)
-      await Promise.all([loadTools(), loadZones()])
-    } catch (err) {
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlUpdateFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
-    } finally {
-      setToolsLoading(false)
     }
   }
 
@@ -810,59 +770,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
 
   const toolsTab = (
     <div className="space-y-6">
-      <Columns>
-        <Card>
-          <CardHeader
-            title={translate(locale, 'xwhmMail.dnsZones.bulkTtlUpdate')}
-            subtitle={translate(locale, 'xwhmMail.dnsZones.previewApplyUniformTtlAcross')}
-            actions={
-              <Button variant="secondary" size="sm" onClick={() => void loadTools()} loading={toolsLoading}>
-                {t('common.refresh')}
-              </Button>
-            }
-          />
-          <CardBody>
-            <div className="ds-form">
-              <Field label={translate(locale, 'xwhmMail.dnsZones.targetTtlSeconds')}>
-                {({ id, describedBy, invalid }) => (
-                  <Input
-                    id={id}
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid || undefined}
-                    type="number"
-                    min={1}
-                    max={TTL_MAX}
-                    technicalLtr
-                    value={bulkTtlValue}
-                    onChange={e => setBulkTtlValue(e.target.value)}
-                  />
-                )}
-              </Field>
-              <p className="text-[13px] text-muted">
-                {translate(locale, 'xwhmMail.dnsZones.selectedZonesBulkttlzonescountBulkttlzonesBulkttlzonescount2', { bulkTtlZonesCount: formatNumber(bulkTtlZones.length, locale), bulkTtlZones: bulkTtlZones.slice(0, 5).join(translate(locale, 'common.listSeparator')), bulkTtlZonesCount2: bulkTtlZones.length > 5 ? '…' : '' })}
-              </p>
-              {bulkTtlPreview && (
-                <ul className="ps-5 space-y-1 text-[13px] text-text-2">
-                  {bulkTtlPreview.map(row => (
-                    <li key={row.zone}>
-                      <Bdi className="font-mono">{row.zone}</Bdi> — {stateLabel(locale, row.state)} ({formatNumber(row.changes, locale)})
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </CardBody>
-          <CardFooter>
-            <Button variant="secondary" onClick={() => void runBulkTtlPreview()} disabled={toolsLoading || bulkTtlZones.length === 0}>
-              {translate(locale, 'xwhmMail.dnsZones.previewTtlChanges')}
-            </Button>
-            {bulkTtlPreview && (
-              <Button variant="primary" onClick={() => void runBulkTtlApply()} disabled={toolsLoading}>
-                {t('common.apply')}
-              </Button>
-            )}
-          </CardFooter>
-        </Card>
+      <BulkTtlCard
+        zones={(toolsData?.zones ?? []).map(item => item.zone)}
+        loading={toolsLoading}
+        onRefresh={() => void loadTools()}
+        onApplied={() => Promise.all([loadTools(), loadZones()])}
+      />
+
+      <Columns peers>
         <Card>
           <CardHeader
             title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
@@ -897,9 +812,6 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             )}
           </CardFooter>
         </Card>
-      </Columns>
-
-      <Columns>
         <HostnameRecordCard onSaved={loadZones} />
         <ZoneCatalogCard />
       </Columns>

@@ -463,6 +463,22 @@
     "serverStopsAcceptingDnsChanges": "This server stops accepting DNS changes from this peer. The token cannot be brought back, but you can issue a new one.",
     "inboundTokenRevoked": "Inbound token revoked"
   },
+  "bulk": {
+    "chosenOfAll": "{chosen} of {all} chosen",
+    "chooseZonesPreviewApply": "Choose the zones, preview what changes, then apply it.",
+    "allZones": "All zones ({count})",
+    "allShown": "All zones shown ({count})",
+    "noZone": "No zone matches.",
+    "zonesThatChange": "Zones that change: {count}",
+    "stoppedEarly": "The action stopped before the end",
+    "withoutResult": "Without a result: {count}",
+    "finished": "Finished: {count}",
+    "updated": "Updated: {count}",
+    "changedSincePreview": "Changed since the preview and left as they are: {count}",
+    "waitingMailboxes": "Mailboxes that follow after this job: {count}. Keep this page open.",
+    "notChecked": "Not checked: {domains}",
+    "notCheckedMore": "Not checked: {domains} and {count} more"
+  },
   "shared": {
     "appliedHost": "Applied on host",
     "pendingApply": "Pending apply",
@@ -849,9 +865,7 @@
     "keyTag": "Key tag",
     "algorithm": "Algorithm",
     "bulkTtlUpdate": "Bulk TTL update",
-    "previewApplyUniformTtlAcross": "Preview and apply a uniform TTL across up to 32 zones.",
     "targetTtlSeconds": "Target TTL (seconds)",
-    "selectedZonesBulkttlzonescountBulkttlzonesBulkttlzonescount2": "Selected zones ({bulkTtlZonesCount}): {bulkTtlZones}{bulkTtlZonesCount2}",
     "previewTtlChanges": "Preview TTL changes",
     "orphanedZoneCleanup": "Orphaned zone cleanup",
     "findRemoveDnsZonesWithout": "Find and remove DNS zones without an active hosted domain.",

@@ -24,6 +24,7 @@ import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel } from '../../../lib/state-labels.ts';
 import { MailingListsSection } from './MailingListsSection.tsx';
+import { mailboxesToast, maintainMailboxes, type MaintenanceOp } from './bulk.ts';
 import {
   CutNotice,
   buildBreadcrumbs,
@@ -31,8 +32,6 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx';
 import './messages.ts';
-
-type MaintenanceOp = 'quota-recalc' | 'resync' | 'index';
 
 interface MailboxSummary {
   login: string;
@@ -86,6 +85,8 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
   const run = useJobRun();
+  // Mailboxes of the selection that later jobs take: this page starts each job after the one before.
+  const [waiting, setWaiting] = useState(0);
   const [activeTab, setActiveTab] = useState('mailboxes');
 
   const maintenance = useLiveResource((signal) =>
@@ -121,19 +122,14 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
 
   // The job's own meter shows each mailbox as it goes; the toast says how it ended.
   const runJob = async (operation: MaintenanceOp, mailboxes: readonly string[]) => {
-    const targets = mailboxes.slice(0, 32);
-    if (targets.length === 0) return;
-
-    try {
-      await run.follow(apiPost<{ readonly job: { readonly id: string } }>('/api/server/mail-maintenance/jobs', { operation, mailboxes: targets }));
-      pushToast({ tone: 'ok', title: opLabel(operation), description: t('progress.status.succeeded') });
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceJobFailed'),
-        description: extractErrorMessage(err, locale).message,
-      });
-    }
+    if (mailboxes.length === 0) return;
+    const result = await maintainMailboxes(operation, mailboxes, run.follow, setWaiting);
+    setWaiting(0);
+    pushToast(
+      result.error === undefined
+        ? { tone: 'ok', title: opLabel(operation), description: t('progress.status.succeeded') }
+        : mailboxesToast(result, locale),
+    );
   };
 
   const handleRepairPermissions = async () => {
@@ -265,6 +261,11 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       />
 
       {run.job && <JobProgress job={run.job} />}
+      {waiting > 0 && (
+        <p role="status" className="text-[13px] text-text-2">
+          {translate(locale, 'xwhmMail.bulk.waitingMailboxes', { count: formatNumber(waiting, locale) })}
+        </p>
+      )}
       <RunningJobs kindPrefix="mail.maintenance." except={run.job?.id} />
 
       <Tabs

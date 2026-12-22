@@ -24,6 +24,7 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { checkDomains, checksToast, type QualityCheckOutcome, type QualityDomainResult } from './bulk.ts';
 import {
   CutNotice,
   Textarea,
@@ -35,29 +36,11 @@ import {
 import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
-type CheckState = 'pass' | 'warn' | 'fail' | 'unknown';
-
-interface QualityCheckOutcome {
-  state: CheckState;
-  cause: string;
-  fix: string;
-  detail: string;
-}
-
 interface QualityDomainRow {
   domain: string;
   account: string;
   mailboxes: number;
   zone: boolean;
-}
-
-interface QualityDomainResult {
-  domain: string;
-  mx: QualityCheckOutcome;
-  spf: QualityCheckOutcome;
-  dkim: QualityCheckOutcome;
-  dmarc: QualityCheckOutcome;
-  ptr: QualityCheckOutcome;
 }
 
 interface MailQualityResponse {
@@ -67,12 +50,6 @@ interface MailQualityResponse {
   domains: QualityDomainRow[];
   truncated: boolean;
   maxCheck: number;
-}
-
-interface MailQualityCheckResponse {
-  checkedAt: string;
-  timedOut: boolean;
-  results: QualityDomainResult[];
 }
 
 type OutboundIpMode = 'server-default' | 'account-ip' | 'domain-ip' | 'custom-map';
@@ -150,34 +127,14 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   const handleRunChecks = async (domainsToCheck: string[]) => {
     if (domainsToCheck.length === 0) return;
     setChecking(true);
-    try {
-      const limit = quality?.maxCheck ?? 50;
-      const slice = domainsToCheck.slice(0, limit);
-      const res = await apiPost<MailQualityCheckResponse>('/api/server/mail-quality/check', {
-        domains: slice,
-      });
+    let timedOut = false;
+    const run = await checkDomains(domainsToCheck, quality?.maxCheck ?? 50, (res) => {
+      timedOut ||= res.timedOut;
       setCheckedAt(res.checkedAt);
-      setCheckResults((prev) => {
-        const next = { ...prev };
-        for (const item of res.results) {
-          next[item.domain] = item;
-        }
-        return next;
-      });
-      pushToast({
-        tone: res.timedOut ? 'warn' : 'ok',
-        title: translate(locale, 'xwhmMail.mailQuality.dnsMailQualityCheckCompleted'),
-        description: translate(locale, 'xwhmMail.mailQuality.checkedResultscountDomainS', { resultsCount: formatNumber(res.results.length, locale) }),
-      });
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailQuality.qualityCheckFailed'),
-        description: extractErrorMessage(err, locale).message,
-      });
-    } finally {
-      setChecking(false);
-    }
+      setCheckResults((prev) => ({ ...prev, ...Object.fromEntries(res.results.map((item) => [item.domain, item])) }));
+    });
+    setChecking(false);
+    pushToast(checksToast(run, timedOut, locale));
   };
 
   const handleProvisionAuth = async (domains?: string[]) => {
