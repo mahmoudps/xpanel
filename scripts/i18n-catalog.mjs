@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-// Locale catalog validator for apps/ui/src/lib/locales/{en,ar}.json and scripts/install-command/{en,ar}.json.
+// Locale catalog validator for the UI catalogs and scripts/install-command/{en,ar}.json. The UI has the shell
+// catalog, apps/ui/src/lib/locales/{en,ar}.json, and one namespace catalog per folder,
+// apps/ui/src/lib/locales/<namespace>/{en,ar}.json, whose keys read `<namespace>.<key>`.
 //
-//   node scripts/i18n-catalog.mjs check   verify EN/AR key parity, non-empty Arabic strings,
-//                                         ASCII 0-9 digits, placeholder parity, and UI key usage.
+//   node scripts/i18n-catalog.mjs check   verify EN/AR key parity, non-empty strings, ASCII 0-9 digits and
+//                                         placeholder parity of every catalog; that every key the UI names
+//                                         exists; that a module naming a namespace's key loads that namespace;
+//                                         that the shell loads no namespace at boot; and that no UI code holds
+//                                         Arabic text outside the catalogs.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -15,6 +20,13 @@ export const UI_SOURCE_DIR = join(ROOT, 'apps/ui/src')
 const OTHER_CATALOG_DIRS = ['scripts/install-command']
 const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g
+const ARABIC_RUN_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g
+// The only Arabic UI code may hold: the locale registry's endonym, and the letters tool search folds together.
+const ARABIC_IN_CODE_ALLOWED = {
+  'apps/ui/src/lib/i18n.tsx': ['\u0627\u0644\u0639\u0631\u0628\u064A\u0629'],
+  'apps/ui/src/lib/tool-search.ts': ['\u0671', '\u0627', '\u0649', '\u064A', '\u0629', '\u0647'],
+}
+const UI_ENTRY = 'apps/ui/src/main.tsx'
 
 function stripComments(source) {
   return source.replace(
@@ -38,15 +50,62 @@ export function flattenLocaleMessages(tree, prefix = '', out = {}) {
   return out
 }
 
+/** Keys passed as written to `t(key)`, `translate(locale, key)` or `lookupMessage(locale, key)`. */
 export function extractStaticTranslationKeys(source) {
   const clean = stripComments(source)
   const keys = new Set()
-  const callRe = /(?:^|[^.\w$])t\(\s*(?:"([a-zA-Z0-9_.-]+)"|'([a-zA-Z0-9_.-]+)'|`([a-zA-Z0-9_.-]+)`)/g
+  const callRe = /(?:^|[^.\w$])(?:t\(|(?:translate|lookupMessage)\(\s*[\w$.]+\s*,)\s*(?:"([a-zA-Z0-9_.-]+)"|'([a-zA-Z0-9_.-]+)'|`([a-zA-Z0-9_.-]+)`)/g
   for (const match of clean.matchAll(callRe)) {
     const key = match[1] ?? match[2] ?? match[3]
     if (key) keys.add(key)
   }
   return keys
+}
+
+/**
+ * Every string that names a key of a namespace: a whole literal `'<namespace>.<key>'`, or the head of a template,
+ * `` `<namespace>.group.${id}` ``, which some key must start with.
+ */
+export function extractNamespaceKeyReferences(source, namespaces) {
+  const clean = stripComments(source)
+  const keys = new Set()
+  const prefixes = new Set()
+  for (const match of clean.matchAll(/(["'`])([a-zA-Z][a-zA-Z0-9]*)\.([a-zA-Z0-9_.-]*)(\$\{|\1)/g)) {
+    const [, quote, namespace, rest, end] = match
+    if (!namespaces.has(namespace)) continue
+    if (end === '${') {
+      if (quote === '`') prefixes.add(`${namespace}.${rest}`)
+    } else if (rest && !rest.endsWith('.')) {
+      keys.add(`${namespace}.${rest}`)
+    }
+  }
+  return { keys, prefixes }
+}
+
+/** Arabic text in UI code, comments aside: each run with its line. */
+export function findArabicInCode(source) {
+  const clean = stripComments(source)
+  const found = []
+  for (const match of clean.matchAll(ARABIC_RUN_RE)) {
+    found.push({ text: match[0], line: clean.slice(0, match.index).split('\n').length })
+  }
+  return found
+}
+
+/** The modules a module imports with a static `import` or `export ... from`, resolved; `import()` is not one. */
+function staticImports(file, source) {
+  const out = []
+  const clean = stripComments(source)
+  for (const match of clean.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\sfrom\s+)?['"](\.{1,2}\/[^'"]+)['"]/gm)) {
+    const target = resolve(dirname(file), match[1])
+    const found = [target, `${target}.ts`, `${target}.tsx`, join(target, 'index.ts')].find(path => existsSync(path) && !path.endsWith('/'))
+    if (found && !found.endsWith('.json') && !found.endsWith('.css')) out.push(found)
+  }
+  return out
+}
+
+function loadedNamespaces(source) {
+  return new Set([...stripComments(source).matchAll(/loadNamespace\(\s*['"]([a-zA-Z0-9]+)['"]\s*\)/g)].map(m => m[1]))
 }
 
 function collectUiSourceFiles(dir) {
@@ -127,39 +186,123 @@ export function checkI18nCatalog(root = ROOT) {
     return { passed: false, errors: [`Missing Arabic locale catalog: ${relative(root, arPath)}`] }
   }
 
-  const enFlat = flattenLocaleMessages(JSON.parse(readFileSync(enPath, 'utf8')))
+  const enTree = JSON.parse(readFileSync(enPath, 'utf8'))
+  const enFlat = flattenLocaleMessages(enTree)
   const arFlat = flattenLocaleMessages(JSON.parse(readFileSync(arPath, 'utf8')))
-  const enKeys = Object.keys(enFlat)
-  const arKeys = Object.keys(arFlat)
   errors.push(...checkCatalogPair(enFlat, arFlat))
+
+  // Namespace catalogs: each is checked as a pair, and its keys join the shell's under `<namespace>.`.
+  const namespaces = new Set()
+  for (const entry of readdirSync(localesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const namespace = entry.name
+    const dir = join(localesDir, namespace)
+    const rel = relative(root, dir).replaceAll('\\', '/')
+    if (!/^[a-z][a-zA-Z0-9]*$/.test(namespace)) errors.push(`${rel}: a namespace is named in camelCase`)
+    if (Object.hasOwn(enTree, namespace)) errors.push(`${rel}: the shell catalog already has a "${namespace}" group`)
+    const paths = ['en', 'ar'].map(locale => join(dir, `${locale}.json`))
+    const missing = paths.filter(path => !existsSync(path))
+    if (missing.length > 0) {
+      errors.push(...missing.map(path => `Missing namespace catalog: ${relative(root, path)}`))
+      continue
+    }
+    const [nsEn, nsAr] = paths.map(path => flattenLocaleMessages(JSON.parse(readFileSync(path, 'utf8')), namespace))
+    errors.push(...checkCatalogPair(nsEn, nsAr).map(error => `${rel}: ${error}`))
+    Object.assign(enFlat, nsEn)
+    Object.assign(arFlat, nsAr)
+    namespaces.add(namespace)
+  }
+
   for (const dir of OTHER_CATALOG_DIRS) {
     const read = (locale) => flattenLocaleMessages(JSON.parse(readFileSync(join(root, dir, `${locale}.json`), 'utf8')))
     errors.push(...checkCatalogPair(read('en'), read('ar')).map((error) => `${dir}: ${error}`))
   }
 
+  const files = collectUiSourceFiles(uiSrcDir)
+  const sources = new Map(files.map(file => [file, readFileSync(file, 'utf8')]))
   const usedKeys = new Map()
-  for (const file of collectUiSourceFiles(uiSrcDir)) {
+  const namedKeys = new Map()
+  const usedPrefixes = new Map()
+  const note = (map, key, rel) => {
+    if (!map.has(key)) map.set(key, [])
+    map.get(key).push(rel)
+  }
+  for (const [file, source] of sources) {
     const rel = relative(root, file).replaceAll('\\', '/')
-    const source = readFileSync(file, 'utf8')
+    const references = extractNamespaceKeyReferences(source, namespaces)
+    for (const key of extractStaticTranslationKeys(source)) note(usedKeys, key, rel)
+    for (const key of references.keys) note(namedKeys, key, rel)
+    for (const prefix of references.prefixes) note(usedPrefixes, prefix, rel)
+
+    // A module that names a namespace's key loads that namespace, itself or through a module it imports.
+    const named = new Set([...references.keys, ...references.prefixes].map(key => key.slice(0, key.indexOf('.'))))
     for (const key of extractStaticTranslationKeys(source)) {
-      if (!usedKeys.has(key)) usedKeys.set(key, [])
-      usedKeys.get(key).push(rel)
+      const namespace = key.slice(0, key.indexOf('.'))
+      if (namespaces.has(namespace)) named.add(namespace)
+    }
+    if (named.size > 0) {
+      const loaded = loadedNamespaces(source)
+      for (const imported of staticImports(file, source)) {
+        for (const namespace of loadedNamespaces(sources.get(imported) ?? readFileSync(imported, 'utf8'))) loaded.add(namespace)
+      }
+      for (const namespace of named) {
+        if (!loaded.has(namespace)) errors.push(`${rel} shows ${namespace} messages but does not load the ${namespace} namespace`)
+      }
+    }
+
+    const allowed = ARABIC_IN_CODE_ALLOWED[rel] ?? []
+    for (const { text, line } of findArabicInCode(source)) {
+      if (!allowed.includes(text)) errors.push(`${rel}:${line} holds Arabic text; it belongs in a catalog`)
     }
   }
 
   for (const [key, files] of [...usedKeys.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     if (!Object.hasOwn(enFlat, key)) {
-      errors.push(`en missing static UI key ${JSON.stringify(key)} (${files.join(', ')})`)
+      errors.push(`en missing static UI key ${JSON.stringify(key)} (${[...new Set(files)].join(', ')})`)
     }
     if (!Object.hasOwn(arFlat, key)) {
-      errors.push(`ar missing static UI key ${JSON.stringify(key)} (${files.join(', ')})`)
+      errors.push(`ar missing static UI key ${JSON.stringify(key)} (${[...new Set(files)].join(', ')})`)
+    }
+  }
+  // A bare literal names a message, or a group that the code completes (`${TWEAKS[id]}.label`).
+  const enKeyList = Object.keys(enFlat)
+  for (const [key, files] of [...namedKeys.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (usedKeys.has(key) || (Object.hasOwn(enFlat, key) && Object.hasOwn(arFlat, key))) continue
+    if (!enKeyList.some(other => other.startsWith(`${key}.`))) {
+      errors.push(`no message or group ${JSON.stringify(key)} (${[...new Set(files)].join(', ')})`)
+    }
+  }
+  for (const [prefix, files] of [...usedPrefixes.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (!enKeyList.some(key => key.startsWith(prefix))) {
+      errors.push(`no key starts with ${JSON.stringify(prefix)} (${[...new Set(files)].join(', ')})`)
+    }
+  }
+
+  // The shell's static imports load no namespace: one would hold up every first paint for a page's text.
+  const entry = join(root, UI_ENTRY)
+  if (existsSync(entry)) {
+    const seen = new Set([entry])
+    const queue = [entry]
+    while (queue.length > 0) {
+      const file = queue.shift()
+      const source = sources.get(file) ?? readFileSync(file, 'utf8')
+      for (const namespace of loadedNamespaces(source)) {
+        errors.push(`${relative(root, file).replaceAll('\\', '/')} loads the ${namespace} namespace at boot`)
+      }
+      for (const imported of staticImports(file, source)) {
+        if (!seen.has(imported)) {
+          seen.add(imported)
+          queue.push(imported)
+        }
+      }
     }
   }
 
   return {
     passed: errors.length === 0,
-    enKeyCount: enKeys.length,
-    arKeyCount: arKeys.length,
+    namespaceCount: namespaces.size,
+    enKeyCount: Object.keys(enFlat).length,
+    arKeyCount: Object.keys(arFlat).length,
     usedKeyCount: usedKeys.size,
     errors,
   }
@@ -175,6 +318,7 @@ if (isMain) {
     }
     console.log(JSON.stringify({
       passed: result.passed,
+      namespaceCount: result.namespaceCount,
       enKeyCount: result.enKeyCount,
       arKeyCount: result.arKeyCount,
       usedKeyCount: result.usedKeyCount,

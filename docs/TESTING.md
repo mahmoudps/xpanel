@@ -48,7 +48,7 @@ node --test scripts/*.test.mjs
 ```
 
 - `scripts/design-qa-gates.mjs --static` enforces zero raw hex colors outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` attributes, zero forbidden prelaunch identifiers, and route parity against `apps/ui/src/surfaces/*/routes.ts`.
-- `scripts/i18n-catalog.mjs check` enforces EN/AR key parity in `apps/ui/src/lib/locales/{en,ar}.json`, non-empty Arabic strings, ASCII `0-9` digits, placeholder parity, and static `t(...)` key coverage.
+- `scripts/i18n-catalog.mjs check` enforces EN/AR key parity, non-empty strings, ASCII `0-9` digits and placeholder parity in the shell catalog `apps/ui/src/lib/locales/{en,ar}.json` and every namespace catalog `apps/ui/src/lib/locales/<namespace>/{en,ar}.json`. It fails a key passed to `t`, `translate` or `lookupMessage` that no catalog holds, a namespace key or template head (`` `xwhmServer.tuning.unit.${unit}` ``) with no message, a module that shows a namespace it does not load, a namespace the shell loads at boot, a namespace named like a shell group, and any Arabic text in UI code outside the catalogs (the locale registry's endonym and the letters tool search folds are the only exceptions). `scripts/test-i18n-catalog.test.mjs` covers each failure.
 - `node --test scripts/*.test.mjs` verifies design QA gates, browser acceptance manifest/runner, visual fixture, public output, and dependency patch invariants.
 
 ## Chromium browser acceptance and SPA smoke
