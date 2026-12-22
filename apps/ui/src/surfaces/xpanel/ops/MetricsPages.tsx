@@ -217,7 +217,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatNumber(row.errors, locale),
       sortValue: row => row.errors,
       numeric: true,
-      mobileRole: 'metric',
+      mobileRole: 'secondary',
     },
     {
       id: 'blocked',
@@ -294,7 +294,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatNumber(row.requests, locale),
       sortValue: row => row.requests,
       numeric: true,
-      mobileRole: 'metric',
+      mobileRole: 'secondary',
     },
     {
       id: 'bytes',
@@ -999,7 +999,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatNumber(row.hits, locale),
       sortValue: row => row.hits,
       numeric: true,
-      mobileRole: 'metric',
+      mobileRole: 'secondary',
     },
     {
       id: 'bytes',
