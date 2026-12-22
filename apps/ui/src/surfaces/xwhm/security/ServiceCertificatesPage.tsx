@@ -262,6 +262,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       {
         id: 'names',
         header: t('xwhmSecurity.serviceCertificates.certificate'),
+        className: 'sm:min-w-48',
         mobileRole: 'secondary',
         cell: (row) => (
           <div className="flex min-w-0 flex-col gap-1 text-[13px] leading-(--ds-lh-13) wrap-anywhere">

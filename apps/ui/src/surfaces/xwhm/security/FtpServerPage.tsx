@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   DataTable,
   Field,
   Input,
@@ -269,7 +270,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
             value: 'policy',
             label: t('xwhmSecurity.ftpServer.pureftpdConfiguration'),
             content: (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <Columns peers>
                 <Card>
                   <CardHeader
                     title={t('xwhmSecurity.ftpServer.daemonTlsPolicy')}
@@ -416,7 +417,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                     </Button>
                   </CardFooter>
                 </Card>
-              </div>
+              </Columns>
             ),
           },
           {

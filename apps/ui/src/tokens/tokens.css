@@ -1196,9 +1196,9 @@ body {
   border-block-end: none;
 }
 
-/* Beside its neighbours a button or a badge stays on one line; a table too wide for its card scrolls inside it. */
+/* Beside its neighbours a button, a badge or a switch stays on one line; a table too wide for its card scrolls inside it. */
 @media (min-width: 40.0625rem) {
-  .ds-table tbody :is(.ds-btn, .ds-badge, .ds-badge bdi) {
+  .ds-table tbody :is(.ds-btn, .ds-badge, .ds-badge bdi, .ds-switch label) {
     white-space: nowrap;
   }
 
