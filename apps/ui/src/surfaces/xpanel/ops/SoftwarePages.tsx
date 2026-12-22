@@ -17,6 +17,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -411,6 +412,19 @@ interface SwApplicationsView {
   } | null
 }
 
+type InstalledApp = SwApplicationsView['instances'][number]
+
+const installedAt = (app: InstalledApp) => `${app.domain}${app.path ? `/${app.path}` : ''}`
+
+/** What the question before a removal names: the application with its address, and what goes and what stays. */
+export function removalOf(locale: LocaleCode, app: InstalledApp) {
+  const files = translate(locale, 'xpanelOps.software.applicationFilesDeleted')
+  return {
+    target: `${app.appId} (${installedAt(app)})`,
+    effect: app.database ? `${files} ${translate(locale, 'xpanelOps.software.applicationDatabaseMovesTrash', { database: app.database })}` : files,
+  }
+}
+
 export function AppInstallerPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
@@ -419,6 +433,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
   const [appId, setAppId] = useState('')
   const [version, setVersion] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [removing, setRemoving] = useState<InstalledApp | null>(null)
   const { data, loading, error: loadError, reload: load } = useLiveResource(
     signal => apiGet<SwApplicationsView>('/api/account/applications', { signal }),
   )
@@ -469,14 +484,14 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
     [data?.catalog.applications, appId],
   )
 
-  const instanceCols = useMemo<DataTableColumn<SwApplicationsView['instances'][number]>[]>(() => [
+  const instanceCols = useMemo<DataTableColumn<InstalledApp>[]>(() => [
     {
       id: 'app',
       header: translate(locale, 'xpanelOps.software.application'),
       cell: r => (
         <div>
           <div className="font-medium text-text">{r.appId}</div>
-          <div className="text-[12px] text-muted"><TechnicalCode>{`${r.domain}${r.path ? `/${r.path}` : ''}`}</TechnicalCode></div>
+          <div className="text-[12px] text-muted"><TechnicalCode>{installedAt(r)}</TechnicalCode></div>
         </div>
       ),
       sortValue: r => r.appId,
@@ -497,7 +512,23 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
     },
   ], [locale])
 
-  const instanceActions: readonly RowAction<SwApplicationsView['instances'][number]>[] = [
+  // The change is checked against the target as it is now, not as the list last showed it.
+  const changeInstance = async (app: InstalledApp, change: { readonly action: string; readonly version?: string }) => {
+    const target = await apiGet<SwApplicationsView>(
+      `/api/account/applications?domainId=${encodeURIComponent(app.domainId)}${app.path ? `&path=${encodeURIComponent(app.path)}` : ''}`,
+    )
+    if (!target.selected?.revision || !target.catalog.revision) throw new Error(translate(locale, 'xpanelOps.software.targetRevisionUnavailable'))
+    followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
+      domainId: app.domainId,
+      path: app.path,
+      appId: app.appId,
+      expectedRevision: target.selected.revision,
+      expectedCatalogRevision: target.catalog.revision,
+      ...change,
+    }))
+  }
+
+  const instanceActions: readonly RowAction<InstalledApp>[] = [
     {
       id: 'update',
       action: (r) => {
@@ -508,19 +539,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
             size="sm"
             onClick={async () => {
               try {
-                const targetView = await apiGet<SwApplicationsView>(
-                  `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
-                )
-                if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
-                  domainId: r.domainId,
-                  path: r.path,
-                  action: 'update',
-                  appId: r.appId,
-                  version: latestVersion,
-                  expectedRevision: targetView.selected.revision,
-                  expectedCatalogRevision: targetView.catalog.revision,
-                }))
+                await changeInstance(r, { action: 'update', version: latestVersion })
               } catch (err) {
                 pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
               }
@@ -533,32 +552,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'delete',
-      action: r => (
-        <Button
-          variant="danger"
-          size="sm"
-          onClick={async () => {
-            try {
-              const targetView = await apiGet<SwApplicationsView>(
-                `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
-              )
-              if (!targetView.selected?.revision || !targetView.catalog.revision) return
-              followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
-                domainId: r.domainId,
-                path: r.path,
-                action: 'remove',
-                appId: r.appId,
-                expectedRevision: targetView.selected.revision,
-                expectedCatalogRevision: targetView.catalog.revision,
-              }))
-            } catch (err) {
-              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-            }
-          }}
-        >
-          {t('common.delete')}
-        </Button>
-      ),
+      action: r => <Button variant="danger" size="sm" onClick={() => setRemoving(r)}>{t('common.delete')}</Button>,
     },
   ]
 
@@ -729,6 +723,19 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
               ),
             },
           ]}
+        />
+      )}
+      {removing && (
+        <ConfirmDialog
+          open
+          onOpenChange={() => setRemoving(null)}
+          reversible={false}
+          title={translate(locale, 'xpanelOps.software.removeApplication')}
+          description={removalOf(locale, removing).effect}
+          targetLabel={removalOf(locale, removing).target}
+          confirmLabel={t('common.delete')}
+          destructive
+          onConfirm={() => changeInstance(removing, { action: 'remove' })}
         />
       )}
     </OpsPageShell>

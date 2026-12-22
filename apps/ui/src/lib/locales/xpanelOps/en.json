@@ -278,6 +278,8 @@
     "noLogOutputYet": "No log output yet.",
     "removeApplication": "Remove application",
     "applicationStopsLeavesPanelFiles": "The application stops and leaves the panel. Its files stay on disk. This cannot be undone, but you can register it again.",
+    "applicationFilesDeleted": "The application's files and its configuration file are deleted, with any changes made to them. Files added later, such as uploads, stay in the folder.",
+    "applicationDatabaseMovesTrash": "Its database {database} moves to the trash, where you can restore it. Its database user is deleted.",
     "containerUpdated": "Container updated",
     "containerEngine": "Container engine",
     "containers": "Containers",
