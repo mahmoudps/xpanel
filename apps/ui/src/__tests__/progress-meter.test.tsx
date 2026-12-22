@@ -96,6 +96,18 @@ describe('ProgressMeter', () => {
     expect(failed).toContain('Disk quota exceeded')
   })
 
+  it('names a File Manager archive job and counts its entries as items', () => {
+    const html = render(<JobProgress job={job({
+      kind: 'files.extract',
+      meter: meter({ steps: [{ id: 'extract', state: 'running' }], phase: 'extract', done: 3, total: 4, unit: 'items', item: 'site/index.html', percent: 75 }),
+    })} />)
+    expect(html).toContain('Archive extraction')
+    expect(html).toContain('Extracting the files')
+    expect(html).toContain('Items')
+    expect(html).toContain('site/index.html')
+    expect(html).toContain('value="75"')
+  })
+
   it('offers stop only while a stoppable run is going on', () => {
     const stoppable = render(<JobProgress job={job()} />)
     expect(stoppable).toContain('<button')
@@ -124,6 +136,29 @@ describe('ProgressMeter', () => {
       meter: meter({ steps: [{ id: 'install-packages', state: 'running' }], phase: 'install-packages' }),
     })
     expect(render(<JobProgress job={host} />)).toContain('Install the PHP 8.4 packages')
+  })
+
+  it('names a site application change and its stages, with no stop once it runs', () => {
+    const change = job({
+      kind: 'application.install',
+      cancellable: false,
+      meter: meter({
+        steps: ['release', 'snapshot', 'apply', 'readback', 'commit'].map((id, i) => ({
+          id,
+          state: i < 2 ? 'done' : i === 2 ? 'running' : 'pending',
+        })),
+        phase: 'apply',
+        bytes: 1048576,
+        bytesTotal: 2097152,
+        percent: 50,
+      }),
+    })
+    const html = render(<JobProgress job={change} />)
+    expect(html).toContain('Application install')
+    for (const stage of ['Checking the signed release', 'Saving the current files', 'Writing the application files', 'Checking the written files', 'Committing the change']) {
+      expect(html).toContain(stage)
+    }
+    expect(html).not.toContain('<button')
   })
 })
 

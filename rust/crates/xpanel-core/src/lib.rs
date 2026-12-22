@@ -685,4 +685,20 @@ pub mod protocol {
         pub entries: u64,
         pub bytes: u64,
     }
+
+    /// One line the file helper writes on stderr while it compresses or extracts: the archive
+    /// entries done (of the total when known), the bytes done (of the total when known) and the
+    /// entry worked on. The first line means the helper's checks passed and the work began.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct HelperProgress {
+        pub entries: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub entries_total: Option<u64>,
+        pub bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub bytes_total: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub item: Option<String>,
+    }
 }

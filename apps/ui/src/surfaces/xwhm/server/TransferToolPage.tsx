@@ -26,8 +26,9 @@ import {
 } from '../../../components/index.ts'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { ProgressBar } from '../../../components/ProgressMeter.tsx'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { isUsername } from '../../../lib/form-rules.ts'
+import { JobProgress, ProgressBar, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
@@ -99,6 +100,9 @@ interface CpanelImportRecord {
 interface ArchiveReply {
   readonly cpanelImport: Pick<CpanelImportRecord, 'id' | 'state'>
 }
+
+/** An import answers its record and the job that restores the archive into the account. */
+interface ImportStarted extends ArchiveReply, JobStarted {}
 
 /** What creating a record answers, for an upload and for an inbox file alike. */
 interface ArchiveCreated {
@@ -589,20 +593,24 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
+  // The account is saved at once; the host restores the archive into it as a job.
   const submitImport = async (item: CpanelImportRecord) => {
-    const reply = await apiPatch<ArchiveReply>(`/api/transfers/cpanel-imports/${item.id}`, {
+    const reply = await apiPatch<ImportStarted>(`/api/transfers/cpanel-imports/${item.id}`, {
       expectedRevision: item.revision,
       action: 'import',
       ...planBody(item),
     })
     checkArchiveReply(reply, item.id, 'importing')
+    return reply
   }
 
+  const importJob = useJobRun()
   const handleExecuteImport = async () => {
     if (submitting || activeImport?.state !== 'review' || !selectedPlanId || !mailReviewed(activeImport)) return
     setSubmitting(true)
+    let started: ImportStarted | null = null
     try {
-      await submitImport(activeImport)
+      started = await submitImport(activeImport)
       pushToast({
         title: translate(locale, 'xwhmServer.transferTool.importRequestAccepted'),
         description: translate(locale, 'xwhmServer.transferTool.checkArchiveRecordResult'),
@@ -614,6 +622,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
       setSubmitting(false)
     }
+    // The record settles once the restore job ends; its meter shows the restore until then, and
+    // the wizard is free again at once.
+    if (started) void importJob.follow(Promise.resolve(started)).catch(err => pushToast(archiveError(err)))
   }
 
   // Each ready archive is imported on its own with the chosen plan; one refusal does not stop the rest.
@@ -1445,6 +1456,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     submitLabel={translate(locale, 'xwhmServer.transferTool.startImport')}
                     onSubmit={handleExecuteImport}
                   />
+                  {importJob.job && <JobProgress job={importJob.job} />}
+                  <RunningJobs kindPrefix="restore.cpanel-import" except={importJob.job?.id} />
 
                   <DataTable
                     rows={workspace?.cpanelImports ?? []}

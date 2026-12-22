@@ -19,12 +19,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot, watch};
 use xpanel_core::protocol::{
     ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileContextPayload, AccountFileRequest,
-    HelperResponseEnvelope, HelperStdinPayload, MAX_CONFINED_ACCOUNT_ID, MAX_DIR_MODE,
-    MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDERR_BYTES, MAX_HELPER_STDIN_BYTES,
-    MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID,
+    HelperProgress, HelperResponseEnvelope, HelperStdinPayload, MAX_CONFINED_ACCOUNT_ID,
+    MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDERR_BYTES,
+    MAX_HELPER_STDIN_BYTES, MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING,
+    MIN_CONFINED_ACCOUNT_ID,
 };
 use xpanel_core::{ErrorCode, Limit, Result};
 
@@ -37,6 +38,30 @@ pub const MAX_ACTIVE_FILE_WORKERS: usize = 4;
 pub const MAX_ACTIVE_ARCHIVE_OPERATIONS: usize = 2;
 pub const DEFAULT_HELPER_TIMEOUT_MS: u64 = 15_000;
 pub const ARCHIVE_HELPER_TIMEOUT_MS: u64 = 120_000;
+/// The longest helper stderr line read whole: a progress line names one entry path.
+const MAX_HELPER_LINE_BYTES: usize = 8192;
+
+/// How a compress or extract run reports while it runs, and how its job asks it to stop.
+pub struct ArchiveFeed {
+    /// The helper's latest [`HelperProgress`]; the first one means its checks passed. The
+    /// sender drops when the run ends.
+    pub progress: watch::Sender<Option<HelperProgress>>,
+    /// Sends `SIGUSR1` to the helper, which stops before its next whole entry and publishes
+    /// nothing.
+    pub stop: oneshot::Receiver<()>,
+}
+
+/// Reports a helper progress line into the job that runs the archive.
+pub fn report_progress(progress: &HelperProgress) {
+    crate::job_progress::item(progress.item.as_deref());
+    crate::job_progress::units(progress.entries, progress.entries_total, "items");
+    crate::job_progress::bytes(progress.bytes, progress.bytes_total);
+}
+
+/// Whether the helper ended an archive run because it was asked to stop.
+pub fn is_stopped(e: &xpanel_core::XpanelError) -> bool {
+    e.detail.get("reason") == Some(&serde_json::json!("stopped"))
+}
 
 pub struct AccountFileRunner {
     pub binary_path: PathBuf,
@@ -117,6 +142,31 @@ impl AccountFileRunner {
         disk_quota_mb: Limit,
         request: AccountFileRequest,
     ) -> Result<serde_json::Value> {
+        self.execute(account, home_root, disk_quota_mb, request, None)
+            .await
+    }
+
+    /// Runs a compress or extract that reports through `feed` while it runs.
+    pub async fn execute_archive(
+        &self,
+        account: &AccountRecord,
+        home_root: &str,
+        disk_quota_mb: Limit,
+        request: AccountFileRequest,
+        feed: ArchiveFeed,
+    ) -> Result<serde_json::Value> {
+        self.execute(account, home_root, disk_quota_mb, request, Some(feed))
+            .await
+    }
+
+    async fn execute(
+        &self,
+        account: &AccountRecord,
+        home_root: &str,
+        disk_quota_mb: Limit,
+        request: AccountFileRequest,
+        feed: Option<ArchiveFeed>,
+    ) -> Result<serde_json::Value> {
         if self.admission_blocked.load(Ordering::SeqCst) {
             return Err(xpanel_err(
                 ErrorCode::ServiceUnavailable,
@@ -161,7 +211,7 @@ impl AccountFileRunner {
             }
         }
         let res = self
-            .run_confined(account, home_root, disk_quota_mb, request, is_archive)
+            .run_confined(account, home_root, disk_quota_mb, request, is_archive, feed)
             .await;
         if is_archive {
             self.active_archives.fetch_sub(1, Ordering::SeqCst);
@@ -176,6 +226,7 @@ impl AccountFileRunner {
         disk_quota_mb: Limit,
         request: AccountFileRequest,
         is_archive: bool,
+        feed: Option<ArchiveFeed>,
     ) -> Result<serde_json::Value> {
         let _permit = self.worker_slots.try_acquire().map_err(|_| {
             xpanel_err(
@@ -280,7 +331,9 @@ impl AccountFileRunner {
             self.binary_path.to_string_lossy().into_owned(),
         ];
 
-        let exec_res = spawn_worker_process(&args, stdin_json.as_bytes(), timeout_ms).await;
+        let exec_res =
+            spawn_worker_process(&args, stdin_json.as_bytes(), timeout_ms, &worker_unit, feed)
+                .await;
         let _ = cleanup_worker_unit(&worker_unit).await;
 
         match exec_res {
@@ -383,7 +436,13 @@ async fn spawn_worker_process(
     args: &[String],
     stdin_bytes: &[u8],
     timeout_ms: u64,
+    worker_unit: &str,
+    feed: Option<ArchiveFeed>,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    let (progress, stop) = match feed {
+        Some(feed) => (Some(feed.progress), Some(feed.stop)),
+        None => (None, None),
+    };
     let mut cmd = Command::new(SYSTEMD_RUN_BIN);
     cmd.args(args)
         .env_clear()
@@ -432,23 +491,48 @@ async fn spawn_worker_process(
             }
             Ok(out)
         };
+        // Read to the end, so a helper that writes progress never blocks on a full pipe.
         let stderr_fut = async move {
             let mut err = Vec::new();
+            let mut line = Vec::new();
             if let Some(ref mut p) = stderr_pipe {
                 let mut buf = [0u8; 4096];
-                while err.len() < MAX_HELPER_STDERR_BYTES {
-                    match p.read(&mut buf).await {
+                loop {
+                    let n = match p.read(&mut buf).await {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let take = (MAX_HELPER_STDERR_BYTES - err.len()).min(n);
-                            err.extend_from_slice(&buf[..take]);
+                        Ok(n) => n,
+                    };
+                    for part in buf[..n].split_inclusive(|b| *b == b'\n') {
+                        let room = MAX_HELPER_LINE_BYTES.saturating_sub(line.len());
+                        line.extend_from_slice(&part[..part.len().min(room)]);
+                        if part.ends_with(b"\n") {
+                            take_stderr_line(&line, progress.as_ref(), &mut err);
+                            line.clear();
                         }
                     }
                 }
             }
+            take_stderr_line(&line, progress.as_ref(), &mut err);
             err
         };
-        let (out_res, err, status) = tokio::join!(stdout_fut, stderr_fut, child.wait());
+        let work = async { tokio::join!(stdout_fut, stderr_fut, child.wait()) };
+        let mut work = std::pin::pin!(work);
+        let stop = async {
+            // A dropped sender (the run ended unasked) never stops the helper.
+            let asked = match stop {
+                Some(stop) => stop.await.is_ok(),
+                None => false,
+            };
+            if asked {
+                ask_worker_to_stop(worker_unit).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let (out_res, err, status) = tokio::select! {
+            done = &mut work => done,
+            () = stop => work.await,
+        };
         let out = out_res?;
         let st = status.map_err(|e| {
             xpanel_err(
@@ -467,6 +551,48 @@ async fn spawn_worker_process(
                 "confined file helper timed out",
             )
         })?
+}
+
+/// A helper stderr line: a progress line goes to `progress`; anything else is kept, bounded, for
+/// the diagnostics of a failed run.
+fn take_stderr_line(
+    line: &[u8],
+    progress: Option<&watch::Sender<Option<HelperProgress>>>,
+    kept: &mut Vec<u8>,
+) {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return;
+    }
+    if let Ok(report) = serde_json::from_slice::<HelperProgress>(line) {
+        if let Some(progress) = progress {
+            progress.send_replace(Some(report));
+        }
+        return;
+    }
+    let take = MAX_HELPER_STDERR_BYTES
+        .saturating_sub(kept.len())
+        .min(line.len());
+    kept.extend_from_slice(&line[..take]);
+}
+
+/// Asks the helper of `worker_unit`, and only it, to stop before its next whole entry.
+async fn ask_worker_to_stop(worker_unit: &str) {
+    let _ = Command::new(SYSTEMCTL_BIN)
+        .args([
+            "kill",
+            "--system",
+            "--no-ask-password",
+            "--kill-whom=main",
+            "--signal=SIGUSR1",
+            worker_unit,
+        ])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
 }
 
 async fn cleanup_worker_unit(worker_unit: &str) {
@@ -773,6 +899,79 @@ mod tests {
     fn request(op: &str) -> AccountFileRequest {
         let body: RawFileBody = serde_json::from_value(serde_json::json!({ "op": op })).unwrap();
         parse_file_request(body).unwrap().0
+    }
+
+    #[test]
+    fn helper_progress_lines_feed_the_job_and_other_stderr_is_kept_bounded() {
+        let (tx, rx) = watch::channel(None);
+        let mut kept = Vec::new();
+        take_stderr_line(
+            br#"{"entries":2,"entriesTotal":5,"bytes":10,"bytesTotal":40,"item":"site/a.txt"}
+"#,
+            Some(&tx),
+            &mut kept,
+        );
+        let seen = rx.borrow().clone().expect("a progress line");
+        assert_eq!(
+            (
+                seen.entries,
+                seen.entries_total,
+                seen.bytes,
+                seen.bytes_total
+            ),
+            (2, Some(5), 10, Some(40))
+        );
+        assert_eq!(seen.item.as_deref(), Some("site/a.txt"));
+        assert!(kept.is_empty(), "a progress line is no diagnostic");
+        take_stderr_line(b"thread 'main' panicked\n", Some(&tx), &mut kept);
+        take_stderr_line(br#"{"entries":1,"bytes":0}"#, None, &mut kept);
+        assert_eq!(kept, b"thread 'main' panicked\n");
+        take_stderr_line(&vec![b'x'; MAX_HELPER_STDERR_BYTES * 2], None, &mut kept);
+        assert_eq!(kept.len(), MAX_HELPER_STDERR_BYTES);
+    }
+
+    #[tokio::test]
+    async fn a_progress_line_becomes_the_job_meter() {
+        let dir = std::env::temp_dir().join(format!("xpanel-files-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db: Arc<dyn crate::ports::AgentDbPort> = Arc::new(
+            crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &dir),
+        );
+        let jobs = crate::job_progress::TrackedJobs::new(db.clone());
+        let spec = crate::job_progress::JobSpec {
+            kind: "files.compress",
+            account_id: None,
+            actor: "root".to_owned(),
+            summary: "Create an archive for alice".to_owned(),
+            steps: &["archive"],
+            cancellable: true,
+        };
+        jobs.run(spec, async {
+            crate::job_progress::phase("archive");
+            report_progress(&HelperProgress {
+                entries: 3,
+                entries_total: Some(4),
+                bytes: 30,
+                bytes_total: Some(40),
+                item: Some("site/b.txt".to_owned()),
+            });
+            Ok(serde_json::Value::Null)
+        })
+        .await
+        .unwrap();
+        let rows = db
+            .list_durable_jobs(Some("files."), Some("succeeded"), 5)
+            .await
+            .unwrap();
+        let meter = &rows[0].detail["meter"];
+        assert_eq!(meter["done"], 3);
+        assert_eq!(meter["total"], 4);
+        assert_eq!(meter["unit"], "items");
+        assert_eq!(meter["bytes"], 30);
+        assert_eq!(meter["bytesTotal"], 40);
+        assert_eq!(meter["item"], "site/b.txt");
+        assert_eq!(meter["percent"], 75);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

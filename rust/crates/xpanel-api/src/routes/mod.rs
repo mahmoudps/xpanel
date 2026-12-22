@@ -416,6 +416,60 @@ pub async fn started_job(
     }
 }
 
+/// How often a request that waits on an agent's job reads its row.
+const JOB_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Waits for the job an agent reply started (`{"job": {"id": …}}`) to end and answers its result,
+/// or the error its request would have answered. A job still running after `limit`, or one that
+/// ended without a readable failure, has an unknown outcome.
+pub async fn job_outcome(
+    state: &AppState,
+    caller: &CallerContext,
+    reply: &Value,
+    limit: std::time::Duration,
+) -> Result<Value, ApiError> {
+    let unverified = |message: String| {
+        let mut e = ApiError::new(ErrorCode::ServiceUnavailable, message);
+        e.detail
+            .insert("verificationRequired".to_owned(), Value::Bool(true));
+        e
+    };
+    let id = reply
+        .pointer("/job/id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| unverified("protected host response could not be verified".to_owned()))?;
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        let mut read = state
+            .db_op(Some(caller), "jobs.get", json!({ "id": id }))
+            .await?;
+        let job = read["job"].take();
+        match job["status"].as_str() {
+            Some("succeeded") => return Ok(job["result"].clone()),
+            Some("failed" | "cancelled") => {
+                return Err(
+                    match serde_json::from_value::<XpanelError>(job["failure"].clone()) {
+                        Ok(failure) => ApiError::from_xpanel(failure),
+                        Err(_) => unverified(
+                            job["error"]
+                                .as_str()
+                                .unwrap_or("protected host response could not be verified")
+                                .to_owned(),
+                        ),
+                    },
+                );
+            }
+            _ if tokio::time::Instant::now() >= deadline => {
+                return Err(unverified(format!(
+                    "the operation did not finish within {} seconds",
+                    limit.as_secs()
+                )));
+            }
+            _ => tokio::time::sleep(JOB_POLL).await,
+        }
+    }
+}
+
 /// Answers what the agent answered: `202` with the job it started as `/api/jobs/{id}` shows it,
 /// beside the reply's other fields, which pages and the CLI follow; or its reply with `ok`.
 pub async fn agent_reply(

@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -871,6 +871,24 @@ pub fn verify_artifact(
             database,
             config: config_paths,
         })
+        .ok_or_else(invalid_artifact)
+}
+
+/// Whether the stored release at `path` asks for a database, from its header line alone: a
+/// request answers this at once, and only [`verify_artifact`] makes the release trusted.
+pub fn stored_needs_database(path: &Path) -> Result<bool> {
+    let file = File::open(path).map_err(|_| invalid_artifact())?;
+    let mut line = Vec::new();
+    BufReader::new(file)
+        .take(HEADER_MAX_BYTES as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .map_err(|_| invalid_artifact())?;
+    let header: Value = line
+        .strip_suffix(b"\n")
+        .and_then(|h| serde_json::from_slice(h).ok())
+        .ok_or_else(invalid_artifact)?;
+    header["setup"]["database"]
+        .as_bool()
         .ok_or_else(invalid_artifact)
 }
 
