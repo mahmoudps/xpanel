@@ -1,5 +1,5 @@
 import { CheckCircle2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bdi,
@@ -8,6 +8,7 @@ import {
   ErrorState,
   Field,
   Input,
+  IsolatedText,
   LiveReadState,
   PageHeader,
   Select,
@@ -184,25 +185,27 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       : { ok: true, message: t('wizard.preflightPassed') }
   }, [username, primaryDomain, planId, isRoot, ownerId, locale, t, publish])
 
-  const dryRunPlan = useMemo<string[]>(() => {
-    const lines: string[] = []
-    // Each value keeps its own direction inside an Arabic sentence.
-    const isolated = (value: string) => `\u2068${value}\u2069`
+  const dryRunPlan = useMemo<ReactNode[]>(() => {
+    const line = (key: string, values: Readonly<Record<string, string>>) => (
+      <IsolatedText text={translate(locale, key, values)} tokens={Object.values(values)} />
+    )
     const user = preflight?.preview.linuxUser ?? (username.trim().toLowerCase() || '—')
     const domain = preflight?.preview.dnsZone ?? (primaryDomain.trim().toLowerCase() || '—')
     const home = preflight?.preview.home ?? `/home/${user}`
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.createLinuxAccountUserHome', { user: isolated(user), home: isolated(home) }))
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.bindPrimaryDomainDomainApache', { domain: isolated(domain) }))
-    if (selectedPlan) {
-      lines.push(translate(locale, 'xwhmAccounts.createAccount.applyPlanNameDiskmbDisk', { name: isolated(selectedPlan.name), diskMb: isolated(formatMibLimit(selectedPlan.resources.diskMb, locale)), bandwidthMbMonth: isolated(formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale)) }))
-    }
-    const address = ipMode === 'shared'
-      ? ipAllocation?.defaultSharedIpv4?.address ?? translate(locale, 'xwhmAccounts.createAccount.ipShared')
-      : translate(locale, 'xwhmAccounts.createAccount.ipDedicatedAuto')
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.reviewIpv4', { address: isolated(address) }))
     const record = (on: boolean) => translate(locale, on ? 'xwhmAccounts.createAccount.recordOn' : 'xwhmAccounts.createAccount.recordOff')
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.reviewMailRecords', { spf: record(enableSpf), dkim: record(enableDkim), dmarc: record(enableDmarc) }))
-    return lines
+    return [
+      line('xwhmAccounts.createAccount.createLinuxAccountUserHome', { user, home }),
+      line('xwhmAccounts.createAccount.bindPrimaryDomainDomainApache', { domain }),
+      ...(selectedPlan
+        ? [line('xwhmAccounts.createAccount.applyPlanNameDiskmbDisk', { name: selectedPlan.name, diskMb: formatMibLimit(selectedPlan.resources.diskMb, locale), bandwidthMbMonth: formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale) })]
+        : []),
+      line('xwhmAccounts.createAccount.reviewIpv4', {
+        address: ipMode === 'shared'
+          ? ipAllocation?.defaultSharedIpv4?.address ?? translate(locale, 'xwhmAccounts.createAccount.ipShared')
+          : translate(locale, 'xwhmAccounts.createAccount.ipDedicatedAuto'),
+      }),
+      translate(locale, 'xwhmAccounts.createAccount.reviewMailRecords', { spf: record(enableSpf), dkim: record(enableDkim), dmarc: record(enableDmarc) }),
+    ]
   }, [preflight, username, primaryDomain, selectedPlan, ipMode, ipAllocation, enableSpf, enableDkim, enableDmarc, locale])
 
   const summaryItems = useMemo<WizardSummaryEntry[]>(() => [
