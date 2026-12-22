@@ -508,7 +508,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     {
                       id: 'sigDate',
                       label: t('xwhmSecurity.antivirus.signatureDate'),
-                      value: av.engine.signatureDate ?? '—',
+                      value: av.engine.signatureDate ? formatTs(av.engine.signatureDate) : t('common.unavailable'),
                     },
                     {
                       id: 'updater',
