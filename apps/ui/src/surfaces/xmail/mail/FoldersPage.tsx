@@ -343,6 +343,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           <span className="text-muted">{t('common.unavailable')}</span>
         ) : (
           <Switch
+            className="w-fit"
             checked={row.subscribed}
             disabled={mutating || uncertain || stale}
             label={row.subscribed ? translate(locale, 'xmailMail.folderShown') : translate(locale, 'xmailMail.folderHidden')}
