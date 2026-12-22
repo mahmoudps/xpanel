@@ -19,7 +19,7 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder } from '../../../components/CronBuilder.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -535,12 +535,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     />
                   ),
                 },
+              ]}
+              rowActions={[
                 {
-                  id: 'action',
-                  header: t('common.actions'),
-                  align: 'end',
-                  mobileRole: 'actions',
-                  cell: row => (
+                  id: 'open',
+                  action: row => (
                     <Button
                       variant={openedArchive?.archive.file === row.file ? 'primary' : 'secondary'}
                       size="sm"
@@ -827,35 +826,38 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <Bdi className="tabular-nums text-[13px]">{formatBytes(row.bytes, locale)}</Bdi>,
     },
+  ], [locale])
+
+  const archiveActions = useMemo<readonly RowAction<AccountBackupArchive>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <a
-            href={`/api/account/backups/${encodeURIComponent(row.file)}/download`}
-            download={row.file}
-            className="ds-btn ds-btn--secondary ds-btn--sm"
-          >
-            <Download className="size-3.5" aria-hidden="true" />
-            <span>{translate(locale, 'xpanelFiles.common.download')}</span>
-          </a>
-          {canRestoreAccount && <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<FileDiff className="size-3.5" />}
-            onClick={() => {
-              void handleOpenArchiveDiff(row.file)
-            }}
-          >
-            {translate(locale, 'xpanelFiles.backupWizard.compareRestore')}
-          </Button>}
-        </div>
+      id: 'download',
+      action: row => (
+        <a
+          href={`/api/account/backups/${encodeURIComponent(row.file)}/download`}
+          download={row.file}
+          className="ds-btn ds-btn--secondary ds-btn--sm"
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>{translate(locale, 'xpanelFiles.common.download')}</span>
+        </a>
       ),
     },
-  ], [locale, t, canRestoreAccount])
+    {
+      id: 'compare',
+      action: row => canRestoreAccount && (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<FileDiff className="size-3.5" />}
+          onClick={() => {
+            void handleOpenArchiveDiff(row.file)
+          }}
+        >
+          {translate(locale, 'xpanelFiles.backupWizard.compareRestore')}
+        </Button>
+      ),
+    },
+  ], [locale, canRestoreAccount])
 
   return (
     <div className="space-y-4">
@@ -946,6 +948,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               <DataTable
                 rows={accountArchives}
                 columns={archiveColumns}
+                rowActions={archiveActions}
                 getRowId={row => row.file}
                 getRowLabel={row => row.file}
                 searchable

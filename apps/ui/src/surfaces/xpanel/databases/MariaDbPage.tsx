@@ -21,7 +21,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -450,27 +450,43 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: () => <StatusBadge tone="ok" label={t('xpanelDatabases.common.active')} />,
     },
+  ], [t, users])
+
+  const dbActions = useMemo<readonly RowAction<MariaDbRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
-        const checking = maintenanceBusy === `${row.id}:check`
-        const repairing = maintenanceBusy === `${row.id}:repair`
-        const menuItems: ActionMenuItem[] = [
+      id: 'check',
+      action: (row) => {
+        const running = maintenanceBusy === `${row.id}:check`
+        return (
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={running}
+            disabled={running || maintenanceBusy === `${row.id}:repair`}
+            onClick={() => { void handleMaintenance(row, 'check') }}
+          >
+            {t('xpanelDatabases.mariadb.checkDb')}
+          </Button>
+        )
+      },
+    },
+    {
+      id: 'menu',
+      action: (row) => {
+        const running = maintenanceBusy === `${row.id}:check` || maintenanceBusy === `${row.id}:repair`
+        const items: ActionMenuItem[] = [
           {
             id: 'check',
             label: t('xpanelDatabases.mariadb.checkDb'),
             icon: <Shield className="size-4" />,
-            disabled: checking || repairing,
+            disabled: running,
             onSelect: () => { void handleMaintenance(row, 'check') },
           },
           {
             id: 'repair',
             label: t('xpanelDatabases.mariadb.repairDb'),
             icon: <Wrench className="size-4" />,
-            disabled: checking || repairing,
+            disabled: running,
             onSelect: () => { void handleMaintenance(row, 'repair') },
           },
           {
@@ -510,23 +526,10 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             onSelect: () => setTrashTarget(row),
           },
         ]
-        return (
-          <div className="inline-flex items-center justify-end gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={checking}
-              disabled={checking || repairing}
-              onClick={() => { void handleMaintenance(row, 'check') }}
-            >
-              {t('xpanelDatabases.mariadb.checkDb')}
-            </Button>
-            <ActionMenu items={menuItems} label={row.name} />
-          </div>
-        )
+        return <ActionMenu items={items} label={row.name} />
       },
     },
-  ], [handleMaintenance, maintenanceBusy, t, username, users])
+  ], [handleMaintenance, maintenanceBusy, t, username])
 
   const trashColumns = useMemo<DataTableColumn<MariaDbRecord>[]>(() => [
     {
@@ -557,23 +560,26 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: () => <StatusBadge tone="warn" label={t('xpanelDatabases.common.trashed')} />,
     },
+  ], [locale, t])
+
+  const trashActions = useMemo<readonly RowAction<MariaDbRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" leadingIcon={<RotateCcw className="size-3.5" />} loading={restoringId === row.id} disabled={restoringId !== null} onClick={() => { void handleRestore(row) }}>
-            {t('xpanelDatabases.mariadb.restore')}
-          </Button>
-          <Button variant="danger" size="sm" leadingIcon={<Trash2 className="size-3.5" />} onClick={() => setPurgeTarget(row)}>
-            {t('xpanelDatabases.mariadb.purge')}
-          </Button>
-        </div>
+      id: 'restore',
+      action: row => (
+        <Button variant="secondary" size="sm" leadingIcon={<RotateCcw className="size-3.5" />} loading={restoringId === row.id} disabled={restoringId !== null} onClick={() => { void handleRestore(row) }}>
+          {t('xpanelDatabases.mariadb.restore')}
+        </Button>
       ),
     },
-  ], [handleRestore, locale, restoringId, t])
+    {
+      id: 'purge',
+      action: row => (
+        <Button variant="danger" size="sm" leadingIcon={<Trash2 className="size-3.5" />} onClick={() => setPurgeTarget(row)}>
+          {t('xpanelDatabases.mariadb.purge')}
+        </Button>
+      ),
+    },
+  ], [handleRestore, restoringId, t])
 
   const userColumns = useMemo<DataTableColumn<MariaDbUserRecord>[]>(() => [
     {
@@ -623,53 +629,56 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <span className="tabular-nums">{formatNumber(row.grants.length, locale)}</span>,
     },
+  ], [dbById, locale, t])
+
+  const userActions = useMemo<readonly RowAction<MariaDbUserRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              if (activeDatabases[0]) {
-                openGrantEditor(row, activeDatabases[0])
-              } else {
-                setActiveTab('privileges')
-              }
-            }}
-            disabled={activeDatabases.length === 0}
-          >
-            {t('xpanelDatabases.mariadb.editPrivileges')}
-          </Button>
-          <ActionMenu
-            label={row.name}
-            items={[
-              {
-                id: 'password',
-                label: t('xpanelDatabases.mariadb.resetPassword'),
-                icon: <KeyRound className="size-4" />,
-                onSelect: () => {
-                  setNextPassword('')
-                  setPasswordError(null)
-                  setPasswordTarget(row)
-                },
-              },
-              {
-                id: 'delete',
-                label: t('xpanelDatabases.mariadb.deleteUser'),
-                icon: <Trash2 className="size-4" />,
-                destructive: true,
-                onSelect: () => setDeleteUserTarget(row),
-              },
-            ]}
-          />
-        </div>
+      id: 'privileges',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            if (activeDatabases[0]) {
+              openGrantEditor(row, activeDatabases[0])
+            } else {
+              setActiveTab('privileges')
+            }
+          }}
+          disabled={activeDatabases.length === 0}
+        >
+          {t('xpanelDatabases.mariadb.editPrivileges')}
+        </Button>
       ),
     },
-  ], [activeDatabases, dbById, locale, openGrantEditor, t])
+    {
+      id: 'menu',
+      action: row => (
+        <ActionMenu
+          label={row.name}
+          items={[
+            {
+              id: 'password',
+              label: t('xpanelDatabases.mariadb.resetPassword'),
+              icon: <KeyRound className="size-4" />,
+              onSelect: () => {
+                setNextPassword('')
+                setPasswordError(null)
+                setPasswordTarget(row)
+              },
+            },
+            {
+              id: 'delete',
+              label: t('xpanelDatabases.mariadb.deleteUser'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              onSelect: () => setDeleteUserTarget(row),
+            },
+          ]}
+        />
+      ),
+    },
+  ], [activeDatabases, openGrantEditor, t])
 
   const matrixRows = useMemo<MatrixRow[]>(() => {
     const targetDbs = matrixDbFilter === 'all'
@@ -746,18 +755,18 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         return <StatusBadge tone="info" label={formatNumber(row.privileges.length, locale)} />
       },
     },
+  ], [locale, t])
+
+  const matrixActions = useMemo<readonly RowAction<MatrixRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'privileges',
+      action: row => (
         <Button variant="secondary" size="sm" onClick={() => openGrantEditor(row.user, row.database)}>
           {t('xpanelDatabases.mariadb.editPrivileges')}
         </Button>
       ),
     },
-  ], [locale, openGrantEditor, t])
+  ], [openGrantEditor, t])
 
   const tabItems: TabItem[] = [
     {
@@ -768,6 +777,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={activeDatabases}
             columns={dbColumns}
+            rowActions={dbActions}
             getRowId={row => row.id}
             getRowLabel={row => row.name}
             searchPlaceholder={t('xpanelDatabases.common.searchDatabases')}
@@ -789,6 +799,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               <DataTable
                 rows={trashedDatabases}
                 columns={trashColumns}
+                rowActions={trashActions}
                 getRowId={row => row.id}
                 getRowLabel={row => row.name}
                 searchable={false}
@@ -832,6 +843,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={users}
           columns={userColumns}
+          rowActions={userActions}
           getRowId={row => row.id}
           getRowLabel={row => row.name}
           searchPlaceholder={t('xpanelDatabases.common.searchUsers')}
@@ -858,6 +870,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={matrixRows}
           columns={matrixColumns}
+          rowActions={matrixActions}
           getRowId={row => row.id}
           getRowLabel={row => `${row.user.name} ${row.database.name}`}
           searchPlaceholder={t('xpanelDatabases.common.searchUsers')}

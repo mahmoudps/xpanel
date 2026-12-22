@@ -18,7 +18,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -524,36 +524,39 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
         )
       },
     },
+  ], [locale, t, gitView, inspectRepository])
+
+  const repoActions = useMemo<readonly RowAction<{ readonly path: string }>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant={gitView?.selected?.path === row.path ? 'primary' : 'secondary'}
-            size="sm"
-            loading={actionBusy && gitView?.selected?.path === row.path}
-            onClick={() => {
-              void inspectRepository(row.path)
-            }}
-          >
-            {translate(locale, 'xpanelFiles.gitDeployments.inspect')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-bad hover:bg-bad-soft"
-            aria-label={translate(locale, 'xpanelFiles.gitDeployments.removePath', { path: row.path })}
-            onClick={() => setConfirmOp({ op: 'remove', path: row.path })}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+      id: 'inspect',
+      action: row => (
+        <Button
+          variant={gitView?.selected?.path === row.path ? 'primary' : 'secondary'}
+          size="sm"
+          loading={actionBusy && gitView?.selected?.path === row.path}
+          onClick={() => {
+            void inspectRepository(row.path)
+          }}
+        >
+          {translate(locale, 'xpanelFiles.gitDeployments.inspect')}
+        </Button>
       ),
     },
-  ], [locale, t, gitView, actionBusy, inspectRepository])
+    {
+      id: 'remove',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-bad hover:bg-bad-soft"
+          aria-label={translate(locale, 'xpanelFiles.gitDeployments.removePath', { path: row.path })}
+          onClick={() => setConfirmOp({ op: 'remove', path: row.path })}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
+      ),
+    },
+  ], [locale, gitView, actionBusy, inspectRepository])
 
   const selectedRepo = gitView?.selected ?? null
   const keyWords = keyQuery.trim().toLowerCase()
@@ -602,6 +605,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           <DataTable
             rows={repoRows}
             columns={repoColumns}
+            rowActions={repoActions}
             getRowId={row => row.path}
             getRowLabel={row => row.path}
             searchable

@@ -218,6 +218,7 @@ const RECORDS = [
     },
   })],
   ['GET', /^\/api\/server\/services$/, () => ({ services: SERVICES })],
+  ['GET', /^\/api\/account\/server-information$/, reply => ({ hostname: HOST.hostname, os: { ...reply.os, kernel: HOST.kernel } })],
   ['GET', /^\/api\/server\/monitoring\/traffic$/, reply => ({
     interfaces: { ...reply.interfaces, skipped: 1, items: ['eth0', 'eth1', 'wg0'].map((name, i) => ({ name, state: 'read', receivedBps: 6_400_000 / 8 ** i, sentBps: 2_900_000 / 8 ** i })) },
   })],

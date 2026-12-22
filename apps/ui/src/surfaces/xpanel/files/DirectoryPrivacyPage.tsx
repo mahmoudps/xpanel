@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -335,44 +335,50 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           : <StatusBadge tone="neutral" label={t('common.disabled')} icon={<Unlock className="size-3.5" />} />
       },
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<DirectoryPrivacyEntry>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!canSave || row.conflict !== null}
-            onClick={() => openEditorDrawer(row)}
-          >
-            {translate(locale, 'xpanelFiles.directoryPrivacy.manageUsers')}
-          </Button>
-          {row.directives.length > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setPreviewDir(row)}
-            >
-              <Bdi>.htaccess</Bdi>
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-bad hover:bg-bad-soft"
-            disabled={!canSave || row.conflict !== null}
-            aria-label={translate(locale, 'xpanelFiles.directoryPrivacy.removeProtectionPath', { path: row.path })}
-            onClick={() => setRemoveTarget(row)}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+      id: 'users',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!canSave || row.conflict !== null}
+          onClick={() => openEditorDrawer(row)}
+        >
+          {translate(locale, 'xpanelFiles.directoryPrivacy.manageUsers')}
+        </Button>
       ),
     },
-  ], [locale, t, canSave, openEditorDrawer])
+    {
+      id: 'htaccess',
+      action: row => row.directives.length > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setPreviewDir(row)}
+        >
+          <Bdi>.htaccess</Bdi>
+        </Button>
+      ),
+    },
+    {
+      id: 'remove',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-bad hover:bg-bad-soft"
+          disabled={!canSave || row.conflict !== null}
+          aria-label={translate(locale, 'xpanelFiles.directoryPrivacy.removeProtectionPath', { path: row.path })}
+          onClick={() => setRemoveTarget(row)}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
+      ),
+    },
+  ], [locale, canSave, openEditorDrawer])
 
   return (
     <div className="space-y-6">
@@ -430,6 +436,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
         <DataTable
           rows={view?.directories ?? []}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.path}
           getRowLabel={row => row.path}
           searchable

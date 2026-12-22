@@ -80,6 +80,7 @@ describe('generated replies of the interface audit', () => {
     assert.doesNotMatch(JSON.stringify(complete('xwhm', '/api/server/software/containers', machine, 'long')), /another-project/)
     const real = { identity: { hostname: 'real-machine', kernel: '1.2.3' }, disks: [{ mount: '/srv/other-project' }] }
     assert.doesNotMatch(JSON.stringify(['/api/server/info', '/api/server/services', '/api/server/monitoring/processes'].map(url => complete('xwhm', url, real, 'long'))), /real-machine|other-project/)
+    assert.doesNotMatch(JSON.stringify(complete('xpanel', '/api/account/server-information', { hostname: 'real-machine', os: { id: 'ubuntu', version: '26.04', arch: 'x86_64', kernel: '1.2.3' } }, 'long')), /real-machine|1\.2\.3/)
     assert.equal(complete('xwhm', '/api/server/mail-server/outbound', undefined, 'long').settings.length, 13)
     const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })
     assert.equal(list('list').entries.length, 40)

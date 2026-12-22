@@ -18,6 +18,7 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
@@ -326,35 +327,38 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         </div>
       ),
     },
+  ], [t, locale])
+
+  const rowActions = useMemo<readonly RowAction<DnsRecordItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex items-center justify-end gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={`${t('common.edit')} ${r.name} ${r.type}`}
-            onClick={() => openEditDrawer(r)}
-          >
-            <Pencil className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={`${t('common.delete')} ${r.name} ${r.type}`}
-            onClick={() => setDeleteRecordTargets([r])}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'edit',
+      action: r => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`${t('common.edit')} ${r.name} ${r.type}`}
+          onClick={() => openEditDrawer(r)}
+        >
+          <Pencil className="size-4" />
+        </Button>
       ),
     },
-  ], [t, locale, openEditDrawer])
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`${t('common.delete')} ${r.name} ${r.type}`}
+          onClick={() => setDeleteRecordTargets([r])}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ], [t, openEditDrawer])
 
   const needsPriority = recType === 'MX' || recType === 'SRV'
 
@@ -410,6 +414,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
           <DataTable
             rows={filteredRecords}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.id}
             getRowLabel={r => `${r.name} ${r.type}`}
             selectable

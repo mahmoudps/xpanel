@@ -15,7 +15,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -461,12 +461,12 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         </div>
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<TeamMemberRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[
             {
@@ -589,6 +589,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={team.members}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.id}
             getRowLabel={row => row.username}
             searchable

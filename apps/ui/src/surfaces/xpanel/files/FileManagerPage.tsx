@@ -38,7 +38,7 @@ import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -1027,29 +1027,30 @@ export function FileManagerPage(props: WorkspacePageProps) {
         </Bdi>
       ),
     },
+  ], [locale, navigateTo, openCodeEditor])
+
+  const rowActions = useMemo<readonly RowAction<FileEntry>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-1">
-          {row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES && detectEditorLanguage(row.name).editable && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                void openCodeEditor(row)
-              }}
-            >
-              {t('common.edit')}
-            </Button>
-          )}
-          <ActionMenu items={rowMenuItems(row)} label={`${t('common.actions')}: ${row.name}`} />
-        </div>
+      id: 'edit',
+      action: row => row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES && detectEditorLanguage(row.name).editable && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            void openCodeEditor(row)
+          }}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t, navigateTo, openCodeEditor, rowMenuItems])
+    {
+      id: 'menu',
+      action: row => (
+        <ActionMenu items={rowMenuItems(row)} label={`${t('common.actions')}: ${row.name}`} />
+      ),
+    },
+  ], [t, openCodeEditor, rowMenuItems])
 
   const bulkActions = useMemo<DataTableBulkAction<FileEntry>[]>(() => [
     {
@@ -1207,107 +1208,105 @@ export function FileManagerPage(props: WorkspacePageProps) {
       />
 
       {/* Directory Breadcrumb & Location Bar */}
-      <Card className="py-3 px-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              disabled={historyIndex <= 0}
-              aria-label={t('common.back')}
-              onClick={() => {
-                if (historyIndex <= 0) return
-                const nextIdx = historyIndex - 1
-                setHistoryIndex(nextIdx)
-                setCurrentDir(navHistory[nextIdx] ?? '')
-              }}
+      <Card className="ds-card--row">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            disabled={historyIndex <= 0}
+            aria-label={t('common.back')}
+            onClick={() => {
+              if (historyIndex <= 0) return
+              const nextIdx = historyIndex - 1
+              setHistoryIndex(nextIdx)
+              setCurrentDir(navHistory[nextIdx] ?? '')
+            }}
+          >
+            <ArrowLeft className="size-4 rtl:-scale-x-100" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            disabled={!currentDir}
+            aria-label={translate(locale, 'xpanelFiles.fileManager.parentDirectory')}
+            onClick={() => navigateTo(parentAccountPath(currentDir))}
+          >
+            <ArrowUp className="size-4" />
+          </Button>
+          <nav aria-label={translate(locale, 'xpanelFiles.fileManager.currentDirectory')} className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
+            <button
+              type="button"
+              onClick={() => navigateTo('')}
+              className={`inline-flex items-center gap-1.5 rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] max-w-full min-w-0 text-[13px] leading-[20px] font-mono cursor-pointer ${
+                currentDir === '' ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
+              }`}
             >
-              <ArrowLeft className="size-4 rtl:-scale-x-100" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              disabled={!currentDir}
-              aria-label={translate(locale, 'xpanelFiles.fileManager.parentDirectory')}
-              onClick={() => navigateTo(parentAccountPath(currentDir))}
-            >
-              <ArrowUp className="size-4" />
-            </Button>
-            <nav aria-label={translate(locale, 'xpanelFiles.fileManager.currentDirectory')} className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
-              <button
-                type="button"
-                onClick={() => navigateTo('')}
-                className={`inline-flex items-center gap-1.5 rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] max-w-full min-w-0 text-[13px] leading-[20px] font-mono cursor-pointer ${
-                  currentDir === '' ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
-                }`}
-              >
-                <Home className="size-3.5 shrink-0" aria-hidden="true" />
-                <Bdi className="truncate">{accountHome || username}</Bdi>
-              </button>
-              {pathSegments.map((seg, idx) => {
-                const segPath = pathSegments.slice(0, idx + 1).join('/')
-                const isLeaf = idx === pathSegments.length - 1
-                return (
-                  <span key={segPath} className="inline-flex items-center gap-1 max-w-full min-w-0">
-                    <ChevronRight className="size-3.5 text-muted shrink-0 rtl:-scale-x-100" aria-hidden="true" />
-                    <button
-                      type="button"
-                      onClick={() => navigateTo(segPath)}
-                      className={`rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] max-w-full min-w-0 truncate text-[13px] leading-[20px] font-mono cursor-pointer ${
-                        isLeaf ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
-                      }`}
-                    >
-                      <Bdi>{seg}</Bdi>
-                    </button>
-                  </span>
-                )
-              })}
-            </nav>
-          </div>
+              <Home className="size-3.5 shrink-0" aria-hidden="true" />
+              <Bdi className="truncate">{accountHome || username}</Bdi>
+            </button>
+            {pathSegments.map((seg, idx) => {
+              const segPath = pathSegments.slice(0, idx + 1).join('/')
+              const isLeaf = idx === pathSegments.length - 1
+              return (
+                <span key={segPath} className="inline-flex items-center gap-1 max-w-full min-w-0">
+                  <ChevronRight className="size-3.5 text-muted shrink-0 rtl:-scale-x-100" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => navigateTo(segPath)}
+                    className={`rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] max-w-full min-w-0 truncate text-[13px] leading-[20px] font-mono cursor-pointer ${
+                      isLeaf ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
+                    }`}
+                  >
+                    <Bdi>{seg}</Bdi>
+                  </button>
+                </span>
+              )
+            })}
+          </nav>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            {diskUsedBytes !== null ? (
-              <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                <Bdi>
-                  {formatBytes(diskUsedBytes, locale)}
-                  {typeof diskLimitMb === 'number' ? ` / ${formatBytes(diskLimitMb * 1024 * 1024, locale)}` : ''}
-                </Bdi>
-              </span>
-            ) : accountContextError && (
-              <span className="text-[12px] leading-[18px] text-muted">
-                {t('toolsGrid.info.diskUsage')}: {t('states.unavailable')}
-              </span>
-            )}
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<FilePlus className="size-3.5" />}
-              onClick={() => openModal({ kind: 'new-file' })}
-            >
-              {translate(locale, 'xpanelFiles.fileManager.newFile')}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<FolderPlus className="size-3.5" />}
-              onClick={() => openModal({ kind: 'new-folder' })}
-            >
-              {translate(locale, 'xpanelFiles.fileManager.newFolder')}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => openModal({ kind: 'go-path' })}
-            >
-              {translate(locale, 'xpanelFiles.fileManager.goPath')}
-            </Button>
-            <Link to="/files/trash" className="ds-btn ds-btn--ghost ds-btn--sm">
-              <Trash2 className="size-3.5" aria-hidden="true" />
-              <span>{translate(locale, 'xpanelFiles.fileManager.trashSpan')}</span>
-            </Link>
-          </div>
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          {diskUsedBytes !== null ? (
+            <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+              <Bdi>
+                {formatBytes(diskUsedBytes, locale)}
+                {typeof diskLimitMb === 'number' ? ` / ${formatBytes(diskLimitMb * 1024 * 1024, locale)}` : ''}
+              </Bdi>
+            </span>
+          ) : accountContextError && (
+            <span className="text-[12px] leading-[18px] text-muted">
+              {t('toolsGrid.info.diskUsage')}: {t('states.unavailable')}
+            </span>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={<FilePlus className="size-3.5" />}
+            onClick={() => openModal({ kind: 'new-file' })}
+          >
+            {translate(locale, 'xpanelFiles.fileManager.newFile')}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={<FolderPlus className="size-3.5" />}
+            onClick={() => openModal({ kind: 'new-folder' })}
+          >
+            {translate(locale, 'xpanelFiles.fileManager.newFolder')}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => openModal({ kind: 'go-path' })}
+          >
+            {translate(locale, 'xpanelFiles.fileManager.goPath')}
+          </Button>
+          <Link to="/files/trash" className="ds-btn ds-btn--ghost ds-btn--sm">
+            <Trash2 className="size-3.5" aria-hidden="true" />
+            <span>{translate(locale, 'xpanelFiles.fileManager.trashSpan')}</span>
+          </Link>
         </div>
       </Card>
 
@@ -1339,24 +1338,25 @@ export function FileManagerPage(props: WorkspacePageProps) {
       {/* Split Folder Tree + DataTable File List */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <aside className="lg:col-span-3 min-w-0">
-          <Card className="p-3">
+          <Card>
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
               <h2 className="text-[14px] leading-[22px] font-semibold text-text">
                 {translate(locale, 'xpanelFiles.common.folders')}
               </h2>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="lg:hidden"
-                aria-expanded={treeOpenMobile}
-                onClick={() => setTreeOpenMobile(prev => !prev)}
-              >
-                {treeOpenMobile ? t('common.close') : translate(locale, 'xpanelFiles.fileManager.browse')}
-              </Button>
+              <span className="lg:hidden">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={treeOpenMobile}
+                  onClick={() => setTreeOpenMobile(prev => !prev)}
+                >
+                  {treeOpenMobile ? t('common.close') : translate(locale, 'xpanelFiles.fileManager.browse')}
+                </Button>
+              </span>
             </div>
             <nav
               aria-label={translate(locale, 'xpanelFiles.fileManager.folderTree')}
-              className={`${treeOpenMobile ? 'block' : 'hidden'} lg:block pt-2 max-h-[520px] overflow-y-auto`}
+              className={`${treeOpenMobile ? 'block' : 'hidden'} lg:block pt-2 lg:max-h-[520px] lg:overflow-y-auto`}
             >
               <div className="flex items-center gap-1">
                 <button
@@ -1399,6 +1399,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
             <DataTable
               rows={entries}
               columns={columns}
+              rowActions={rowActions}
               getRowId={row => row.path}
               getRowLabel={row => row.name}
               selectable

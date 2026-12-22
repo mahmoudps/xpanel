@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -192,39 +192,42 @@ export function TrashPage(props: WorkspacePageProps) {
         </span>
       ),
     },
+  ], [locale])
+
+  const rowActions = useMemo<readonly RowAction<TrashItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<RotateCcw className="size-3.5" />}
-            loading={busyId === row.id}
-            disabled={busyId !== null}
-            onClick={() => {
-              void handleRestore([row], false)
-            }}
-          >
-            {translate(locale, 'xpanelFiles.common.restore')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-bad hover:bg-bad-soft"
-            leadingIcon={<Trash2 className="size-3.5" />}
-            disabled={busyId !== null}
-            onClick={() => setPurgeTarget([row])}
-          >
-            {translate(locale, 'xpanelFiles.trash.purge')}
-          </Button>
-        </div>
+      id: 'restore',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<RotateCcw className="size-3.5" />}
+          loading={busyId === row.id}
+          disabled={busyId !== null}
+          onClick={() => {
+            void handleRestore([row], false)
+          }}
+        >
+          {translate(locale, 'xpanelFiles.common.restore')}
+        </Button>
       ),
     },
-  ], [locale, t, busyId, handleRestore])
+    {
+      id: 'purge',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-bad hover:bg-bad-soft"
+          leadingIcon={<Trash2 className="size-3.5" />}
+          disabled={busyId !== null}
+          onClick={() => setPurgeTarget([row])}
+        >
+          {translate(locale, 'xpanelFiles.trash.purge')}
+        </Button>
+      ),
+    },
+  ], [locale, busyId, handleRestore])
 
   const bulkActions = useMemo<DataTableBulkAction<TrashItem>[]>(() => [
     {
@@ -286,6 +289,7 @@ export function TrashPage(props: WorkspacePageProps) {
         <DataTable
           rows={items}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.id}
           getRowLabel={row => row.originalPath}
           selectable

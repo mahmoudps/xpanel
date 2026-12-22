@@ -6,7 +6,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -380,53 +380,39 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         return <StatusBadge tone={tone} label={label} />
       },
     },
+  ], [locale, t])
+
+  const dbActions = useMemo<readonly RowAction<PostgresDbTableRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
-        if (!row.saved) return <span className="text-muted text-[13px]">—</span>
-        const saved = row.saved
-        if (saved.trashedAt) {
-          return (
-            <div className="inline-flex items-center justify-end gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                leadingIcon={<RotateCcw className="size-3.5" />}
-                loading={restoringId === saved.id}
-                disabled={!canManage || restoringId !== null}
-                onClick={() => { void handleRestore(saved) }}
-              >
-                {t('xpanelDatabases.mariadb.restore')}
-              </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                leadingIcon={<Trash2 className="size-3.5" />}
-                disabled={!canManage}
-                onClick={() => setPurgeTarget(saved)}
-              >
-                {t('xpanelDatabases.mariadb.purge')}
-              </Button>
-            </div>
-          )
-        }
-        return (
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Trash2 className="size-3.5" />}
-            disabled={!canManage}
-            onClick={() => setTrashTarget(saved)}
-          >
-            {t('xpanelDatabases.mariadb.moveToTrash')}
-          </Button>
-        )
-      },
+      id: 'restore',
+      action: ({ saved }) => saved?.trashedAt && (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<RotateCcw className="size-3.5" />}
+          loading={restoringId === saved.id}
+          disabled={!canManage || restoringId !== null}
+          onClick={() => { void handleRestore(saved) }}
+        >
+          {t('xpanelDatabases.mariadb.restore')}
+        </Button>
+      ),
     },
-  ], [canManage, handleRestore, locale, restoringId, t])
+    {
+      id: 'remove',
+      action: ({ saved }) => saved && (
+        <Button
+          variant={saved.trashedAt ? 'danger' : 'secondary'}
+          size="sm"
+          leadingIcon={<Trash2 className="size-3.5" />}
+          disabled={!canManage}
+          onClick={() => (saved.trashedAt ? setPurgeTarget(saved) : setTrashTarget(saved))}
+        >
+          {t(saved.trashedAt ? 'xpanelDatabases.mariadb.purge' : 'xpanelDatabases.mariadb.moveToTrash')}
+        </Button>
+      ),
+    },
+  ], [canManage, handleRestore, restoringId, t])
 
   const roleColumns = useMemo<DataTableColumn<PostgresRoleTableRow>[]>(() => [
     {
@@ -461,49 +447,48 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <span className="tabular-nums">{formatNumber(row.ownedCount, locale)}</span>,
     },
+  ], [locale, t])
+
+  const roleActions = useMemo<readonly RowAction<PostgresRoleTableRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
-        if (!row.saved) {
-          return <StatusBadge tone="neutral" label={t('xpanelDatabases.pg.unsavedOnServer')} />
-        }
-        const saved = row.saved
-        return (
-          <div className="inline-flex items-center justify-end gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<KeyRound className="size-3.5" />}
-              disabled={!canManage}
-              onClick={() => {
-                setNextPassword('')
-                setPasswordError(null)
-                setPasswordTarget(saved)
-              }}
-            >
-              {t('xpanelDatabases.mariadb.resetPassword')}
-            </Button>
-            <ActionMenu
-              label={saved.name}
-              items={[
-                {
-                  id: 'delete-role',
-                  label: t('common.delete'),
-                  icon: <Trash2 className="size-4" />,
-                  destructive: true,
-                  disabled: !canManage,
-                  onSelect: () => setDeleteRoleTarget(saved),
-                },
-              ]}
-            />
-          </div>
-        )
-      },
+      id: 'password',
+      action: ({ saved }) => saved ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<KeyRound className="size-3.5" />}
+          disabled={!canManage}
+          onClick={() => {
+            setNextPassword('')
+            setPasswordError(null)
+            setPasswordTarget(saved)
+          }}
+        >
+          {t('xpanelDatabases.mariadb.resetPassword')}
+        </Button>
+      ) : (
+        <StatusBadge tone="neutral" label={t('xpanelDatabases.pg.unsavedOnServer')} />
+      ),
     },
-  ], [canManage, locale, t])
+    {
+      id: 'menu',
+      action: ({ saved }) => saved && (
+        <ActionMenu
+          label={saved.name}
+          items={[
+            {
+              id: 'delete-role',
+              label: t('common.delete'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              disabled: !canManage,
+              onSelect: () => setDeleteRoleTarget(saved),
+            },
+          ]}
+        />
+      ),
+    },
+  ], [canManage, t])
 
   const quotaDisplay = useMemo(() => {
     if (!workspace) return '—'
@@ -525,6 +510,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={dbRows}
             columns={dbColumns}
+            rowActions={dbActions}
             getRowId={row => row.key}
             getRowLabel={row => row.name}
             searchPlaceholder={t('xpanelDatabases.common.searchDatabases')}
@@ -606,6 +592,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={roleRows}
           columns={roleColumns}
+          rowActions={roleActions}
           getRowId={row => row.key}
           getRowLabel={row => row.name}
           searchPlaceholder={t('xpanelDatabases.common.searchUsers')}
