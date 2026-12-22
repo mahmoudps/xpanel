@@ -10,9 +10,10 @@ export interface BdiProps {
 /**
  * A host name or a path has no place to break, so a narrow column cut it inside a word. It may break
  * after a dot or a slash between two names; a number (`43.9`, `10.0.0.1`) and the start of `.htaccess` stay whole.
+ * An address breaks after its `@` first, so the name before it stays whole.
  */
 function breakable(text: string): ReactNode {
-  const parts = text.split(/(?<=[^./\s][./])(?=\p{L})/u)
+  const parts = text.split(/(?<=[^@\s]@)(?=[\p{L}\p{N}])|(?<=[^./\s][./])(?=\p{L})(?![^@\s]*@)/u)
   return parts.length < 2 ? text : parts.map((part, index) => <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>)
 }
 
