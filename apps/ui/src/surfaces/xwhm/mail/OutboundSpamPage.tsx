@@ -21,6 +21,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -225,28 +226,31 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       sortValue: (r) => r.at,
       cell: (r) => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>,
     },
+  ];
+
+  const holdActions: readonly RowAction<OutboundHold>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setHoldAction({ action: 'release', hold: r })}
-          >
-            {translate(locale, 'xwhmMail.outboundSpam.release')}
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => setHoldAction({ action: 'delete', hold: r })}
-          >
-            {translate(locale, 'common.delete')}
-          </Button>
-        </div>
+      id: 'release',
+      action: r => (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setHoldAction({ action: 'release', hold: r })}
+        >
+          {translate(locale, 'xwhmMail.outboundSpam.release')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => setHoldAction({ action: 'delete', hold: r })}
+        >
+          {translate(locale, 'common.delete')}
+        </Button>
       ),
     },
   ];
@@ -280,12 +284,12 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       sortValue: (r) => r.daily,
       cell: (r) => formatNumber(r.daily, locale),
     },
+  ];
+
+  const ruleActions: readonly RowAction<OutboundRule>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
+      id: 'delete',
+      action: r => (
         <Button
           size="sm"
           variant="ghost"
@@ -393,6 +397,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                 <DataTable
                   rows={data?.holds ?? []}
                   columns={holdColumns}
+                  rowActions={holdActions}
                   getRowId={(r) => `${r.scope}:${r.window}:${r.key}`}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.outboundSpam.searchHeldSendersDomains')}
@@ -544,6 +549,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                   <DataTable
                     rows={policyDraft.rules}
                     columns={ruleColumns}
+                    rowActions={ruleActions}
                     getRowId={(r) => `${r.scope}:${r.target}`}
                     emptyTitle={translate(locale, 'xwhmMail.outboundSpam.noCustomOverrides')}
                     emptyDescription={translate(locale, 'xwhmMail.outboundSpam.addPerplanPeraccountPerdomainPermailbox')}

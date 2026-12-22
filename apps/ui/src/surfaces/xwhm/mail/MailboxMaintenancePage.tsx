@@ -14,6 +14,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx';
@@ -182,43 +183,44 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
           ? `${formatNumber(r.savedQuotaMb, locale)} MB`
           : translate(locale, 'xwhmMail.mailboxMaintenance.unlimited'),
     },
+  ];
+
+  const rowActions: readonly RowAction<MailboxSummary>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button size="sm" variant="ghost" onClick={() => void handleInspect(r.login)}>
-            {translate(locale, 'xwhmMail.common.inspect')}
-          </Button>
-          {data?.jobsAvailable ? (
-            <ActionMenu
-              label={translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceActionsLogin', { login: r.login })}
-              items={[
-                {
-                  id: 'quota-recalc',
-                  label: opLabel('quota-recalc'),
-                  onSelect: () => void runJob('quota-recalc', [r.login]),
-                },
-                {
-                  id: 'resync',
-                  label: opLabel('resync'),
-                  onSelect: () => void runJob('resync', [r.login]),
-                },
-                ...(data.fts === 'configured'
-                  ? [
-                      {
-                        id: 'index',
-                        label: opLabel('index'),
-                        onSelect: () => void runJob('index', [r.login]),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          ) : null}
-        </div>
+      id: 'inspect',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => void handleInspect(r.login)}>
+          {translate(locale, 'xwhmMail.common.inspect')}
+        </Button>
+      ),
+    },
+    {
+      id: 'more',
+      action: r => data?.jobsAvailable && (
+        <ActionMenu
+          label={translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceActionsLogin', { login: r.login })}
+          items={[
+            {
+              id: 'quota-recalc',
+              label: opLabel('quota-recalc'),
+              onSelect: () => void runJob('quota-recalc', [r.login]),
+            },
+            {
+              id: 'resync',
+              label: opLabel('resync'),
+              onSelect: () => void runJob('resync', [r.login]),
+            },
+            ...(data.fts === 'configured'
+              ? [
+                  {
+                    id: 'index',
+                    label: opLabel('index'),
+                    onSelect: () => void runJob('index', [r.login]),
+                  },
+                ]
+              : []),
+          ]}
+        />
       ),
     },
   ];
@@ -287,6 +289,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
               <DataTable
                 rows={data?.mailboxes ?? []}
                 columns={columns}
+                rowActions={rowActions}
                 getRowId={(r) => r.login}
                 getRowLabel={(r) => r.login}
                 selectable={Boolean(data?.jobsAvailable)}

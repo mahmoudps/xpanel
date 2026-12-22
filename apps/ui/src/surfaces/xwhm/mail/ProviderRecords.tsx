@@ -118,9 +118,11 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
           { id: 'content', header: translate(locale, 'xwhmMail.providerRecords.value'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono text-[13px] wrap-anywhere">{row.priority === null ? row.content : `${row.priority} ${row.content}`}</Bdi> },
           { id: 'ttl', header: 'TTL', numeric: true, cell: (row) => row.ttl === 1 ? translate(locale, 'xwhmMail.providerRecords.automatic') : <Bdi>{row.ttl}</Bdi> },
           { id: 'proxied', header: translate(locale, 'xwhmMail.providerRecords.proxy'), cell: (row) => row.proxied ? t('common.enabled') : t('common.disabled') },
+        ]}
+        rowActions={[
           {
-            id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-            cell: (row) => (
+            id: 'more',
+            action: row => (
               <ActionMenu
                 label={`${t('common.actions')}: ${name(row)}`}
                 items={[

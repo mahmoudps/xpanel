@@ -13,6 +13,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -212,19 +213,16 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
           </div>
         ),
     },
+  ];
+
+  const rowActions: readonly RowAction<MergedRoutingRow>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) =>
-        !policyReadOnly && policyRes ? (
-          <Button size="sm" variant="secondary" onClick={() => handleOpenEdit(r)}>
-            {translate(locale, 'xwhmMail.mailRouting.configure')}
-          </Button>
-        ) : (
-          <span className="text-muted text-[12px]">{translate(locale, 'xwhmMail.mailRouting.rootOnly')}</span>
-        ),
+      id: 'configure',
+      action: r => !policyReadOnly && policyRes ? (
+        <Button size="sm" variant="secondary" onClick={() => handleOpenEdit(r)}>
+          {translate(locale, 'xwhmMail.mailRouting.configure')}
+        </Button>
+      ) : <span className="text-muted text-[12px]">{translate(locale, 'xwhmMail.mailRouting.rootOnly')}</span>,
     },
   ];
 
@@ -286,6 +284,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         <DataTable
           rows={rows}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(r) => r.domain}
           searchable
           searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}

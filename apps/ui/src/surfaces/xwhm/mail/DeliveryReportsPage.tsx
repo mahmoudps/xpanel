@@ -22,6 +22,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
@@ -218,12 +219,12 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       header: 'DSN',
       cell: (r) => <Bdi>{r.dsn ?? '-'}</Bdi>,
     },
+  ];
+
+  const rowActions: readonly RowAction<DeliveryMessage>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
+      id: 'inspect',
+      action: r => (
         <Button size="sm" variant="ghost" onClick={() => setSelectedMessage(r)}>
           {translate(locale, 'xwhmMail.common.inspect')}
         </Button>
@@ -289,6 +290,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <DataTable
                   rows={data?.messages ?? []}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={(r) => r.queueId ?? `refused-${(data?.messages ?? []).indexOf(r)}`}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.deliveryReports.filterTableRows')}

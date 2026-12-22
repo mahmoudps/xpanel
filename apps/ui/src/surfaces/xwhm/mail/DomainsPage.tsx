@@ -5,7 +5,7 @@ import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -456,46 +456,49 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       sortValue: row => (row.suspended ? 0 : 1),
       mobileRole: 'metric',
     },
+  ], [locale, t, accountMap])
+
+  const rowActions: readonly RowAction<WhmDomain>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              void openManageDrawer(row)
-            }}
-          >
-            {translate(locale, 'xwhmMail.domains.manage')}
-          </Button>
-          <ActionMenu
-            label={translate(locale, 'xwhmMail.domains.actionsName', { name: row.name })}
-            items={[
-              {
-                id: 'edit-root',
-                label: translate(locale, 'xwhmMail.domains.editDocumentRoot'),
-                onSelect: () => {
-                  void openManageDrawer(row)
-                },
-              },
-              ...(row.kind !== 'primary'
-                ? [{
-                    id: 'delete',
-                    label: t('common.delete'),
-                    destructive: true,
-                    onSelect: () => setDeleteTarget(row),
-                  }]
-                : []),
-            ]}
-          />
-        </div>
+      id: 'manage',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            void openManageDrawer(row)
+          }}
+        >
+          {translate(locale, 'xwhmMail.domains.manage')}
+        </Button>
       ),
     },
-  ], [locale, t, accountMap])
+    {
+      id: 'more',
+      action: row => (
+        <ActionMenu
+          label={translate(locale, 'xwhmMail.domains.actionsName', { name: row.name })}
+          items={[
+            {
+              id: 'edit-root',
+              label: translate(locale, 'xwhmMail.domains.editDocumentRoot'),
+              onSelect: () => {
+                void openManageDrawer(row)
+              },
+            },
+            ...(row.kind !== 'primary'
+              ? [{
+                  id: 'delete',
+                  label: t('common.delete'),
+                  destructive: true,
+                  onSelect: () => setDeleteTarget(row),
+                }]
+              : []),
+          ]}
+        />
+      ),
+    },
+  ]
 
   const bulkActions = useMemo<DataTableBulkAction<WhmDomain>[]>(() => {
     if (!isRoot) return []
@@ -562,6 +565,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       <DataTable
         rows={filteredDomains}
         columns={columns}
+        rowActions={rowActions}
         getRowId={r => r.id}
         getRowLabel={r => r.name}
         selectable={isRoot}

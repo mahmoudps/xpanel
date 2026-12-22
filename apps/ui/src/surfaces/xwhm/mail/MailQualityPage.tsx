@@ -18,6 +18,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -261,30 +262,33 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       sortValue: (r) => r.check?.ptr.state ?? 'unknown',
       cell: (r) => stateBadge(r.check?.ptr),
     },
+  ];
+
+  const rowActions: readonly RowAction<CombinedDomainRow>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={checking}
-            onClick={() => void handleRunChecks([r.domain])}
-          >
-            {translate(locale, 'xwhmMail.mailQuality.check')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            loading={provisioningAuth}
-            onClick={() => void handleProvisionAuth([r.domain])}
-          >
-            {translate(locale, 'xwhmMail.mailQuality.fixDns')}
-          </Button>
-        </div>
+      id: 'check',
+      action: r => (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={checking}
+          onClick={() => void handleRunChecks([r.domain])}
+        >
+          {translate(locale, 'xwhmMail.mailQuality.check')}
+        </Button>
+      ),
+    },
+    {
+      id: 'repair',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          loading={provisioningAuth}
+          onClick={() => void handleProvisionAuth([r.domain])}
+        >
+          {translate(locale, 'xwhmMail.mailQuality.fixDns')}
+        </Button>
       ),
     },
   ];
@@ -351,6 +355,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                 <DataTable
                   rows={rows}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={(r) => r.domain}
                   getRowLabel={(r) => r.domain}
                   selectable

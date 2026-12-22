@@ -5,7 +5,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -522,36 +522,39 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       cell: row => <Bdi className="font-mono text-[13px]">{String(row.serial)}</Bdi>,
       sortValue: row => row.serial,
     },
+  ], [locale, accountMap])
+
+  const zoneActions: readonly RowAction<DnsZoneItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setSelectedZoneName(row.name)
-              setActiveTab('editor')
-            }}
-          >
-            {translate(locale, 'xwhmMail.dnsZones.editRecords')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={translate(locale, 'xwhmMail.dnsZones.deleteName', { name: row.name })}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setSelectedZoneName(row.name)
+            setActiveTab('editor')
+          }}
+        >
+          {translate(locale, 'xwhmMail.dnsZones.editRecords')}
+        </Button>
       ),
     },
-  ], [locale, t, accountMap])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={translate(locale, 'xwhmMail.dnsZones.deleteName', { name: row.name })}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const recordColumns = useMemo<DataTableColumn<DnsRecordRow>[]>(() => [
     {
@@ -591,27 +594,30 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       sortValue: row => row.priority ?? -1,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const recordActions: readonly RowAction<DnsRecordRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => openEditRecord(row)}>
-            {t('common.edit')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setDraftRecords(prev => prev.filter(r => r.id !== row.id))}
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => openEditRecord(row)}>
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setDraftRecords(prev => prev.filter(r => r.id !== row.id))}
+        >
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const zonesTab = loading ? (
     <TableSkeleton rows={6} columns={5} />
@@ -621,6 +627,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     <DataTable
       rows={zones}
       columns={zoneColumns}
+      rowActions={zoneActions}
       getRowId={r => r.name}
       getRowLabel={r => r.name}
       searchable
@@ -649,6 +656,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       <DataTable
         rows={draftRecords}
         columns={recordColumns}
+        rowActions={recordActions}
         getRowId={r => r.id}
         getRowLabel={r => `${r.name} ${r.type}`}
         searchable

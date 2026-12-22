@@ -20,6 +20,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -444,12 +445,12 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xwhmMail.mailServer.fingerprint'),
       cell: (r) => <Bdi>{r.fingerprint.slice(0, 16)}</Bdi>,
     },
+  ];
+
+  const backupActions: readonly RowAction<MailBackupItem>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
+      id: 'restore',
+      action: r => (
         <Button
           size="sm"
           variant="secondary"
@@ -716,6 +717,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                   <DataTable
                     rows={backupsRes?.backups ?? []}
                     columns={backupColumns}
+                    rowActions={backupActions}
                     getRowId={(r) => r.id}
                     toolbarExtra={
                       <div className="flex flex-wrap items-center gap-2">

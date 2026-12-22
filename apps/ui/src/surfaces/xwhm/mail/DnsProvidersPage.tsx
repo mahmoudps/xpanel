@@ -4,7 +4,7 @@ import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -303,26 +303,34 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       cell: r => <DateCell>{formatTimestamp(r.linkedAt, locale)}</DateCell>,
       mobileRole: 'metric',
     },
+  ], [locale, accountMap])
+
+  const linkActions: readonly RowAction<ProviderLink>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => void handleInspectZone(r.domain)}>
-            {translate(locale, 'xwhmMail.dnsProviders.inspect')}
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => void handlePurgeCache(r.domain)}>
-            {translate(locale, 'xwhmMail.dnsProviders.purgeCache')}
-          </Button>
-          <Button variant="ghost" size="sm" iconOnly aria-label={translate(locale, 'xwhmMail.dnsProviders.unlinkDomain', { domain: r.domain })} onClick={() => setUnlinkDomain(r)}>
-            <Trash2 className="size-4 text-bad" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'inspect',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => void handleInspectZone(r.domain)}>
+          {translate(locale, 'xwhmMail.dnsProviders.inspect')}
+        </Button>
       ),
     },
-  ], [locale, t, accountMap])
+    {
+      id: 'purge',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => void handlePurgeCache(r.domain)}>
+          {translate(locale, 'xwhmMail.dnsProviders.purgeCache')}
+        </Button>
+      ),
+    },
+    {
+      id: 'unlink',
+      action: r => (
+        <Button variant="ghost" size="sm" iconOnly aria-label={translate(locale, 'xwhmMail.dnsProviders.unlinkDomain', { domain: r.domain })} onClick={() => setUnlinkDomain(r)}>
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const accountColumns = useMemo<DataTableColumn<ProviderAccount>[]>(() => [
     {
@@ -349,18 +357,18 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       cell: r => <DateCell>{formatTimestamp(r.verifiedAt, locale)}</DateCell>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const accountActions: readonly RowAction<ProviderAccount>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button variant="danger" size="sm" onClick={() => setRemoveAccount(r)}>
           {t('common.delete')}
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   const linksTab = loading ? (
     <TableSkeleton rows={5} columns={5} />
@@ -370,6 +378,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     <DataTable
       rows={data?.links ?? []}
       columns={linkColumns}
+      rowActions={linkActions}
       getRowId={r => r.domain}
       getRowLabel={r => r.domain}
       searchable
@@ -404,6 +413,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     <DataTable
       rows={data?.accounts ?? []}
       columns={accountColumns}
+      rowActions={accountActions}
       getRowId={r => r.id}
       getRowLabel={r => r.label}
       searchable

@@ -18,6 +18,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -178,12 +179,12 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
       sortValue: (r) => r.copyTo,
       cell: (r) => <Bdi>{r.copyTo}</Bdi>,
     },
+  ];
+
+  const rowActions: readonly RowAction<CombinedBccRow>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
+      id: 'delete',
+      action: r => (
         <Button
           size="sm"
           variant="ghost"
@@ -264,6 +265,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={combinedRows}
             columns={columns}
+            rowActions={rowActions}
             getRowId={(r) => `${r.direction}:${r.match}`}
             searchable
             searchPlaceholder={translate(locale, 'xwhmMail.mailBcc.searchMatchArchiveAddress')}

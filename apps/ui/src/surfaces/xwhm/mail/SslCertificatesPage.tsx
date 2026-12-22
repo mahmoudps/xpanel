@@ -5,7 +5,7 @@ import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -387,41 +387,45 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       sortValue: row => Date.parse(row.notAfter) || 0,
       mobileRole: 'metric',
     },
+  ], [locale, t, nowMs])
+
+  const rowActions: readonly RowAction<CertWorkspaceCert>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setDetailCert(row)}>
-            {t('common.details')}
-          </Button>
-          {row.source === 'acme' && row.username && row.assignedDomains[0] && workspace?.capabilities.renew && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={issuing}
-              onClick={() => void handleIssueOrRenew(row.username!, row.assignedDomains[0]!, row.id)}
-            >
-              {translate(locale, 'xwhmMail.sslCertificates.renew')}
-            </Button>
-          )}
-          {workspace?.capabilities.remove && (
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              aria-label={t('common.delete')}
-              onClick={() => setDeleteCert(row)}
-            >
-              <Trash2 className="size-4 text-bad" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+      id: 'details',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => setDetailCert(row)}>
+          {t('common.details')}
+        </Button>
       ),
     },
-  ], [locale, t, nowMs, workspace, issuing])
+    {
+      id: 'renew',
+      action: row => row.source === 'acme' && row.username && row.assignedDomains[0] && workspace?.capabilities.renew && (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={issuing}
+          onClick={() => void handleIssueOrRenew(row.username!, row.assignedDomains[0]!, row.id)}
+        >
+          {translate(locale, 'xwhmMail.sslCertificates.renew')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => workspace?.capabilities.remove && (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteCert(row)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const certsTab = loading ? (
     <TableSkeleton rows={6} columns={5} />
@@ -432,6 +436,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       <DataTable
         rows={filteredCerts}
         columns={columns}
+        rowActions={rowActions}
         getRowId={r => r.id}
         getRowLabel={r => r.names[0] ?? r.id}
         searchable

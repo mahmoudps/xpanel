@@ -17,6 +17,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
@@ -270,63 +271,61 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       sortValue: (r) => r.arrivalTime,
       cell: (r) => <DateCell>{formatTimestamp(r.arrivalTime, locale)}</DateCell>,
     },
+  ];
+
+  const rowActions: readonly RowAction<MailQueueMessage>[] = [
     {
-      id: 'actions',
-      mobileRole: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => {
-        const isMaildrop = r.queue === 'maildrop';
-        return (
-          <div className="flex flex-wrap items-center gap-2 justify-end">
-            <Button size="sm" variant="ghost" onClick={() => setSelectedRow(r)}>
-              {translate(locale, 'common.details')}
-            </Button>
-            {!isMaildrop ? (
-              <ActionMenu
-                label={translate(locale, 'xwhmMail.mailQueue.actionsQueueid', { queueId: r.queueId })}
-                items={[
-                  ...(r.queue === 'deferred'
-                    ? [
-                        {
-                          id: 'deliver',
-                          label: actionLabel('deliver'),
-                          onSelect: () => startAction('deliver', [r]),
-                        },
-                      ]
-                    : []),
+      id: 'details',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => setSelectedRow(r)}>
+          {translate(locale, 'common.details')}
+        </Button>
+      ),
+    },
+    {
+      id: 'more',
+      action: r => r.queue !== 'maildrop' && (
+        <ActionMenu
+          label={translate(locale, 'xwhmMail.mailQueue.actionsQueueid', { queueId: r.queueId })}
+          items={[
+            ...(r.queue === 'deferred'
+              ? [
                   {
-                    id: 'requeue',
-                    label: actionLabel('requeue'),
-                    onSelect: () => startAction('requeue', [r]),
+                    id: 'deliver',
+                    label: actionLabel('deliver'),
+                    onSelect: () => startAction('deliver', [r]),
                   },
-                  ...(r.queue !== 'hold'
-                    ? [
-                        {
-                          id: 'hold',
-                          label: actionLabel('hold'),
-                          onSelect: () => startAction('hold', [r]),
-                        },
-                      ]
-                    : [
-                        {
-                          id: 'release',
-                          label: actionLabel('release'),
-                          onSelect: () => startAction('release', [r]),
-                        },
-                      ]),
+                ]
+              : []),
+            {
+              id: 'requeue',
+              label: actionLabel('requeue'),
+              onSelect: () => startAction('requeue', [r]),
+            },
+            ...(r.queue !== 'hold'
+              ? [
                   {
-                    id: 'delete',
-                    label: actionLabel('delete'),
-                    destructive: true,
-                    onSelect: () => startAction('delete', [r]),
+                    id: 'hold',
+                    label: actionLabel('hold'),
+                    onSelect: () => startAction('hold', [r]),
                   },
-                ]}
-              />
-            ) : null}
-          </div>
-        );
-      },
+                ]
+              : [
+                  {
+                    id: 'release',
+                    label: actionLabel('release'),
+                    onSelect: () => startAction('release', [r]),
+                  },
+                ]),
+            {
+              id: 'delete',
+              label: actionLabel('delete'),
+              destructive: true,
+              onSelect: () => startAction('delete', [r]),
+            },
+          ]}
+        />
+      ),
     },
   ];
 
@@ -396,6 +395,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={filteredMessages}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(r) => r.queueId}
           getRowLabel={(r) => r.queueId}
           selectable
