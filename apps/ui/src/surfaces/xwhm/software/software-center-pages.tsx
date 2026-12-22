@@ -222,7 +222,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     },
     feedback: (
       <>
-        {stale && <ErrorState message={t('softwareCenter.stale')} onRetry={() => void reload()} />}
+        {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />}
         {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
         {jobReceipt && !view?.components.some(row => row.activeJob?.id === jobReceipt.id) && (
           <PackageResult key={`result:${jobReceipt.id}`} id={jobReceipt.id} onLog={setLogId} />
@@ -401,14 +401,14 @@ function PreviewChangeDialog({
             disabled={busy || stale || preview?.state !== 'ready'}
             onClick={onConfirm}
           >
-            {preview?.action === 'remove' ? t('softwareCenter.remove') : t('softwareCenter.install')}
+            {preview?.action === 'remove' ? t('xwhmSoftware.softwareCenter.remove') : t('xwhmSoftware.softwareCenter.install')}
           </Button>
         </>
       }
     >
       {preview && (
         <div className="space-y-6">
-          {stale && <ErrorState message={t('softwareCenter.stale')} />}
+          {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} />}
           <FactGrid
             columns={2}
             items={[
@@ -425,10 +425,10 @@ function PreviewChangeDialog({
             ]}
           />
 
-          <p className="wrap-anywhere">{t('softwareCenter.reviewed')} <Tech>{preview.packageNames.join(', ')}</Tech></p>
+          <p className="wrap-anywhere">{t('xwhmSoftware.softwareCenter.reviewed')} <Tech>{preview.packageNames.join(', ')}</Tech></p>
           {preview.packages.upgrade.length > 0 && (
             <div className="space-y-2">
-              <p className="text-[13px] font-semibold text-text">{t('softwareCenter.upgrades')}</p>
+              <p className="text-[13px] font-semibold text-text">{t('xwhmSoftware.softwareCenter.upgrades')}</p>
               <ul className="ps-5 text-[13px] text-text-2">
                 {preview.packages.upgrade.map(p => (
                   <li key={p.name}><Tech>{`${p.name} ${p.from ?? '—'} → ${p.to ?? '—'}`}</Tech></li>

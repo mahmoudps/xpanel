@@ -48,9 +48,9 @@ describe('PHP domain assignments', () => {
   it('offers the PHP-FPM versions with the server default marked, and keeps a current version without PHP-FPM unchoosable', () => {
     const t = (key: string, vars?: Record<string, string | number>) => `${key}:${vars?.version ?? ''}`
     expect(phpVersionOptions(['8.2', '8.3'], '8.3', t, '8.1')).toEqual([
-      { value: '8.1', label: 'phpAssign.versionNoFpm:8.1', disabled: true },
+      { value: '8.1', label: 'xwhmSoftware.phpAssign.versionNoFpm:8.1', disabled: true },
       { value: '8.2', label: 'PHP 8.2', technical: true },
-      { value: '8.3', label: 'phpAssign.versionDefault:8.3' },
+      { value: '8.3', label: 'xwhmSoftware.phpAssign.versionDefault:8.3' },
     ])
     expect(phpVersionOptions(['8.2', '8.3'], '8.3', t, '8.2')).toHaveLength(2)
   })

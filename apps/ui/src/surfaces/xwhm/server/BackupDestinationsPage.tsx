@@ -462,7 +462,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             || row.endpoint.toLowerCase().includes(q)
           }
           emptyTitle={translate(locale, 'xwhmServer.backupDestinations.noBackupDestinations')}
-          emptyDescription={t('backupDestinations.emptyDescription')}
+          emptyDescription={t('xwhmServer.backupDestinations.emptyDescription')}
           emptyAction={
             <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={openCreate}>
               {translate(locale, 'xwhmServer.backupDestinations.addDestination')}
@@ -513,7 +513,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
 
           {kind !== 'local' && (
             <Field
-              label={t('backupDestinations.endpointLabel')}
+              label={t('xwhmServer.backupDestinations.endpointLabel')}
               hint={kind === 'ftp'
                 ? translate(locale, 'xwhmServer.backupDestinations.ftpsUsesImplicitTlsFtp')
                 : undefined}

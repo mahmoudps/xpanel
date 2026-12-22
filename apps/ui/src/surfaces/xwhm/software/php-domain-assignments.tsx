@@ -10,6 +10,7 @@ import { apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { ApiErrorBanner, parseApiFailure, Tech, type ParsedApiFailure } from './shared.tsx'
+import './messages.ts'
 
 export interface PhpDomainRow {
   readonly name: string
@@ -50,11 +51,11 @@ export function phpVersionOptions(
   // Only a bare "PHP X.Y" is isolated left-to-right; a label with words follows the reader's direction.
   const options: SelectOption[] = installed.map(version =>
     version === defaultVersion
-      ? { value: version, label: t('phpAssign.versionDefault', { version }) }
+      ? { value: version, label: t('xwhmSoftware.phpAssign.versionDefault', { version }) }
       : { value: version, label: `PHP ${version}`, technical: true },
   )
   if (current && !installed.includes(current)) {
-    options.unshift({ value: current, label: t('phpAssign.versionNoFpm', { version: current }), disabled: true })
+    options.unshift({ value: current, label: t('xwhmSoftware.phpAssign.versionNoFpm', { version: current }), disabled: true })
   }
   return options
 }
@@ -95,10 +96,10 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
         tone: 'ok',
         title:
           count === 0
-            ? t('phpAssign.alreadyOnVersion', { version })
+            ? t('xwhmSoftware.phpAssign.alreadyOnVersion', { version })
             : count === 1
-              ? t('phpAssign.movedOne', { domain: res.changed[0] ?? '', version })
-              : t('phpAssign.movedMany', { count: formatNumber(count, locale), version }),
+              ? t('xwhmSoftware.phpAssign.movedOne', { domain: res.changed[0] ?? '', version })
+              : t('xwhmSoftware.phpAssign.movedMany', { count: formatNumber(count, locale), version }),
       })
       done?.()
     } catch (err) {
@@ -121,28 +122,28 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
   const columns: DataTableColumn<PhpDomainRow>[] = [
     {
       id: 'name',
-      header: t('phpAssign.domain'),
+      header: t('xwhmSoftware.phpAssign.domain'),
       cell: r => <Tech>{r.name}</Tech>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'account',
-      header: t('phpAssign.account'),
+      header: t('xwhmSoftware.phpAssign.account'),
       cell: r => (r.account ? <Tech>{r.account}</Tech> : <span className="text-muted">—</span>),
       sortValue: r => r.account ?? '',
       mobileRole: 'secondary',
     },
     {
       id: 'version',
-      header: t('phpAssign.version'),
+      header: t('xwhmSoftware.phpAssign.version'),
       cell: r => (
         <div className="w-48 max-w-full">
           <Select
             value={r.version}
             onValueChange={version => request({ names: [r.name], version })}
             options={versionOptions(r.version)}
-            ariaLabel={t('phpAssign.versionFor', { domain: r.name })}
+            ariaLabel={t('xwhmSoftware.phpAssign.versionFor', { domain: r.name })}
             disabled={!canChange || saving.has(r.name)}
           />
         </div>
@@ -152,17 +153,17 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
     },
     {
       id: 'handler',
-      header: t('phpAssign.handler'),
+      header: t('xwhmSoftware.phpAssign.handler'),
       cell: r => <Tech>{r.handler}</Tech>,
     },
     {
       id: 'pool',
-      header: t('phpAssign.pool'),
+      header: t('xwhmSoftware.phpAssign.pool'),
       cell: r =>
         r.inherited ? (
-          <StatusBadge tone="neutral" label={t('phpAssign.poolDefaults')} />
+          <StatusBadge tone="neutral" label={t('xwhmSoftware.phpAssign.poolDefaults')} />
         ) : (
-          <StatusBadge tone="info" label={t('phpAssign.poolCustom')} />
+          <StatusBadge tone="info" label={t('xwhmSoftware.phpAssign.poolCustom')} />
         ),
     },
   ]
@@ -176,8 +177,8 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
         getRowId={r => r.name}
         getRowLabel={r => r.name}
         selectable={canChange}
-        matchingSelection={{ scope: shownAccount, label: t('phpAssign.selectMatching') }}
-        searchPlaceholder={t('phpAssign.search')}
+        matchingSelection={{ scope: shownAccount, label: t('xwhmSoftware.phpAssign.selectMatching') }}
+        searchPlaceholder={t('xwhmSoftware.phpAssign.search')}
         searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
         toolbarExtra={
           accounts.length > 1 && (
@@ -185,10 +186,10 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
               <Combobox
                 value={shownAccount}
                 onChange={setAccount}
-                ariaLabel={t('phpAssign.filterAccount')}
-                searchPlaceholder={t('phpAssign.searchAccount')}
+                ariaLabel={t('xwhmSoftware.phpAssign.filterAccount')}
+                searchPlaceholder={t('xwhmSoftware.phpAssign.searchAccount')}
                 options={[
-                  { value: '', label: t('phpAssign.allAccounts') },
+                  { value: '', label: t('xwhmSoftware.phpAssign.allAccounts') },
                   ...accounts.map(a => ({ value: a, label: a })),
                 ]}
               />
@@ -198,14 +199,14 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
         bulkContent={(selected, clearSelection) => (
           <>
             <span className="text-[13px] leading-[20px] font-semibold text-text-2">
-              {t('phpAssign.setVersion')}
+              {t('xwhmSoftware.phpAssign.setVersion')}
             </span>
             <div className="w-48">
               <Select
                 value={chosenBulk}
                 onValueChange={setBulkVersion}
                 options={versionOptions()}
-                ariaLabel={t('phpAssign.setVersion')}
+                ariaLabel={t('xwhmSoftware.phpAssign.setVersion')}
                 disabled={saving.size > 0}
               />
             </div>
@@ -220,20 +221,20 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
             </Button>
           </>
         )}
-        emptyTitle={t('phpAssign.emptyTitle')}
-        emptyDescription={t('phpAssign.emptyBody')}
+        emptyTitle={t('xwhmSoftware.phpAssign.emptyTitle')}
+        emptyDescription={t('xwhmSoftware.phpAssign.emptyBody')}
       />
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={open => {
           if (!open) setConfirm(null)
         }}
-        title={t('phpAssign.confirmTitle', {
+        title={t('xwhmSoftware.phpAssign.confirmTitle', {
           count: formatNumber(confirm?.names.length ?? 0, locale),
           version: confirm?.version ?? '',
         })}
-        description={t('phpAssign.confirmBody')}
-        confirmLabel={t('phpAssign.confirmAction')}
+        description={t('xwhmSoftware.phpAssign.confirmBody')}
+        confirmLabel={t('xwhmSoftware.phpAssign.confirmAction')}
         onConfirm={async () => {
           if (confirm) await apply(confirm)
           setConfirm(null)

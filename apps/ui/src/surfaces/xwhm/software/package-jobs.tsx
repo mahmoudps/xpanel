@@ -14,6 +14,7 @@ import type { HostJobLogPayload } from '../monitoring/types.ts'
 import type { JobView } from '../../../lib/jobs.ts'
 import { parseApiFailure } from './shared.tsx'
 import { JobProgress, ProgressBar } from '../../../components/ProgressMeter.tsx'
+import './messages.ts'
 
 export interface PackageJob {
   readonly id: string
@@ -47,7 +48,7 @@ export function BundlePackages({ row, disabled, review }: {
   return (
     <details className="text-start">
       <summary className="cursor-pointer rounded-control font-semibold text-accent py-2">
-        {t('softwareCenter.choose')}
+        {t('xwhmSoftware.softwareCenter.choose')}
       </summary>
       <fieldset className="mt-2 grid gap-4" disabled={disabled}>
         <legend className="sr-only">{row.name}</legend>
@@ -65,17 +66,17 @@ export function BundlePackages({ row, disabled, review }: {
             <span className="grid gap-2 min-w-0 wrap-anywhere">
               <Bdi className="font-mono">{name}</Bdi>
               <span className="text-[13px] text-muted">
-                {versions.has(name) ? <>{t('softwareCenter.installed')} <Bdi>{versions.get(name)}</Bdi></> : t('softwareCenter.missing')}
+                {versions.has(name) ? <>{t('xwhmSoftware.softwareCenter.installed')} <Bdi>{versions.get(name)}</Bdi></> : t('xwhmSoftware.softwareCenter.missing')}
               </span>
             </span>
           </label>
         ))}
         <div className="mt-2 flex flex-wrap gap-2">
           <Button size="sm" variant="primary" disabled={!install.length} onClick={() => review('install', row.id, install)}>
-            {install.length === missing.length ? t('softwareCenter.complete') : t('softwareCenter.installSelected')}
+            {install.length === missing.length ? t('xwhmSoftware.softwareCenter.complete') : t('xwhmSoftware.softwareCenter.installSelected')}
           </Button>
           <Button size="sm" variant="danger" disabled={!remove.length} onClick={() => review('remove', row.id, remove)}>
-            {t('softwareCenter.removeSelected')}
+            {t('xwhmSoftware.softwareCenter.removeSelected')}
           </Button>
         </div>
       </fieldset>
@@ -104,12 +105,12 @@ export function PackageProgress({ job }: { readonly job: PackageJob }) {
   const { locale, t } = useI18n()
   const phases = {
     queued: t('common.pending'),
-    starting: t('softwareCenter.starting'),
-    download: t('softwareCenter.downloading'),
-    transaction: job.action === 'install' ? t('softwareCenter.installing') : t('softwareCenter.removing'),
-    verifying: t('softwareCenter.verifying'),
+    starting: t('xwhmSoftware.softwareCenter.starting'),
+    download: t('xwhmSoftware.softwareCenter.downloading'),
+    transaction: job.action === 'install' ? t('xwhmSoftware.softwareCenter.installing') : t('xwhmSoftware.softwareCenter.removing'),
+    verifying: t('xwhmSoftware.softwareCenter.verifying'),
   }
-  const label = job.cancelRequested ? t('softwareCenter.cancelling') : phases[job.phase]
+  const label = job.cancelRequested ? t('xwhmSoftware.softwareCenter.cancelling') : phases[job.phase]
   const share = job.progress !== null ? formatPercent(job.progress, locale) : null
   return (
     <div role="status" className="grid gap-2 text-[13px] font-medium text-text">
@@ -135,17 +136,17 @@ export function PackageControls({ job, disabled, onLog, reload }: {
     setCancelling(true)
     try {
       await apiPost(`/api/jobs/${encodeURIComponent(job.id)}/cancel`)
-      pushToast({ title: t('softwareCenter.cancelling'), description: t('softwareCenter.cancelBody'), tone: 'info' })
+      pushToast({ title: t('xwhmSoftware.softwareCenter.cancelling'), description: t('xwhmSoftware.softwareCenter.cancelBody'), tone: 'info' })
       await reload()
     } catch (err) {
-      pushToast({ title: t('softwareCenter.cancelFailed'), description: parseApiFailure(err, locale).message, tone: 'bad' })
+      pushToast({ title: t('xwhmSoftware.softwareCenter.cancelFailed'), description: parseApiFailure(err, locale).message, tone: 'bad' })
     } finally {
       setCancelling(false)
     }
   }
   return (
     <div className="flex flex-wrap justify-end gap-2">
-      <Button size="sm" onClick={() => onLog(job.id)}>{t('softwareCenter.logs')}</Button>
+      <Button size="sm" onClick={() => onLog(job.id)}>{t('xwhmSoftware.softwareCenter.logs')}</Button>
       {canCancel && (
         <Button size="sm" variant="danger" loading={cancelling} disabled={disabled} onClick={() => void cancel()}>
           {t('common.cancel')}
@@ -170,9 +171,9 @@ export function PackageLogs({ id, onClose }: { readonly id: string; readonly onC
     if (tail.current && following.current) tail.current.scrollTop = tail.current.scrollHeight
   }, [data?.text])
   return (
-    <Dialog open onOpenChange={open => { if (!open) onClose() }} title={t('softwareCenter.logs')} description={t('softwareCenter.logDescription')}>
+    <Dialog open onOpenChange={open => { if (!open) onClose() }} title={t('xwhmSoftware.softwareCenter.logs')} description={t('xwhmSoftware.softwareCenter.logDescription')}>
       <div className="grid gap-4">
-        {(error || stale) && <ErrorState message={error?.message ?? t('softwareCenter.stale')} onRetry={() => void reload()} />}
+        {(error || stale) && <ErrorState message={error?.message ?? t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />}
         {data && (
           <>
             <div className="flex items-center gap-2">
@@ -190,7 +191,7 @@ export function PackageLogs({ id, onClose }: { readonly id: string; readonly onC
                 }}
                 className="rounded-control bg-code text-code-text max-h-80 overflow-auto p-4 font-mono text-[13px] whitespace-pre-wrap wrap-anywhere"
               >{data.text}</pre>
-            ) : <p>{t('softwareCenter.emptyLog')}</p>}
+            ) : <p>{t('xwhmSoftware.softwareCenter.emptyLog')}</p>}
           </>
         )}
         {!data && !error && <p role="status">{t('common.loading')}</p>}
@@ -208,14 +209,14 @@ export function PackageResult({ id, onLog }: { readonly id: string; readonly onL
   )
   const job = data?.job
   usePackageRefresh(job?.status === 'queued' || job?.status === 'running', reload)
-  if (error || stale) return <ErrorState message={error?.message ?? t('softwareCenter.stale')} onRetry={() => void reload()} />
+  if (error || stale) return <ErrorState message={error?.message ?? t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />
   if (!job) return null
   return (
     <div className="grid gap-2">
       <JobProgress job={job} title={job.summary} />
       <div className="flex flex-wrap items-center gap-4">
         {job.referenceCode && <Bdi className="font-mono">{job.referenceCode}</Bdi>}
-        <Button size="sm" onClick={() => onLog(id)}>{t('softwareCenter.logs')}</Button>
+        <Button size="sm" onClick={() => onLog(id)}>{t('xwhmSoftware.softwareCenter.logs')}</Button>
       </div>
     </div>
   )

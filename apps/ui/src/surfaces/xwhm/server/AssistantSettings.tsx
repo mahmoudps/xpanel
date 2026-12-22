@@ -11,6 +11,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import type { LiveForm } from '../../../lib/live-resource.ts'
 import { changeProvider, changeScope, specialties, toggle, type AssistantDraft, type AssistantSnapshot } from './assistant.ts'
 import { formatTimestamp } from './shared.tsx'
+import './messages.ts'
 
 interface SettingsProps {
   snapshot: AssistantSnapshot
@@ -28,11 +29,11 @@ function Areas({ title, chosen, onChange }: { title: string; chosen: string[]; o
         {specialties.map(id => (
           <label key={id} className="flex items-center gap-2 min-h-[44px] cursor-pointer">
             <input type="checkbox" className="size-4" checked={chosen.includes(id)} onChange={() => onChange(toggle(chosen, id))} />
-            {t(`serverAssistant.area.${id}`)}
+            {t(`xwhmServer.serverAssistant.area.${id}`)}
           </label>
         ))}
       </div>
-      {chosen.length === 0 && <p role="alert" className="text-bad">{t('serverAssistant.needArea')}</p>}
+      {chosen.length === 0 && <p role="alert" className="text-bad">{t('xwhmServer.serverAssistant.needArea')}</p>}
     </fieldset>
   )
 }
@@ -42,10 +43,10 @@ function Access({ form, snapshot }: Pick<SettingsProps, 'form' | 'snapshot'>) {
   const draft = form.values
   return (
     <Card>
-      <CardHeader title={t('serverAssistant.access')} subtitle={t('serverAssistant.accessHint')} />
+      <CardHeader title={t('xwhmServer.serverAssistant.access')} subtitle={t('xwhmServer.serverAssistant.accessHint')} />
       <CardBody className="space-y-6">
         <fieldset className="space-y-2">
-          <legend className="font-medium">{t('serverAssistant.scopes')} <Bdi>({draft.scopes.length})</Bdi></legend>
+          <legend className="font-medium">{t('xwhmServer.serverAssistant.scopes')} <Bdi>({draft.scopes.length})</Bdi></legend>
           <div className="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3 max-h-56 overflow-y-auto">
             {snapshot.scopes.map(scope => (
               <label key={scope} className="flex items-center gap-2 min-h-[44px] cursor-pointer">
@@ -54,12 +55,12 @@ function Access({ form, snapshot }: Pick<SettingsProps, 'form' | 'snapshot'>) {
                 <Bdi className="wrap-anywhere">{scope}</Bdi>
               </label>
             ))}
-            {!snapshot.scopes.length && <p role="status">{t('serverAssistant.noScopes')}</p>}
+            {!snapshot.scopes.length && <p role="status">{t('xwhmServer.serverAssistant.noScopes')}</p>}
           </div>
         </fieldset>
         <fieldset className="space-y-2">
-          <legend className="font-semibold">{t('serverAssistant.allow')} <Bdi>({draft.allowList.length})</Bdi></legend>
-          <p className="text-[13px] text-text-2">{t('serverAssistant.allowHint')}</p>
+          <legend className="font-semibold">{t('xwhmServer.serverAssistant.allow')} <Bdi>({draft.allowList.length})</Bdi></legend>
+          <p className="text-[13px] text-text-2">{t('xwhmServer.serverAssistant.allowHint')}</p>
           {snapshot.allowList.map(operation => (
             <label key={operation.id} className="flex items-start gap-2 min-h-[44px] py-2">
               <input type="checkbox" className="mt-1 shrink-0 size-4" checked={draft.allowList.includes(operation.id)}
@@ -68,11 +69,11 @@ function Access({ form, snapshot }: Pick<SettingsProps, 'form' | 'snapshot'>) {
               <span className="space-y-1 wrap-anywhere">
                 <Bdi className="block font-medium">{operation.id}</Bdi>
                 <span className="block" dir="auto">{operation.summary}</span>
-                <span className="block text-muted">{t('serverAssistant.requiredScope')} <Bdi>{operation.scope}</Bdi></span>
+                <span className="block text-muted">{t('xwhmServer.serverAssistant.requiredScope')} <Bdi>{operation.scope}</Bdi></span>
               </span>
             </label>
           ))}
-          {!snapshot.allowList.length && <p role="status">{t('serverAssistant.noOps')}</p>}
+          {!snapshot.allowList.length && <p role="status">{t('xwhmServer.serverAssistant.noOps')}</p>}
         </fieldset>
       </CardBody>
     </Card>
@@ -86,7 +87,7 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
   const model = provider?.models.find(item => item.id === values.model)
   const hasKey = snapshot.keyConfigured && values.provider === snapshot.settings.provider
   const numeric = (name: 'dailyUsd' | 'dailyTokens' | 'maxSteps' | 'maxOutputTokens' | 'everyHours' | 'reviewHours', min: number, max: number, step = 1) => (
-    <Field required label={t(`serverAssistant.${name}`)} hint={t('serverAssistant.range', {
+    <Field required label={t(`xwhmServer.serverAssistant.${name}`)} hint={t('xwhmServer.serverAssistant.range', {
       min: formatNumber(min, locale), max: formatNumber(max, locale),
     })}>
       {({ id, describedBy }) => (
@@ -108,25 +109,25 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
       <LiveFormNotice form={form} />
       <fieldset disabled={saving} className="space-y-6 min-w-0">
         <Card>
-          <CardHeader title={t('serverAssistant.local.configure')} subtitle={t('serverAssistant.local.privacy')} />
+          <CardHeader title={t('xwhmServer.serverAssistant.local.configure')} subtitle={t('xwhmServer.serverAssistant.local.privacy')} />
           <CardBody className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
-              <Switch checked={values.localSchedule} label={t('serverAssistant.local.schedule')}
+              <Switch checked={values.localSchedule} label={t('xwhmServer.serverAssistant.local.schedule')}
                 onCheckedChange={value => set('localSchedule', value)} />
               {numeric('reviewHours', 1, 168)}
             </div>
-            <Switch label={t('serverAssistant.local.share')} description={t('serverAssistant.local.sharing')}
+            <Switch label={t('xwhmServer.serverAssistant.local.share')} description={t('xwhmServer.serverAssistant.local.sharing')}
               checked={values.shareReview} disabled={!values.enabled || !values.scopes.includes('server:read')}
               onCheckedChange={value => set('shareReview', value)} />
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title={t('serverAssistant.connection')} subtitle={t('serverAssistant.disclosure')} />
+          <CardHeader title={t('xwhmServer.serverAssistant.connection')} subtitle={t('xwhmServer.serverAssistant.disclosure')} />
           <CardBody className="space-y-6">
-            <Switch label={t('serverAssistant.enable')} description={t('serverAssistant.stopHint')}
+            <Switch label={t('xwhmServer.serverAssistant.enable')} description={t('xwhmServer.serverAssistant.stopHint')}
               checked={values.enabled} onCheckedChange={value => form.setValues({ ...values, enabled: value, shareReview: value && values.shareReview })} />
             <div className="grid gap-4 md:grid-cols-2">
-              <Field label={t('serverAssistant.provider')} required>
+              <Field label={t('xwhmServer.serverAssistant.provider')} required>
                 {({ id }) => <Select id={id} value={values.provider} options={snapshot.providers.map(item => ({
                   value: item.id, label: item.label, technical: true,
                 }))} onValueChange={value => {
@@ -134,7 +135,7 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
                   if (next && next.id !== values.provider) form.setValues(changeProvider(values, next))
                 }} />}
               </Field>
-              <Field label={t('serverAssistant.model')} required hint={model && t('serverAssistant.price', {
+              <Field label={t('xwhmServer.serverAssistant.model')} required hint={model && t('xwhmServer.serverAssistant.price', {
                 input: formatNumber(model.inputPrice / 1_000_000, locale, { maximumFractionDigits: 6 }),
                 output: formatNumber(model.outputPrice / 1_000_000, locale, { maximumFractionDigits: 6 }),
               })}>
@@ -142,24 +143,24 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
                   options={(provider?.models ?? []).map(item => ({ value: item.id, label: item.label, technical: true }))}
                   onValueChange={value => set('model', value)} />}
               </Field>
-              <Field label={t('serverAssistant.key')} required={values.enabled && !hasKey}
-                hint={hasKey ? t('serverAssistant.keepKey') : t('serverAssistant.newKey')}>
+              <Field label={t('xwhmServer.serverAssistant.key')} required={values.enabled && !hasKey}
+                hint={hasKey ? t('xwhmServer.serverAssistant.keepKey') : t('xwhmServer.serverAssistant.newKey')}>
                 {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr type="password"
                   required={values.enabled && !hasKey} autoComplete="new-password" spellCheck={false} minLength={16} maxLength={512}
                   pattern="[!-~]+" value={values.key} onChange={event => set('key', event.target.value)} />}
               </Field>
-              <Field label={t('serverAssistant.language')} required>
+              <Field label={t('xwhmServer.serverAssistant.language')} required>
                 {({ id }) => <Select id={id} value={values.language} options={['en', 'ar'].map(value => ({
-                  value, label: t(`serverAssistant.languages.${value}`),
+                  value, label: t(`xwhmServer.serverAssistant.languages.${value}`),
                 }))} onValueChange={value => set('language', value)} />}
               </Field>
             </div>
-            <p className="text-[13px] text-text-2">{t('serverAssistant.hermesHint')}</p>
-            <Areas title={t('serverAssistant.areas')} chosen={values.specialties} onChange={areas => set('specialties', areas)} />
+            <p className="text-[13px] text-text-2">{t('xwhmServer.serverAssistant.hermesHint')}</p>
+            <Areas title={t('xwhmServer.serverAssistant.areas')} chosen={values.specialties} onChange={areas => set('specialties', areas)} />
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title={t('serverAssistant.limits')} subtitle={t('serverAssistant.reset')} />
+          <CardHeader title={t('xwhmServer.serverAssistant.limits')} subtitle={t('xwhmServer.serverAssistant.reset')} />
           <CardBody className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {numeric('dailyTokens', 10000, 100000000)}
             {numeric('dailyUsd', 0.01, 1000, 0.000001)}
@@ -169,21 +170,21 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
         </Card>
         <Access form={form} snapshot={snapshot} />
         <Card>
-          <CardHeader title={t('serverAssistant.schedule')} subtitle={t('serverAssistant.scheduleHint')} />
+          <CardHeader title={t('xwhmServer.serverAssistant.schedule')} subtitle={t('xwhmServer.serverAssistant.scheduleHint')} />
           <CardBody className="space-y-6">
             <div className="grid gap-4 md:grid-cols-2">
               <div>
-                <Switch checked={values.scheduled} label={t('serverAssistant.autoCheck')}
+                <Switch checked={values.scheduled} label={t('xwhmServer.serverAssistant.autoCheck')}
                   onCheckedChange={value => set('scheduled', value)} />
-                <p className="text-[13px] text-muted">{t('serverAssistant.lastCheck')} <Bdi>{formatTimestamp(snapshot.settings.autorun.lastRunAt, locale)}</Bdi></p>
+                <p className="text-[13px] text-muted">{t('xwhmServer.serverAssistant.lastCheck')} <Bdi>{formatTimestamp(snapshot.settings.autorun.lastRunAt, locale)}</Bdi></p>
               </div>
               {numeric('everyHours', 1, 168)}
             </div>
-            <Field label={t('serverAssistant.autoTask')} hint={t('serverAssistant.autoHint')}>
+            <Field label={t('xwhmServer.serverAssistant.autoTask')} hint={t('xwhmServer.serverAssistant.autoHint')}>
               {({ id, describedBy }) => <textarea id={id} aria-describedby={describedBy} className="ds-input" rows={3}
                 maxLength={2000} dir="auto" value={values.scheduledTask} onChange={event => set('scheduledTask', event.target.value)} />}
             </Field>
-            <Areas title={t('serverAssistant.autoAreas')} chosen={values.scheduledAreas} onChange={areas => set('scheduledAreas', areas)} />
+            <Areas title={t('xwhmServer.serverAssistant.autoAreas')} chosen={values.scheduledAreas} onChange={areas => set('scheduledAreas', areas)} />
           </CardBody>
         </Card>
       </fieldset>
@@ -191,7 +192,7 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
         <Button type="submit" variant="primary" loading={saving} disabled={form.changedUnderneath || !model}>
           {saving ? t('common.saving') : t('common.save')}
         </Button>
-        {form.dirty && <Button disabled={saving} onClick={form.discard}>{t('serverAssistant.discard')}</Button>}
+        {form.dirty && <Button disabled={saving} onClick={form.discard}>{t('xwhmServer.serverAssistant.discard')}</Button>}
         {form.changedUnderneath && <p role="status">{t('live.changedUnderneath')}</p>}
       </div>
     </form>

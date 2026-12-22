@@ -4,6 +4,7 @@ import { apiPost } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 interface SourceAccount {
   readonly user: string
@@ -102,9 +103,9 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
   const source = review?.source ?? inventory.source
   const plain = source.panel === 'linux'
   const supported = source.panel !== 'xpanel'
-  const panel = { cpanel: 'cPanel', linux: t('sourcePlan.noPanel'), xpanel: 'xPanel', directadmin: 'DirectAdmin', plesk: 'Plesk', hestia: 'HestiaCP', cyberpanel: 'CyberPanel' }[source.panel]
-  const size = (n: number | null) => n === null || !Number.isFinite(n) ? t('sourcePlan.unknown') : <Bdi>{formatBytes(n, locale)}</Bdi>
-  const heading = review ? t('sourcePlan.review') : picked.length ? t('sourcePlan.siteSettings') : t('sourcePlan.inventory')
+  const panel = { cpanel: 'cPanel', linux: t('xwhmServer.sourcePlan.noPanel'), xpanel: 'xPanel', directadmin: 'DirectAdmin', plesk: 'Plesk', hestia: 'HestiaCP', cyberpanel: 'CyberPanel' }[source.panel]
+  const size = (n: number | null) => n === null || !Number.isFinite(n) ? t('xwhmServer.sourcePlan.unknown') : <Bdi>{formatBytes(n, locale)}</Bdi>
+  const heading = review ? t('xwhmServer.sourcePlan.review') : picked.length ? t('xwhmServer.sourcePlan.siteSettings') : t('xwhmServer.sourcePlan.inventory')
   useEffect(() => { title.current?.focus() }, [heading])
 
   const send = async (rows: readonly SourceAccount[], digest?: string) => {
@@ -116,21 +117,21 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
     try {
       if (!digest) {
         const next = await apiPost<TransferReview>(path, request)
-        if (!completeTransferReview(next, rows.length)) throw new Error(t('sourcePlan.incomplete'))
+        if (!completeTransferReview(next, rows.length)) throw new Error(t('xwhmServer.sourcePlan.incomplete'))
         setPicked(rows)
         setReview(next)
         return
       }
       const result = await apiPost<{ cpanelImports: readonly { readonly id: string }[] }>(path, { ...request, reviewDigest: digest })
-      if (!result.cpanelImports?.[0]?.id || result.cpanelImports.length !== rows.length) throw new Error(t('sourcePlan.unknownResult'))
+      if (!result.cpanelImports?.[0]?.id || result.cpanelImports.length !== rows.length) throw new Error(t('xwhmServer.sourcePlan.unknownResult'))
       setPicked([])
       setSites({})
       setReview(null)
       onStarted(result.cpanelImports[0].id)
-      pushToast({ tone: 'ok', title: t('sourcePlan.started') })
+      pushToast({ tone: 'ok', title: t('xwhmServer.sourcePlan.started') })
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      setError(digest && info.unknownOutcome ? t('sourcePlan.unknownResult') : info.message)
+      setError(digest && info.unknownOutcome ? t('xwhmServer.sourcePlan.unknownResult') : info.message)
       setReview(null)
       if (!plain) setPicked([])
     } finally {
@@ -140,45 +141,45 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
 
   const choose = (rows: readonly SourceAccount[]) => {
     setError(null)
-    if (rows.length > 50) return setError(t('sourcePlan.limitSelection'))
+    if (rows.length > 50) return setError(t('xwhmServer.sourcePlan.limitSelection'))
     if (plain) setPicked(rows)
     else void send(rows)
   }
 
   const columns = <T extends Omit<SourceAccount, 'databases'>>(sortable: boolean): DataTableColumn<T>[] => [
     {
-      id: 'user', header: t('sourcePlan.account'), mobileRole: 'primary', sortValue: sortable ? a => a.user : undefined,
+      id: 'user', header: t('xwhmServer.sourcePlan.account'), mobileRole: 'primary', sortValue: sortable ? a => a.user : undefined,
       cell: a => <div className="grid gap-1">
         <Bdi className="font-mono font-medium">{a.user}</Bdi>
         {a.sourceAccount && ![a.user, a.domain].includes(a.sourceAccount) && <Bdi className="font-mono text-muted">{a.sourceAccount}</Bdi>}
         {a.domain && <Bdi className="font-mono text-muted">{a.domain}</Bdi>}
-        {a.suspended && <StatusBadge tone="warn" label={t('sourcePlan.suspended')} />}
+        {a.suspended && <StatusBadge tone="warn" label={t('xwhmServer.sourcePlan.suspended')} />}
       </div>,
     },
-    { id: 'disk', header: t('sourcePlan.size'), mobileRole: 'metric', numeric: true, cell: a => size(a.diskBytes), sortValue: sortable ? a => a.diskBytes ?? -1 : undefined },
+    { id: 'disk', header: t('xwhmServer.sourcePlan.size'), mobileRole: 'metric', numeric: true, cell: a => size(a.diskBytes), sortValue: sortable ? a => a.diskBytes ?? -1 : undefined },
   ]
   const inventoryColumns = columns<SourceAccount>(true)
-  if (!plain) inventoryColumns.push({ id: 'plan', header: t('sourcePlan.plan'), mobileRole: 'secondary', cell: a => <Bdi>{a.plan || '—'}</Bdi> })
+  if (!plain) inventoryColumns.push({ id: 'plan', header: t('xwhmServer.sourcePlan.plan'), mobileRole: 'secondary', cell: a => <Bdi>{a.plan || '—'}</Bdi> })
   const reviewColumns = columns<PlannedAccount>(false)
   reviewColumns.push({
-    id: 'method', header: t('sourcePlan.method'), mobileRole: 'secondary',
+    id: 'method', header: t('xwhmServer.sourcePlan.method'), mobileRole: 'secondary',
     cell: row => <div className="grid gap-1">
-      <span><IsolatedText text={t(`sourcePlan.methods.${row.method}`)} tokens={['pkgacct', 'rsync', 'tar', 'public_html']} /></span>
-      {row.databases && (row.databases.length ? row.databases.map(db => <Bdi key={db}>{db}</Bdi>) : t('sourcePlan.filesOnly'))}
+      <span><IsolatedText text={t(`xwhmServer.sourcePlan.methods.${row.method}`)} tokens={['pkgacct', 'rsync', 'tar', 'public_html']} /></span>
+      {row.databases && (row.databases.length ? row.databases.map(db => <Bdi key={db}>{db}</Bdi>) : t('xwhmServer.sourcePlan.filesOnly'))}
     </div>,
   })
   const facts = [
-    [t('sourcePlan.panel'), plain ? panel : <Bdi>{panel}</Bdi>],
-    [t('sourcePlan.os'), source.os ? <Bdi>{source.os}</Bdi> : t('sourcePlan.unknown')],
-    [t('sourcePlan.free'), size(source.freeBytes)],
-    [t('sourcePlan.staging'), size(source.stagingFreeBytes)],
+    [t('xwhmServer.sourcePlan.panel'), plain ? panel : <Bdi>{panel}</Bdi>],
+    [t('xwhmServer.sourcePlan.os'), source.os ? <Bdi>{source.os}</Bdi> : t('xwhmServer.sourcePlan.unknown')],
+    [t('xwhmServer.sourcePlan.free'), size(source.freeBytes)],
+    [t('xwhmServer.sourcePlan.staging'), size(source.stagingFreeBytes)],
     ...(review ? [
-      [t('sourcePlan.required'), size(review.stagingRequiredBytes)],
-      [t('sourcePlan.importLimit'), size(source.importLimit)],
+      [t('xwhmServer.sourcePlan.required'), size(review.stagingRequiredBytes)],
+      [t('xwhmServer.sourcePlan.importLimit'), size(source.importLimit)],
     ] : []),
-    [t('sourcePlan.available'), <Bdi>{source.tools.join(', ') || '—'}</Bdi>],
-    ...(review ? [[t('sourcePlan.workers'), <Bdi>{review.parallelism}</Bdi>]] : []),
-    ...(review?.targetUsername ? [[t('sourcePlan.target'), <Bdi>{review.targetUsername}</Bdi>]] : []),
+    [t('xwhmServer.sourcePlan.available'), <Bdi>{source.tools.join(', ') || '—'}</Bdi>],
+    ...(review ? [[t('xwhmServer.sourcePlan.workers'), <Bdi>{review.parallelism}</Bdi>]] : []),
+    ...(review?.targetUsername ? [[t('xwhmServer.sourcePlan.target'), <Bdi>{review.targetUsername}</Bdi>]] : []),
   ] as const
 
   return (
@@ -191,25 +192,25 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
         </div>)}
       </dl>
       {error && <p role="alert" className="text-bad">{error}</p>}
-      {!supported ? <p role="status">{t('sourcePlan.linked')}</p>
+      {!supported ? <p role="status">{t('xwhmServer.sourcePlan.linked')}</p>
         : review ? <>
-          {review.blocking.map(code => <p role="alert" key={code} className="text-bad">{t(`sourcePlan.checks.${code}`)}</p>)}
-          {review.warnings.map(code => <p key={code} className="text-warn">{t(`sourcePlan.checks.${code}`)}</p>)}
+          {review.blocking.map(code => <p role="alert" key={code} className="text-bad">{t(`xwhmServer.sourcePlan.checks.${code}`)}</p>)}
+          {review.warnings.map(code => <p key={code} className="text-warn">{t(`xwhmServer.sourcePlan.checks.${code}`)}</p>)}
           <DataTable rows={review.accounts} columns={reviewColumns} getRowId={a => a.user} searchable={false} scrollRegionLabel={heading} />
-          <p className="text-muted">{t('sourcePlan.explain')}</p>
+          <p className="text-muted">{t('xwhmServer.sourcePlan.explain')}</p>
           <div className="flex flex-wrap gap-4">
             <Button onClick={() => { setReview(null); if (!plain) setPicked([]) }}>{t('common.back')}</Button>
-            <Button variant="primary" disabled={busy || review.blocking.length > 0} onClick={() => void send(picked, review.digest)}>{t('sourcePlan.confirm')}</Button>
+            <Button variant="primary" disabled={busy || review.blocking.length > 0} onClick={() => void send(picked, review.digest)}>{t('xwhmServer.sourcePlan.confirm')}</Button>
           </div>
         </> : picked.length > 0 ? <>
-          <p><IsolatedText text={t('sourcePlan.scope')} tokens={['public_html']} /></p>
-          {!source.databasesRead && <p className="text-warn">{t('sourcePlan.checks.databases')}</p>}
+          <p><IsolatedText text={t('xwhmServer.sourcePlan.scope')} tokens={['public_html']} /></p>
+          {!source.databasesRead && <p className="text-warn">{t('xwhmServer.sourcePlan.checks.databases')}</p>}
           <div className="grid gap-6 md:grid-cols-2">
             {picked.map(a => {
               const site = siteFor(sites, a.user)
               const update = (patch: Partial<SiteChoice>) => setSites(prev => ({ ...prev, [a.user]: { ...site, ...patch } }))
               return <div key={a.user} className="grid content-start gap-4 min-w-0">
-                <Field required label={<>{t('sourcePlan.domain')} <Bdi>{a.user}</Bdi></>}>
+                <Field required label={<>{t('xwhmServer.sourcePlan.domain')} <Bdi>{a.user}</Bdi></>}>
                   {({ id }) => <Input id={id} technicalLtr required value={site.domain} onChange={e => update({ domain: e.target.value })} />}
                 </Field>
                 {a.databases?.map(db => <label key={db.name} className="flex gap-2 items-center min-h-[44px]">
@@ -222,7 +223,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
           </div>
           <div className="flex flex-wrap gap-4">
             <Button onClick={() => { setPicked([]); setError(null) }}>{t('common.back')}</Button>
-            <Button variant="primary" disabled={picked.some(a => !siteFor(sites, a.user).domain.trim())} onClick={() => void send(picked)}>{t('sourcePlan.review')}</Button>
+            <Button variant="primary" disabled={picked.some(a => !siteFor(sites, a.user).domain.trim())} onClick={() => void send(picked)}>{t('xwhmServer.sourcePlan.review')}</Button>
           </div>
         </> : <DataTable
           rows={inventory.accounts}
@@ -231,9 +232,9 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
           getRowLabel={a => [a.user, a.domain].filter(Boolean).join(' ')}
           selectable
           searchable={inventory.accounts.length > 10}
-          bulkActions={[{ id: 'review', label: plain ? t('sourcePlan.siteSettings') : t('sourcePlan.review'), onAction: choose }]}
-          emptyTitle={t('sourcePlan.empty')}
-          emptyDescription={t(plain ? 'sourcePlan.emptySite' : 'sourcePlan.emptyAccount')}
+          bulkActions={[{ id: 'review', label: plain ? t('xwhmServer.sourcePlan.siteSettings') : t('xwhmServer.sourcePlan.review'), onAction: choose }]}
+          emptyTitle={t('xwhmServer.sourcePlan.empty')}
+          emptyDescription={t(plain ? 'xwhmServer.sourcePlan.emptySite' : 'xwhmServer.sourcePlan.emptyAccount')}
           scrollRegionLabel={heading}
         />}
     </fieldset>

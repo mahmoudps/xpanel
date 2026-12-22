@@ -367,7 +367,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const archiveError = (err: unknown) => {
     const info = extractErrorInfo(err, locale)
     return info.unknownOutcome || err instanceof SyntaxError || err instanceof TypeError
-      ? { title: t('states.unknownOutcomeTitle'), description: t('sourcePlan.unknownResult'), tone: 'warn' as const }
+      ? { title: t('states.unknownOutcomeTitle'), description: t('xwhmServer.sourcePlan.unknownResult'), tone: 'warn' as const }
       : { title: translate(locale, 'xwhmServer.transferTool.archiveRequestFailed'), description: info.message, tone: 'bad' as const }
   }
 
@@ -1006,7 +1006,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 disabled={submitting || !pinnedSource}
                 onClick={() => void handleSshAccounts()}
               >
-                {t('sourcePlan.discover')}
+                {t('xwhmServer.sourcePlan.discover')}
               </Button>
               <Button
                 variant="secondary"
