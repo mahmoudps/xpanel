@@ -292,7 +292,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       {...props}
       statusPill={data ? <ApplicationBadge state={data.state} /> : undefined}
       primaryAction={{
-        label: t('xpanelEmail.common.reviewApply'),
+        label: t('xpanelEmail.emailArchive.saveApply'),
         icon: <Check className="size-4" />,
         disabled: loading || saving || !data,
         onClick: () => {

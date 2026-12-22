@@ -498,7 +498,7 @@
     "mainSharedIp": "Main shared IP",
     "delegatedIps": "Delegated IPs",
     "nameservers": "Nameservers",
-    "reviewApply": "Review & apply",
+    "editReseller": "Edit {username}",
     "noResellersFound": "No resellers found",
     "resellerIpDelegationsCustomNameservers": "Reseller IP delegations and custom nameservers will appear here.",
     "configureSharedIpDelegatedIp": "Configure shared IP, delegated IP pool, and default nameservers.",

@@ -1,4 +1,4 @@
-import { Pencil, RefreshCw, Save } from 'lucide-react'
+import { Pencil, RefreshCw } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
@@ -165,6 +165,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
+  const firstReseller = resellers[0]
 
   return (
     <div className="space-y-4">
@@ -172,12 +173,10 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
         title={pageTitle}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
-        primaryAction={isRoot && resellers.length > 0 ? {
-          label: translate(locale, 'xwhmAccounts.resellerIpsNameservers.reviewApply'),
-          icon: <Save className="size-4" />,
-          onClick: () => {
-            if (resellers[0]) openEditor(resellers[0])
-          },
+        primaryAction={isRoot && firstReseller ? {
+          label: translate(locale, 'xwhmAccounts.resellerIpsNameservers.editReseller', { username: firstReseller.username }),
+          icon: <Pencil className="size-4" />,
+          onClick: () => openEditor(firstReseller),
         } : undefined}
       />
 

@@ -498,7 +498,7 @@
     "mainSharedIp": "عنوان IP المشترك",
     "delegatedIps": "عناوين IP المفوضة",
     "nameservers": "خوادم الأسماء",
-    "reviewApply": "مراجعة وتطبيق",
+    "editReseller": "تعديل {username}",
     "noResellersFound": "لا يوجد موزعون",
     "resellerIpDelegationsCustomNameservers": "سيظهر هنا تفويض عناوين IP وخوادم الأسماء للموزعين.",
     "configureSharedIpDelegatedIp": "اضبط عنوان IP المشترك وعناوين IP المفوضة وخوادم الأسماء الافتراضية.",
