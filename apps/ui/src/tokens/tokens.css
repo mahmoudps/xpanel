@@ -359,6 +359,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* A value that reads left to right and takes several lines stays at the start edge of its Arabic neighbours. */
+:where(bdi) {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+
 /* Allow long tool names, error messages and hostnames to fit either direction. */
 :where(h1, h2, h3, legend, label, .ds-btn, .ds-badge, .ds-card, .ds-dialog, .ds-drawer) {
   overflow-wrap: anywhere;
