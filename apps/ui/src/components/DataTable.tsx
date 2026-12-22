@@ -81,6 +81,8 @@ export interface DataTableProps<T> {
   /** The button that makes the first record. Only a list that has one invites the reader to create it. */
   readonly emptyAction?: ReactNode
   readonly className?: string
+  /** Beside shorter cards in `Columns`: it ends with them and scrolls inside, as a `Card held` does. */
+  readonly held?: boolean
 }
 
 /** About eleven rows fit into the table's limit of 640px; up to three more are left to grow. */
@@ -109,6 +111,7 @@ export function DataTable<T>({
   emptyDescription,
   emptyAction,
   className = '',
+  held = false,
 }: DataTableProps<T>) {
   const { locale, dir, t } = useI18n()
   const tableId = useId()
@@ -285,7 +288,7 @@ export function DataTable<T>({
   const inLines = columns.some(col => col.phone)
   const hasToolbar = showSearch || Boolean(toolbarExtra)
 
-  return (
+  const card = (
     <div className={`ds-table-card ${className}`.trim()}>
       {hasToolbar && (
         <div className="ds-table-toolbar ds-table-filters">
@@ -544,4 +547,5 @@ export function DataTable<T>({
       />
     </div>
   )
+  return held ? <div className="ds-held">{card}</div> : card
 }
