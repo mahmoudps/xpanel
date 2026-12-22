@@ -497,6 +497,7 @@ const KEPT = [
   { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
   { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the values that were changed' },
   { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
+  { route: '/whm?view=overview', signal: 'outer-gap', size: 273, reason: 'the audit log of a new server has only a few records' },
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
