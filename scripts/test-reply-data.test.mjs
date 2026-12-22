@@ -78,6 +78,8 @@ describe('generated replies of the interface audit', () => {
     assert.equal(complete('xpanel', '/api/account/alerting/channels', undefined, 'long').channels.length, 3)
     const machine = { engines: [{ engine: 'docker', containers: [{ id: '1', name: 'another-project', image: 'x', ports: [], state: 'running', status: 'Up' }] }] }
     assert.doesNotMatch(JSON.stringify(complete('xwhm', '/api/server/software/containers', machine, 'long')), /another-project/)
+    const real = { identity: { hostname: 'real-machine', kernel: '1.2.3' }, disks: [{ mount: '/srv/other-project' }] }
+    assert.doesNotMatch(JSON.stringify(['/api/server/info', '/api/server/services', '/api/server/monitoring/processes'].map(url => complete('xwhm', url, real, 'long'))), /real-machine|other-project/)
     assert.equal(complete('xwhm', '/api/server/mail-server/outbound', undefined, 'long').settings.length, 13)
     const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })
     assert.equal(list('list').entries.length, 40)
