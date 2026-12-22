@@ -46,7 +46,13 @@
     "hidePassword": "Hide password",
     "generatePassword": "Generate a strong password",
     "listSeparator": ", ",
-    "requestNotCompleted": "The request could not be completed."
+    "requestNotCompleted": "The request could not be completed.",
+    "duration": {
+      "days": "{count}d",
+      "hours": "{count}h",
+      "minutes": "{count}m",
+      "seconds": "{count}s"
+    }
   },
   "softwareCenter": {
     "choose": "Choose packages",
@@ -226,7 +232,15 @@
     "rawToggle": "Edit raw cron expression",
     "visualToggle": "Use schedule builder",
     "expressionLabel": "Cron expression",
-    "summaryPrefix": "Runs"
+    "summaryPrefix": "Runs",
+    "describe": {
+      "everyMinute": "Every minute",
+      "hourly": "At minute 0 of every hour",
+      "daily": "Daily at 00:00",
+      "weekly": "Weekly on Sunday at 00:00",
+      "monthly": "Monthly on day 1 at 00:00",
+      "fields": "Minute {minute}, hour {hour}, day {day}, month {month}, weekday {weekday}"
+    }
   },
   "wizard": {
     "stepProgress": "Step {current} of {total}",
@@ -611,7 +625,8 @@
       "memory": "Memory",
       "notMeasured": "Not measured yet",
       "unlimited": "Unlimited",
-      "notices": "Notices"
+      "notices": "Notices",
+      "plugins": "Plugins"
     },
     "mail": {
       "homeTitle": "Webmail",

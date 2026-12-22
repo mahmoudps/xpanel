@@ -46,7 +46,13 @@
     "hidePassword": "إخفاء كلمة المرور",
     "generatePassword": "توليد كلمة مرور قوية",
     "listSeparator": "، ",
-    "requestNotCompleted": "تعذر إكمال الطلب."
+    "requestNotCompleted": "تعذر إكمال الطلب.",
+    "duration": {
+      "days": "{count} ي",
+      "hours": "{count} س",
+      "minutes": "{count} د",
+      "seconds": "{count} ث"
+    }
   },
   "softwareCenter": {
     "choose": "اختيار الحزم",
@@ -226,7 +232,15 @@
     "rawToggle": "تعديل تعبير Cron مباشرة",
     "visualToggle": "استخدام منشئ الجدول",
     "expressionLabel": "تعبير Cron",
-    "summaryPrefix": "يعمل"
+    "summaryPrefix": "يعمل",
+    "describe": {
+      "everyMinute": "كل دقيقة",
+      "hourly": "عند الدقيقة 0 من كل ساعة",
+      "daily": "يوميًا عند 00:00",
+      "weekly": "أسبوعيًا يوم الأحد عند 00:00",
+      "monthly": "شهريًا في اليوم 1 عند 00:00",
+      "fields": "دقيقة: {minute}، ساعة: {hour}، يوم: {day}، شهر: {month}، يوم الأسبوع: {weekday}"
+    }
   },
   "wizard": {
     "stepProgress": "الخطوة {current} من {total}",
@@ -611,7 +625,8 @@
       "memory": "الذاكرة",
       "notMeasured": "لم يُقس بعد",
       "unlimited": "غير محدود",
-      "notices": "تنبيهات"
+      "notices": "تنبيهات",
+      "plugins": "الإضافات"
     },
     "mail": {
       "homeTitle": "البريد عبر الويب",

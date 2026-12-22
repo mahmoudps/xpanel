@@ -50,7 +50,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
   const { open: navOpen, setOpen: setNavOpen, trigger } = useNavigationDrawer()
   const nextLanguage = locale === 'en' ? 'ar' : 'en'
   const canSwitchLanguage = offeredLocales.some(item => item.tag === nextLanguage)
-  const languageName = locale === 'en' ? 'العربية' : 'English'
+  const languageName = offeredLocales.find(item => item.tag === nextLanguage)?.nativeName ?? nextLanguage
   // A phone's header keeps room for the alerts: language and theme move into the account menu.
   const compactHeader = useNarrowLayout()
   const switchTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')

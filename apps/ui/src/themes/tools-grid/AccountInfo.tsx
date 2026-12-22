@@ -151,7 +151,7 @@ export function AccountInfo() {
 
       {plugins.length > 0 && (
         <section className="tg-panel" aria-labelledby="tg-info-plugins">
-          <h2 id="tg-info-plugins" className="tg-panel__title">{locale === 'ar' ? 'الإضافات' : 'Plugins'}</h2>
+          <h2 id="tg-info-plugins" className="tg-panel__title">{t('toolsGrid.info.plugins')}</h2>
           <ul className="tg-panel__links">
             {plugins.map(link => <li key={`${link.plugin}/${link.id}`}><PluginAnchor link={link} className="gap-2" /></li>)}
           </ul>
