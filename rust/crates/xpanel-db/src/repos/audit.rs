@@ -114,6 +114,16 @@ pub struct AuditQuery {
     pub from: Option<String>,
     pub to: Option<String>,
     pub mentions: Option<String>,
+    pub search: Option<AuditSearch>,
+    pub offset: Option<usize>,
+}
+
+/// A text looked up in the action, actor, target and address of each entry, whatever its case.
+#[derive(Debug, Clone, Default)]
+pub struct AuditSearch {
+    pub text: String,
+    /// The actions whose name in a language of the interface holds the text.
+    pub named_actions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1437,8 +1447,57 @@ fn replay_audit_log_to_index_tx(
     })
 }
 
+/// The entries `q` asks for, newest first.
 pub fn list_audit(db: &Db, q: &AuditQuery) -> Result<Vec<DurableAuditEntry>> {
     let limit = clamp_limit(q.limit, 100, 1000)?;
+    let (where_sql, mut params) = audit_where(q)?;
+    params.push(Value::Integer(limit as i64));
+    let limit_at = params.len();
+    params.push(Value::Integer(
+        i64::try_from(q.offset.unwrap_or(0)).unwrap_or(i64::MAX),
+    ));
+    let sql = format!(
+        "SELECT id, at, actor, principal_id, ip, action, target, detail, outcome
+         FROM audit_log {where_sql} ORDER BY id DESC LIMIT ?{limit_at} OFFSET ?{}",
+        params.len()
+    );
+
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(&sql).map_db()?;
+        let rows = stmt
+            .query_map(params_from_iter(params), row_to_durable_entry)
+            .map_db()?;
+        rows.collect::<rusqlite::Result<_>>().map_db()
+    })
+}
+
+/// How many entries `q` matches, whatever its limit and offset.
+pub fn count_audit(db: &Db, q: &AuditQuery) -> Result<u64> {
+    let (where_sql, params) = audit_where(q)?;
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT count(*) FROM audit_log {where_sql}"),
+            params_from_iter(params),
+            |row| row.get::<_, i64>(0),
+        )
+        .map_db()
+    })
+    .map(|n| u64::try_from(n).unwrap_or(0))
+}
+
+/// Every action the log holds.
+pub fn audit_actions(db: &Db) -> Result<Vec<String>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT action FROM audit_log")
+            .map_db()?;
+        let rows = stmt.query_map([], |row| row.get(0)).map_db()?;
+        rows.collect::<rusqlite::Result<_>>().map_db()
+    })
+}
+
+/// The `WHERE` clause of `q` and its values.
+fn audit_where(q: &AuditQuery) -> Result<(String, Vec<Value>)> {
     let from = q
         .from
         .as_deref()
@@ -1505,29 +1564,26 @@ pub fn list_audit(db: &Db, q: &AuditQuery) -> Result<Vec<DurableAuditEntry>> {
         ));
     }
 
-    params.push(Value::Integer(limit as i64));
+    if let Some(search) = q.search.as_ref().filter(|s| !s.text.trim().is_empty()) {
+        params.push(Value::Text(search.text.trim().to_lowercase()));
+        let text = params.len();
+        params.push(Value::Text(
+            serde_json::to_string(&search.named_actions).unwrap_or_else(|_| "[]".to_owned()),
+        ));
+        let named = params.len();
+        clauses.push(format!(
+            "(instr(lower(action), ?{text}) OR instr(lower(actor), ?{text})
+              OR instr(lower(target), ?{text}) OR instr(lower(coalesce(ip, '')), ?{text})
+              OR action IN (SELECT value FROM json_each(?{named})))"
+        ));
+    }
+
     let where_sql = if clauses.is_empty() {
         String::new()
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
-    let sql = format!(
-        "SELECT id, at, actor, principal_id, ip, action, target, detail, outcome
-         FROM audit_log {where_sql} ORDER BY id DESC LIMIT ?{}",
-        params.len()
-    );
-
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare(&sql).map_db()?;
-        let rows = stmt
-            .query_map(params_from_iter(params), row_to_durable_entry)
-            .map_db()?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_db()?);
-        }
-        Ok(out)
-    })
+    Ok((where_sql, params))
 }
 
 pub fn verify_audit_log_status(db: &Db) -> Result<AuditChainSummary> {

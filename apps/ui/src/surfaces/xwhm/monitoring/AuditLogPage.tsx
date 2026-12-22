@@ -1,4 +1,4 @@
-import { Eye, Filter, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Download, Eye, Filter, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -12,6 +12,7 @@ import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -22,75 +23,102 @@ import './messages.ts'
 
 interface AuditResponse {
   readonly entries: readonly AuditEntry[]
-  readonly chain?: AuditChainSummary
+  readonly total: number
+}
+
+type Outcome = 'all' | 'ok' | 'denied' | 'failed'
+
+const NO_FILTERS = { q: '', outcome: 'all' as Outcome, actor: '', action: '', target: '' }
+
+/** The filters as the page and the export both send them. */
+function filterParams(filters: typeof NO_FILTERS): URLSearchParams {
+  const params = new URLSearchParams()
+  if (filters.outcome !== 'all') params.set('outcome', filters.outcome)
+  for (const key of ['q', 'actor', 'action', 'target'] as const) {
+    if (filters[key].trim()) params.set(key, filters[key].trim())
+  }
+  return params
 }
 
 export default function AuditLogPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
 
-  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'ok' | 'denied' | 'failed'>('all')
-  const [actorFilter, setActorFilter] = useState('')
-  const [actionFilter, setActionFilter] = useState('')
-  const [targetFilter, setTargetFilter] = useState('')
-  const [beforeCursor, setBeforeCursor] = useState<string | null>(null)
+  const { principal } = useAuth()
+  const isRoot = principal?.kind === 'root'
+
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [draft, setDraft] = useState(NO_FILTERS)
+  const [page, setPage] = useState({ page: 1, pageSize: 25 })
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false)
   const [selectedEntry, setSelectedEntry] = useState<AuditEntry | null>(null)
-
-  const [appliedFilters, setAppliedFilters] = useState({
-    outcome: 'all' as 'all' | 'ok' | 'denied' | 'failed',
-    actor: '',
-    action: '',
-    target: '',
-  })
+  const applyFilters = (next: typeof NO_FILTERS) => {
+    setFilters(next)
+    setPage(prev => ({ ...prev, page: 1 }))
+  }
 
   const auditResource = useLiveResource<AuditResponse>(
     async (signal) => {
-      const params = new URLSearchParams({ limit: '100' })
-      if (appliedFilters.outcome !== 'all') params.set('outcome', appliedFilters.outcome)
-      if (appliedFilters.actor.trim()) params.set('actor', appliedFilters.actor.trim())
-      if (appliedFilters.action.trim()) params.set('action', appliedFilters.action.trim())
-      if (appliedFilters.target.trim()) params.set('target', appliedFilters.target.trim())
-      if (beforeCursor) params.set('before', beforeCursor)
+      const params = filterParams(filters)
+      params.set('limit', String(page.pageSize))
+      params.set('offset', String((page.page - 1) * page.pageSize))
       return apiGet<AuditResponse>(`/api/audit?${params.toString()}`, { signal })
     },
-    { deps: [appliedFilters, beforeCursor], topics: ['state', 'job', 'audit.entry'] },
+    { deps: [filters, page, locale], topics: ['state', 'job', 'audit.entry'] },
   )
-
-  const chain = auditResource.data?.chain
   const entries = auditResource.data?.entries ?? []
 
+  const [verifyRun, setVerifyRun] = useState(0)
+  // The server reads the whole log to check its chain, so it does when the page opens or is asked.
+  const integrity = useLiveResource<{ readonly chain: AuditChainSummary } | null>(
+    async (signal) => (isRoot ? apiGet<{ readonly chain: AuditChainSummary }>('/api/audit/integrity', { signal }) : null),
+    { deps: [isRoot, verifyRun] },
+  )
+  const chain = integrity.data?.chain
+
   const chainPill = useMemo(() => {
-    if (!chain) return null
+    if (!isRoot) return null
+    if (integrity.loading) return <StatusBadge tone="neutral" label={translate(locale, 'xwhmMonitoring.auditLog.integrityChecking')} />
+    if (!chain) return <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.auditLog.integrityUnread')} />
+    if (chain.status === 'broken') {
+      return (
+        <StatusBadge
+          tone="bad"
+          label={chain.brokenAtSeq === null
+            ? translate(locale, 'xwhmMonitoring.auditLog.integrityBroken')
+            : translate(locale, 'xwhmMonitoring.auditLog.integrityBrokenAt', { seq: formatNumber(chain.brokenAtSeq, locale) })}
+        />
+      )
+    }
     if (chain.status === 'verified') {
       return (
         <StatusBadge
           tone="ok"
           icon={<ShieldCheck className="size-3.5 shrink-0" />}
-          label={translate(locale, 'xwhmMonitoring.auditLog.chainVerifiedVerifiedTotal')
-            .replace('{verified}', formatNumber(chain.entriesVerified, locale))
-            .replace('{total}', formatNumber(chain.totalEntries, locale))}
-        />
-      )
-    }
-    if (chain.status === 'broken') {
-      return (
-        <StatusBadge
-          tone="bad"
-          label={translate(locale, 'xwhmMonitoring.auditLog.chainBrokenSeq')
-            .replace('{seq}', chain.brokenAtSeq !== null ? formatNumber(chain.brokenAtSeq, locale) : '?')}
+          label={translate(locale, 'xwhmMonitoring.auditLog.integrityVerified', { count: formatNumber(chain.entriesVerified, locale) })}
         />
       )
     }
     return (
       <StatusBadge
         tone="warn"
-        label={translate(locale, 'xwhmMonitoring.auditLog.partialChainVerifiedTotal')
-          .replace('{verified}', formatNumber(chain.entriesVerified, locale))
-          .replace('{total}', formatNumber(chain.totalEntries, locale))}
+        label={translate(locale, 'xwhmMonitoring.auditLog.integrityPartial', {
+          count: formatNumber(chain.entriesVerified, locale),
+          unsealed: formatNumber(chain.totalEntries - chain.entriesVerified, locale),
+        })}
       />
     )
-  }, [chain, locale])
+  }, [chain, integrity.loading, isRoot, locale])
+
+  const exportLog = (format: 'csv' | 'json') => {
+    const params = filterParams(filters)
+    params.set('format', format)
+    params.set('locale', locale)
+    const link = document.createElement('a')
+    link.href = `/api/audit/export?${params.toString()}`
+    link.download = `audit-log.${format}`
+    link.click()
+  }
 
   const columns = useMemo<DataTableColumn<AuditEntry>[]>(() => [
     {
@@ -101,7 +129,6 @@ export default function AuditLogPage(props: WorkspacePageProps) {
           <Bdi>{formatDateTime(row.at, locale)}</Bdi>
         </span>
       ),
-      sortValue: (row) => row.at,
       mobileRole: 'secondary',
     },
     {
@@ -115,7 +142,6 @@ export default function AuditLogPage(props: WorkspacePageProps) {
           </div>
         </div>
       ),
-      sortValue: (row) => row.action,
       mobileRole: 'primary',
     },
     {
@@ -126,7 +152,6 @@ export default function AuditLogPage(props: WorkspacePageProps) {
           <Bdi>{row.actor}</Bdi>
         </span>
       ),
-      sortValue: (row) => row.actor,
     },
     {
       id: 'outcome',
@@ -137,7 +162,6 @@ export default function AuditLogPage(props: WorkspacePageProps) {
           label={stateLabel(locale, row.outcome)}
         />
       ),
-      sortValue: (row) => row.outcome,
       mobileRole: 'metric',
     },
     {
@@ -167,8 +191,6 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     },
   ], [locale, t])
 
-  const lastEntryId = entries.length > 0 ? String(entries[entries.length - 1]!.id) : null
-
   return (
     <div className="space-y-6">
       <PageHeader
@@ -182,6 +204,20 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             icon: <RefreshCw className="size-4" />,
             onSelect: auditResource.reload,
           },
+          ...(isRoot
+            ? [{
+                id: 'verify',
+                label: translate(locale, 'xwhmMonitoring.auditLog.verifyIntegrity'),
+                icon: <ShieldCheck className="size-4" />,
+                onSelect: () => setVerifyRun(run => run + 1),
+              }]
+            : []),
+          ...(['csv', 'json'] as const).map(format => ({
+            id: `export-${format}`,
+            label: translate(locale, 'xwhmMonitoring.auditLog.exportAs', { format: format.toUpperCase() }),
+            icon: <Download className="size-4" />,
+            onSelect: () => exportLog(format),
+          })),
         ]}
       />
 
@@ -198,21 +234,25 @@ export default function AuditLogPage(props: WorkspacePageProps) {
       ) : (
         <DataTable
           rows={entries}
+          serverPage={{
+            ...page,
+            total: auditResource.data?.total ?? 0,
+            query: filters.q,
+            onChange: ({ query, ...next }) => {
+              setPage(next)
+              if (query !== filters.q) setFilters(prev => ({ ...prev, q: query }))
+            },
+          }}
           columns={columns}
           getRowId={(row) => String(row.id)}
           getRowLabel={(row) => `${row.actor} ${row.action} ${row.target} ${row.outcome}`}
-          searchPlaceholder={translate(locale, 'xwhmMonitoring.auditLog.filterLoadedEntries')}
+          searchPlaceholder={translate(locale, 'xwhmMonitoring.auditLog.searchLog')}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 ariaLabel={translate(locale, 'xwhmMonitoring.common.outcome')}
-                value={appliedFilters.outcome}
-                onValueChange={(val) => {
-                  const next = val as 'all' | 'ok' | 'denied' | 'failed'
-                  setOutcomeFilter(next)
-                  setBeforeCursor(null)
-                  setAppliedFilters(prev => ({ ...prev, outcome: next }))
-                }}
+                value={filters.outcome}
+                onValueChange={val => applyFilters({ ...filters, outcome: val as Outcome })}
                 options={[
                   { value: 'all', label: t('common.all') },
                   { value: 'ok', label: translate(locale, 'xwhmMonitoring.auditLog.succeededOk') },
@@ -224,28 +264,13 @@ export default function AuditLogPage(props: WorkspacePageProps) {
                 variant="secondary"
                 size="sm"
                 leadingIcon={<Filter className="size-4" />}
-                onClick={() => setFilterDrawerOpen(true)}
+                onClick={() => {
+                  setDraft(filters)
+                  setFilterDrawerOpen(true)
+                }}
               >
                 {t('common.filter')}
               </Button>
-              {beforeCursor && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setBeforeCursor(null)}
-                >
-                  {translate(locale, 'xwhmMonitoring.auditLog.latest')}
-                </Button>
-              )}
-              {lastEntryId && entries.length >= 100 && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setBeforeCursor(lastEntryId)}
-                >
-                  {translate(locale, 'xwhmMonitoring.auditLog.olderEntries')}
-                </Button>
-              )}
             </div>
           }
           emptyTitle={translate(locale, 'xwhmMonitoring.auditLog.noAuditEntriesMatch')}
@@ -263,12 +288,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             <Button
               variant="ghost"
               onClick={() => {
-                setActorFilter('')
-                setActionFilter('')
-                setTargetFilter('')
-                setOutcomeFilter('all')
-                setBeforeCursor(null)
-                setAppliedFilters({ outcome: 'all', actor: '', action: '', target: '' })
+                applyFilters(NO_FILTERS)
                 setFilterDrawerOpen(false)
               }}
             >
@@ -277,13 +297,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             <Button
               variant="primary"
               onClick={() => {
-                setBeforeCursor(null)
-                setAppliedFilters({
-                  outcome: outcomeFilter,
-                  actor: actorFilter,
-                  action: actionFilter,
-                  target: targetFilter,
-                })
+                applyFilters({ ...draft, q: filters.q })
                 setFilterDrawerOpen(false)
               }}
             >
@@ -297,8 +311,8 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             {({ id }) => (
               <Input
                 id={id}
-                value={actorFilter}
-                onChange={(e) => setActorFilter(e.target.value)}
+                value={draft.actor}
+                onChange={(e) => setDraft(prev => ({ ...prev, actor: e.target.value }))}
                 placeholder="root"
                 technicalLtr
               />
@@ -308,8 +322,8 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             {({ id }) => (
               <Input
                 id={id}
-                value={actionFilter}
-                onChange={(e) => setActionFilter(e.target.value)}
+                value={draft.action}
+                onChange={(e) => setDraft(prev => ({ ...prev, action: e.target.value }))}
                 placeholder="server.alerts.updated"
                 technicalLtr
               />
@@ -319,8 +333,8 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             {({ id }) => (
               <Input
                 id={id}
-                value={targetFilter}
-                onChange={(e) => setTargetFilter(e.target.value)}
+                value={draft.target}
+                onChange={(e) => setDraft(prev => ({ ...prev, target: e.target.value }))}
                 placeholder="account:example"
                 technicalLtr
               />

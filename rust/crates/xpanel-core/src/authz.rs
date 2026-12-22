@@ -2575,7 +2575,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             return Ok(p(prefix, None, None, true, &[]));
         }
     }
-    if pathname == "/api/audit" {
+    if pathname == "/api/audit/integrity" {
+        return Ok(p("audit", None, None, true, &[]));
+    }
+    if pathname == "/api/audit" || pathname == "/api/audit/export" {
         return Ok(p(
             "audit",
             None,

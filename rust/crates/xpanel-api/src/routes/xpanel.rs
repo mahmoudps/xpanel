@@ -1114,7 +1114,7 @@ async fn account_home(
         state.store_read("account.databases", json!({ "accountId": account.id, "username": account.username, "includeTrashed": false })),
         state.store_read("service_users.list", json!({ "accountId": account.id })),
         state.db_op(Some(&caller), "sessions.list_for_principal", json!({ "principalId": caller.principal_id() })),
-        state.db_op(Some(&caller), "audit.list_scoped", json!({ "limit": 8 })),
+        state.db_op(Some(&caller), "audit.page", json!({ "query": "limit=8" })),
         state.db_op(Some(&caller), "generations.latest_active", json!({})),
         state.store_read("certificates.list", json!({ "accountId": account.id })),
         state.store_read("domains.list", json!({ "accountId": account.id })),

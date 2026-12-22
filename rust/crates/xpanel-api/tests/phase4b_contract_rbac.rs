@@ -4958,6 +4958,137 @@ async fn reseller_create_login_suspend_update_and_delete_sync_principals() {
 }
 
 #[tokio::test]
+async fn the_audit_log_is_searched_exported_and_verified_on_the_server() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let db = fix.base_state.db.clone().unwrap();
+    let write = |actor: &str, action: &str, target: &str, ip: &str, outcome| {
+        xpanel_db::repos::audit::append_audit(
+            &db,
+            &xpanel_db::NewAuditEntry {
+                actor: actor.into(),
+                action: action.into(),
+                target: target.into(),
+                detail: BTreeMap::new(),
+                outcome,
+                principal_id: None,
+                ip: Some(ip.into()),
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    };
+    use xpanel_core::AuditOutcome::{Failed, Ok as Done};
+    write(
+        "root",
+        "reseller.created",
+        "reseller:=dora",
+        "203.0.113.7",
+        Done,
+    );
+    for n in 0..120 {
+        write(
+            "resellerb",
+            "plan.updated",
+            &format!("plan:{n}"),
+            "198.51.100.1",
+            Done,
+        );
+    }
+    write("root", "plan.updated", "plan:last", "198.51.100.1", Failed);
+    let list = async |query: &str| {
+        let (st, res) = root(Method::GET, format!("/api/audit?{query}"), None).await;
+        assert_eq!(st, StatusCode::OK, "{query}: {res}");
+        res
+    };
+
+    // The oldest entry is found by its code, its name in either language, its target or address.
+    for q in [
+        "reseller.created",
+        "RESELLER.CREATED",
+        "created%20a%20reseller",
+        "%D8%A3%D9%86%D8%B4%D8%A3%20%D9%85%D9%88%D8%B2%D8%B9",
+        "%3Ddora",
+        "203.0.113.7",
+    ] {
+        let found = list(&format!("limit=10&q={q}")).await;
+        assert_eq!(found["total"], 1, "{q}: {found}");
+        assert_eq!(found["entries"][0]["action"], "reseller.created");
+    }
+    assert_eq!(list("q=plan.&outcome=failed").await["total"], 1);
+    let first = list("q=plan&limit=100").await;
+    assert_eq!(first["total"], 121);
+    let next = first["nextCursor"].as_str().unwrap();
+    let rest = list(&format!("q=plan&limit=100&cursor={next}")).await;
+    assert_eq!(rest["entries"].as_array().unwrap().len(), 21);
+    assert_eq!(rest["nextCursor"], Value::Null);
+    assert_eq!(rest["total"], 121, "the size of the list on every page");
+    let page = list("q=plan&limit=25&offset=100").await;
+    assert_eq!(page["entries"].as_array().unwrap().len(), 21);
+    for bad in ["outcome=maybe", "limit=x", "colour=red"] {
+        let (st, res) = root(Method::GET, format!("/api/audit?{bad}"), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {res}");
+    }
+
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let export = async |username: &str, query: &str| {
+        let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, username);
+        let resp = whm
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/audit/export?{query}"))
+                    .header(header::HOST, ORIGIN_XWHM.strip_prefix("https://").unwrap())
+                    .header(header::COOKIE, cookie.unwrap())
+                    .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    };
+    let (st, text) = export("root", "format=json&q=plan").await;
+    assert_eq!(st, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert_eq!(rows.len(), 121, "every match, past one page");
+    assert!(rows[0]["entryHash"].is_string() && rows[0]["label"].is_string());
+    let (_, text) = export("root", "format=json&q=no-such-entry").await;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&text).unwrap().len(), 0);
+    let (_, csv) = export("root", "format=csv&locale=ar&q=reseller.created").await;
+    let lines: Vec<&str> = csv.trim_end().lines().collect();
+    assert_eq!(lines.len(), 2, "{csv}");
+    assert!(lines[0].starts_with("\u{feff}id,at,actor"));
+    assert!(
+        lines[1].contains("\"أنشأ موزعاً\"") || lines[1].contains("\"أنشأ موزعًا\""),
+        "{csv}"
+    );
+    let (st, _) = export("root", "format=xml").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A reseller exports what it did, never what root did.
+    let (st, text) = export("resellerb", "format=json").await;
+    assert_eq!(st, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert!(rows.len() >= 120, "{}", rows.len());
+    assert!(rows.iter().all(|r| r["actor"] == "resellerb"));
+
+    let (st, res) = root(Method::GET, "/api/audit/integrity".into(), None).await;
+    assert_eq!(
+        (st, &res["chain"]["status"]),
+        (StatusCode::OK, &json!("verified")),
+        "{res}"
+    );
+    assert_eq!(
+        res["chain"]["entriesVerified"],
+        res["chain"]["totalEntries"]
+    );
+}
+
+
+#[tokio::test]
 async fn service_user_create_derives_login_from_local_part_and_domain_id() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));

@@ -89,6 +89,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/reconcile", post(reconcile_post))
         .route("/api/server/reconcile", post(reconcile_post))
         .route("/api/audit", get(audit_list))
+        .route("/api/audit/export", get(audit_export))
+        .route("/api/audit/integrity", get(audit_integrity))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/{id}", get(jobs_get))
         .route("/api/jobs/{id}/log", get(jobs_log))
@@ -1470,7 +1472,7 @@ async fn server_overview(
         state.forward_agent_json(Some(&caller), Method::GET, "/host/info", None),
         state.forward_agent_json(Some(&caller), Method::GET, "/host/services", None),
         state.forward_agent_json(Some(&caller), Method::GET, "/host/drift", None),
-        state.db_op(Some(&caller), "audit.list", json!({ "limit": 8 })),
+        state.db_op(Some(&caller), "audit.page", json!({ "query": "limit=8" })),
         state.store_read("autossl.scheduler", json!({})),
         state.db_op(
             Some(&caller),
@@ -2458,12 +2460,49 @@ async fn audit_list(
     let mut res = state
         .db_op(
             Some(&caller),
-            "audit.list_scoped",
-            json!({ "caller": caller, "query": q.unwrap_or_default() }),
+            "audit.page",
+            json!({ "query": q.unwrap_or_default() }),
         )
         .await?;
     super::label_audit_entries(&mut res, super::reader_locale(&headers));
     Ok(json_response(res))
+}
+
+/// Checks the hash chain of the whole log: every sealed entry against the one before it.
+async fn audit_integrity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/audit/integrity",
+        "audit.integrity",
+    )
+    .await?;
+    let res = state
+        .db_op(Some(&caller), "audit.integrity", json!({}))
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn audit_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    crate::audit_log::export(
+        &state,
+        &caller,
+        q.as_deref().unwrap_or_default(),
+        reader_locale(&headers),
+    )
+    .await
 }
 
 async fn jobs_list(
@@ -11156,7 +11195,7 @@ async fn panel_access_temporary_activity(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -11166,7 +11205,11 @@ async fn panel_access_temporary_activity(
     )
     .await?;
     let res = state
-        .db_op(None, "panel_access.temporary.activity", json!({ "id": id }))
+        .db_op(
+            Some(&caller),
+            "panel_access.temporary.activity",
+            json!({ "id": id }),
+        )
         .await?;
     Ok(json_response(res))
 }

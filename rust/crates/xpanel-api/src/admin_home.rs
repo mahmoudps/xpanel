@@ -13,6 +13,8 @@ type Result<T> = xpanel_core::Result<T>;
 const MAX_FAVORITES: usize = 24;
 const MAX_INBOX: usize = 100;
 const MAX_READ: usize = 500;
+/// Recorded with a failed outcome although nothing failed: the upgrade waits for its last step.
+const NOT_A_FAILURE: &str = "upgrade.retirement_pending";
 
 fn invalid(message: &str) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, message)
@@ -118,11 +120,14 @@ pub(crate) fn inbox(db: &Db, saved: Option<&Value>, locale: Locale) -> Result<Va
         );
     }
     let failed = AuditQuery {
-        limit: Some(MAX_INBOX),
+        limit: Some(MAX_READ),
         outcome: Some(AuditOutcome::Failed),
         ..AuditQuery::default()
     };
-    for e in list_audit(db, &failed)? {
+    for e in list_audit(db, &failed)?
+        .into_iter()
+        .filter(|e| e.action != NOT_A_FAILURE)
+    {
         let title = audit_action_label(&e.action, locale, Some(&e.actor), Some(&e.detail));
         add(format!("audit:{}", e.id), e.at, title, Some(e.target));
     }

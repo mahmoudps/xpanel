@@ -14,6 +14,7 @@ mod announcements;
 mod api_platform;
 mod api_shell;
 mod assistant;
+mod audit_log;
 pub mod auth;
 pub mod cli_socket;
 pub mod config;
@@ -2313,6 +2314,11 @@ impl AppState {
             }
         }
 
+        // An operation that covers several settings names the one it changed.
+        let target = match params.get("path").and_then(Value::as_str) {
+            Some(path) if op.ends_with(".dispatch") => format!("state:{op}:{path}"),
+            _ => format!("state:{op}"),
+        };
         let prepared = self
             .prepare_store_mutation_with_auth(caller, op, params)
             .await?;
@@ -2395,7 +2401,7 @@ impl AppState {
                 NewAuditEntry {
                     actor: caller.username().to_owned(),
                     action: op.to_owned(),
-                    target: format!("state:{op}"),
+                    target,
                     detail,
                     outcome: xpanel_core::AuditOutcome::Ok,
                     principal_id: Some(caller.principal_id().to_owned()),
@@ -4056,16 +4062,11 @@ fn reader_locale_param(params: &Value) -> Locale {
         .unwrap_or(Locale::En)
 }
 
+/// The query string's values, percent-decoded; the last of a repeated key wins.
 fn parse_query_map(query: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for pair in query.trim_start_matches('?').split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        map.insert(k.to_owned(), v.to_owned());
-    }
-    map
+    routes::parse_query_pairs(Some(query.trim_start_matches('?')))
+        .into_iter()
+        .collect()
 }
 
 fn sha256_hex_bytes(bytes: &[u8]) -> String {
@@ -10822,75 +10823,33 @@ fn dispatch_db_op(
                 });
                 entries.truncate(limit);
             }
-            let integrity = if c.is_root() {
-                verify_audit_log_status(db).ok()
-            } else {
-                None
-            };
-            Ok(json!({ "entries": entries, "integrity": integrity }))
+            Ok(json!({ "entries": entries }))
         }
-        "audit.list" | "audit.list_scoped" | "panel_access.temporary.activity" => {
-            if matches!(op, "audit.list" | "panel_access.temporary.activity")
-                && !caller.is_some_and(|c| c.is_root())
-            {
+        "audit.page" => {
+            let c = caller.ok_or_else(|| {
+                XpanelError::new(ErrorCode::Unauthenticated, "caller context is required")
+            })?;
+            audit_log::page(db, c, params["query"].as_str().unwrap_or_default())
+        }
+        "audit.integrity" | "panel_access.temporary.activity" => {
+            if !caller.is_some_and(|c| c.is_root()) {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
                     "root administrator access is required",
                 ));
             }
-            if op == "audit.list_scoped" {
-                let Some(c) = caller else {
-                    return Err(XpanelError::new(
-                        ErrorCode::Unauthenticated,
-                        "caller context is required",
-                    ));
-                };
-                if c.is_mailbox || is_mailbox_principal_username(c.username()) {
-                    return Err(XpanelError::new(
-                        ErrorCode::Forbidden,
-                        "mailbox accounts cannot view audit logs",
-                    ));
-                }
+            if op == "audit.integrity" {
+                return Ok(json!({ "chain": verify_audit_log_status(db)? }));
             }
-            let qmap = parse_query_map(params.get("query").and_then(Value::as_str).unwrap_or(""));
-            let limit = params
-                .get("limit")
-                .and_then(Value::as_u64)
-                .or_else(|| qmap.get("limit").and_then(|s| s.parse::<u64>().ok()))
-                .map(|n| n.clamp(1, 500) as usize);
-            let before_id = params
-                .get("beforeId")
-                .and_then(Value::as_i64)
-                .or_else(|| qmap.get("before").and_then(|s| s.parse::<i64>().ok()));
-            let mentions = if caller.is_some_and(|c| c.is_root()) {
-                opt_str_param(params, "mentions")
-            } else if op == "audit.list_scoped" {
-                caller.map(|c| c.username().to_owned())
-            } else {
-                None
-            };
+            let id = req_str_param(params, "id", "the link id is required")?;
             let entries = list_audit(
                 db,
                 &AuditQuery {
-                    limit,
-                    before_id,
-                    actor: if op == "panel_access.temporary.activity" {
-                        Some("temporary:".to_owned())
-                    } else {
-                        qmap.get("actor").cloned()
-                    },
-                    target: qmap.get("target").cloned(),
-                    action: qmap.get("action").cloned(),
-                    mentions,
+                    actor: Some(handoff::temporary_actor(id)),
                     ..AuditQuery::default()
                 },
             )?;
-            let integrity = if caller.is_some_and(|c| c.is_root()) {
-                verify_audit_log_status(db).ok()
-            } else {
-                None
-            };
-            Ok(json!({ "entries": entries, "integrity": integrity }))
+            Ok(json!({ "entries": entries }))
         }
         "team.audit" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;

@@ -10467,6 +10467,35 @@
     },
     {
       "method": "GET",
+      "path": "/api/audit/export",
+      "surface": "api",
+      "resource": "audit",
+      "requiredScope": "audit:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [],
+      "ownershipSource": "db.audit_log filtered by actor / ownedAccounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/audit_log.rs:query"
+    },
+    {
+      "method": "GET",
+      "path": "/api/audit/integrity",
+      "surface": "api",
+      "resource": "audit",
+      "requiredScope": "audit:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "root",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:audit_integrity"
+    },
+    {
+      "method": "GET",
       "path": "/login",
       "surface": "html",
       "resource": "ui.login",
