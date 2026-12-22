@@ -2,7 +2,7 @@ import { Archive, Check, Clock, RefreshCw, Settings2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -252,37 +252,38 @@ export function EmailArchivePage(props: WorkspacePageProps) {
           <StatusBadge tone="neutral" label={t('xpanelEmail.emailArchive.inactive')} />
         ),
     },
+  ], [data, locale, t])
+
+  const rowActions: readonly RowAction<ArchiveTableRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Settings2 className="size-3.5" />}
-            onClick={() => openConfigureDrawer(row)}
-          >
-            {t('xpanelEmail.emailArchive.configure')}
-          </Button>
-          {row.rule && row.rule.retentionDays > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              leadingIcon={<Clock className="size-3.5" />}
-              disabled={!data?.capabilities.retentionJobs}
-              loading={runningRetentionDomain === row.domain}
-              onClick={() => { void handleRunRetention(row.domain) }}
-            >
-              {t('xpanelEmail.emailArchive.runRetention')}
-            </Button>
-          )}
-        </div>
+      id: 'configure',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Settings2 className="size-3.5" />}
+          onClick={() => openConfigureDrawer(row)}
+        >
+          {t('xpanelEmail.emailArchive.configure')}
+        </Button>
       ),
     },
-  ], [data, locale, runningRetentionDomain, t])
+    {
+      id: 'retention',
+      action: row => row.rule && row.rule.retentionDays > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Clock className="size-3.5" />}
+          disabled={!data?.capabilities.retentionJobs}
+          loading={runningRetentionDomain === row.domain}
+          onClick={() => { void handleRunRetention(row.domain) }}
+        >
+          {t('xpanelEmail.emailArchive.runRetention')}
+        </Button>
+      ),
+    },
+  ]
 
   const editChoice = editDomain ? rows.find(r => r.domain === editDomain) : undefined
 
@@ -321,6 +322,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
         <DataTable
           rows={rows}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.domain}
           getRowLabel={r => r.domain}
           searchable

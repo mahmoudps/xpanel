@@ -134,6 +134,7 @@ export function RulesTab({ base, view, onChanged }: {
     {
       id: 'threshold',
       header: t('alerting.rules.colThreshold'),
+      className: 'max-sm:col-span-full',
       cell: ({ spec, rule }) => {
         if (!spec.bound) {
           return spec.windowMinutes
@@ -149,7 +150,7 @@ export function RulesTab({ base, view, onChanged }: {
         return (
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-sm text-muted">{direction}</span>
+              <span className="whitespace-nowrap text-sm text-muted">{direction}</span>
               <Input
                 className="w-24"
                 inputMode="decimal"
@@ -159,7 +160,7 @@ export function RulesTab({ base, view, onChanged }: {
                 aria-invalid={error !== null}
                 onChange={e => setThresholds(s => ({ ...s, [spec.id]: e.target.value }))}
               />
-              <span className="text-sm text-muted">{unit}</span>
+              <span className="whitespace-nowrap text-sm text-muted">{unit}</span>
             </div>
             {error ? <span className="text-sm text-bad" role="alert">{error}</span> : null}
           </div>
@@ -170,7 +171,7 @@ export function RulesTab({ base, view, onChanged }: {
       id: 'enabled',
       header: t('alerting.rules.colEnabled'),
       align: 'end',
-      mobileRole: 'actions',
+      mobileRole: 'metric',
       cell: ({ spec, rule }) => {
         if (spec.switch === 'ssh-login-alarm') {
           return (
@@ -185,8 +186,8 @@ export function RulesTab({ base, view, onChanged }: {
           return <StatusBadge tone={on ? 'ok' : 'neutral'} label={t(on ? 'alerting.rules.on' : 'alerting.rules.off')} />
         }
         return (
-          <Switch checked={rule.enabled} onCheckedChange={v => change(spec.id, { enabled: v })}
-            label={t('alerting.rules.enabledFor', { rule: ruleTitle(t, spec.id) })} />
+          <Switch checked={rule.enabled} onCheckedChange={v => change(spec.id, { enabled: v })} labelHidden
+            label={t('alerting.rules.enabledFor', { rule: ruleTitle(t, spec.id) })} className="justify-end" />
         )
       },
     },
@@ -197,27 +198,29 @@ export function RulesTab({ base, view, onChanged }: {
       {view.state === 'invalid' ? (
         <ErrorState tone="warn" title={t('alerting.rules.invalidTitle')} message={t('alerting.rules.invalidBody')} />
       ) : null}
-      <div className="flex flex-wrap items-center gap-4">
-        <p className="text-sm text-muted">
-          {view.editable
-            ? view.updatedAt
-              ? t('alerting.rules.updated', { at: formatDateTime(view.updatedAt, locale), by: view.updatedBy ?? '—' })
-              : t('alerting.rules.defaults')
-            : t('alerting.rules.readOnly')}
-        </p>
-        {view.editable ? (
-          <Button className="ms-auto" variant="primary" leadingIcon={<Save className="size-4" aria-hidden="true" />}
-            loading={saving} disabled={!dirty || hasErrors} onClick={requestSave}>
-            {t('alerting.rules.save')}
-          </Button>
-        ) : null}
-      </div>
       <DataTable
         rows={rows}
         columns={columns}
         getRowId={r => r.spec.id}
         getRowLabel={r => ruleTitle(t, r.spec.id)}
         pageSize={50}
+        toolbarExtra={(
+          <>
+            <p className="text-sm text-muted">
+              {view.editable
+                ? view.updatedAt
+                  ? t('alerting.rules.updated', { at: formatDateTime(view.updatedAt, locale), by: view.updatedBy ?? '—' })
+                  : t('alerting.rules.defaults')
+                : t('alerting.rules.readOnly')}
+            </p>
+            {view.editable ? (
+              <Button size="sm" variant="primary" leadingIcon={<Save className="size-4" aria-hidden="true" />}
+                loading={saving} disabled={!dirty || hasErrors} onClick={requestSave}>
+                {t('alerting.rules.save')}
+              </Button>
+            ) : null}
+          </>
+        )}
         scrollRegionLabel={t('alerting.tabs.rules')}
         emptyTitle={t('alerting.rules.emptyTitle')}
       />
