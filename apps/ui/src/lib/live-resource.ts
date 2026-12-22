@@ -22,6 +22,25 @@ export interface LiveResource<T> {
 }
 
 /**
+ * Which answers a view shows when its reads overlap: each one as it comes, also while a newer read
+ * runs, and never one older than what it shows. A first load an event overtook is still shown.
+ */
+export function readOrder() {
+  let started = 0
+  let shown = 0
+  return {
+    start: () => ++started,
+    accept: (seq: number) => {
+      if (seq < shown) return false
+      shown = seq
+      return true
+    },
+    /** A failure matters only when no newer read is on its way. */
+    isLatest: (seq: number) => seq === started,
+  }
+}
+
+/**
  * The one way a view loads server data: it loads once, then refetches when a matching live
  * event arrives, when the tab becomes visible again, when the event socket reconnects, and on a
  * modest interval while the socket is offline. Every refetch goes through the view's own loader,
@@ -38,23 +57,23 @@ export function useLiveResource<T>(
   const loaderRef = useRef(loader)
   loaderRef.current = loader
   const hasData = useRef(false)
-  const latest = useRef(0)
+  const [order] = useState(readOrder)
   const controllers = useRef(new Set<AbortController>())
 
   const fetchOnce = useCallback(async (first: boolean): Promise<void> => {
-    const seq = ++latest.current
+    const seq = order.start()
     const controller = new AbortController()
     controllers.current.add(controller)
     try {
       const result = await loaderRef.current(controller.signal)
-      if (controller.signal.aborted || seq !== latest.current) return
+      if (controller.signal.aborted || !order.accept(seq)) return
       hasData.current = true
       setData(result)
       setError(null)
       setStale(false)
       setLoading(false)
     } catch (err) {
-      if (controller.signal.aborted || seq !== latest.current) return
+      if (controller.signal.aborted || !order.isLatest(seq)) return
       if (err instanceof DOMException && err.name === 'AbortError') return
       if (first || !hasData.current) {
         setError(err instanceof Error ? err : new Error(String(err)))
@@ -65,7 +84,7 @@ export function useLiveResource<T>(
     } finally {
       controllers.current.delete(controller)
     }
-  }, [])
+  }, [order])
 
   const deps = options.deps ?? []
   useEffect(() => {

@@ -105,8 +105,9 @@ export class LiveRefreshController {
     const previous = this.#status
     this.#status = status
     if (status === 'connected') {
-      // Events sent while the socket was down are lost: catch up once.
-      if (previous !== null && previous !== 'connected') this.#onChange()
+      // Events sent while the socket was down may be lost: catch up once. The first connection
+      // starts from the session's own event number, so it has missed none.
+      if (previous === 'reconnecting') this.#onChange()
       if (!this.#opts.pollWhileConnected) return this.#stopPolling()
     }
     if (this.#pollTimer === null) {
