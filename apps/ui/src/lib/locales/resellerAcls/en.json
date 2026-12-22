@@ -1,0 +1,23 @@
+{
+  "groups": {
+    "accounts": "Accounts",
+    "plans": "Plans & limits",
+    "domains": "Domains & transfers"
+  },
+  "acls": {
+    "listAccounts": "List accounts",
+    "createAccount": "Create accounts",
+    "editAccount": "Modify accounts",
+    "suspendAccount": "Suspend accounts",
+    "terminateAccount": "Terminate accounts",
+    "changePlan": "Change plan",
+    "changePassword": "Change passwords",
+    "managePlans": "Manage plans",
+    "manageFeatureLists": "Feature lists",
+    "allowUnlimitedPlans": "Allow unlimited plans",
+    "allowOversell": "Allow overselling",
+    "manageDns": "Manage DNS",
+    "manageSsl": "Manage SSL/TLS",
+    "transfer": "Transfer accounts"
+  }
+}

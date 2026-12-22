@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { Bdi, Button, Dialog, ErrorState, Field, Select, StatusBadge } from '../../../components/index.ts'
 import { apiDelete, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
-import { bi, extractErrorMessage, type AccountRecord, type PlanRecord, type ResellerRecord } from './shared.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { extractErrorMessage, type AccountRecord, type PlanRecord, type ResellerRecord } from './shared.tsx'
+import './messages.ts'
 
 export type BulkChange = 'plan' | 'owner' | 'shell' | 'terminate'
 
@@ -55,31 +56,31 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
 
   const tooMany = accounts.length > BULK_LIMIT
   const title = {
-    plan: bi(locale, 'Change the plan of the selected accounts', 'تغيير خطة الحسابات المحددة'),
-    owner: bi(locale, 'Change the owner of the selected accounts', 'تغيير مالك الحسابات المحددة'),
-    shell: bi(locale, 'Change the shell of the selected accounts', 'تغيير الطرفية للحسابات المحددة'),
-    terminate: bi(locale, 'Terminate the selected accounts', 'إنهاء الحسابات المحددة'),
+    plan: translate(locale, 'xwhmAccounts.bulkChangeDialog.changePlanSelectedAccounts'),
+    owner: translate(locale, 'xwhmAccounts.bulkChangeDialog.changeOwnerSelectedAccounts'),
+    shell: translate(locale, 'xwhmAccounts.bulkChangeDialog.changeShellSelectedAccounts'),
+    terminate: translate(locale, 'xwhmAccounts.bulkChangeDialog.terminateSelectedAccounts'),
   }[change]
   const choices = {
     plan: plans.map(plan => ({ value: plan.id, label: plan.name })),
     owner: [{ value: ROOT, label: 'root' }, ...resellers.map(reseller => ({ value: reseller.id, label: reseller.username }))],
     shell: [
-      { value: 'none', label: bi(locale, 'No shell', 'دون طرفية') },
-      { value: 'jailed', label: bi(locale, 'Jailed shell', 'طرفية معزولة') },
+      { value: 'none', label: translate(locale, 'xwhmAccounts.bulkChangeDialog.noShell') },
+      { value: 'jailed', label: translate(locale, 'xwhmAccounts.bulkChangeDialog.jailedShell') },
     ],
     terminate: [],
   }[change]
   const label = {
-    plan: bi(locale, 'New plan', 'الخطة الجديدة'),
-    owner: bi(locale, 'New owner', 'المالك الجديد'),
-    shell: bi(locale, 'Shell access', 'صلاحية الطرفية'),
+    plan: translate(locale, 'xwhmAccounts.bulkChangeDialog.newPlan'),
+    owner: translate(locale, 'xwhmAccounts.bulkChangeDialog.newOwner'),
+    shell: translate(locale, 'xwhmAccounts.bulkChangeDialog.shellAccess'),
     terminate: '',
   }[change]
   const outcomeLabel = (outcome: BulkResult['results'][number]['outcome']) => ({
-    applied: bi(locale, 'Done', 'تم'),
-    refused: bi(locale, 'Refused, nothing changed', 'مرفوض دون أي تغيير'),
-    'review-required': bi(locale, 'Needs review', 'يحتاج إلى مراجعة'),
-    'not-attempted': bi(locale, 'Not attempted', 'لم يُنفّذ'),
+    applied: translate(locale, 'xwhmAccounts.bulkChangeDialog.done'),
+    refused: translate(locale, 'xwhmAccounts.bulkChangeDialog.refusedNothingChanged'),
+    'review-required': translate(locale, 'xwhmAccounts.bulkChangeDialog.needsReview'),
+    'not-attempted': translate(locale, 'xwhmAccounts.bulkChangeDialog.notAttempted'),
   })[outcome]
 
   const run = async () => {
@@ -108,7 +109,7 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
       title={title}
       description={
         change === 'terminate'
-          ? bi(locale, 'Their files, databases and mail are deleted. This cannot be undone.', 'تُحذف ملفاتها وقواعد بياناتها وبريدها، ولا يمكن التراجع عن ذلك.')
+          ? translate(locale, 'xwhmAccounts.bulkChangeDialog.theirFilesDatabasesMailDeleted')
           : undefined
       }
       footer={
@@ -123,7 +124,7 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
               disabled={tooMany || (change !== 'terminate' && !value) || error?.unknownOutcome}
               onClick={() => void run()}
             >
-              {change === 'terminate' ? bi(locale, 'Terminate accounts', 'إنهاء الحسابات') : bi(locale, 'Apply change', 'تطبيق التغيير')}
+              {change === 'terminate' ? translate(locale, 'xwhmAccounts.bulkChangeDialog.terminateAccounts') : translate(locale, 'xwhmAccounts.bulkChangeDialog.applyChange')}
             </Button>
           </>
         )
@@ -134,10 +135,10 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
         {tooMany && (
           <ErrorState
             tone="warn"
-            message={bi(locale, `Select at most ${formatNumber(BULK_LIMIT, locale)} accounts at once.`, `حدد ${formatNumber(BULK_LIMIT, locale)} حسابًا كحد أقصى في المرة الواحدة.`)}
+            message={translate(locale, 'xwhmAccounts.bulkChangeDialog.selectMostBulkLimitAccounts', { BULK_LIMIT: formatNumber(BULK_LIMIT, locale) })}
           />
         )}
-        <ul className="max-h-56 list-none space-y-2 overflow-y-auto p-0" aria-label={bi(locale, 'Selected accounts', 'الحسابات المحددة')}>
+        <ul className="max-h-56 list-none space-y-2 overflow-y-auto p-0" aria-label={translate(locale, 'xwhmAccounts.bulkChangeDialog.selectedAccounts')}>
           {accounts.map((account) => {
             const row = result?.results.find(item => item.accountId === account.id)
             return (

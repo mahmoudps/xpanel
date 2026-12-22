@@ -22,13 +22,9 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
-import {
-  bi,
-  buildBreadcrumbs,
-  extractErrorMessage,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 interface EnhancementDefinition {
   readonly id: string
@@ -159,7 +155,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Save failed', 'تعذر الحفظ'),
+        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -181,7 +177,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
             key: `plan:${planId}:${enhId}`,
             scope: 'plan',
             targetId: planId,
-            targetLabel: `${bi(locale, 'Plan', 'خطة')}: ${planMap.get(planId) ?? planId}`,
+            targetLabel: `${translate(locale, 'xwhmAccounts.accountEnhancements.plan')}: ${planMap.get(planId) ?? planId}`,
             enhancementId: enhId,
             enhancementLabel: defMap.get(enhId) ?? enhId,
             value: val,
@@ -194,7 +190,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
             key: `account:${accId}:${enhId}`,
             scope: 'account',
             targetId: accId,
-            targetLabel: `${bi(locale, 'Account', 'حساب')}: ${accMap.get(accId) ?? accId}`,
+            targetLabel: `${translate(locale, 'xwhmAccounts.accountEnhancements.account')}: ${accMap.get(accId) ?? accId}`,
             enhancementId: enhId,
             enhancementLabel: defMap.get(enhId) ?? enhId,
             value: val,
@@ -268,7 +264,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
     if (!def || !assignTargetId) return
     const val: true | number = def.kind === 'flag' ? true : Number(assignValue)
     if (def.kind === 'limit' && (!Number.isSafeInteger(val) || (val as number) < (def.min ?? 0) || (val as number) > (def.max ?? 1_000_000_000))) {
-      pushToast({ title: bi(locale, 'Invalid enhancement value', 'قيمة الترقية غير صالحة'), tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.accountEnhancements.invalidEnhancementValue'), tone: 'bad' })
       return
     }
 
@@ -276,7 +272,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       const ok = await saveRootDocument((doc) => {
         const map = assignScope === 'plan' ? doc.planAssignments : doc.accountAssignments
         map[assignTargetId] = { ...map[assignTargetId], [def.id]: val }
-      }, bi(locale, 'Enhancement assigned', 'تم تعيين الترقية'))
+      }, translate(locale, 'xwhmAccounts.accountEnhancements.enhancementAssigned'))
       if (ok) setAssignDialogOpen(false)
     } else if (resellerView) {
       setSaving(true)
@@ -286,12 +282,12 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           value: val,
           expectedRevision: resellerView.revision,
         })
-        pushToast({ title: bi(locale, 'Enhancement assigned', 'تم تعيين الترقية'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.accountEnhancements.enhancementAssigned'), tone: 'ok' })
         setAssignDialogOpen(false)
         await load()
       } catch (err) {
         const info = extractErrorMessage(err, locale)
-        pushToast({ title: bi(locale, 'Assignment failed', 'تعذر التعيين'), description: info.message, tone: 'bad' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.accountEnhancements.assignmentFailed'), description: info.message, tone: 'bad' })
       } finally {
         setSaving(false)
       }
@@ -306,7 +302,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         delete kept[row.enhancementId]
         if (Object.keys(kept).length > 0) map[row.targetId] = kept
         else delete map[row.targetId]
-      }, bi(locale, 'Assignment removed', 'تمت إزالة التعيين'))
+      }, translate(locale, 'xwhmAccounts.accountEnhancements.assignmentRemoved'))
     } else if (resellerView) {
       setSaving(true)
       try {
@@ -315,11 +311,11 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           value: null,
           expectedRevision: resellerView.revision,
         })
-        pushToast({ title: bi(locale, 'Assignment removed', 'تمت إزالة التعيين'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.accountEnhancements.assignmentRemoved'), tone: 'ok' })
         await load()
       } catch (err) {
         const info = extractErrorMessage(err, locale)
-        pushToast({ title: bi(locale, 'Removal failed', 'تعذرت الإزالة'), description: info.message, tone: 'bad' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.accountEnhancements.removalFailed'), description: info.message, tone: 'bad' })
       } finally {
         setSaving(false)
       }
@@ -329,21 +325,21 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
   const assignmentColumns = useMemo<DataTableColumn<AssignmentRow>[]>(() => [
     {
       id: 'target',
-      header: bi(locale, 'Target', 'الهدف'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.target'),
       sortValue: r => r.targetLabel,
       mobileRole: 'primary',
       cell: r => <span className="font-medium text-text"><Bdi>{r.targetLabel}</Bdi></span>,
     },
     {
       id: 'enhancement',
-      header: bi(locale, 'Enhancement', 'الترقية'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.enhancement'),
       sortValue: r => r.enhancementLabel,
       mobileRole: 'secondary',
       cell: r => r.enhancementLabel,
     },
     {
       id: 'value',
-      header: bi(locale, 'Value', 'القيمة'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.value'),
       mobileRole: 'metric',
       cell: r => r.value === true
         ? <StatusBadge tone="ok" label={t('common.enabled')} />
@@ -372,19 +368,19 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
     },
     {
       id: 'label',
-      header: bi(locale, 'Label', 'الاسم'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.label'),
       sortValue: r => r.label,
       mobileRole: 'primary',
       cell: r => <span className="font-semibold text-text">{r.label}</span>,
     },
     {
       id: 'kind',
-      header: bi(locale, 'Type', 'النوع'),
-      cell: r => r.kind === 'flag' ? bi(locale, 'Toggle (On/Off)', 'مفتاح (تشغيل/إيقاف)') : bi(locale, 'Numeric limit', 'حد رقمي'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.type'),
+      cell: r => r.kind === 'flag' ? translate(locale, 'xwhmAccounts.accountEnhancements.toggleOff') : translate(locale, 'xwhmAccounts.accountEnhancements.numericLimit'),
     },
     {
       id: 'range',
-      header: bi(locale, 'Range', 'النطاق'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.range'),
       mobileRole: 'metric',
       cell: r => r.kind === 'flag' ? '—' : <span className="font-mono tabular-nums"><Bdi>{formatNumber(r.min ?? 0, locale)} – {formatNumber(r.max ?? 0, locale)}</Bdi></span>,
     },
@@ -421,27 +417,27 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
   const limitColumns = useMemo<DataTableColumn<ResellerLimitRow>[]>(() => [
     {
       id: 'reseller',
-      header: bi(locale, 'Reseller', 'الموزع'),
+      header: translate(locale, 'xwhmAccounts.common.reseller'),
       sortValue: r => r.resellerUsername,
       mobileRole: 'primary',
       cell: r => <span className="font-mono font-semibold text-text"><Bdi>{r.resellerUsername}</Bdi></span>,
     },
     {
       id: 'enhancement',
-      header: bi(locale, 'Enhancement', 'الترقية'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.enhancement'),
       sortValue: r => r.enhancementLabel,
       mobileRole: 'secondary',
       cell: r => r.enhancementLabel,
     },
     {
       id: 'limit',
-      header: bi(locale, 'Cap', 'الحد'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.cap'),
       mobileRole: 'metric',
-      cell: r => r.limit === null ? bi(locale, 'Unlimited', 'غير محدود') : <span className="tabular-nums"><Bdi>{formatNumber(r.limit, locale)}</Bdi></span>,
+      cell: r => r.limit === null ? translate(locale, 'xwhmAccounts.common.unlimited') : <span className="tabular-nums"><Bdi>{formatNumber(r.limit, locale)}</Bdi></span>,
     },
     {
       id: 'used',
-      header: bi(locale, 'In use', 'المستخدم'),
+      header: translate(locale, 'xwhmAccounts.accountEnhancements.use'),
       numeric: true,
       cell: r => <span className="tabular-nums"><Bdi>{formatNumber(r.used, locale)}</Bdi></span>,
     },
@@ -461,7 +457,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               delete kept[r.enhancementId]
               if (Object.keys(kept).length > 0) doc.resellerLimits[r.resellerId] = kept
               else delete doc.resellerLimits[r.resellerId]
-            }, bi(locale, 'Reseller limit removed', 'تمت إزالة حد الموزع'))
+            }, translate(locale, 'xwhmAccounts.accountEnhancements.resellerLimitRemoved'))
           }}
         >
           {t('common.delete')}
@@ -480,7 +476,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={rootView?.state === 'invalid' ? 'host-gated' : (page.disposition ?? 'verified')} />}
         primaryAction={{
-          label: bi(locale, 'Assign enhancement', 'تعيين ترقية'),
+          label: translate(locale, 'xwhmAccounts.accountEnhancements.assignEnhancement'),
           icon: <Plus className="size-4" />,
           disabled: definitions.length === 0,
           onClick: openAssignDialog,
@@ -488,7 +484,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         secondaryActions={isRoot ? [
           {
             id: 'new-def',
-            label: bi(locale, 'Define enhancement', 'تعريف ترقية جديدة'),
+            label: translate(locale, 'xwhmAccounts.accountEnhancements.defineEnhancement'),
             icon: <Plus className="size-4" />,
             onSelect: () => {
               setDefId('')
@@ -501,7 +497,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           },
           {
             id: 'new-limit',
-            label: bi(locale, 'Set reseller limit', 'تعيين حد موزع'),
+            label: translate(locale, 'xwhmAccounts.accountEnhancements.setResellerLimit'),
             icon: <Plus className="size-4" />,
             disabled: definitions.length === 0 || (rootView?.directory.resellers.length ?? 0) === 0,
             onSelect: () => {
@@ -524,7 +520,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           items={[
             {
               value: 'assignments',
-              label: bi(locale, 'Assignments', 'التعيينات'),
+              label: translate(locale, 'xwhmAccounts.accountEnhancements.assignments'),
               content: (
                 <DataTable
                   rows={assignmentRows}
@@ -532,14 +528,14 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                   getRowId={r => r.key}
                   getRowLabel={r => r.targetLabel}
                   searchable
-                  emptyTitle={bi(locale, 'No enhancement assignments yet', 'لا توجد تعيينات ترقية بعد')}
-                  emptyDescription={bi(locale, 'Define an enhancement first, then assign it to plans or accounts.', 'عرّف ترقية أولًا ثم عيّنها للخطط أو الحسابات.')}
+                  emptyTitle={translate(locale, 'xwhmAccounts.accountEnhancements.noEnhancementAssignmentsYet')}
+                  emptyDescription={translate(locale, 'xwhmAccounts.accountEnhancements.defineEnhancementFirstAssignPlans')}
                 />
               ),
             },
             {
               value: 'definitions',
-              label: bi(locale, 'Definitions', 'التعريفات'),
+              label: translate(locale, 'xwhmAccounts.accountEnhancements.definitions'),
               content: (
                 <DataTable
                   rows={definitions}
@@ -561,16 +557,16 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                         setDefDialogOpen(true)
                       }}
                     >
-                      {bi(locale, 'Define enhancement', 'تعريف ترقية')}
+                      {translate(locale, 'xwhmAccounts.accountEnhancements.defineEnhancementButton')}
                     </Button>
                   }
-                  emptyTitle={bi(locale, 'No enhancements defined', 'لا توجد ترقيات معرّفة')}
+                  emptyTitle={translate(locale, 'xwhmAccounts.accountEnhancements.noEnhancementsDefined')}
                 />
               ),
             },
             {
               value: 'limits',
-              label: bi(locale, 'Reseller limits', 'حدود الموزعين'),
+              label: translate(locale, 'xwhmAccounts.accountEnhancements.resellerLimits'),
               content: (
                 <DataTable
                   rows={resellerLimitRows}
@@ -578,7 +574,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                   getRowId={r => r.key}
                   getRowLabel={r => r.resellerUsername}
                   searchable
-                  emptyTitle={bi(locale, 'No reseller caps configured', 'لا توجد حدود مخصصة للموزعين')}
+                  emptyTitle={translate(locale, 'xwhmAccounts.accountEnhancements.noResellerCapsConfigured')}
                 />
               ),
             },
@@ -591,15 +587,15 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           getRowId={r => r.key}
           getRowLabel={r => r.targetLabel}
           searchable
-          emptyTitle={bi(locale, 'No account enhancements assigned', 'لا توجد ترقيات معينة للحسابات')}
-          emptyDescription={bi(locale, 'Assign available enhancements granted by root to your owned accounts.', 'عيّن الترقيات المتاحة الممنوحة من المدير العام لحساباتك.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.accountEnhancements.noAccountEnhancementsAssigned')}
+          emptyDescription={translate(locale, 'xwhmAccounts.accountEnhancements.assignAvailableEnhancementsGrantedRoot')}
         />
       )}
 
       <Dialog
         open={defDialogOpen}
         onOpenChange={(open) => { if (!open && !saving) setDefDialogOpen(false) }}
-        title={bi(locale, 'Enhancement definition', 'تعريف الترقية')}
+        title={translate(locale, 'xwhmAccounts.accountEnhancements.enhancementDefinition')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setDefDialogOpen(false)} disabled={saving}>
@@ -618,7 +614,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                   const idx = doc.definitions.findIndex(d => d.id === id)
                   if (idx >= 0) doc.definitions[idx] = def
                   else doc.definitions.push(def)
-                }, bi(locale, 'Enhancement saved', 'تم حفظ الترقية'))
+                }, translate(locale, 'xwhmAccounts.accountEnhancements.enhancementSaved'))
                 if (ok) setDefDialogOpen(false)
               }}
             >
@@ -628,33 +624,33 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         }
       >
         <div className="ds-form">
-          <Field label="ID" required hint={bi(locale, 'Lowercase letters, digits, hyphens.', 'حروف إنجليزية صغيرة وأرقام وشرطات.')}>
+          <Field label="ID" required hint={translate(locale, 'xwhmAccounts.accountEnhancements.lowercaseLettersDigitsHyphens')}>
             {({ id, describedBy }) => (
               <Input id={id} aria-describedby={describedBy} technicalLtr maxLength={48} value={defId} onChange={e => setDefId(e.target.value)} />
             )}
           </Field>
-          <Field label={bi(locale, 'Label', 'الاسم')} required>
+          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.label')} required>
             {({ id }) => <Input id={id} maxLength={80} value={defLabel} onChange={e => setDefLabel(e.target.value)} />}
           </Field>
-          <Field label={bi(locale, 'Kind', 'النوع')}>
+          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.kind')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={defKind}
                 onValueChange={v => setDefKind(v as 'flag' | 'limit')}
                 options={[
-                  { value: 'flag', label: bi(locale, 'On or off', 'تشغيل أو إيقاف') },
-                  { value: 'limit', label: bi(locale, 'Numeric range', 'نطاق رقمي') },
+                  { value: 'flag', label: translate(locale, 'xwhmAccounts.accountEnhancements.off') },
+                  { value: 'limit', label: translate(locale, 'xwhmAccounts.accountEnhancements.numericRange') },
                 ]}
               />
             )}
           </Field>
           {defKind === 'limit' && (
             <div className="grid grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Minimum', 'الحد الأدنى')}>
+              <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.minimum')}>
                 {({ id }) => <Input id={id} type="number" technicalLtr value={defMin} onChange={e => setDefMin(e.target.value)} />}
               </Field>
-              <Field label={bi(locale, 'Maximum', 'الحد الأقصى')}>
+              <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.maximum')}>
                 {({ id }) => <Input id={id} type="number" technicalLtr value={defMax} onChange={e => setDefMax(e.target.value)} />}
               </Field>
             </div>
@@ -665,7 +661,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       <Dialog
         open={assignDialogOpen}
         onOpenChange={(open) => { if (!open && !saving) setAssignDialogOpen(false) }}
-        title={bi(locale, 'Assign enhancement', 'تعيين ترقية')}
+        title={translate(locale, 'xwhmAccounts.accountEnhancements.assignEnhancement')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAssignDialogOpen(false)} disabled={saving}>
@@ -679,7 +675,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       >
         <div className="ds-form">
           {isRoot && rootView && (
-            <Field label={bi(locale, 'Assign to', 'تعيين إلى')}>
+            <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.assign')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -690,14 +686,14 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                     setAssignTargetId(nextScope === 'plan' ? (rootView.directory.plans[0]?.id ?? '') : (rootView.directory.accounts[0]?.id ?? ''))
                   }}
                   options={[
-                    { value: 'plan', label: bi(locale, 'Plan', 'خطة') },
-                    { value: 'account', label: bi(locale, 'Account', 'حساب') },
+                    { value: 'plan', label: translate(locale, 'xwhmAccounts.accountEnhancements.plan') },
+                    { value: 'account', label: translate(locale, 'xwhmAccounts.accountEnhancements.account') },
                   ]}
                 />
               )}
             </Field>
           )}
-          <Field label={assignScope === 'plan' ? bi(locale, 'Plan', 'الخطة') : bi(locale, 'Account', 'الحساب')}>
+          <Field label={assignScope === 'plan' ? translate(locale, 'xwhmAccounts.common.plan') : translate(locale, 'xwhmAccounts.common.account')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -713,7 +709,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Enhancement', 'الترقية')}>
+          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.enhancement')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -724,7 +720,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
             )}
           </Field>
           {definitions.find(d => d.id === assignEnhId)?.kind === 'limit' && (
-            <Field label={bi(locale, 'Value', 'القيمة')}>
+            <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.value')}>
               {({ id }) => <Input id={id} type="number" technicalLtr value={assignValue} onChange={e => setAssignValue(e.target.value)} />}
             </Field>
           )}
@@ -734,7 +730,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       <Dialog
         open={limitDialogOpen}
         onOpenChange={(open) => { if (!open && !saving) setLimitDialogOpen(false) }}
-        title={bi(locale, 'Set reseller enhancement limit', 'تعيين حد الترقية للموزع')}
+        title={translate(locale, 'xwhmAccounts.accountEnhancements.setResellerEnhancementLimit')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setLimitDialogOpen(false)} disabled={saving}>
@@ -748,7 +744,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                 const parsed = limitValue.trim() === '' ? null : Number(limitValue)
                 const ok = await saveRootDocument((doc) => {
                   doc.resellerLimits[limitResellerId] = { ...doc.resellerLimits[limitResellerId], [limitEnhId]: parsed }
-                }, bi(locale, 'Reseller limit saved', 'تم حفظ حد الموزع'))
+                }, translate(locale, 'xwhmAccounts.accountEnhancements.resellerLimitSaved'))
                 if (ok) setLimitDialogOpen(false)
               }}
             >
@@ -758,7 +754,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Reseller', 'الموزع')}>
+          <Field label={translate(locale, 'xwhmAccounts.common.reseller')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -768,7 +764,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Enhancement', 'الترقية')}>
+          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.enhancement')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -779,7 +775,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
             )}
           </Field>
           <Field
-            label={bi(locale, 'Max accounts (blank = unlimited)', 'الحد الأقصى للحسابات (فارغ = غير محدود)')}
+            label={translate(locale, 'xwhmAccounts.accountEnhancements.maxAccountsBlankUnlimited')}
           >
             {({ id }) => <Input id={id} type="number" technicalLtr value={limitValue} onChange={e => setLimitValue(e.target.value)} />}
           </Field>
@@ -789,8 +785,8 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       <ConfirmDialog
         open={deleteDefTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteDefTarget(null) }}
-        title={bi(locale, 'Delete enhancement', 'حذف الترقية')}
-        description={bi(locale, 'The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them. This cannot be undone.', 'تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه. لا يمكن التراجع.')}
+        title={translate(locale, 'xwhmAccounts.accountEnhancements.deleteEnhancement')}
+        description={translate(locale, 'xwhmAccounts.accountEnhancements.enhancementAssignmentsResellerLimitsDeleted')}
         targetLabel={deleteDefTarget?.label}
         destructive
         confirmLabel={t('common.delete')}
@@ -804,7 +800,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                 if (Object.keys(values).length === 0) delete map[targetId]
               }
             }
-          }, bi(locale, 'Enhancement deleted', 'تم حذف الترقية'))
+          }, translate(locale, 'xwhmAccounts.accountEnhancements.enhancementDeleted'))
         }}
       />
     </div>

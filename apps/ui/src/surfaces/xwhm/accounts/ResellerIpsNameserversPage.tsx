@@ -17,16 +17,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPatch } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  buildBreadcrumbs,
-  extractErrorMessage,
-  type ResellerRecord,
-  type ServerIpRecord,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type ResellerRecord, type ServerIpRecord, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 export default function ResellerIpsNameserversPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -79,7 +73,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
       })
       setEditing(null)
       pushToast({
-        title: bi(locale, 'Reseller IPs & nameservers saved', 'تم حفظ عناوين IP وخوادم الأسماء'),
+        title: translate(locale, 'xwhmAccounts.resellerIpsNameservers.resellerIpsNameserversSaved'),
         description: editing.username,
         tone: 'ok',
       })
@@ -87,7 +81,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Save failed', 'تعذر الحفظ'),
+        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -99,7 +93,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
   const sharedIpOptions = useMemo(() => {
     const shared = ipPool.filter(ip => ip.version === 4 && ip.role === 'shared' && !ip.reserved)
     return [
-      { value: '__default__', label: bi(locale, 'Server default', 'افتراضي الخادم') },
+      { value: '__default__', label: translate(locale, 'xwhmAccounts.resellerIpsNameservers.serverDefault') },
       ...shared.map(ip => ({ value: ip.address, label: ip.address })),
     ]
   }, [ipPool, locale])
@@ -107,24 +101,24 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
   const columns = useMemo<DataTableColumn<ResellerRecord>[]>(() => [
     {
       id: 'username',
-      header: bi(locale, 'Reseller', 'الموزع'),
+      header: translate(locale, 'xwhmAccounts.common.reseller'),
       sortValue: r => r.username,
       mobileRole: 'primary',
       cell: r => <span className="font-mono font-semibold text-text"><Bdi>{r.username}</Bdi></span>,
     },
     {
       id: 'sharedIp',
-      header: bi(locale, 'Main shared IP', 'عنوان IP المشترك'),
+      header: translate(locale, 'xwhmAccounts.resellerIpsNameservers.mainSharedIp'),
       mobileRole: 'secondary',
       cell: r => (
         <span className="font-mono text-[13px]">
-          {r.sharedIp ? <Bdi>{r.sharedIp}</Bdi> : bi(locale, 'Server default', 'افتراضي الخادم')}
+          {r.sharedIp ? <Bdi>{r.sharedIp}</Bdi> : translate(locale, 'xwhmAccounts.resellerIpsNameservers.serverDefault')}
         </span>
       ),
     },
     {
       id: 'delegatedIps',
-      header: bi(locale, 'Delegated IPs', 'عناوين IP المفوضة'),
+      header: translate(locale, 'xwhmAccounts.resellerIpsNameservers.delegatedIps'),
       cell: r => r.delegatedIps.length > 0 ? (
         <div className="flex flex-wrap gap-1">
           {r.delegatedIps.map(ip => (
@@ -137,7 +131,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
     },
     {
       id: 'nameservers',
-      header: bi(locale, 'Nameservers', 'خوادم الأسماء'),
+      header: translate(locale, 'xwhmAccounts.resellerIpsNameservers.nameservers'),
       mobileRole: 'metric',
       cell: r => r.nameservers.length > 0 ? (
         <div className="space-y-0.5 font-mono text-[12px]">
@@ -157,7 +151,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
           {t('common.edit')}
         </Button>
       ) : (
-        <StatusBadge tone="neutral" label={bi(locale, 'Read only', 'للقراءة فقط')} />
+        <StatusBadge tone="neutral" label={translate(locale, 'xwhmAccounts.common.readOnly')} />
       ),
     },
   ], [locale, t, isRoot, openEditor])
@@ -172,7 +166,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
         primaryAction={isRoot && resellers.length > 0 ? {
-          label: bi(locale, 'Review & apply', 'مراجعة وتطبيق'),
+          label: translate(locale, 'xwhmAccounts.resellerIpsNameservers.reviewApply'),
           icon: <Save className="size-4" />,
           onClick: () => {
             if (resellers[0]) openEditor(resellers[0])
@@ -196,8 +190,8 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
               {t('common.refresh')}
             </Button>
           }
-          emptyTitle={bi(locale, 'No resellers found', 'لا يوجد موزعون')}
-          emptyDescription={bi(locale, 'Reseller IP delegations and custom nameservers will appear here.', 'سيظهر هنا تفويض عناوين IP وخوادم الأسماء للموزعين.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.resellerIpsNameservers.noResellersFound')}
+          emptyDescription={translate(locale, 'xwhmAccounts.resellerIpsNameservers.resellerIpDelegationsCustomNameservers')}
         />
       )}
 
@@ -205,7 +199,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
         open={editing !== null}
         onOpenChange={(open) => { if (!open) setEditing(null) }}
         title={editing ? editing.username : ''}
-        description={bi(locale, 'Configure shared IP, delegated IP pool, and default nameservers.', 'اضبط عنوان IP المشترك وعناوين IP المفوضة وخوادم الأسماء الافتراضية.')}
+        description={translate(locale, 'xwhmAccounts.resellerIpsNameservers.configureSharedIpDelegatedIp')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditing(null)} disabled={saving}>
@@ -219,7 +213,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
       >
         {editing && (
           <div className="ds-form">
-            <Field label={bi(locale, 'Shared IP for new accounts', 'عنوان IP المشترك للحسابات الجديدة')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellerIpsNameservers.sharedIpNewAccounts')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -230,8 +224,8 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
               )}
             </Field>
             <Field
-              label={bi(locale, 'Delegated IP addresses (one per line)', 'عناوين IP المفوضة (عنوان في كل سطر)')}
-              hint={bi(locale, 'IPv4 or IPv6 addresses this reseller may assign to accounts.', 'عناوين IPv4 أو IPv6 التي يحق للموزع تعيينها للحسابات.')}
+              label={translate(locale, 'xwhmAccounts.resellerIpsNameservers.delegatedIpAddressesOnePer')}
+              hint={translate(locale, 'xwhmAccounts.resellerIpsNameservers.ipv4Ipv6AddressesResellerMay')}
             >
               {({ id, describedBy }) => (
                 <textarea
@@ -246,8 +240,8 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
               )}
             </Field>
             <Field
-              label={bi(locale, 'Nameservers (one per line)', 'خوادم الأسماء (خادم في كل سطر)')}
-              hint={bi(locale, 'Used for new zones created by this reseller.', 'تُستخدم للمناطق الجديدة التي ينشئها هذا الموزع.')}
+              label={translate(locale, 'xwhmAccounts.resellerIpsNameservers.nameserversOnePerLine')}
+              hint={translate(locale, 'xwhmAccounts.resellerIpsNameservers.usedNewZonesCreatedReseller')}
             >
               {({ id, describedBy }) => (
                 <textarea

@@ -21,19 +21,10 @@ import {
 import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  buildBreadcrumbs,
-  effectiveAccountBandwidthLimit,
-  extractErrorMessage,
-  formatMibLimit,
-  type AccountRecord,
-  type LimitValue,
-  type PlanRecord,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { buildBreadcrumbs, effectiveAccountBandwidthLimit, extractErrorMessage, formatMibLimit, type AccountRecord, type LimitValue, type PlanRecord, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 interface BandwidthTotals {
   readonly count: number
@@ -141,11 +132,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     if (!bwResult.ok) return extractErrorMessage(bwResult.err, locale)
     if (isValidBandwidthReport(bwResult.data)) return null
     return {
-      message: bi(
-        locale,
-        'Live bandwidth metering data is unavailable from the host agent.',
-        'بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.',
-      ),
+      message: translate(locale, 'xwhmAccounts.bandwidth.liveBandwidthMeteringDataUnavailable'),
       unknownOutcome: false,
     }
   }, [bwResult, locale])
@@ -204,7 +191,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
       nextVal = null
     } else if (trimmed === 'unlimited') {
       if (!canUnlimited) {
-        pushToast({ title: bi(locale, 'Unlimited limit requires privilege', 'الحد غير المحدود يتطلب صلاحية'), tone: 'bad' })
+        pushToast({ title: translate(locale, 'xwhmAccounts.bandwidth.unlimitedLimitRequiresPrivilege'), tone: 'bad' })
         return
       }
       nextVal = 'unlimited'
@@ -212,8 +199,8 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
       nextVal = Number(trimmed)
     } else {
       pushToast({
-        title: bi(locale, 'Invalid limit', 'قيمة الحد غير صالحة'),
-        description: bi(locale, 'Enter MiB/month (>= 1), "unlimited", or blank to reset to plan.', 'أدخل القيمة بالميغابايت/شهر، أو "unlimited"، أو اتركه فارغًا للعودة لحد الخطة.'),
+        title: translate(locale, 'xwhmAccounts.bandwidth.invalidLimit'),
+        description: translate(locale, 'xwhmAccounts.bandwidth.enterMibMonth1Unlimited'),
         tone: 'bad',
       })
       return
@@ -225,7 +212,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         resources: { bandwidthMbMonth: nextVal },
       })
       pushToast({
-        title: bi(locale, 'Bandwidth limit updated', 'تم تحديث حد النطاق الترددي'),
+        title: translate(locale, 'xwhmAccounts.bandwidth.bandwidthLimitUpdated'),
         description: editingRow.username,
         tone: 'ok',
       })
@@ -234,7 +221,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Update failed', 'تعذر التحديث'),
+        title: translate(locale, 'xwhmAccounts.common.updateFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -247,7 +234,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     try {
       await apiPost('/api/accounts/bandwidth/relief', { accounts: rows.map(r => r.accountId) })
       pushToast({
-        title: bi(locale, 'Bandwidth relief granted until the end of today (UTC)', 'مُنح الإعفاء حتى نهاية اليوم بتوقيت UTC'),
+        title: translate(locale, 'xwhmAccounts.bandwidth.bandwidthReliefGrantedUntilEnd'),
         description: rows.map(r => r.username).join(', '),
         tone: 'ok',
       })
@@ -255,7 +242,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not grant relief', 'تعذر منح الإعفاء'),
+        title: translate(locale, 'xwhmAccounts.bandwidth.couldNotGrantRelief'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -265,7 +252,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
   const columns = useMemo<DataTableColumn<CombinedBandwidthRow>[]>(() => [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmAccounts.common.account'),
       sortValue: r => r.username,
       mobileRole: 'primary',
       cell: r => (
@@ -281,7 +268,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     },
     {
       id: 'usage',
-      header: bi(locale, 'Monthly usage', 'الاستهلاك الشهري'),
+      header: translate(locale, 'xwhmAccounts.bandwidth.monthlyUsage'),
       sortValue: r => r.totalBytes ?? -1,
       numeric: true,
       mobileRole: 'metric',
@@ -292,7 +279,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
           </div>
           {r.totalBytes !== null && (
             <div className="text-[12px] leading-[18px] text-muted tabular-nums">
-              {bi(locale, 'Web', 'ويب')}: <Bdi>{r.webBytes !== null ? formatBytes(r.webBytes, locale) : '—'}</Bdi> · {bi(locale, 'Mail', 'بريد')}: <Bdi>{r.mailBytes !== null ? formatBytes(r.mailBytes, locale) : '—'}</Bdi>
+              {translate(locale, 'xwhmAccounts.bandwidth.web')}: <Bdi>{r.webBytes !== null ? formatBytes(r.webBytes, locale) : '—'}</Bdi> · {translate(locale, 'xwhmAccounts.bandwidth.mail')}: <Bdi>{r.mailBytes !== null ? formatBytes(r.mailBytes, locale) : '—'}</Bdi>
             </div>
           )}
         </div>
@@ -300,7 +287,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     },
     {
       id: 'limit',
-      header: bi(locale, 'Monthly limit', 'الحد الشهري'),
+      header: translate(locale, 'xwhmAccounts.bandwidth.monthlyLimit'),
       sortValue: r => (r.limitMb === 'unlimited' ? Number.MAX_SAFE_INTEGER : (r.limitMb ?? -1)),
       mobileRole: 'secondary',
       cell: r => (
@@ -309,7 +296,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
             <Bdi>{formatMibLimit(r.limitMb, locale)}</Bdi>
           </span>
           {r.customLimit && (
-            <StatusBadge tone="info" label={bi(locale, 'Custom', 'مخصص')} />
+            <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.bandwidth.custom')} />
           )}
         </div>
       ),
@@ -327,19 +314,19 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
               ? 'ok'
               : 'neutral'
         const label = r.limitState === 'over'
-          ? bi(locale, 'Over limit', 'متجاوز للحد')
+          ? translate(locale, 'xwhmAccounts.bandwidth.overLimit')
           : r.limitState === 'near'
-            ? bi(locale, 'Near limit', 'قريب من الحد')
+            ? translate(locale, 'xwhmAccounts.bandwidth.nearLimit')
             : r.limitState === 'unlimited'
-              ? bi(locale, 'Unlimited', 'غير محدود')
+              ? translate(locale, 'xwhmAccounts.common.unlimited')
               : r.limitState === 'within'
-                ? (r.usedPercent !== null ? formatPercent(r.usedPercent, locale) : bi(locale, 'Within limit', 'ضمن الحد'))
-                : bi(locale, 'Unmeasured', 'غير مقاس')
+                ? (r.usedPercent !== null ? formatPercent(r.usedPercent, locale) : translate(locale, 'xwhmAccounts.bandwidth.withinLimit'))
+                : translate(locale, 'xwhmAccounts.bandwidth.unmeasured')
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             <StatusBadge tone={tone} label={label} />
-            {r.limited && <StatusBadge tone="bad" label={bi(locale, 'Limited', 'مقيد')} />}
-            {r.reliefThrough && <StatusBadge tone="info" label={bi(locale, `Relief: ${r.reliefThrough}`, `إعفاء: ${r.reliefThrough}`)} />}
+            {r.limited && <StatusBadge tone="bad" label={translate(locale, 'xwhmAccounts.bandwidth.limited')} />}
+            {r.reliefThrough && <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.bandwidth.reliefReliefthrough', { reliefThrough: r.reliefThrough })} />}
           </div>
         )
       },
@@ -371,13 +358,13 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     return [
       {
         id: 'reset',
-        label: bi(locale, 'Reset custom limits', 'إعادة ضبط الحدود المخصصة'),
+        label: translate(locale, 'xwhmAccounts.bandwidth.resetCustomLimits'),
         variant: 'secondary',
         onAction: selected => setResetTargets(selected),
       },
       {
         id: 'relief',
-        label: bi(locale, 'Grant today relief', 'منح إعفاء اليوم'),
+        label: translate(locale, 'xwhmAccounts.bandwidth.grantTodayRelief'),
         variant: 'secondary',
         onAction: (selected) => { void handleRelief(selected) },
       },
@@ -398,11 +385,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
             detail={
               // The host-gated reason sits beside the status pill, not in a banner above the table.
               !error && !bandwidthError && isRoot && report?.state === 'unavailable'
-                ? bi(
-                    locale,
-                    'Bandwidth telemetry is currently unavailable from the host metering ledger.',
-                    'قياسات النطاق الترددي غير متاحة حاليًا من سجل القياس على الخادم.',
-                  )
+                ? translate(locale, 'xwhmAccounts.bandwidth.bandwidthTelemetryCurrentlyUnavailableHost')
                 : undefined
             }
           />
@@ -429,7 +412,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
           selectable={isRoot}
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={bi(locale, 'Search account or domain...', 'ابحث بالحساب أو النطاق...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.common.searchAccountDomain')}
           searchMatcher={(r, q) => r.username.toLowerCase().includes(q) || r.domain.toLowerCase().includes(q)}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-3">
@@ -445,12 +428,12 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
                   value={stateFilter}
                   onValueChange={setStateFilter}
                   options={[
-                    { value: 'all', label: bi(locale, 'All accounts', 'كل الحسابات') },
-                    { value: 'over', label: bi(locale, 'Over limit', 'متجاوز للحد') },
-                    { value: 'near', label: bi(locale, 'Near limit', 'قريب من الحد') },
-                    { value: 'within', label: bi(locale, 'Within limit', 'ضمن الحد') },
-                    { value: 'custom', label: bi(locale, 'Custom limits', 'حدود مخصصة') },
-                    { value: 'unmeasured', label: bi(locale, 'Unmeasured', 'غير مقاس') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
+                    { value: 'over', label: translate(locale, 'xwhmAccounts.bandwidth.overLimit') },
+                    { value: 'near', label: translate(locale, 'xwhmAccounts.bandwidth.nearLimit') },
+                    { value: 'within', label: translate(locale, 'xwhmAccounts.bandwidth.withinLimit') },
+                    { value: 'custom', label: translate(locale, 'xwhmAccounts.bandwidth.customLimits') },
+                    { value: 'unmeasured', label: translate(locale, 'xwhmAccounts.bandwidth.unmeasured') },
                   ]}
                 />
               </div>
@@ -459,8 +442,8 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
               </Button>
             </div>
           }
-          emptyTitle={bi(locale, 'No bandwidth rows', 'لا توجد بيانات نطاق ترددي')}
-          emptyDescription={bi(locale, 'Accounts will appear here once provisioned.', 'ستظهر الحسابات هنا بعد إنشائها.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.bandwidth.noBandwidthRows')}
+          emptyDescription={translate(locale, 'xwhmAccounts.bandwidth.accountsAppearHereOnceProvisioned')}
         />
       )}
 
@@ -483,8 +466,8 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         {editingRow && (
           <div className="ds-form">
             <Field
-              label={bi(locale, 'Monthly bandwidth limit (MiB)', 'حد النطاق الترددي الشهري (MiB)')}
-              hint={bi(locale, 'Enter MiB/month, "unlimited", or leave empty to inherit plan default.', 'أدخل القيمة بالميغابايت/شهر، أو "unlimited"، أو اتركه فارغًا لاستخدام حد الخطة.')}
+              label={translate(locale, 'xwhmAccounts.bandwidth.monthlyBandwidthLimitMib')}
+              hint={translate(locale, 'xwhmAccounts.bandwidth.enterMibMonthUnlimitedLeave')}
             >
               {({ id, describedBy }) => (
                 <Input
@@ -504,15 +487,15 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
       <ConfirmDialog
         open={resetTargets !== null}
         onOpenChange={(open) => { if (!open) setResetTargets(null) }}
-        title={bi(locale, 'Reset custom bandwidth limits', 'إعادة ضبط حدود النطاق الترددي المخصصة')}
-        description={bi(locale, 'The custom limits are deleted and these accounts use the limit of their plan. Sites over that limit stop. The old limits cannot be brought back.', 'تُحذف الحدود المخصصة وتعمل هذه الحسابات بحد خطتها. تتوقف المواقع التي تجاوزت هذا الحد، ولا يمكن إعادة الحدود القديمة.')}
+        title={translate(locale, 'xwhmAccounts.bandwidth.resetCustomBandwidthLimits')}
+        description={translate(locale, 'xwhmAccounts.bandwidth.customLimitsDeletedAccountsUse')}
         targetLabel={resetTargets?.map(r => r.username).join(', ')}
-        confirmLabel={bi(locale, 'Reset', 'إعادة الضبط')}
+        confirmLabel={translate(locale, 'xwhmAccounts.bandwidth.reset')}
         onConfirm={async () => {
           if (!resetTargets) return
           await apiPost('/api/accounts/bandwidth/reset', { accounts: resetTargets.map(r => r.accountId) })
           pushToast({
-            title: bi(locale, 'Bandwidth limits reset', 'تمت إعادة ضبط الحدود'),
+            title: translate(locale, 'xwhmAccounts.bandwidth.bandwidthLimitsReset'),
             description: formatNumber(resetTargets.length, locale),
             tone: 'ok',
           })

@@ -21,18 +21,10 @@ import {
 import { useWizardReview } from '../../../components/Wizard.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  buildBreadcrumbs,
-  extractErrorMessage,
-  formatLimitValue,
-  formatMibLimit,
-  type PlanRecord,
-  type ResellerRecord,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, formatLimitValue, formatMibLimit, type PlanRecord, type ResellerRecord, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 interface PreflightResult {
   readonly checkedAt: string
@@ -180,16 +172,16 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     publish(signal, result)
     const issues: string[] = []
     if (result.username.status === 'invalid' || result.username.status === 'taken') {
-      issues.push(result.username.reason ?? bi(locale, 'Username unavailable', 'اسم المستخدم غير متاح'))
+      issues.push(result.username.reason ?? translate(locale, 'xwhmAccounts.createAccount.usernameUnavailable'))
     }
     if (result.primaryDomain.status === 'invalid' || result.primaryDomain.status === 'taken') {
-      issues.push(result.primaryDomain.reason ?? bi(locale, 'Domain unavailable', 'النطاق غير متاح'))
+      issues.push(result.primaryDomain.reason ?? translate(locale, 'xwhmAccounts.createAccount.domainUnavailable'))
     }
     if (result.capacity.status === 'exceeds') {
-      issues.push(result.capacity.reason ?? bi(locale, 'Owner capacity exceeded', 'تم تجاوز سعة المالك'))
+      issues.push(result.capacity.reason ?? translate(locale, 'xwhmAccounts.createAccount.ownerCapacityExceeded'))
     }
     if (result.username.status === 'empty' || result.primaryDomain.status === 'empty') {
-      return { ok: false, message: bi(locale, 'Enter a username and domain.', 'أدخل اسم المستخدم والنطاق.') }
+      return { ok: false, message: translate(locale, 'xwhmAccounts.createAccount.enterUsernameDomain') }
     }
     return issues.length > 0
       ? { ok: false, message: issues[0]! }
@@ -201,46 +193,38 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     const user = preflight?.preview.linuxUser ?? (username.trim().toLowerCase() || '—')
     const domain = preflight?.preview.dnsZone ?? (primaryDomain.trim().toLowerCase() || '—')
     const home = preflight?.preview.home ?? `/home/${user}`
-    lines.push(bi(locale, `Create Linux account "${user}" with home ${home}`, `إنشاء حساب النظام "${user}" والمسار ‎${home}`))
-    lines.push(bi(locale, `Bind primary domain ${domain} (Apache/Nginx + PHP-FPM pool)`, `ربط النطاق الرئيسي ${domain} (خادم الويب وبيئة PHP-FPM)`))
+    lines.push(translate(locale, 'xwhmAccounts.createAccount.createLinuxAccountUserHome', { user, home }))
+    lines.push(translate(locale, 'xwhmAccounts.createAccount.bindPrimaryDomainDomainApache', { domain }))
     if (selectedPlan) {
-      lines.push(bi(
-        locale,
-        `Apply plan "${selectedPlan.name}" (${formatMibLimit(selectedPlan.resources.diskMb, locale)} disk, ${formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale)} bandwidth)`,
-        `تطبيق الخطة "${selectedPlan.name}" (${formatMibLimit(selectedPlan.resources.diskMb, locale)} قرص، ${formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale)} نطاق ترددي)`,
-      ))
+      lines.push(translate(locale, 'xwhmAccounts.createAccount.applyPlanNameDiskmbDisk', { name: selectedPlan.name, diskMb: formatMibLimit(selectedPlan.resources.diskMb, locale), bandwidthMbMonth: formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale) }))
     }
-    lines.push(bi(
-      locale,
-      `IPv4: ${ipMode === 'shared' ? ipAllocation?.defaultSharedIpv4?.address ?? 'Shared' : 'Dedicated (auto)'}`,
-      `عنوان IPv4: ${ipMode === 'shared' ? ipAllocation?.defaultSharedIpv4?.address ?? 'مشترك' : 'مخصص تلقائيًا'}`,
-    ))
-    lines.push(bi(
-      locale,
-      `DNS mail records: SPF ${enableSpf ? 'On' : 'Off'}, DKIM ${enableDkim ? 'On' : 'Off'}, DMARC ${enableDmarc ? 'On' : 'Off'}`,
-      `سجلات البريد في DNS: SPF ${enableSpf ? 'مفعّل' : 'معطّل'}، DKIM ${enableDkim ? 'مفعّل' : 'معطّل'}، DMARC ${enableDmarc ? 'مفعّل' : 'معطّل'}`,
-    ))
+    const address = ipMode === 'shared'
+      ? ipAllocation?.defaultSharedIpv4?.address ?? translate(locale, 'xwhmAccounts.createAccount.ipShared')
+      : translate(locale, 'xwhmAccounts.createAccount.ipDedicatedAuto')
+    lines.push(translate(locale, 'xwhmAccounts.createAccount.reviewIpv4', { address }))
+    const record = (on: boolean) => translate(locale, on ? 'xwhmAccounts.createAccount.recordOn' : 'xwhmAccounts.createAccount.recordOff')
+    lines.push(translate(locale, 'xwhmAccounts.createAccount.reviewMailRecords', { spf: record(enableSpf), dkim: record(enableDkim), dmarc: record(enableDmarc) }))
     return lines
   }, [preflight, username, primaryDomain, selectedPlan, ipMode, ipAllocation, enableSpf, enableDkim, enableDmarc, locale])
 
   const summaryItems = useMemo<WizardSummaryEntry[]>(() => [
-    { label: bi(locale, 'Username', 'اسم المستخدم'), value: username ? <Bdi>{username.toLowerCase()}</Bdi> : '—' },
-    { label: bi(locale, 'Primary domain', 'النطاق الرئيسي'), value: primaryDomain ? <Bdi>{primaryDomain.toLowerCase()}</Bdi> : '—' },
+    { label: translate(locale, 'xwhmAccounts.createAccount.username'), value: username ? <Bdi>{username.toLowerCase()}</Bdi> : '—' },
+    { label: translate(locale, 'xwhmAccounts.common.primaryDomain'), value: primaryDomain ? <Bdi>{primaryDomain.toLowerCase()}</Bdi> : '—' },
     {
-      label: bi(locale, 'Owner', 'المالك'),
+      label: translate(locale, 'xwhmAccounts.common.owner'),
       value: isRoot
         ? <Bdi>{ownerId ? (resellers.find(r => r.id === ownerId)?.username ?? ownerId) : 'root'}</Bdi>
         : <Bdi>{principal?.username ?? '—'}</Bdi>,
     },
-    { label: bi(locale, 'Hosting plan', 'خطة الاستضافة'), value: selectedPlan?.name ?? '—' },
-    { label: bi(locale, 'Shell access', 'صلاحية الصدفة'), value: shell === 'jailed' ? bi(locale, 'Jailed', 'معزولة') : t('common.disabled') },
+    { label: translate(locale, 'xwhmAccounts.common.hostingPlan'), value: selectedPlan?.name ?? '—' },
+    { label: translate(locale, 'xwhmAccounts.common.shellAccess'), value: shell === 'jailed' ? translate(locale, 'xwhmAccounts.createAccount.jailed') : t('common.disabled') },
     {
-      label: bi(locale, 'Capacity check', 'فحص السعة'),
+      label: translate(locale, 'xwhmAccounts.createAccount.capacityCheck'),
       value: preflight ? (
         <StatusBadge
           tone={preflight.capacity.status === 'exceeds' ? 'bad' : 'neutral'}
-          label={preflight.capacity.status === 'exceeds' ? bi(locale, 'Exceeds', 'متجاوز')
-            : preflight.capacity.status === 'fits' ? bi(locale, 'Fits', 'متاح')
+          label={preflight.capacity.status === 'exceeds' ? translate(locale, 'xwhmAccounts.createAccount.exceeds')
+            : preflight.capacity.status === 'fits' ? translate(locale, 'xwhmAccounts.createAccount.fits')
               : preflight.capacity.reason ?? t('common.unavailable')}
         />
       ) : '—',
@@ -255,7 +239,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     setSubmitting(true)
     setJobProgress({
       status: 'running',
-      message: bi(locale, 'Preparing account provisioning...', 'جارٍ تحضير إنشاء الحساب...'),
+      message: translate(locale, 'xwhmAccounts.createAccount.preparingAccountProvisioning'),
     })
 
     let awaitingOutcome = false
@@ -292,8 +276,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
         setJobProgress({
           status: 'running',
           message: status === 'queued'
-            ? bi(locale, 'Account creation queued.', 'طلب إنشاء الحساب في قائمة الانتظار.')
-            : bi(locale, 'Provisioning on host…', 'جارٍ التجهيز على الخادم…'),
+            ? translate(locale, 'xwhmAccounts.createAccount.accountCreationQueued')
+            : translate(locale, 'xwhmAccounts.createAccount.provisioningHost'),
           percent: current.operation?.progress,
         })
         await new Promise(resolve => setTimeout(resolve, 1000))
@@ -304,22 +288,22 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       signal.throwIfAborted()
       if (status === 'failed') {
         awaitingOutcome = false
-        throw new Error(current.problem?.detail ?? bi(locale, 'Account provisioning did not complete.', 'لم يكتمل إنشاء الحساب.'))
+        throw new Error(current.problem?.detail ?? translate(locale, 'xwhmAccounts.createAccount.accountProvisioningDidNotComplete'))
       }
       if (status !== 'succeeded') {
         const message = status === 'unknown' ? t('states.unknownOutcomeBody')
-          : bi(locale, 'Check the pending operation in Jobs before retrying.', 'تحقق من العملية المعلّقة في المهام قبل إعادة المحاولة.')
+          : translate(locale, 'xwhmAccounts.createAccount.checkPendingOperationJobsBefore')
         throw new ApiError(200, message, { verificationRequired: true })
       }
       setCreatedUsername(expectedUser)
-      pushToast({ title: bi(locale, 'Account created', 'تم إنشاء الحساب'), description: expectedUser, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.createAccount.accountCreated'), description: expectedUser, tone: 'ok' })
     } catch (err) {
       if (signal.aborted) return
       const info = extractErrorMessage(err, locale)
       const uncertain = awaitingOutcome || info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
       setJobProgress({ status: uncertain ? 'warning' : 'failed', message: info.message })
       pushToast({
-        title: uncertain ? t('states.unknownOutcomeTitle') : bi(locale, 'Account creation failed', 'تعذر إنشاء الحساب'),
+        title: uncertain ? t('states.unknownOutcomeTitle') : translate(locale, 'xwhmAccounts.createAccount.accountCreationFailed'),
         description: info.message,
         tone: uncertain ? 'warn' : 'bad',
       })
@@ -331,15 +315,15 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'identity',
-      title: bi(locale, 'Domain & owner', 'النطاق والمالك'),
-      description: bi(locale, 'Assign username, primary domain, credentials, and account owner.', 'حدد اسم المستخدم والنطاق الرئيسي وبيانات الدخول ومالك الحساب.'),
+      title: translate(locale, 'xwhmAccounts.createAccount.domainOwner'),
+      description: translate(locale, 'xwhmAccounts.createAccount.assignUsernamePrimaryDomainCredentials'),
       validate: () => {
         if (!/^[a-z][a-z0-9]{0,15}$/.test(username.trim().toLowerCase())) {
-          setStepError(bi(locale, 'Username must be 1 to 16 lowercase ASCII letters/digits starting with a letter.', 'يجب أن يتكون اسم المستخدم من 1 إلى 16 حرفًا أو رقمًا إنجليزيًا صغيرًا ويبدأ بحرف.'))
+          setStepError(translate(locale, 'xwhmAccounts.createAccount.usernameMust116Lowercase'))
           return false
         }
         if (!primaryDomain.trim() || !primaryDomain.includes('.')) {
-          setStepError(bi(locale, 'Enter a valid fully-qualified primary domain.', 'أدخل نطاقًا رئيسيًا صالحًا.'))
+          setStepError(translate(locale, 'xwhmAccounts.createAccount.enterValidFullyqualifiedPrimaryDomain'))
           return false
         }
         if (password.length < 8) {
@@ -354,9 +338,9 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           {stepError && <ErrorState message={stepError} />}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field
-              label={bi(locale, 'Username', 'اسم المستخدم')}
+              label={translate(locale, 'xwhmAccounts.createAccount.username')}
               required
-              hint={preflight?.username.reason ?? bi(locale, '1-16 lowercase letters and digits.', '1 إلى 16 حرفًا صغيرًا وأرقامًا.')}
+              hint={preflight?.username.reason ?? translate(locale, 'xwhmAccounts.createAccount.116LowercaseLettersDigits')}
               error={preflight?.username.status === 'invalid' || preflight?.username.status === 'taken' ? preflight.username.reason : null}
             >
               {({ id, describedBy, invalid }) => (
@@ -374,9 +358,9 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               )}
             </Field>
             <Field
-              label={bi(locale, 'Primary domain', 'النطاق الرئيسي')}
+              label={translate(locale, 'xwhmAccounts.common.primaryDomain')}
               required
-              hint={preflight?.primaryDomain.reason ?? bi(locale, 'DNS zone and mail domain will be created.', 'سيتم إنشاء منطقة DNS ونطاق بريد لهذا النطاق.')}
+              hint={preflight?.primaryDomain.reason ?? translate(locale, 'xwhmAccounts.createAccount.dnsZoneMailDomainCreated')}
               error={preflight?.primaryDomain.status === 'invalid' || preflight?.primaryDomain.status === 'taken' ? preflight.primaryDomain.reason : null}
             >
               {({ id, describedBy, invalid }) => (
@@ -394,7 +378,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
             </Field>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Contact email', 'البريد الإلكتروني للتواصل')}>
+            <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -407,7 +391,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               )}
             </Field>
             {isRoot && (
-              <Field label={bi(locale, 'Owner', 'المالك')}>
+              <Field label={translate(locale, 'xwhmAccounts.common.owner')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -438,18 +422,18 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           <Switch
             checked={forcePasswordChange}
             onCheckedChange={setForcePasswordChange}
-            label={bi(locale, 'Require password change on first sign-in', 'إلزام تغيير كلمة المرور عند أول تسجيل دخول')}
+            label={translate(locale, 'xwhmAccounts.createAccount.requirePasswordChangeFirstSignin')}
           />
         </div>
       ),
     },
     {
       id: 'plan',
-      title: bi(locale, 'Plan & resources', 'الخطة والموارد'),
-      description: bi(locale, 'Choose the hosting package and IP address assignment.', 'اختر حزمة الاستضافة وتعيين عنوان IP.'),
+      title: translate(locale, 'xwhmAccounts.createAccount.planResources'),
+      description: translate(locale, 'xwhmAccounts.createAccount.chooseHostingPackageIpAddress'),
       validate: () => {
         if (!planId) {
-          setStepError(bi(locale, 'Select a hosting plan.', 'اختر خطة استضافة.'))
+          setStepError(translate(locale, 'xwhmAccounts.createAccount.selectHostingPlan'))
           return false
         }
         setStepError(null)
@@ -458,7 +442,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       content: (
         <div className="ds-form">
           {stepError && <ErrorState message={stepError} />}
-          <Field label={bi(locale, 'Hosting plan', 'خطة الاستضافة')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -469,7 +453,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
                   if (p) setShell(p.shell)
                 }}
                 options={plans.map(p => ({ value: p.id, label: p.name }))}
-                placeholder={bi(locale, 'Select plan', 'اختر الخطة')}
+                placeholder={translate(locale, 'xwhmAccounts.createAccount.selectPlan')}
               />
             )}
           </Field>
@@ -477,19 +461,19 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           {selectedPlan && (
             <div className="rounded-control border border-line bg-subtle p-4 grid grid-cols-2 sm:grid-cols-4 gap-4 text-[13px] leading-[20px]">
               <div>
-                <div className="text-muted">{bi(locale, 'Disk', 'القرص')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.common.disk')}</div>
                 <div className="font-semibold text-text tabular-nums">{formatMibLimit(selectedPlan.resources.diskMb, locale)}</div>
               </div>
               <div>
-                <div className="text-muted">{bi(locale, 'Bandwidth', 'النطاق الترددي')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.bandwidth')}</div>
                 <div className="font-semibold text-text tabular-nums">{formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale)}</div>
               </div>
               <div>
-                <div className="text-muted">{bi(locale, 'Memory', 'الذاكرة')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.memory')}</div>
                 <div className="font-semibold text-text tabular-nums">{formatMibLimit(selectedPlan.resources.memoryMb, locale)}</div>
               </div>
               <div>
-                <div className="text-muted">{bi(locale, 'Mailboxes', 'صناديق البريد')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.common.mailboxes')}</div>
                 <div className="font-semibold text-text tabular-nums">{formatLimitValue(selectedPlan.caps.mailboxes, locale)}</div>
               </div>
             </div>
@@ -497,8 +481,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field
-              label={bi(locale, 'IPv4 assignment', 'تعيين IPv4')}
-              hint={ipAllocation?.defaultSharedIpv4 ? bi(locale, `Shared: ${ipAllocation.defaultSharedIpv4.address}`, `المشترك: ${ipAllocation.defaultSharedIpv4.address}`) : undefined}
+              label={translate(locale, 'xwhmAccounts.createAccount.ipv4Assignment')}
+              hint={ipAllocation?.defaultSharedIpv4 ? translate(locale, 'xwhmAccounts.createAccount.sharedAddress', { address: ipAllocation.defaultSharedIpv4.address }) : undefined}
             >
               {({ id, describedBy }) => (
                 <Select
@@ -507,17 +491,17 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
                   value={ipMode}
                   onValueChange={v => setIpMode(v as 'shared' | 'dedicated:auto')}
                   options={[
-                    { value: 'shared', label: bi(locale, 'Default shared IPv4', 'عنوان IPv4 المشترك الافتراضي') },
+                    { value: 'shared', label: translate(locale, 'xwhmAccounts.createAccount.defaultSharedIpv4') },
                     {
                       value: 'dedicated:auto',
-                      label: bi(locale, 'Dedicated IPv4 (auto)', 'عنوان IPv4 مخصص (تلقائي)'),
+                      label: translate(locale, 'xwhmAccounts.createAccount.dedicatedIpv4Auto'),
                       disabled: !ipAllocation?.dedicated.entitled || ipAllocation.dedicated.count === 0,
                     },
                   ]}
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'IPv6 address (optional)', 'عنوان IPv6 (اختياري)')}>
+            <Field label={translate(locale, 'xwhmAccounts.createAccount.ipv6AddressOptional')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -534,19 +518,19 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     },
     {
       id: 'dns-mail',
-      title: bi(locale, 'DNS, mail & security', 'DNS والبريد والأمان'),
-      description: bi(locale, 'Configure shell confinement and initial mail authentication DNS records.', 'اضبط عزل الصدفة وسجلات توثيق البريد الأولية في DNS.'),
+      title: translate(locale, 'xwhmAccounts.createAccount.dnsMailSecurity'),
+      description: translate(locale, 'xwhmAccounts.createAccount.configureShellConfinementInitialMail'),
       content: (
         <div className="ds-form">
-          <Field label={bi(locale, 'Shell access', 'صلاحية الصدفة (Shell)')}>
+          <Field label={translate(locale, 'xwhmAccounts.common.shellAccessLabel')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={shell}
                 onValueChange={v => setShell(v as 'jailed' | 'none')}
                 options={[
-                  { value: 'jailed', label: bi(locale, 'Jailed shell', 'صدفة معزولة (Jailed)') },
-                  { value: 'none', label: bi(locale, 'Disabled', 'معطّلة') },
+                  { value: 'jailed', label: translate(locale, 'xwhmAccounts.common.jailedShell') },
+                  { value: 'none', label: translate(locale, 'xwhmAccounts.common.disabled') },
                 ]}
               />
             )}
@@ -557,8 +541,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               setEnableSpf(checked)
               if (!checked) setEnableDmarc(false)
             }}
-            label={bi(locale, 'Enable SPF record', 'تفعيل سجل SPF')}
-            description={bi(locale, 'Publishes TXT SPF policy in the account DNS zone.', 'ينشر سجل SPF النصي في منطقة DNS للحساب.')}
+            label={translate(locale, 'xwhmAccounts.createAccount.enableSpfRecord')}
+            description={translate(locale, 'xwhmAccounts.createAccount.publishesTxtSpfPolicyAccount')}
           />
           <Switch
             checked={enableDkim}
@@ -566,46 +550,46 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               setEnableDkim(checked)
               if (!checked) setEnableDmarc(false)
             }}
-            label={bi(locale, 'Enable DKIM signing', 'تفعيل توقيع DKIM')}
-            description={bi(locale, 'Provisions a DKIM keypair and public selector record.', 'يجهّز زوج مفاتيح DKIM وسجل المحدد العام.')}
+            label={translate(locale, 'xwhmAccounts.createAccount.enableDkimSigning')}
+            description={translate(locale, 'xwhmAccounts.createAccount.provisionsDkimKeypairPublicSelector')}
           />
           <Switch
             checked={enableDmarc}
             onCheckedChange={setEnableDmarc}
             disabled={!enableSpf || !enableDkim}
-            label={bi(locale, 'Enable DMARC record', 'تفعيل سجل DMARC')}
-            description={bi(locale, 'Requires both SPF and DKIM enabled.', 'يتطلب تفعيل كل من SPF وDKIM.')}
+            label={translate(locale, 'xwhmAccounts.createAccount.enableDmarcRecord')}
+            description={translate(locale, 'xwhmAccounts.createAccount.requiresBothSpfDkimEnabled')}
           />
         </div>
       ),
     },
     {
       id: 'review',
-      title: bi(locale, 'Dry-run & provision', 'المعاينة والتجهيز'),
-      description: bi(locale, 'Review the planned host operations before provisioning.', 'راجع العمليات المخططة على الخادم قبل التنفيذ.'),
+      title: translate(locale, 'xwhmAccounts.createAccount.dryrunProvision'),
+      description: translate(locale, 'xwhmAccounts.createAccount.reviewPlannedHostOperationsBefore'),
       content: (
         <div className="space-y-4">
           {stepError && <ErrorState message={stepError} />}
           {jobProgress?.status === 'warning' ? (
-            <Button onClick={() => navigate('/whm/accounts')}>{bi(locale, 'View accounts', 'عرض الحسابات')}</Button>
+            <Button onClick={() => navigate('/whm/accounts')}>{translate(locale, 'xwhmAccounts.createAccount.viewAccounts')}</Button>
           ) : !ready && (
-            <Button onClick={refresh}>{bi(locale, 'Refresh review', 'تحديث المراجعة')}</Button>
+            <Button onClick={refresh}>{translate(locale, 'xwhmAccounts.createAccount.refreshReview')}</Button>
           )}
           {preflight?.capacity.status === 'exceeds' && (
-            <ErrorState message={preflight.capacity.reason ?? bi(locale, 'Reseller capacity exceeded.', 'تم تجاوز سعة الموزع.')} />
+            <ErrorState message={preflight.capacity.reason ?? translate(locale, 'xwhmAccounts.createAccount.resellerCapacityExceeded')} />
           )}
           {preflight?.preview && (
             <div className="rounded-control border border-line bg-subtle p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px] leading-[20px]">
               <div>
-                <span className="text-muted">{bi(locale, 'Home path', 'مسار المنزل')}: </span>
+                <span className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.homePath')}: </span>
                 <Bdi className="font-mono text-text">{preflight.preview.home ?? '—'}</Bdi>
               </div>
               <div>
-                <span className="text-muted">{bi(locale, 'DNS zone', 'منطقة DNS')}: </span>
+                <span className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.dnsZone')}: </span>
                 <Bdi className="font-mono text-text">{preflight.preview.dnsZone ?? '—'}</Bdi>
               </div>
               <div>
-                <span className="text-muted">{bi(locale, 'Mail domain', 'نطاق البريد')}: </span>
+                <span className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.mailDomain')}: </span>
                 <Bdi className="font-mono text-text">{preflight.preview.mailDomain ?? '—'}</Bdi>
               </div>
             </div>
@@ -658,14 +642,14 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
             <CheckCircle2 className="size-6 text-ok shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-3">
               <h2 className="text-[20px] leading-[26px] font-semibold text-text">
-                {bi(locale, 'Account provisioned', 'تم إنشاء الحساب بنجاح')}
+                {translate(locale, 'xwhmAccounts.createAccount.accountProvisioned')}
               </h2>
               <p className="text-[14px] leading-[22px] text-text-2">
                 <Bdi>{createdUsername}</Bdi> — <Bdi>{primaryDomain.toLowerCase()}</Bdi>
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="primary" onClick={() => navigate('/whm/accounts')}>
-                  {bi(locale, 'View accounts', 'عرض الحسابات')}
+                  {translate(locale, 'xwhmAccounts.createAccount.viewAccounts')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -678,7 +662,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
                     setPassword('')
                   }}
                 >
-                  {bi(locale, 'Create another account', 'إنشاء حساب آخر')}
+                  {translate(locale, 'xwhmAccounts.createAccount.createAnotherAccount')}
                 </Button>
               </div>
             </div>
@@ -693,7 +677,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           onPreflight={runPreflight}
           dryRunPlan={dryRunPlan}
           jobProgress={jobProgress}
-          submitLabel={bi(locale, 'Create account', 'إنشاء حساب')}
+          submitLabel={translate(locale, 'xwhmAccounts.common.createAccount')}
           onSubmit={handleSubmit}
           submitting={submitting}
         />

@@ -1,0 +1,23 @@
+{
+  "groups": {
+    "accounts": "الحسابات",
+    "plans": "الخطط والحدود",
+    "domains": "النطاقات والنقل"
+  },
+  "acls": {
+    "listAccounts": "عرض الحسابات",
+    "createAccount": "إنشاء الحسابات",
+    "editAccount": "تعديل الحسابات",
+    "suspendAccount": "تعليق الحسابات",
+    "terminateAccount": "إنهاء الحسابات",
+    "changePlan": "تغيير الخطة",
+    "changePassword": "تغيير كلمات المرور",
+    "managePlans": "إدارة الخطط",
+    "manageFeatureLists": "قوائم المزايا",
+    "allowUnlimitedPlans": "السماح بخطط غير محدودة",
+    "allowOversell": "السماح بتجاوز التخصيص",
+    "manageDns": "إدارة DNS",
+    "manageSsl": "إدارة SSL/TLS",
+    "transfer": "نقل الحسابات"
+  }
+}

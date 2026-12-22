@@ -21,14 +21,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  buildBreadcrumbs,
-  extractErrorMessage,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 type AnnouncementSeverity = 'info' | 'warning' | 'maintenance'
 type AnnouncementPhase = 'scheduled' | 'live' | 'ended' | 'archived'
@@ -195,14 +191,14 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       await load()
       pushToast({
         title: editingId
-          ? bi(locale, 'Announcement updated', 'تم تحديث الإعلان')
-          : bi(locale, 'Announcement published', 'تم نشر الإعلان'),
+          ? translate(locale, 'xwhmAccounts.announcements.announcementUpdated')
+          : translate(locale, 'xwhmAccounts.announcements.announcementPublished'),
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not save announcement', 'تعذر حفظ الإعلان'),
+        title: translate(locale, 'xwhmAccounts.announcements.couldNotSaveAnnouncement'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -226,7 +222,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Review failed', 'تعذرت المراجعة'),
+        title: translate(locale, 'xwhmAccounts.announcements.reviewFailed'),
         description: info.message,
         tone: 'bad',
       })
@@ -248,12 +244,8 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         confirm: emailReview.review,
       })
       pushToast({
-        title: bi(locale, 'Emails sent', 'تم إرسال الرسائل'),
-        description: bi(
-          locale,
-          `Sent: ${formatNumber(res.sent?.length ?? 0, locale)}, Failed: ${formatNumber(res.failed?.length ?? 0, locale)}`,
-          `تم الإرسال: ${formatNumber(res.sent?.length ?? 0, locale)}، فشل: ${formatNumber(res.failed?.length ?? 0, locale)}`,
-        ),
+        title: translate(locale, 'xwhmAccounts.announcements.emailsSent'),
+        description: translate(locale, 'xwhmAccounts.announcements.sentSentcountFailedFailedcount', { sentCount: formatNumber(res.sent?.length ?? 0, locale), failedCount: formatNumber(res.failed?.length ?? 0, locale) }),
         tone: (res.failed?.length ?? 0) > 0 ? 'warn' : 'ok',
       })
       setEmailOpen(false)
@@ -261,7 +253,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Email delivery failed', 'تعذر إرسال البريد'),
+        title: translate(locale, 'xwhmAccounts.announcements.emailDeliveryFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -279,7 +271,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   const columns = useMemo<DataTableColumn<AnnouncementRecord>[]>(() => [
     {
       id: 'title',
-      header: bi(locale, 'Announcement', 'الإعلان'),
+      header: translate(locale, 'xwhmAccounts.announcements.announcement'),
       sortValue: r => (locale === 'ar' ? r.title.ar : r.title.en),
       mobileRole: 'primary',
       cell: r => (
@@ -293,7 +285,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
     },
     {
       id: 'severity',
-      header: bi(locale, 'Severity', 'الأهمية'),
+      header: translate(locale, 'xwhmAccounts.announcements.severity'),
       sortValue: r => r.severity,
       mobileRole: 'secondary',
       cell: r => (
@@ -301,28 +293,28 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
           tone={r.severity === 'maintenance' ? 'bad' : r.severity === 'warning' ? 'warn' : 'info'}
           label={
             r.severity === 'maintenance'
-              ? bi(locale, 'Maintenance', 'صيانة')
+              ? translate(locale, 'xwhmAccounts.announcements.maintenance')
               : r.severity === 'warning'
-                ? bi(locale, 'Warning', 'تحذير')
-                : bi(locale, 'Info', 'معلومات')
+                ? translate(locale, 'xwhmAccounts.announcements.warning')
+                : translate(locale, 'xwhmAccounts.announcements.info')
           }
         />
       ),
     },
     {
       id: 'audience',
-      header: bi(locale, 'Audience', 'الجمهور'),
+      header: translate(locale, 'xwhmAccounts.announcements.audience'),
       cell: r => {
-        if (r.audience.kind === 'all') return bi(locale, 'All accounts', 'كل الحسابات')
+        if (r.audience.kind === 'all') return translate(locale, 'xwhmAccounts.common.allAccounts')
         if (r.audience.kind === 'plan') {
           const name = view?.choices.plans.find(p => p.id === (r.audience as { planId: string }).planId)?.name
-          return bi(locale, `Plan: ${name ?? '—'}`, `خطة: ${name ?? '—'}`)
+          return translate(locale, 'xwhmAccounts.announcements.planName', { name: name ?? '—' })
         }
         if (r.audience.kind === 'reseller') {
           const name = view?.choices.resellers.find(res => res.id === (r.audience as { resellerId: string }).resellerId)?.username
-          return bi(locale, `Reseller: ${name ?? '—'}`, `موزع: ${name ?? '—'}`)
+          return translate(locale, 'xwhmAccounts.announcements.resellerName', { name: name ?? '—' })
         }
-        return bi(locale, `${formatNumber(r.audience.usernames.length, locale)} accounts`, `${formatNumber(r.audience.usernames.length, locale)} حسابات`)
+        return translate(locale, 'xwhmAccounts.announcements.usernamescountAccounts', { usernamesCount: formatNumber(r.audience.usernames.length, locale) })
       },
     },
     {
@@ -335,19 +327,19 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
           tone={r.phase === 'live' ? 'ok' : r.phase === 'scheduled' ? 'info' : 'neutral'}
           label={
             r.phase === 'live'
-              ? bi(locale, 'Live', 'نشط الآن')
+              ? translate(locale, 'xwhmAccounts.announcements.live')
               : r.phase === 'scheduled'
-                ? bi(locale, 'Scheduled', 'مجدول')
+                ? translate(locale, 'xwhmAccounts.announcements.scheduled')
                 : r.phase === 'ended'
-                  ? bi(locale, 'Ended', 'منتهٍ')
-                  : bi(locale, 'Archived', 'مؤرشف')
+                  ? translate(locale, 'xwhmAccounts.announcements.ended')
+                  : translate(locale, 'xwhmAccounts.announcements.archived')
           }
         />
       ),
     },
     {
       id: 'updated',
-      header: bi(locale, 'Updated', 'آخر تحديث'),
+      header: translate(locale, 'xwhmAccounts.common.updated'),
       sortValue: r => r.updatedAt,
       cell: r => (
         <span className="text-[12px] leading-[18px] text-muted" data-ds-ts="true">
@@ -373,7 +365,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
                   },
                   {
                     id: 'archive',
-                    label: bi(locale, 'Archive', 'أرشفة'),
+                    label: translate(locale, 'xwhmAccounts.announcements.archive'),
                     icon: <Archive className="size-4" />,
                     destructive: true,
                     onSelect: () => setArchiveTarget(r),
@@ -396,14 +388,14 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={view?.state === 'invalid' ? 'host-gated' : (page.disposition ?? 'verified')} />}
         primaryAction={{
-          label: bi(locale, 'Send announcement', 'إرسال إعلان'),
+          label: translate(locale, 'xwhmAccounts.announcements.sendAnnouncement'),
           icon: <Plus className="size-4" />,
           onClick: openCreate,
         }}
         secondaryActions={[
           {
             id: 'email-users',
-            label: bi(locale, 'Email all users', 'مراسلة جميع المستخدمين'),
+            label: translate(locale, 'xwhmAccounts.announcements.emailAllUsers'),
             icon: <Mail className="size-4" />,
             onSelect: () => {
               setEmailReview(null)
@@ -424,7 +416,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
           getRowId={r => r.id}
           getRowLabel={r => (locale === 'ar' ? r.title.ar : r.title.en)}
           searchable
-          searchPlaceholder={bi(locale, 'Search announcements...', 'ابحث في الإعلانات...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.announcements.searchAnnouncements')}
           searchMatcher={(r, q) =>
             r.title.en.toLowerCase().includes(q)
             || r.title.ar.toLowerCase().includes(q)
@@ -438,11 +430,11 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
                   value={phaseFilter}
                   onValueChange={setPhaseFilter}
                   options={[
-                    { value: 'all', label: bi(locale, 'All phases', 'كل الحالات') },
-                    { value: 'live', label: bi(locale, 'Live', 'نشط الآن') },
-                    { value: 'scheduled', label: bi(locale, 'Scheduled', 'مجدول') },
-                    { value: 'ended', label: bi(locale, 'Ended', 'منتهٍ') },
-                    { value: 'archived', label: bi(locale, 'Archived', 'مؤرشف') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.announcements.allPhases') },
+                    { value: 'live', label: translate(locale, 'xwhmAccounts.announcements.live') },
+                    { value: 'scheduled', label: translate(locale, 'xwhmAccounts.announcements.scheduled') },
+                    { value: 'ended', label: translate(locale, 'xwhmAccounts.announcements.ended') },
+                    { value: 'archived', label: translate(locale, 'xwhmAccounts.announcements.archived') },
                   ]}
                 />
               </div>
@@ -451,11 +443,11 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
               </Button>
             </div>
           }
-          emptyTitle={bi(locale, 'No announcements yet', 'لا توجد إعلانات بعد')}
-          emptyDescription={bi(locale, 'Publish bilingual announcements to account owners in xPanel.', 'انشر إعلانات ثنائية اللغة لأصحاب الحسابات في xPanel.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.announcements.noAnnouncementsYet')}
+          emptyDescription={translate(locale, 'xwhmAccounts.announcements.publishBilingualAnnouncementsAccountOwners')}
           emptyAction={
             <Button variant="primary" size="sm" onClick={openCreate}>
-              {bi(locale, 'Send announcement', 'إرسال إعلان')}
+              {translate(locale, 'xwhmAccounts.announcements.sendAnnouncement')}
             </Button>
           }
         />
@@ -464,7 +456,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       <Dialog
         open={editorOpen}
         onOpenChange={(open) => { if (!open && !saving) setEditorOpen(false) }}
-        title={editingId ? bi(locale, 'Edit announcement', 'تعديل الإعلان') : bi(locale, 'New announcement', 'إعلان جديد')}
+        title={editingId ? translate(locale, 'xwhmAccounts.announcements.editAnnouncement') : translate(locale, 'xwhmAccounts.announcements.newAnnouncement')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={saving}>
@@ -478,18 +470,18 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Title (English)', 'العنوان (بالإنجليزية)')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.titleEnglish')} required>
               {({ id }) => (
                 <Input id={id} dir="ltr" maxLength={140} value={titleEn} onChange={e => setTitleEn(e.target.value)} />
               )}
             </Field>
-            <Field label={bi(locale, 'Title (Arabic)', 'العنوان (بالعربية)')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.titleArabic')} required>
               {({ id }) => (
                 <Input id={id} dir="rtl" maxLength={140} value={titleAr} onChange={e => setTitleAr(e.target.value)} />
               )}
             </Field>
           </div>
-          <Field label={bi(locale, 'Message (English)', 'النص (بالإنجليزية)')} required>
+          <Field label={translate(locale, 'xwhmAccounts.announcements.messageEnglish')} required>
             {({ id }) => (
               <textarea
                 id={id}
@@ -502,7 +494,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Message (Arabic)', 'النص (بالعربية)')} required>
+          <Field label={translate(locale, 'xwhmAccounts.announcements.messageArabic')} required>
             {({ id }) => (
               <textarea
                 id={id}
@@ -516,38 +508,38 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Severity', 'الأهمية')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.severity')}>
               {({ id }) => (
                 <Select
                   id={id}
                   value={severity}
                   onValueChange={v => setSeverity(v as AnnouncementSeverity)}
                   options={[
-                    { value: 'info', label: bi(locale, 'Info', 'معلومات') },
-                    { value: 'warning', label: bi(locale, 'Warning', 'تحذير') },
-                    { value: 'maintenance', label: bi(locale, 'Maintenance', 'صيانة') },
+                    { value: 'info', label: translate(locale, 'xwhmAccounts.announcements.info') },
+                    { value: 'warning', label: translate(locale, 'xwhmAccounts.announcements.warning') },
+                    { value: 'maintenance', label: translate(locale, 'xwhmAccounts.announcements.maintenance') },
                   ]}
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Audience', 'الجمهور')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.audience')}>
               {({ id }) => (
                 <Select
                   id={id}
                   value={audienceKind}
                   onValueChange={v => setAudienceKind(v as typeof audienceKind)}
                   options={[
-                    { value: 'all', label: bi(locale, 'All accounts', 'كل الحسابات') },
-                    { value: 'plan', label: bi(locale, 'Specific plan', 'خطة محددة'), disabled: !view?.choices.plans.length },
-                    { value: 'reseller', label: bi(locale, 'Specific reseller', 'موزع محدد'), disabled: !view?.choices.resellers.length },
-                    { value: 'accounts', label: bi(locale, 'Selected usernames', 'حسابات محددة') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
+                    { value: 'plan', label: translate(locale, 'xwhmAccounts.announcements.specificPlan'), disabled: !view?.choices.plans.length },
+                    { value: 'reseller', label: translate(locale, 'xwhmAccounts.announcements.specificReseller'), disabled: !view?.choices.resellers.length },
+                    { value: 'accounts', label: translate(locale, 'xwhmAccounts.announcements.selectedUsernames') },
                   ]}
                 />
               )}
             </Field>
           </div>
           {audienceKind === 'plan' && (
-            <Field label={bi(locale, 'Target plan', 'الخطة المستهدفة')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.targetPlan')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -559,7 +551,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             </Field>
           )}
           {audienceKind === 'reseller' && (
-            <Field label={bi(locale, 'Target reseller', 'الموزع المستهدف')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.targetReseller')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -571,7 +563,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             </Field>
           )}
           {audienceKind === 'accounts' && (
-            <Field label={bi(locale, 'Account usernames (comma-separated)', 'أسماء المستخدمين (مفصولة بفاصلة)')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.accountUsernamesCommaseparated')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -584,12 +576,12 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             </Field>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Starts at (optional)', 'يبدأ في (اختياري)')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.startsOptional')}>
               {({ id }) => (
                 <Input id={id} type="datetime-local" technicalLtr value={startsAtInput} onChange={e => setStartsAtInput(e.target.value)} />
               )}
             </Field>
-            <Field label={bi(locale, 'Ends at (optional)', 'ينتهي في (اختياري)')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.endsOptional')}>
               {({ id }) => (
                 <Input id={id} type="datetime-local" technicalLtr value={endsAtInput} onChange={e => setEndsAtInput(e.target.value)} />
               )}
@@ -601,37 +593,37 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       <ConfirmDialog
         open={archiveTarget !== null}
         onOpenChange={(open) => { if (!open) setArchiveTarget(null) }}
-        title={bi(locale, 'Archive announcement', 'أرشفة الإعلان')}
-        description={bi(locale, 'Account owners no longer see this announcement. This cannot be undone.', 'لن يرى أصحاب الحسابات هذا الإعلان بعد الآن، ولا يمكن التراجع.')}
+        title={translate(locale, 'xwhmAccounts.announcements.archiveAnnouncement')}
+        description={translate(locale, 'xwhmAccounts.announcements.accountOwnersNoLongerSee')}
         targetLabel={archiveTarget ? (locale === 'ar' ? archiveTarget.title.ar : archiveTarget.title.en) : undefined}
         destructive
-        confirmLabel={bi(locale, 'Archive', 'أرشفة')}
+        confirmLabel={translate(locale, 'xwhmAccounts.announcements.archive')}
         onConfirm={async () => {
           if (!archiveTarget || !view) return
           await apiPost<AnnouncementsView>(`/api/server/announcements/${archiveTarget.id}/archive`, {
             expectedRevision: view.revision,
           })
           await load()
-          pushToast({ title: bi(locale, 'Announcement archived', 'تمت أرشفة الإعلان'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.announcements.announcementArchived'), tone: 'ok' })
         }}
       />
 
       <Dialog
         open={emailOpen}
         onOpenChange={(open) => { if (!open && !emailPending) setEmailOpen(false) }}
-        title={bi(locale, 'Email all users', 'مراسلة جميع المستخدمين')}
-        description={bi(locale, 'Review recipients before sending one individual message per account contact address.', 'راجع المستلمين قبل إرسال رسالة منفردة لكل بريد تواصل للحسابات.')}
+        title={translate(locale, 'xwhmAccounts.announcements.emailAllUsers')}
+        description={translate(locale, 'xwhmAccounts.announcements.reviewRecipientsBeforeSendingOne')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEmailOpen(false)} disabled={emailPending}>
               {t('common.cancel')}
             </Button>
             <Button variant="secondary" loading={emailPending} onClick={() => void handleReviewEmail()}>
-              {bi(locale, 'Review recipients', 'مراجعة المستلمين')}
+              {translate(locale, 'xwhmAccounts.announcements.reviewRecipients')}
             </Button>
             {emailReview?.review && (
               <Button variant="primary" loading={emailPending} onClick={() => void handleSendEmail()}>
-                {bi(locale, `Send (${formatNumber(emailReview.recipients ?? 0, locale)})`, `إرسال (${formatNumber(emailReview.recipients ?? 0, locale)})`)}
+                {translate(locale, 'xwhmAccounts.announcements.sendRecipients', { recipients: formatNumber(emailReview.recipients ?? 0, locale) })}
               </Button>
             )}
           </>
@@ -639,17 +631,17 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Sender name', 'اسم المرسل')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.senderName')} required>
               {({ id }) => <Input id={id} value={fromName} onChange={e => { setFromName(e.target.value); setEmailReview(null) }} />}
             </Field>
-            <Field label={bi(locale, 'Sender email', 'بريد المرسل')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.senderEmail')} required>
               {({ id }) => <Input id={id} type="email" technicalLtr value={fromAddress} onChange={e => { setFromAddress(e.target.value); setEmailReview(null) }} />}
             </Field>
           </div>
-          <Field label={bi(locale, 'Subject', 'الموضوع')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.subject')} required>
             {({ id }) => <Input id={id} value={emailSubject} onChange={e => { setEmailSubject(e.target.value); setEmailReview(null) }} />}
           </Field>
-          <Field label={bi(locale, 'Message', 'الرسالة')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.message')} required>
             {({ id }) => (
               <textarea
                 id={id}
@@ -664,15 +656,11 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
           <Switch
             checked={includeResellerCustomers}
             onCheckedChange={(v) => { setIncludeResellerCustomers(v); setEmailReview(null) }}
-            label={bi(locale, 'Include reseller customers', 'تضمين عملاء الموزعين')}
+            label={translate(locale, 'xwhmAccounts.announcements.includeResellerCustomers')}
           />
           {emailReview?.review && (
             <div className="rounded-control border border-line bg-subtle p-3 text-[13px] leading-[20px]">
-              {bi(
-                locale,
-                `Ready to send to ${formatNumber(emailReview.recipients ?? 0, locale)} accounts (${formatNumber(emailReview.skipped?.length ?? 0, locale)} skipped without email).`,
-                `جاهز للإرسال إلى ${formatNumber(emailReview.recipients ?? 0, locale)} حسابًا (تم تخطي ${formatNumber(emailReview.skipped?.length ?? 0, locale)} بدون بريد).`,
-              )}
+              {translate(locale, 'xwhmAccounts.announcements.readySendRecipientsAccountsSkippedcount', { recipients: formatNumber(emailReview.recipients ?? 0, locale), skippedCount: formatNumber(emailReview.skipped?.length ?? 0, locale) })}
             </div>
           )}
         </div>

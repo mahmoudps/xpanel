@@ -329,8 +329,9 @@ Accounts on plans using that list share its restrictions. Duplicate the list and
 plan if only some accounts should change. Resellers can edit only their own lists.
 
 Each element of `disabled` is a permission checked by the account API or host, or a namespaced
-`plugin:<key>`. The bilingual editor and server share
-[`account_features.json`](../rust/crates/xpanel-core/src/account_features.json). A feature's
+`plugin:<key>`. The editor and server share
+[`account_features.json`](../rust/crates/xpanel-core/src/account_features.json); the editor's
+labels are in the `xwhmAccounts` UI catalog under `features.items.<key>`. A feature's
 `pages` names the xPanel pages that require it. Optional actions can have their own permissions,
 such as browsing files in a Git repository. The `cpanel` field lists equivalent source keys.
 Import review shows source settings without a match separately. When several source keys

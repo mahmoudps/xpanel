@@ -17,8 +17,8 @@ import {
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { ALL_RESELLER_ACLS } from '../accounts/shared.tsx'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { ALL_RESELLER_ACLS } from '../accounts/reseller-acls.ts'
+import { extractErrorInfo } from './shared.tsx'
 import './messages.ts'
 
 interface RegisteredApp {
@@ -40,7 +40,7 @@ export function RegisteredAppsSection() {
   const [removing, setRemoving] = useState<RegisteredApp | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const names = new Map(ALL_RESELLER_ACLS.map(acl => [acl.key as string, bi(locale, acl.en, acl.ar)]))
+  const names = new Map(ALL_RESELLER_ACLS.map(acl => [acl.key as string, translate(locale, acl.label)]))
 
   const close = () => {
     setEditing(null)
@@ -148,7 +148,7 @@ export function RegisteredAppsSection() {
                 {ALL_RESELLER_ACLS.map(acl => (
                   <Switch
                     key={acl.key}
-                    label={bi(locale, acl.en, acl.ar)}
+                    label={translate(locale, acl.label)}
                     checked={editing.app.acls.includes(acl.key)}
                     onCheckedChange={on => change({ acls: on ? [...editing.app.acls, acl.key] : editing.app.acls.filter(key => key !== acl.key) })}
                   />

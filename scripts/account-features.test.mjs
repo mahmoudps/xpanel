@@ -5,6 +5,9 @@ import { test } from 'node:test'
 const crates = new URL('../rust/crates/', import.meta.url)
 const read = path => readFileSync(new URL(path, crates), 'utf8')
 const features = JSON.parse(read('xpanel-core/src/account_features.json'))
+const catalogs = new URL('../apps/ui/src/lib/locales/xwhmAccounts/', import.meta.url)
+const labels = Object.fromEntries(['en', 'ar'].map(locale =>
+  [locale, JSON.parse(readFileSync(new URL(`${locale}.json`, catalogs), 'utf8')).features.items]))
 const manifest = JSON.parse(read('xpanel-core/src/catalog_manifest.json'))
 
 test('every selectable feature is enforced and every checked feature is selectable', () => {
@@ -46,8 +49,9 @@ test('tool keys and page gates resolve to known ids on the account surface', () 
   }
   for (const feature of features) {
     assert.match(feature.key, /^[a-z0-9-]+$/)
-    assert.ok(feature.en.trim() && feature.ar.trim(), feature.key)
+    for (const locale of ['en', 'ar']) assert.ok(labels[locale][feature.key]?.trim(), `${locale} ${feature.key}`)
     for (const page of feature.pages ?? []) assert.ok(pages.includes(page), page)
     assert.equal(new Set(feature.cpanel).size, feature.cpanel?.length ?? 0)
   }
+  for (const locale of ['en', 'ar']) assert.deepEqual(Object.keys(labels[locale]).sort(), [...keys].sort())
 })
