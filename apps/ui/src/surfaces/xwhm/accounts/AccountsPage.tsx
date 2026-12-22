@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -442,12 +443,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         />
       ),
     },
+  ], [locale, t, plansById, resellersById, usageById, openEditor])
+
+  const rowActions = useMemo<RowAction<AccountRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[
             ...(canEdit || canChangePlan || canChangePassword
@@ -518,10 +519,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     },
   ], [
     locale,
-    t,
-    plansById,
-    resellersById,
-    usageById,
     isRoot,
     canEdit,
     canChangePlan,
@@ -589,6 +586,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         <DataTable
           rows={filteredAccounts}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.id}
           getRowLabel={row => row.username}
           selectable={bulkActions.length > 0}
@@ -602,45 +600,39 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             || (row.contactEmail?.toLowerCase().includes(q) ?? false)}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
-              <div className="w-36">
+              <Select
+                ariaLabel={t('common.status')}
+                value={statusFilter}
+                onValueChange={setStatusFilter}
+                options={[
+                  { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allStatuses') },
+                  { value: 'active', label: t('common.active') },
+                  { value: 'suspended', label: translate(locale, 'xwhmAccounts.common.suspended') },
+                  { value: 'terminating', label: translate(locale, 'xwhmAccounts.accounts.terminating') },
+                ]}
+              />
+              {plans.length > 0 && (
                 <Select
-                  ariaLabel={t('common.status')}
-                  value={statusFilter}
-                  onValueChange={setStatusFilter}
+                  ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterPlan')}
+                  value={planFilter}
+                  onValueChange={setPlanFilter}
                   options={[
-                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allStatuses') },
-                    { value: 'active', label: t('common.active') },
-                    { value: 'suspended', label: translate(locale, 'xwhmAccounts.common.suspended') },
-                    { value: 'terminating', label: translate(locale, 'xwhmAccounts.accounts.terminating') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allPlans') },
+                    ...plans.map(p => ({ value: p.id, label: p.name })),
                   ]}
                 />
-              </div>
-              {plans.length > 0 && (
-                <div className="w-40">
-                  <Select
-                    ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterPlan')}
-                    value={planFilter}
-                    onValueChange={setPlanFilter}
-                    options={[
-                      { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allPlans') },
-                      ...plans.map(p => ({ value: p.id, label: p.name })),
-                    ]}
-                  />
-                </div>
               )}
               {isRoot && resellers.length > 0 && (
-                <div className="w-40">
-                  <Select
-                    ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterOwner')}
-                    value={ownerFilter}
-                    onValueChange={setOwnerFilter}
-                    options={[
-                      { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allOwners') },
-                      { value: 'root', label: 'root' },
-                      ...resellers.map(r => ({ value: r.id, label: r.username })),
-                    ]}
-                  />
-                </div>
+                <Select
+                  ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterOwner')}
+                  value={ownerFilter}
+                  onValueChange={setOwnerFilter}
+                  options={[
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allOwners') },
+                    { value: 'root', label: 'root' },
+                    ...resellers.map(r => ({ value: r.id, label: r.username })),
+                  ]}
+                />
               )}
               {canTrash && (
                 <Button variant="secondary" size="sm" leadingIcon={<Trash2 className="size-4" />} onClick={() => setTrashOpen(true)}>
