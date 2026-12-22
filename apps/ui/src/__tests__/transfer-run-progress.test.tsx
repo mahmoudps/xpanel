@@ -10,7 +10,7 @@ import type { TransferSessionEntry } from '../surfaces/xwhm/server/TransferSessi
 const JOB = '6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a12'
 const read: { job: JobView | null; id: string | null } = { job: null, id: null }
 
-vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xwhm' }) }))
+vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xwhm', principal: { kind: 'root' } }) }))
 vi.mock('../lib/jobs.ts', async (original) => ({
   ...(await original<typeof import('../lib/jobs.ts')>()),
   useJob: (id: string | null) => {

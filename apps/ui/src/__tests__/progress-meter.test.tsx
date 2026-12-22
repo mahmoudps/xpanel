@@ -7,7 +7,8 @@ import { ApiError } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
 import { isJobStarted, jobError, jobOutcome, type JobView, type Meter } from '../lib/jobs.ts'
 
-vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xwhm' }) }))
+const caller = vi.hoisted(() => ({ kind: 'root' }))
+vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xwhm', principal: caller }) }))
 
 const render = (node: ReactNode) =>
   renderToStaticMarkup(<I18nProvider><ToastProvider>{node}</ToastProvider></I18nProvider>)
@@ -115,6 +116,15 @@ describe('ProgressMeter', () => {
     expect(render(<JobProgress job={job({ cancellable: false })} />)).not.toContain('<button')
     expect(render(<JobProgress job={job({ status: 'succeeded' })} />)).not.toContain('<button')
     expect(render(<JobProgress job={job({ cancelRequested: true })} />)).toContain('disabled')
+  })
+
+  it('shows a reseller the jobs of its accounts without a stop the server refuses', () => {
+    caller.kind = 'reseller'
+    const html = render(<JobProgress job={job({ logBytes: 120 })} />)
+    caller.kind = 'root'
+    expect(html).toContain('<progress')
+    expect(html).toContain('<details')
+    expect(html).not.toContain('<button')
   })
 
   it('offers the log once the job has written one', () => {
