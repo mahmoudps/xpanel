@@ -402,8 +402,8 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
       sortValue: ({ check }) => check.state,
       mobileRole: 'secondary',
     },
-    { id: 'before', header: translate(locale, 'xwhmServer.inplaceMigrations.before'), className: 'sm:min-w-24', cell: ({ check }) => value(check.before) },
-    { id: 'after', header: translate(locale, 'xwhmServer.inplaceMigrations.after'), className: 'sm:min-w-24', cell: ({ check }) => value(check.after) },
+    { id: 'before', header: translate(locale, 'xwhmServer.inplaceMigrations.before'), className: 'sm:min-w-28', cell: ({ check }) => value(check.before) },
+    { id: 'after', header: translate(locale, 'xwhmServer.inplaceMigrations.after'), className: 'sm:min-w-28', cell: ({ check }) => value(check.after) },
     { id: 'detail', header: translate(locale, 'xwhmServer.inplaceMigrations.detail'), className: 'sm:min-w-40', cell: ({ check }) => check.detail ?? '—' },
   ]
   return (
