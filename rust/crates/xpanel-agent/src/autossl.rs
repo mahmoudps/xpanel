@@ -393,6 +393,7 @@ fn served_ips(bound: [Option<&str>; 2], pool: &[ServerIpEntry]) -> BTreeSet<IpAd
 /// Applies the stored state, then reloads nginx: a renewed certificate keeps its file paths, so
 /// the rendered configuration is unchanged and reconcile alone would leave the old one served.
 async fn apply_web_config(state: &AgentAppState) -> Value {
+    crate::job_progress::phase("reload");
     if let Err(e) = state
         .reconciler
         .reconcile_async(false, "system:autossl", Default::default())
@@ -425,6 +426,7 @@ async fn issue_for(
         domain.ipv6.as_deref().or(acc.ipv6.as_deref()),
     ];
     let served = served_ips(bound, &pool);
+    crate::job_progress::phase("names");
     let names = names_to_request(domain, &served).await;
     if !names.iter().any(|n| n == &domain.name) {
         return Ok(json!({
@@ -436,7 +438,10 @@ async fn issue_for(
     }
     let id = reuse_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let lineage = format!("xpanel-{id}");
+    // certbot places the order, answers the HTTP-01 challenge and waits for the CA in one run.
+    crate::job_progress::phase("order");
     run_certbot(state, &lineage, &names).await?;
+    crate::job_progress::phase("install");
     let files = install_files(state, &id, &lineage).await?;
     store.upsert_certificate(
         &NewCertificate {
@@ -475,14 +480,26 @@ async fn issue_for(
     }))
 }
 
-/// Issues or renews the certificate of one domain of an account now, whatever its expiry.
-/// `certificate_id` names the AutoSSL certificate to renew in place.
-pub async fn issue_domain(
+/// The steps of one domain's certificate request (`ssl.issue`), in the order [`issue`] enters them.
+pub const ISSUE_STEPS: &[&str] = &["names", "order", "install", "reload"];
+
+/// One domain's certificate request, checked; it holds the AutoSSL slot until [`issue`] ends.
+pub struct IssueRequest {
+    store: StateStore,
+    acc: StoredAccount,
+    domain: Domain,
+    reuse_id: Option<String>,
+}
+
+/// Refuses at once a request for a domain that is not the account's, a wildcard, a suspended
+/// account or domain, a certificate that is not an AutoSSL one of the account, or a request while
+/// another AutoSSL request runs. `certificate_id` names the AutoSSL certificate to renew in place.
+pub fn prepare_issue(
     state: &AgentAppState,
     account_id: &str,
     domain_name: &str,
     certificate_id: Option<&str>,
-) -> Result<Value> {
+) -> Result<IssueRequest> {
     let store = open_store(state);
     let acc = store
         .get_account_by_id(account_id)?
@@ -531,6 +548,25 @@ pub async fn issue_domain(
         ));
     }
     ensure_webroot().inspect_err(|_| finish_run())?;
+    Ok(IssueRequest {
+        store,
+        acc,
+        domain,
+        reuse_id,
+    })
+}
+
+/// Issues or renews the certificate of a prepared request now, whatever its expiry, then applies
+/// the web configuration. Runs as a job, which it tells each step of [`ISSUE_STEPS`]; one ACME
+/// order cannot be stopped halfway.
+pub async fn issue(state: &AgentAppState, request: IssueRequest) -> Result<Value> {
+    let IssueRequest {
+        store,
+        acc,
+        domain,
+        reuse_id,
+    } = request;
+    crate::job_progress::item(Some(&domain.name));
     let outcome = issue_for(state, &store, &domain, &acc, reuse_id).await;
     finish_run();
     let row = outcome?;
@@ -577,7 +613,9 @@ async fn issue_forward_cert(
     let id = reuse_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let lineage = format!("xpanel-{id}");
     let names = vec![forward.domain.clone()];
+    crate::job_progress::phase("order");
     run_certbot(state, &lineage, &names).await?;
+    crate::job_progress::phase("install");
     let files = install_files(state, &id, &lineage).await?;
     store.upsert_certificate(
         &NewCertificate {

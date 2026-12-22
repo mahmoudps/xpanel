@@ -26,7 +26,9 @@ use xpanel_core::protocol::{
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use crate::error::{HelperError, HelperResult};
-use crate::ops_archive::{op_compress, op_extract};
+use crate::ops_archive::{
+    ArchiveProgress, STOP_REQUESTED, install_stop_handler, op_compress, op_extract,
+};
 use crate::ops_basic::{
     op_chmod, op_copy, op_get_bytes, op_list, op_mkdir, op_move, op_put_bytes, op_read, op_write,
     op_write_checked,
@@ -319,8 +321,16 @@ fn run_operation(
             max_file_mode,
             max_list_entries,
             archive_quota_bytes,
+            &mut ArchiveProgress::new(&mut io::stderr(), &STOP_REQUESTED),
         ),
-        "extract" => op_extract(home_dirfd, uid, req, max_list_entries, archive_quota_bytes),
+        "extract" => op_extract(
+            home_dirfd,
+            uid,
+            req,
+            max_list_entries,
+            archive_quota_bytes,
+            &mut ArchiveProgress::new(&mut io::stderr(), &STOP_REQUESTED),
+        ),
         "digest-tree" => op_digest_tree(home_dirfd, uid, req, max_file_mode),
         "trash" => op_trash(home_dirfd, uid, req),
         "list-trash" => op_list_trash(home_dirfd, uid, max_list_entries),
@@ -562,6 +572,7 @@ fn execute_stdio_inner(
 /// Runs the complete stdio session and returns the wire envelope plus optional `holdOpenMs` window.
 pub fn run_stdio_session() -> (HelperResponseEnvelope, u64) {
     close_extra_fds();
+    install_stop_handler();
     let mut op = "init".to_string();
     let mut verified_cgroup: Option<String> = None;
     let mut hold_open_ms: u64 = 0;

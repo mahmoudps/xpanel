@@ -294,9 +294,6 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                             <tr key={item.key}>
                               <th scope="row" className="px-4 py-3 text-start font-medium text-text">
                                 <div>{translate(locale, item.label)}</div>
-                                <div className="font-mono text-[12px] text-muted">
-                                  <Bdi>{item.key}</Bdi>
-                                </div>
                               </th>
                               {resellers.map((r) => {
                                 const checked = draftAclByReseller[r.id]?.has(item.key) ?? false

@@ -44,7 +44,7 @@ async function check(browser, language, theme, width) {
     summary: 'Permanently delete testacct', summaryValues: [], accountId: null, actor: 'root', createdAt: '2026-01-02T00:00:00Z',
     startedAt: null, finishedAt: null, updatedAt: '2026-01-02T00:00:05Z', steps: [], error: null, failureClass: null,
     cancelRequested: false, cancellable: false, verification: null, logBytes: 0, failure: null, result: { cleaned: ['testacct'] },
-    meter: { steps: [{ id: 'release', state: 'done' }, { id: 'removal', state: 'done' }],
+    meter: { steps: [{ id: 'retire', state: 'done' }, { id: 'removal', state: 'done' }],
       startedAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:05Z' },
   }
   let revision = 2

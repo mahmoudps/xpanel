@@ -17,7 +17,7 @@ use crate::routes::{AgentAppState, MIN_MANAGED_ACCOUNT_UID};
 /// One request removes at most this many accounts, as one bulk action of the API does.
 const MAX_ACCOUNTS: usize = 25;
 pub const JOB_KIND: &str = "account.delete";
-pub const JOB_STEPS: &[&str] = &["release", "removal"];
+pub const JOB_STEPS: &[&str] = &["retire", "removal"];
 
 /// A home whose account is gone, beside the homes of its base until its files are removed.
 const REMOVED_HOME_PREFIX: &str = ".xpanel-removed-";
@@ -314,7 +314,7 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
 pub async fn run(state: &AgentAppState, accounts: Vec<RemovedAccount>) -> Result<Value> {
     let count = accounts.len() as u64;
     let mut failed: Vec<(String, Vec<String>)> = Vec::new();
-    job_progress::phase("release");
+    job_progress::phase("retire");
     for (done, account) in accounts.iter().enumerate() {
         job_progress::units(done as u64, Some(count), "accounts");
         job_progress::item(Some(&account.username));

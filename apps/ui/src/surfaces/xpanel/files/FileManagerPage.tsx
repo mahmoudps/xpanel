@@ -45,6 +45,7 @@ import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
@@ -52,6 +53,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useJobRun } from '../../../lib/jobs.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { ImageToolsDialog, isImageName } from './ImageToolsDialog.tsx'
@@ -231,6 +233,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const username = principal?.username ?? ''
   const validUsername = USERNAME_RE.test(username)
   const filesEndpoint = `/api/accounts/${encodeURIComponent(username)}/files`
+  const archiveJob = useJobRun()
 
   // Optional account summary; file operations remain functional via principal.username.
   const { data: accountContext, error: accountContextError } = useLiveResource(async (signal) => {
@@ -628,6 +631,16 @@ export function FileManagerPage(props: WorkspacePageProps) {
     && folderCheck !== null
     && (folderProblem !== null || !folderAccepted(folderCheck.state, modal.kind === 'extract' ? 'any' : 'folder'))
 
+  // A compress or an extract answers once the server's checks pass and goes on as a job; the
+  // listing shows the archive or the extracted items once the job ends, however it ended.
+  const followArchive = <T,>(started: Promise<unknown>, done: (result: T) => void) => {
+    void archiveJob.follow<T>(started)
+      .then(done, (err: unknown) => {
+        pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+      })
+      .finally(() => void loadDirectory())
+  }
+
   const handleModalSubmit = async () => {
     if (modal.kind === 'none' || modalBusy) return
     setModalBusy(true)
@@ -714,27 +727,31 @@ export function FileManagerPage(props: WorkspacePageProps) {
         if (!cleanBase) throw new Error(translate(locale, 'xpanelFiles.fileManager.enterArchiveName'))
         const fileName = ARCHIVE_FILE_RE.test(cleanBase) ? cleanBase : `${cleanBase}${archiveFormat}`
         const destination = normalizeAccountPath(joinAccountPath(currentDir, fileName))
-        await callFilesApi<FileEntry>({
+        const started = callFilesApi({
           op: 'compress',
           paths: modal.entries.map(item => item.path),
           destination,
         })
+        await started
         setModal({ kind: 'none' })
-        await loadDirectory()
-        pushToast({ title: translate(locale, 'xpanelFiles.fileManager.archiveCreated'), description: leafName(destination), tone: 'ok' })
+        followArchive<FileEntry>(started, () => {
+          pushToast({ title: translate(locale, 'xpanelFiles.fileManager.archiveCreated'), description: leafName(destination), tone: 'ok' })
+        })
       } else if (modal.kind === 'extract') {
         const dest = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
-        const res = await callFilesApi<ArchiveExtractionPayload>({
+        const started = callFilesApi({
           op: 'extract',
           path: modal.entry.path,
           destination: dest,
         })
+        await started
         setModal({ kind: 'none' })
-        await loadDirectory()
-        pushToast({
-          title: translate(locale, 'xpanelFiles.fileManager.archiveExtracted'),
-          description: translate(locale, 'xpanelFiles.fileManager.entriesItemsBytes', { entries: formatNumber(res.entries, locale), bytes: formatBytes(res.bytes, locale) }),
-          tone: 'ok',
+        followArchive<ArchiveExtractionPayload>(started, res => {
+          pushToast({
+            title: translate(locale, 'xpanelFiles.fileManager.archiveExtracted'),
+            description: translate(locale, 'xpanelFiles.fileManager.entriesItemsBytes', { entries: formatNumber(res.entries, locale), bytes: formatBytes(res.bytes, locale) }),
+            tone: 'ok',
+          })
         })
       } else if (modal.kind === 'share') {
         const baseHome = (accountHome || (username ? `/home/${username}` : '')).replace(/\/+$/, '')
@@ -1315,6 +1332,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
           </div>
         </div>
       )}
+
+      {archiveJob.job && <JobProgress job={archiveJob.job} />}
+      <RunningJobs kindPrefix="files." except={archiveJob.job?.id} />
 
       {/* Split Folder Tree + DataTable File List */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
