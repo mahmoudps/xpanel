@@ -121,10 +121,10 @@ const PANELS_APART = 120
 
 /**
  * Shares the sections out among the columns so that the columns end as close together as they can. Ten sections are
- * compared in every split; of a longer catalog each section goes to the shortest column, and only the last ones are
- * compared to level the ends. `heights` are in catalog order, `top` is the height of the panels at the head of the
- * last column: no section stands under them unless the page would end too unevenly. The first section stays first, and
- * each column keeps the catalog order. Answers the indexes of each column's sections.
+ * compared in every split; of a longer catalog each section goes to the first of the shortest columns, and only the
+ * last ones are compared to level the ends. `heights` are in catalog order, `top` is the height of the panels at the
+ * head of the last column: no section stands under them unless the page would end too unevenly. The first section stays
+ * first, and each column keeps the catalog order. Answers the indexes of each column's sections.
  */
 export function shareColumns(heights: readonly number[], columns: number, top: number): number[][] {
   if (columns > 1 && top > 0) {
@@ -150,7 +150,7 @@ function splitEvenly(heights: readonly number[], columns: number, top: number): 
       splits.push({ at: [...at], apart })
       return
     }
-    const choices = index === 0 ? [0] : index < heights.length - compared ? [ends.indexOf(Math.min(...ends))] : [...ends.keys()]
+    const choices = index === 0 ? [0] : index < heights.length - compared ? [ends.findIndex(end => end < Math.min(...ends) + LEVEL)] : [...ends.keys()]
     for (const column of choices) {
       at[index] = column
       ends[column] = (ends[column] ?? 0) + SECTION_GAP + height

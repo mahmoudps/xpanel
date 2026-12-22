@@ -10,12 +10,12 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -437,7 +437,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           />
           {row.expiresAt && (
             <div className="text-[11px] leading-[16px] text-muted tabular-nums">
-              <Bdi>{formatDateTime(row.expiresAt, locale)}</Bdi>
+              <DateCell>{formatDateTime(row.expiresAt, locale)}</DateCell>
             </div>
           )}
         </div>
@@ -455,18 +455,18 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </div>
           {row.signIn.lastLoginAt && (
             <div className="text-[12px] leading-[18px] text-muted tabular-nums">
-              <Bdi>{formatDateTime(row.signIn.lastLoginAt, locale)}</Bdi>
+              <DateCell>{formatDateTime(row.signIn.lastLoginAt, locale)}</DateCell>
             </div>
           )}
         </div>
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<TeamMemberRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[
             {
@@ -589,6 +589,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={team.members}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.id}
             getRowLabel={row => row.username}
             searchable

@@ -23,6 +23,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -362,46 +363,50 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           />
         ),
       },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => {
-          const idx = intData?.endpoints.indexOf(row) ?? -1
-          return (
-            <div className="flex items-center justify-end gap-1">
-              {row.id ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={testingId === row.id}
-                  onClick={() => void handleTestEndpoint(row.id)}
-                >
-                  <Send className="size-4" />
-                </Button>
-              ) : null}
-              <Button size="sm" variant="ghost" onClick={() => openEditDrawer(idx, row)}>
-                {t('common.edit')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t('common.delete')}
-                onClick={() => {
-                  setOpenedRevision(intData?.savedRevision ?? '')
-                  setDeleteTargetIndex(idx)
-                }}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            </div>
-          )
-        },
-      },
     ],
-    [intData?.endpoints, intData?.savedRevision, locale, t, testingId],
+    [locale],
   )
+
+  const endpointActions: readonly RowAction<IntegrationEndpoint>[] = [
+    {
+      id: 'edit',
+      action: row => (
+        <Button size="sm" variant="ghost" onClick={() => openEditDrawer(intData?.endpoints.indexOf(row) ?? -1, row)}>
+          {t('common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'test',
+      action: row => row.id && (
+        <Button
+          size="sm"
+          variant="ghost"
+          loading={testingId === row.id}
+          aria-label={translate(locale, 'xwhmServer.integrations.sendTestEvent')}
+          onClick={() => void handleTestEndpoint(row.id)}
+        >
+          <Send className="size-4" />
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={t('common.delete')}
+          onClick={() => {
+            setOpenedRevision(intData?.savedRevision ?? '')
+            setDeleteTargetIndex(intData?.endpoints.indexOf(row) ?? -1)
+          }}
+        >
+          <Trash2 className="size-4" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-6">
@@ -444,6 +449,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={[...(intData?.endpoints ?? [])]}
                   columns={endpointColumns}
+                  rowActions={endpointActions}
                   getRowId={(r) => r.id ?? r.url}
                   getRowLabel={(r) => r.url}
                   searchable
@@ -664,7 +670,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
             label={translate(locale, 'xwhmServer.integrations.endpointEnabled')}
           />
 
-          <div className="space-y-2 pt-2 border-t border-border-1">
+          <div className="space-y-2 pt-2 border-t border-line">
             <div className="text-[14px] font-medium">
               {translate(locale, 'xwhmServer.integrations.eventsDelivered')}
             </div>

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
@@ -121,7 +121,7 @@ export function TimestampCell({
   readonly locale: LocaleCode
 }) {
   if (!value) return <span className="text-muted">—</span>
-  return <Bdi className="tabular-nums text-text-2">{formatDateTime(value, locale)}</Bdi>
+  return <span className="text-text-2"><DateCell>{formatDateTime(value, locale)}</DateCell></span>
 }
 
 export function stateTone(state: string | null | undefined): StatusTone {

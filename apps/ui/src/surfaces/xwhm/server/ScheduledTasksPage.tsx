@@ -9,6 +9,7 @@ import {
   CardHeader,
   CronBuilder,
   DataTable,
+  DateCell,
   ErrorState,
   LiveFormNotice,
   LiveReadState,
@@ -126,13 +127,13 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
       {
         id: 'next',
         header: translate(locale, 'xwhmServer.scheduledTasks.nextRun'),
-        cell: (row) => <Bdi>{formatTimestamp(row.next, locale)}</Bdi>,
+        cell: (row) => <DateCell>{formatTimestamp(row.next, locale)}</DateCell>,
       },
       {
         id: 'last',
         header: translate(locale, 'xwhmServer.common.lastRun'),
         mobileRole: 'metric',
-        cell: (row) => <Bdi>{formatTimestamp(row.last, locale)}</Bdi>,
+        cell: (row) => <DateCell>{formatTimestamp(row.last, locale)}</DateCell>,
       },
     ],
     [locale],
@@ -214,7 +215,7 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
                   <LiveFormNotice form={maintForm} />
                   <CronBuilder value={updaterCron} onChange={setUpdaterCron} />
                   {maintData?.backup ? (
-                    <div className="flex items-center justify-between text-[14px] border-t border-border-1 pt-4">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-[14px]">
                       <span className="text-text-2">{translate(locale, 'xwhmServer.scheduledTasks.backupScheduleConfiguredBackups')}</span>
                       <span className="font-mono"><Bdi>{maintData.backup}</Bdi></span>
                     </div>

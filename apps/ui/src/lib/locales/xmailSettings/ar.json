@@ -23,7 +23,9 @@
     "messageSize": "حجم الرسالة",
     "deliveryDetails": "تفاصيل التسليم",
     "relay": "الممرر:",
-    "journalTimeline": "الجدول الزمني"
+    "journalTimeline": "الجدول الزمني",
+    "otherRecipients": "مستلمون آخرون لهذه الرسالة غير مذكورين هنا: {count}",
+    "earlierEvents": "سجلات أقدم غير مذكورة هنا: {count}"
   },
   "overview": {
     "mailboxStorage": "مساحة صندوق البريد",

@@ -906,7 +906,6 @@
       "colState": "State",
       "colCount": "Times seen",
       "colLastSeen": "Last seen",
-      "colActions": "Actions",
       "acknowledge": "Acknowledge",
       "resolve": "Resolve",
       "acknowledgedToast": "Alert acknowledged",

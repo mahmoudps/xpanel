@@ -325,6 +325,7 @@ function measureSpace() {
   const end = el => Math.max(...(boxed(el) ? [el.getBoundingClientRect().bottom] : []), ...inkIn(el).map(mark => mark.bottom))
   const pageEnd = Math.max(...ink.map(mark => mark.bottom))
   const childrenOf = el => [...el.children].flatMap(child => (getComputedStyle(child).display === 'contents' ? childrenOf(child) : [child]))
+  const wizard = el => el.parentElement.matches('[data-ds-wizard]')
   const outer = []
   const orphans = []
   const uneven = []
@@ -345,10 +346,14 @@ function measureSpace() {
       if (ends.length < 2) continue
       const space = round(Math.max(...ends.slice(1).map((value, i) => Math.abs(value - ends[i]))))
       // The space beside the last content of the page is the end of the page, not a gap in it.
-      if (space > 8) outer.push({ space, last: Math.max(...ends) >= pageEnd - 1, at: name(el) })
+      const last = Math.max(...ends) >= pageEnd - 1
+      // The summary beside a wizard's step is as tall as its content, however long the step.
+      if (space > 8 && !(last && wizard(el))) outer.push({ space, last, at: name(el) })
     }
-    // Cards that stand side by side: peers are equal, and other neighbours are not equal by a few pixels less.
-    for (const row of rows) {
+    // Cards that stand side by side: peers are equal, and other neighbours are not equal by a few pixels less. A step
+    // beside its summary and a form beside its code preview are not cards of one kind.
+    for (const row of wizard(el) ? [] : rows) {
+      if (row.some(({ child }) => child.matches('[data-code-block]'))) continue
       const cards = row.map(({ child, rect }) => ({ child, rect: boxed(child) ? child.getBoundingClientRect() : null, own: rect })).filter(({ rect }) => rect)
       if (cards.length < 2 || cards.length !== row.length || lines(row, 'left', 'right').length !== row.length) continue
       const differ = side => Math.max(...cards.map(({ rect }) => rect[side])) - Math.min(...cards.map(({ rect }) => rect[side]))
@@ -468,41 +473,14 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
 const UNCONVERTED = {
-  'xpanel/general': `/home?view=overview /resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team
-    /alerts`,
-  'xpanel/domains': `/domains /domains/site-settings /domains/staging /domains/redirects /domains/reverse-proxy /domains/zone-editor
-    /domains/dynamic-dns /domains/cloudflare /domains/site-publisher`,
-  'xpanel/files': `/files/manager /files/trash /files/directory-privacy /files/web-disk /files/ftp /files/backup
-    /files/git`,
-  'xpanel/databases': `/databases/phpmyadmin /databases/mariadb /databases/insights /databases/remote-access /databases/postgresql
-    /databases/phppgadmin`,
-  'xpanel/email': `/email/accounts /email/forwarders /email/mailing-lists /email/filters /email/deliverability /email/spam-filters
-    /email/spam-quarantine /email/archive /email/encryption /email/calendars-contacts`,
-  'xpanel/ops': `/metrics/traffic /metrics/logs /metrics/web-stats /security/ssl /security/ssl/issue /security/ssl/files
-    /security/account /security/waf /security/ip-blocker /security/hotlink /security/ssh /security/virus-scanner
-    /software/php /software/installer /software/apps /software/containers /software/cache /software/htaccess
-    /software/optimize /software/packages /advanced/terminal /advanced/cron /advanced/network-tools
-    /advanced/indexes /advanced/error-pages /advanced/handlers /advanced/mime-types /advanced/api-shell`,
-  'xwhm/monitoring': `/whm/monitoring/alerts /whm/monitoring/processes`,
-  'xwhm/mail': `/whm/email/monitor /whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
-    /whm/email/delivery /whm/email/outbound /whm/email/spam /whm/email/quality /whm/email/routing /whm/email/relay
-    /whm/email/server /whm/email/maintenance /whm/email/bcc /whm/email/marketing`,
-  'xwhm/software': `/whm/databases /whm/databases/users /whm/databases/phpmyadmin /whm/databases/tuning /whm/databases/processes
-    /whm/databases/servers /whm/databases/upgrade /whm/databases/redis /whm/databases/mongodb /whm/software/php
-    /whm/software/runtimes /whm/software/catalog /whm/software/site-software /whm/software/modules
-    /whm/software/addon-services /whm/software/containers /whm/software/containers/engine /whm/software/updates
-    /whm/software/deployments /whm/software/application-projects /whm/software/composer`,
+  'xpanel/general': `/home?view=overview`,
+  'xwhm/monitoring': `/whm/monitoring/processes`,
   'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
     /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
     /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
     /whm/security/sign-in`,
-  'xwhm/server': `/whm/backups /whm/backups/destinations /whm/backups/restore /whm/backups/files /whm/transfers
-    /whm/transfers/convert-addon /whm/transfers/server /whm/server/terminal /whm/server/file-sharing
-    /whm/server/setup /whm/server/networking /whm/server/ips /whm/server/trusted-proxies /whm/server/cron
-    /whm/server/nodes /whm/server/role /whm/server/tuning /whm/server/assistant /whm/server/upgrade
-    /whm/panel/settings /whm/panel/branding /whm/panel/data /whm/panel/languages /whm/panel/notifications /whm/panel/integrations
-    /whm/panel/whmcs /whm/panel/api-tokens /whm/panel/developer /whm/preferences`,
+  'xwhm/server': `/whm/panel/api-tokens`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview
@@ -540,13 +518,21 @@ async function checkMeasurement(browser) {
     const band = (align, first, second) => `<div style="display:grid;grid-template-columns:1fr 1fr;align-items:${align}">${first}${second}</div>`
     await page.setContent(`<style>* { margin: 0; box-sizing: border-box } .ds-card { padding: 24px }</style><div><main><div style="display:contents">
       ${band('stretch', card('Tall', 400), card('Stretched', 100))}${band('start', card('Long', 400), card('Short', 100))}
+      ${band('start', card('Near', 130), card('Nearly', 100))}
       <table style="inline-size:900px"><thead><tr><th style="text-align:start">Name</th><th style="text-align:start">Hits</th><th style="text-align:start">Actions</th></tr></thead>
         <tbody><tr><td>nginx</td><td style="text-align:end">4,204</td><td><b class="ds-btn">Logs</b></td></tr>
         <tr><td>cron</td><td style="text-align:end">12</td><td><b class="ds-btn">Start</b> <b class="ds-btn">Logs</b></td></tr></tbody></table>
       ${card('Close', 40)}${band('start', card('End', 400), card('Beside', 100))}</div></main></div>`)
-    const { inner, outer, crowded, edges, jumping } = await page.evaluate(measureSpace)
-    const found = JSON.stringify([inner.map(gap => gap.space), outer.map(gap => [gap.space, gap.last]), crowded.length, edges.map(edge => edge.column), jumping.map(item => item.action)])
-    if (found !== '[[300],[[300,false],[300,true]],9,["Hits"],["Logs"]]') throw new Error(`The measurement is wrong: ${found}`)
+    const gaps = ({ inner, outer, uneven }) => [inner.map(gap => gap.space), outer.map(gap => [gap.space, gap.last]), uneven.map(row => row.height)]
+    const space = await page.evaluate(measureSpace)
+    const found = JSON.stringify([...gaps(space), space.crowded.length, space.edges.map(edge => edge.column), space.jumping.map(item => item.action)])
+    if (found !== '[[300],[[300,false],[30,false],[300,true]],[30],12,["Hits"],["Logs"]]') throw new Error(`The measurement is wrong: ${found}`)
+    // A form beside its code preview, and at the end of the page a wizard's step beside its summary.
+    await page.setContent(`<style>* { margin: 0; box-sizing: border-box } .ds-card { padding: 24px }</style><div><main>
+      ${band('start', card('Form', 130), card('Preview', 100).replace('class', 'data-code-block class'))}
+      <div data-ds-wizard>${band('start', card('Step', 400), card('Summary', 100))}</div></main></div>`)
+    const approved = JSON.stringify(gaps(await page.evaluate(measureSpace)))
+    if (approved !== '[[],[[30,false]],[]]') throw new Error(`An approved form is reported: ${approved}`)
   } finally { await page.close() }
 }
 

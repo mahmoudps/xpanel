@@ -163,7 +163,7 @@ const channels = (_, { mode, now }) => ({
 })
 
 const FOLDERS = ['public_html', 'mail', 'logs', 'ssl', 'tmp', 'backups', 'northwind.example', 'staging.northwind.example']
-const FILES = ['index.php', '.htaccess', 'wp-config.php', 'robots.txt', 'favicon.ico', 'composer.json', 'style.css', 'app.js', 'catalogue-2026.pdf', 'logo.svg']
+const FILES = ['index.php', '.htaccess', 'wp-config.php', 'robots.txt', 'favicon.ico', 'composer.json', 'style.css', 'app.js', 'catalogue-2026.pdf', 'logo.svg', 'staging.northwind.example-backup-2026-12-20.tar.gz']
 /** The two readings of the account's files, which the pages ask for with a POST. */
 function accountFiles(body, { mode, now }) {
   if (body.op === 'list-trash') {
@@ -302,7 +302,14 @@ const mailServers = () => ({
   outgoing: [{ protocol: 'SMTP', port: 465, security: 'implicit-tls' }, { protocol: 'SMTP', port: 587, security: 'starttls' }],
 })
 
+const CONTACTS = [
+  ['Procurement lead', '+1 202 555 0142', 'Northwind Trading', ['Clients']], ['Owner', '+44 7700 900188', 'Olive Press', ['Clients', 'Suppliers']], ['', '', 'Blue Harbor Hotel', []],
+  ['Office manager', '+44 20 7946 0017', 'Cedar Clinic', ['Clients']], ['', '+1 202 555 0133', '', ['Family']], ['Lead designer', '+49 30 23125 014', 'Lumen Studio', ['Suppliers']],
+]
+const contacts = reply => ({ contacts: reply.contacts.map((item, i) => { const [title, phone, organization, groups] = pick(CONTACTS, i); return { ...item, title, phone, organization, groups, owner: i % 5 === 2 ? item.owner : reply.context.mailbox } }) })
+
 const RECORDS = [
+  ['GET', /^\/api\/webmail\/contacts$/, contacts],
   ['GET', /^\/api\/webmail\/folders$/, folderList],
   ['GET', /^\/api\/webmail\/disk-usage$/, mailUsage],
   ['GET', /^\/api\/webmail\/connect-devices$/, mailServers],
@@ -337,6 +344,7 @@ const RECORDS = [
     },
   })],
   ['GET', /^\/api\/server\/services$/, () => ({ services: SERVICES })],
+  ['GET', /^\/api\/account\/server-information$/, reply => ({ hostname: HOST.hostname, os: { ...reply.os, kernel: HOST.kernel } })],
   ['GET', /^\/api\/server\/monitoring\/traffic$/, reply => ({
     interfaces: { ...reply.interfaces, skipped: 1, items: ['eth0', 'eth1', 'wg0'].map((name, i) => ({ name, state: 'read', receivedBps: 6_400_000 / 8 ** i, sentBps: 2_900_000 / 8 ** i })) },
   })],
@@ -353,11 +361,22 @@ const RECORDS = [
   ['GET', /^\/api\/account\/web-stats$/, webStats],
   ['GET', /^\/api\/mail\/quarantine$/, quarantine],
   ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/assistant$/, reply => ({
+    history: reply.history.map((item, i) => ({ ...item, run: { ...item.run, status: pick(['done', 'failed', 'stopped'], i) } })),
+  })],
+  ['GET', /^\/api\/server\/host-tools\/hosts-file$/, () => ({ other: ['127.0.0.1 localhost', `127.0.1.1 ${HOST.hostname} server1`, '::1 localhost ip6-localhost ip6-loopback'] })],
   ['GET', /^\/api\/server\/terminal$/, () => ({ execution: { state: 'available', idleTimeoutSeconds: 900, absoluteTimeoutSeconds: 28_800, maxInputBytes: 65_536 } })],
   ['GET', /^\/api\/(?:account\/)?alerting\/channels$/, channels],
   ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
   ['POST', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)\/queue$/, heldQueue],
   ['GET', /^\/api\/domains$/, siteDomains],
+  // The publisher always answers with these three (INDEXES in site_publisher.rs).
+  ['GET', /^\/api\/domains\/[^/]+\/site-publisher$/, (_, { mode }) => ({
+    files: ['index.html', 'index.htm', 'index.php'].map((name, i) => {
+      const exists = i < { long: 2, short: 1, empty: 0 }[mode]
+      return { name, exists, hash: exists ? String(i).repeat(64) : null, sizeBytes: exists ? 18_432 : 0 }
+    }),
+  })],
   ['POST', /^\/api\/accounts\/[^/]+\/files$/, accountFiles],
 ]
 

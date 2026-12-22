@@ -6,20 +6,22 @@ import {
   Download,
   FileDiff,
   Folder,
-  FolderOpen,
+  File,
   Plus,
   RefreshCw,
   RotateCcw,
   Trash2,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder } from '../../../components/CronBuilder.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
+import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -289,6 +291,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const websiteView = scheduleData?.websiteView ?? null
   const websiteError = scheduleData?.websiteFailure ? formatApiError(scheduleData.websiteFailure, locale) : null
   const cronError = scheduleData?.cronFailure ? formatApiError(scheduleData.cronFailure, locale) : null
+  // The server keeps ten of a site, so the list shows them all.
+  const snapshots = websiteView?.selected?.backups ?? []
+  const websiteDomainFieldId = useId()
   const websiteDomainId = websiteDomainChoice || (websiteView?.domains[0]?.id ?? '')
   const backupCron = useMemo(() => {
     const cron = scheduleData?.cron
@@ -468,6 +473,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     }
   }
 
+  const destinations = useMemo(() => [
+    { value: 'new-folder', label: translate(locale, 'xpanelFiles.backupWizard.extractNewXpanelrestoredFolderSafest') },
+    { value: 'in-place', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationSkipExistingFiles') },
+    { value: 'replace', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationReplaceExistingFiles') },
+  ], [locale])
+
   const wizardSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'archive',
@@ -530,12 +541,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     />
                   ),
                 },
+              ]}
+              rowActions={[
                 {
-                  id: 'action',
-                  header: t('common.actions'),
-                  align: 'end',
-                  mobileRole: 'actions',
-                  cell: row => (
+                  id: 'open',
+                  action: row => (
                     <Button
                       variant={openedArchive?.archive.file === row.file ? 'primary' : 'secondary'}
                       size="sm"
@@ -596,72 +606,69 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             </span>
           </div>
 
-          <div className="rounded-card border border-line overflow-hidden">
-            <table className="ds-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="w-12">{translate(locale, 'xpanelFiles.backupWizard.pick')}</th>
-                  <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.entry')}</th>
-                  <th scope="col" className="text-end">{translate(locale, 'xpanelFiles.common.size')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleArchiveEntries.slice(0, 25).map((item) => {
-                  const checked = selectedPaths.has(item.path)
-                  return (
-                    <tr key={item.path}>
-                      <td>
-                        <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            aria-label={item.path}
-                            onChange={(e) => {
-                              setSelectedPaths((prev) => {
-                                const next = new Set(prev)
-                                if (e.target.checked && next.size < 500) next.add(item.path)
-                                else next.delete(item.path)
-                                return next
-                              })
-                              setRestorePreview(null)
-                            }}
-                            className="size-4 accent-accent cursor-pointer"
-                          />
-                        </label>
-                      </td>
-                      <td>
-                        {item.folder ? (
-                          <button
-                            type="button"
-                            onClick={() => setBrowseDir(item.path)}
-                            className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent hover:underline cursor-pointer min-h-[44px] sm:min-h-0"
-                          >
-                            <Folder className="size-4 shrink-0" aria-hidden="true" />
-                            <Bdi>{`${item.name}/`}</Bdi>
-                          </button>
-                        ) : (
-                          <span className="inline-flex items-center gap-2 font-mono text-[13px] text-text">
-                            <FolderOpen className="size-4 shrink-0 text-muted" aria-hidden="true" />
-                            <Bdi>{item.name}</Bdi>
-                          </span>
-                        )}
-                      </td>
-                      <td className="text-end tabular-nums">
-                        <Bdi className="text-[13px] text-text-2">{formatBytes(item.bytes, locale)}</Bdi>
-                      </td>
-                    </tr>
-                  )
-                })}
-                {visibleArchiveEntries.length === 0 && (
-                  <tr>
-                    <td colSpan={3} className="text-center text-[13px] text-muted py-6">
-                      {translate(locale, 'xpanelFiles.backupWizard.noEntriesFolder')}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            key={browseDir}
+            rows={visibleArchiveEntries}
+            columns={[
+              {
+                id: 'pick',
+                header: translate(locale, 'xpanelFiles.backupWizard.pick'),
+                className: 'sm:w-12',
+                mobileRole: 'metric',
+                cell: item => (
+                  <label className="ds-table-check">
+                    <input
+                      type="checkbox"
+                      checked={selectedPaths.has(item.path)}
+                      aria-label={item.path}
+                      onChange={(e) => {
+                        const picked = e.target.checked
+                        setSelectedPaths((prev) => {
+                          const next = new Set(prev)
+                          if (picked && next.size < 500) next.add(item.path)
+                          else next.delete(item.path)
+                          return next
+                        })
+                        setRestorePreview(null)
+                      }}
+                      className="size-4 accent-accent cursor-pointer"
+                    />
+                  </label>
+                ),
+              },
+              {
+                id: 'entry',
+                header: translate(locale, 'xpanelFiles.backupWizard.entry'),
+                mobileRole: 'primary',
+                cell: item => item.folder ? (
+                  <button
+                    type="button"
+                    onClick={() => setBrowseDir(item.path)}
+                    className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent hover:underline cursor-pointer min-h-[44px] sm:min-h-0"
+                  >
+                    <Folder className="size-4 shrink-0" aria-hidden="true" />
+                    <Bdi>{`${item.name}/`}</Bdi>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-2 font-mono text-[13px] text-text">
+                    <File className="size-4 shrink-0 text-muted" aria-hidden="true" />
+                    <Bdi>{item.name}</Bdi>
+                  </span>
+                ),
+              },
+              {
+                id: 'bytes',
+                header: translate(locale, 'xpanelFiles.common.size'),
+                align: 'end',
+                numeric: true,
+                mobileRole: 'secondary',
+                cell: item => <Bdi className="text-[13px] text-text-2">{formatBytes(item.bytes, locale)}</Bdi>,
+              },
+            ]}
+            getRowId={item => item.path}
+            searchable={false}
+            emptyTitle={translate(locale, 'xpanelFiles.backupWizard.noEntriesFolder')}
+          />
 
           <Field label={translate(locale, 'xpanelFiles.backupWizard.restoreDestination')}>
             {({ id }) => (
@@ -672,11 +679,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   setRestoreDestMode(val as 'new-folder' | 'in-place' | 'replace')
                   setRestorePreview(null)
                 }}
-                options={[
-                  { value: 'new-folder', label: translate(locale, 'xpanelFiles.backupWizard.extractNewXpanelrestoredFolderSafest') },
-                  { value: 'in-place', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationSkipExistingFiles') },
-                  { value: 'replace', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationReplaceExistingFiles') },
-                ]}
+                options={destinations}
               />
             )}
           </Field>
@@ -718,31 +721,36 @@ export function BackupWizardPage(props: WorkspacePageProps) {
 
           {restorePreview && (
             <>
-              <div className="rounded-card border border-line overflow-hidden max-h-64 overflow-y-auto">
-                <table className="ds-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.source')}</th>
-                      <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.destination')}</th>
-                      <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.action')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {restorePreview.rows.slice(0, 25).map(row => (
-                      <tr key={row.path}>
-                        <td><Bdi className="font-mono text-[12px]">{row.path}</Bdi></td>
-                        <td><Bdi className="font-mono text-[12px] text-muted">{row.destination}</Bdi></td>
-                        <td>
-                          <StatusBadge
-                            tone={row.action === 'refuse' ? 'bad' : row.exists === 'yes' ? 'warn' : 'ok'}
-                            label={row.action === 'refuse' ? (row.reason ?? 'refused') : row.exists === 'yes' ? translate(locale, 'xpanelFiles.backupWizard.existing') : translate(locale, 'xpanelFiles.common.restore')}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                rows={restorePreview.rows}
+                columns={[
+                  {
+                    id: 'source',
+                    header: translate(locale, 'xpanelFiles.backupWizard.source'),
+                    mobileRole: 'primary',
+                    cell: row => <Bdi className="font-mono text-[12px]">{row.path}</Bdi>,
+                  },
+                  {
+                    id: 'destination',
+                    header: translate(locale, 'xpanelFiles.backupWizard.destination'),
+                    mobileRole: 'secondary',
+                    cell: row => <Bdi className="font-mono text-[12px] text-muted">{row.destination}</Bdi>,
+                  },
+                  {
+                    id: 'action',
+                    header: translate(locale, 'xpanelFiles.backupWizard.action'),
+                    mobileRole: 'metric',
+                    cell: row => (
+                      <StatusBadge
+                        tone={row.action === 'refuse' ? 'bad' : row.exists === 'yes' ? 'warn' : 'ok'}
+                        label={row.action === 'refuse' ? translate(locale, row.reason === 'reserved' ? 'xpanelFiles.backupWizard.trashNotRestored' : 'xpanelFiles.backupWizard.mailKept') : row.exists === 'yes' ? translate(locale, 'xpanelFiles.backupWizard.existing') : translate(locale, 'xpanelFiles.common.restore')}
+                      />
+                    ),
+                  },
+                ]}
+                getRowId={row => row.path}
+                searchable={false}
+              />
 
               {restoreDestMode === 'replace' && (
                 <p className="text-[13px] leading-[20px] text-warn">
@@ -785,6 +793,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     browseDir,
     visibleArchiveEntries,
     selectedPaths,
+    destinations,
     restoreDestMode,
     restorePreview,
     restoreResult,
@@ -820,35 +829,38 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <Bdi className="tabular-nums text-[13px]">{formatBytes(row.bytes, locale)}</Bdi>,
     },
+  ], [locale])
+
+  const archiveActions = useMemo<readonly RowAction<AccountBackupArchive>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <a
-            href={`/api/account/backups/${encodeURIComponent(row.file)}/download`}
-            download={row.file}
-            className="ds-btn ds-btn--secondary ds-btn--sm"
-          >
-            <Download className="size-3.5" aria-hidden="true" />
-            <span>{translate(locale, 'xpanelFiles.common.download')}</span>
-          </a>
-          {canRestoreAccount && <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<FileDiff className="size-3.5" />}
-            onClick={() => {
-              void handleOpenArchiveDiff(row.file)
-            }}
-          >
-            {translate(locale, 'xpanelFiles.backupWizard.compareRestore')}
-          </Button>}
-        </div>
+      id: 'download',
+      action: row => (
+        <a
+          href={`/api/account/backups/${encodeURIComponent(row.file)}/download`}
+          download={row.file}
+          className="ds-btn ds-btn--secondary ds-btn--sm"
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>{translate(locale, 'xpanelFiles.common.download')}</span>
+        </a>
       ),
     },
-  ], [locale, t, canRestoreAccount])
+    {
+      id: 'compare',
+      action: row => canRestoreAccount && (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<FileDiff className="size-3.5" />}
+          onClick={() => {
+            void handleOpenArchiveDiff(row.file)
+          }}
+        >
+          {translate(locale, 'xpanelFiles.backupWizard.compareRestore')}
+        </Button>
+      ),
+    },
+  ], [locale, canRestoreAccount])
 
   return (
     <div className="space-y-4">
@@ -901,7 +913,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   },
                   {
                     label: translate(locale, 'xpanelFiles.backupWizard.destinationMode'),
-                    value: restoreDestMode,
+                    value: destinations.find(option => option.value === restoreDestMode)?.label,
                   },
                   {
                     label: translate(locale, 'xpanelFiles.backupWizard.mailboxSettings'),
@@ -939,6 +951,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               <DataTable
                 rows={accountArchives}
                 columns={archiveColumns}
+                rowActions={archiveActions}
                 getRowId={row => row.file}
                 getRowLabel={row => row.file}
                 searchable
@@ -963,8 +976,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             content: loadingWebsite ? (
               <FilesCardLoading lines={5} />
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                {canSchedule && <Card className={canBackUpSites ? "lg:col-span-6" : "lg:col-span-12"}>
+              <Columns split="5:7">
+                {canSchedule && <Card>
                   <CardHeader
                     title={translate(locale, 'xpanelFiles.backupWizard.backupSchedule')}
                     subtitle={translate(locale, 'xpanelFiles.backupWizard.createAccountArchiveScheduleCreate')}
@@ -1003,10 +1016,43 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   </CardBody>
                 </Card>}
 
-                {canBackUpSites && <Card className={canSchedule ? "lg:col-span-6" : "lg:col-span-12"}>
+                {canBackUpSites && <Card>
                   <CardHeader
                     title={translate(locale, 'xpanelFiles.backupWizard.perwebsiteSnapshots')}
                     subtitle={translate(locale, 'xpanelFiles.backupWizard.sitescopedFileDatabaseSnapshots')}
+                    actions={websiteView && websiteView.domains.length > 0 ? (
+                      <>
+                        <label htmlFor={websiteDomainFieldId} className="text-[14px] leading-(--ds-lh-14) font-medium text-text">
+                          {translate(locale, 'xpanelFiles.common.domain')}
+                        </label>
+                        <Select
+                          id={websiteDomainFieldId}
+                          className="w-auto"
+                          value={websiteDomainId}
+                          onValueChange={setWebsiteDomainId}
+                          options={websiteView.domains.map(d => ({ value: d.id, label: d.name }))}
+                        />
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!websiteView.available || Boolean(websiteView.job)}
+                          onClick={() => {
+                            const started = apiPost<JobStarted>('/api/account/website-backups', {
+                              op: 'create',
+                              domainId: websiteDomainId,
+                              databases: websiteView.databases,
+                              notify: websiteView.contactEmail || null,
+                            })
+                            void started.then(() => loadWebsiteAndSchedule(), () => undefined)
+                            void backupJob.follow(started).catch((err: unknown) => {
+                              pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                            }).finally(() => void loadWebsiteAndSchedule())
+                          }}
+                        >
+                          {translate(locale, 'xpanelFiles.backupWizard.snapshotSite')}
+                        </Button>
+                      </>
+                    ) : undefined}
                   />
                   <CardBody className="space-y-4">
                     {websiteError && <FilesLoadError error={websiteError} onRetry={loadWebsiteAndSchedule} />}
@@ -1015,103 +1061,64 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                         {translate(locale, 'xpanelFiles.backupWizard.persiteSnapshotsNotAvailableServer')}
                       </p>
                     )}
-                    {websiteView && websiteView.domains.length > 0 ? (
-                      <>
-                        <div className="flex flex-wrap items-end gap-3">
-                          <div className="flex-1 min-w-[200px]">
-                            <Field label={translate(locale, 'xpanelFiles.common.domain')}>
-                              {({ id }) => (
-                                <Select
-                                  id={id}
-                                  value={websiteDomainId}
-                                  onValueChange={setWebsiteDomainId}
-                                  options={websiteView.domains.map(d => ({ value: d.id, label: d.name }))}
-                                />
-                              )}
-                            </Field>
-                          </div>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={!websiteView.available || Boolean(websiteView.job)}
-                            onClick={() => {
-                              const started = apiPost<JobStarted>('/api/account/website-backups', {
-                                op: 'create',
-                                domainId: websiteDomainId,
-                                databases: websiteView.databases,
-                                notify: websiteView.contactEmail || null,
-                              })
-                              void started.then(() => loadWebsiteAndSchedule(), () => undefined)
-                              void backupJob.follow(started).catch((err: unknown) => {
-                                pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
-                              }).finally(() => void loadWebsiteAndSchedule())
-                            }}
+                    {snapshots.length > 0 ? (
+                      <div className="space-y-2">
+                        {snapshots.map(snap => (
+                          <div
+                            key={snap.id}
+                            className="rounded-control border border-line px-3 py-1 flex flex-wrap items-center justify-between gap-2"
                           >
-                            {translate(locale, 'xpanelFiles.backupWizard.snapshotSite')}
-                          </Button>
-                        </div>
-
-                        <div className="space-y-2">
-                          {(websiteView.selected?.backups ?? []).map(snap => (
-                            <div
-                              key={snap.id}
-                              className="rounded-control border border-line px-3 py-2 flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <div className="space-y-0.5">
-                                <Bdi className="text-[13px] font-medium text-text block" data-ds-ts="true">
-                                  {formatDateTime(snap.createdAt, locale)}
-                                </Bdi>
-                                <Bdi className="text-[12px] text-muted tabular-nums">
-                                  {formatBytes(snap.bytes, locale)}
-                                </Bdi>
-                              </div>
-                              <div className="inline-flex flex-wrap items-center gap-2">
-                                <a
-                                  href={`/api/account/website-backups/download?domainId=${encodeURIComponent(websiteDomainId)}&id=${encodeURIComponent(snap.id)}`}
-                                  download
-                                  className="ds-btn ds-btn--secondary ds-btn--sm"
-                                >
-                                  <Download className="size-3.5" aria-hidden="true" />
-                                  <span>{translate(locale, 'xpanelFiles.common.download')}</span>
-                                </a>
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  leadingIcon={<RotateCcw className="size-3.5" />}
-                                  disabled={!websiteView.available || Boolean(websiteView.job)}
-                                  onClick={() => {
-                                    const started = apiPost<JobStarted>('/api/account/website-backups', {
-                                      op: 'extract',
-                                      domainId: websiteDomainId,
-                                      id: snap.id,
-                                    })
-                                    void started.then(() => loadWebsiteAndSchedule(), () => undefined)
-                                    void restoreJob.follow(started).catch((err: unknown) => {
-                                      pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
-                                    }).finally(() => void loadWebsiteAndSchedule())
-                                  }}
-                                >
-                                  {translate(locale, 'xpanelFiles.backupWizard.extract')}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  leadingIcon={<Trash2 className="size-3.5" />}
-                                  disabled={Boolean(websiteView.job)}
-                                  onClick={() => setWebsiteDeleteId(snap.id)}
-                                >
-                                  {translate(locale, 'common.delete')}
-                                </Button>
-                              </div>
+                            <div className="flex flex-wrap items-baseline gap-x-3">
+                              <Bdi className="text-[13px] font-medium text-text" data-ds-ts="true">
+                                {formatDateTime(snap.createdAt, locale)}
+                              </Bdi>
+                              <Bdi className="text-[12px] text-muted tabular-nums">
+                                {formatBytes(snap.bytes, locale)}
+                              </Bdi>
                             </div>
-                          ))}
-                          {(websiteView.selected?.backups ?? []).length === 0 && (
-                            <p className="text-[13px] text-muted">
-                              {translate(locale, 'xpanelFiles.backupWizard.noSnapshotsRecordedSiteYet')}
-                            </p>
-                          )}
-                        </div>
-                      </>
+                            <div className="inline-flex flex-wrap items-center gap-2">
+                              <a
+                                href={`/api/account/website-backups/download?domainId=${encodeURIComponent(websiteDomainId)}&id=${encodeURIComponent(snap.id)}`}
+                                download
+                                className="ds-btn ds-btn--secondary ds-btn--sm"
+                              >
+                                <Download className="size-3.5" aria-hidden="true" />
+                                <span>{translate(locale, 'xpanelFiles.common.download')}</span>
+                              </a>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                leadingIcon={<RotateCcw className="size-3.5" />}
+                                disabled={!websiteView?.available || Boolean(websiteView.job)}
+                                onClick={() => {
+                                  const started = apiPost<JobStarted>('/api/account/website-backups', {
+                                    op: 'extract',
+                                    domainId: websiteDomainId,
+                                    id: snap.id,
+                                  })
+                                  void started.then(() => loadWebsiteAndSchedule(), () => undefined)
+                                  void restoreJob.follow(started).catch((err: unknown) => {
+                                    pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                                  }).finally(() => void loadWebsiteAndSchedule())
+                                }}
+                              >
+                                {translate(locale, 'xpanelFiles.backupWizard.extract')}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                leadingIcon={<Trash2 className="size-3.5" />}
+                                disabled={Boolean(websiteView?.job)}
+                                onClick={() => setWebsiteDeleteId(snap.id)}
+                              >
+                                {translate(locale, 'common.delete')}
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : websiteView && websiteView.domains.length > 0 ? (
+                      <EmptyState title={translate(locale, 'xpanelFiles.backupWizard.noSnapshotsRecordedSiteYet')} />
                     ) : !websiteError && (
                       <p className="text-[13px] text-muted">
                         {translate(locale, 'xpanelFiles.backupWizard.noSiteSnapshotsAvailableAccount')}
@@ -1119,7 +1126,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     )}
                   </CardBody>
                 </Card>}
-              </div>
+              </Columns>
             ),
           },
         ].filter(item => (item.value !== 'partial-restore' || canRestoreFiles)
@@ -1199,29 +1206,30 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 <div className="text-[18px] font-bold tabular-nums">{formatNumber(diffPreview.counts.replace, locale)}</div>
               </div>
             </div>
-            <div className="rounded-card border border-line overflow-hidden max-h-80 overflow-y-auto">
-              <table className="ds-table">
-                <thead>
-                  <tr>
-                    <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.path')}</th>
-                    <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.change')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {diffPreview.rows.slice(0, 25).map(row => (
-                    <tr key={row.path}>
-                      <td><Bdi className="font-mono text-[12px]">{row.path}</Bdi></td>
-                      <td>
-                        <StatusBadge
-                          tone={row.state === 'replace' ? 'warn' : row.state === 'add' ? 'info' : 'neutral'}
-                          label={stateLabel(locale, row.state)}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              rows={diffPreview.rows}
+              columns={[
+                {
+                  id: 'path',
+                  header: translate(locale, 'xpanelFiles.backupWizard.path'),
+                  mobileRole: 'primary',
+                  cell: row => <Bdi className="font-mono text-[12px]">{row.path}</Bdi>,
+                },
+                {
+                  id: 'change',
+                  header: translate(locale, 'xpanelFiles.backupWizard.change'),
+                  mobileRole: 'metric',
+                  cell: row => (
+                    <StatusBadge
+                      tone={row.state === 'replace' ? 'warn' : row.state === 'add' ? 'info' : 'neutral'}
+                      label={stateLabel(locale, row.state)}
+                    />
+                  ),
+                },
+              ]}
+              getRowId={row => row.path}
+              searchable={false}
+            />
           </div>
         ) : (
           <div className="flex items-center gap-2 text-muted text-[13px]">

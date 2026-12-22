@@ -4,11 +4,13 @@ import {
   Bdi,
   Button,
   DataTable,
+  DateCell,
   EmptyState,
   ErrorState,
   IsolatedText,
   Skeleton,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
@@ -36,7 +38,7 @@ interface ListProps {
 }
 
 export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
-  const { t, locale } = useI18n()
+  const { locale } = useI18n()
   const folder = listing.folder ?? ''
   if (listing.files.length === 0) {
     return (
@@ -61,7 +63,7 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
     {
       id: 'modifiedAt',
       header: translate(locale, 'xwhmServer.transferInbox.lastModified'),
-      cell: file => <span data-ds-ts="true"><Bdi>{formatDateTime(file.modifiedAt * 1000, locale)}</Bdi></span>,
+      cell: file => <DateCell>{formatDateTime(file.modifiedAt * 1000, locale)}</DateCell>,
       mobileRole: 'secondary',
     },
     {
@@ -71,12 +73,12 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
       cell: file => formatBytes(file.bytes, locale),
       mobileRole: 'metric',
     },
+  ]
+
+  const rowActions: readonly RowAction<InboxFile>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: file => (
+      id: 'inspect',
+      action: file => (
         <Button
           variant="secondary"
           size="sm"
@@ -93,6 +95,7 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
     <DataTable
       rows={listing.files}
       columns={columns}
+      rowActions={rowActions}
       getRowId={file => file.name}
       getRowLabel={file => file.name}
       searchable={listing.files.length > 10}
@@ -135,13 +138,13 @@ export function TransferInbox({ uploadLimit, busy, enabled, onInspect }: Props) 
         <Skeleton heightClass="h-24" />
       ) : (
         <>
-          {data.folder && (
-            <dl className="grid gap-2 min-w-0">
-              <dt className="text-muted">{translate(locale, 'xwhmServer.transferInbox.folderServer')}</dt>
-              <dd><Bdi className="font-mono wrap-anywhere">{data.folder}</Bdi></dd>
-            </dl>
-          )}
-          <div>
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+            {data.folder && (
+              <dl className="grid gap-2 min-w-0">
+                <dt className="text-muted">{translate(locale, 'xwhmServer.transferInbox.folderServer')}</dt>
+                <dd><Bdi className="font-mono wrap-anywhere">{data.folder}</Bdi></dd>
+              </dl>
+            )}
             <Button
               variant="secondary"
               leadingIcon={<RefreshCw className="size-4" />}

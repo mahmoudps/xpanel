@@ -17,6 +17,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -24,7 +25,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock, Form } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -411,6 +412,19 @@ interface SwApplicationsView {
   } | null
 }
 
+type InstalledApp = SwApplicationsView['instances'][number]
+
+const installedAt = (app: InstalledApp) => `${app.domain}${app.path ? `/${app.path}` : ''}`
+
+/** What the question before a removal names: the application with its address, and what goes and what stays. */
+export function removalOf(locale: LocaleCode, app: InstalledApp) {
+  const files = translate(locale, 'xpanelOps.software.applicationFilesDeleted')
+  return {
+    target: `${app.appId} (${installedAt(app)})`,
+    effect: app.database ? `${files} ${translate(locale, 'xpanelOps.software.applicationDatabaseMovesTrash', { database: app.database })}` : files,
+  }
+}
+
 export function AppInstallerPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
@@ -419,6 +433,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
   const [appId, setAppId] = useState('')
   const [version, setVersion] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [removing, setRemoving] = useState<InstalledApp | null>(null)
   const { data, loading, error: loadError, reload: load } = useLiveResource(
     signal => apiGet<SwApplicationsView>('/api/account/applications', { signal }),
   )
@@ -469,14 +484,14 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
     [data?.catalog.applications, appId],
   )
 
-  const instanceCols = useMemo<DataTableColumn<SwApplicationsView['instances'][number]>[]>(() => [
+  const instanceCols = useMemo<DataTableColumn<InstalledApp>[]>(() => [
     {
       id: 'app',
       header: translate(locale, 'xpanelOps.software.application'),
       cell: r => (
         <div>
           <div className="font-medium text-text">{r.appId}</div>
-          <div className="text-[12px] text-muted"><TechnicalCode>{`${r.domain}${r.path ? `/${r.path}` : ''}`}</TechnicalCode></div>
+          <div className="text-[12px] text-muted"><TechnicalCode>{installedAt(r)}</TechnicalCode></div>
         </div>
       ),
       sortValue: r => r.appId,
@@ -495,72 +510,51 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
       sortValue: r => r.updatedAt,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  // The change is checked against the target as it is now, not as the list last showed it.
+  const changeInstance = async (app: InstalledApp, change: { readonly action: string; readonly version?: string }) => {
+    const target = await apiGet<SwApplicationsView>(
+      `/api/account/applications?domainId=${encodeURIComponent(app.domainId)}${app.path ? `&path=${encodeURIComponent(app.path)}` : ''}`,
+    )
+    if (!target.selected?.revision || !target.catalog.revision) throw new Error(translate(locale, 'xpanelOps.software.targetRevisionUnavailable'))
+    followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
+      domainId: app.domainId,
+      path: app.path,
+      appId: app.appId,
+      expectedRevision: target.selected.revision,
+      expectedCatalogRevision: target.catalog.revision,
+      ...change,
+    }))
+  }
+
+  const instanceActions: readonly RowAction<InstalledApp>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        const catalogApp = data?.catalog.applications.find(a => a.id === r.appId)
-        const latestVersion = catalogApp?.versions[0]
-        return (
-          <div className="inline-flex flex-wrap gap-2">
-            {latestVersion && latestVersion !== r.version && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={async () => {
-                  try {
-                    const targetView = await apiGet<SwApplicationsView>(
-                      `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
-                    )
-                    if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                    followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
-                      domainId: r.domainId,
-                      path: r.path,
-                      action: 'update',
-                      appId: r.appId,
-                      version: latestVersion,
-                      expectedRevision: targetView.selected.revision,
-                      expectedCatalogRevision: targetView.catalog.revision,
-                    }))
-                  } catch (err) {
-                    pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                  }
-                }}
-              >
-                {translate(locale, 'xpanelOps.common.update')}
-              </Button>
-            )}
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={async () => {
-                try {
-                  const targetView = await apiGet<SwApplicationsView>(
-                    `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
-                  )
-                  if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                  followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
-                    domainId: r.domainId,
-                    path: r.path,
-                    action: 'remove',
-                    appId: r.appId,
-                    expectedRevision: targetView.selected.revision,
-                    expectedCatalogRevision: targetView.catalog.revision,
-                  }))
-                } catch (err) {
-                  pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                }
-              }}
-            >
-              {t('common.delete')}
-            </Button>
-          </div>
+      id: 'update',
+      action: (r) => {
+        const latestVersion = data?.catalog.applications.find(a => a.id === r.appId)?.versions[0]
+        return latestVersion && latestVersion !== r.version && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={async () => {
+              try {
+                await changeInstance(r, { action: 'update', version: latestVersion })
+              } catch (err) {
+                pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+              }
+            }}
+          >
+            {translate(locale, 'xpanelOps.common.update')}
+          </Button>
         )
       },
     },
-  ], [data?.catalog.applications, followChange, locale, pushToast, t])
+    {
+      id: 'delete',
+      action: r => <Button variant="danger" size="sm" onClick={() => setRemoving(r)}>{t('common.delete')}</Button>,
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -585,6 +579,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                 <DataTable
                   rows={data.instances}
                   columns={instanceCols}
+                  rowActions={instanceActions}
                   getRowId={r => `${r.domainId}:${r.path}:${r.appId}`}
                   getRowLabel={r => `${r.appId} (${r.domain})`}
                   emptyTitle={translate(locale, 'xpanelOps.software.noApplicationsInstalled')}
@@ -611,7 +606,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       title: translate(locale, 'xpanelOps.software.chooseApplicationTarget'),
                       validate: () => Boolean(appId && version && domainId),
                       content: (
-                        <div className="ds-form">
+                        <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-2">
                           <Field label={translate(locale, 'xpanelOps.software.application')} required>
                             {({ id }) => (
                               <Select
@@ -659,7 +654,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                     },
                     {
                       id: 'confirm',
-                      title: t('wizard.summaryTitle'),
+                      title: translate(locale, 'xpanelOps.software.reviewInstall'),
                       content: (
                         <div className="space-y-3 text-[14px] text-text-2">
                           <p>
@@ -730,6 +725,19 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
           ]}
         />
       )}
+      {removing && (
+        <ConfirmDialog
+          open
+          onOpenChange={() => setRemoving(null)}
+          reversible={false}
+          title={translate(locale, 'xpanelOps.software.removeApplication')}
+          description={removalOf(locale, removing).effect}
+          targetLabel={removalOf(locale, removing).target}
+          confirmLabel={t('common.delete')}
+          destructive
+          onConfirm={() => changeInstance(removing, { action: 'remove' })}
+        />
+      )}
     </OpsPageShell>
   )
 }
@@ -774,7 +782,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
 
   const stats = useMemo<StatItem[]>(() => {
     const running = data?.apps.filter(a => a.state === 'running').length ?? 0
-    const avail = (data?.host.runtimes ?? []).filter(r => r.available).map(r => r.kind).join(', ')
+    const runtimes = (data?.host.runtimes ?? []).filter(r => r.available)
     return [
       {
         id: 'apps',
@@ -790,12 +798,14 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       {
         id: 'runtimes',
         label: translate(locale, 'xpanelOps.software.availableRuntimes'),
-        value: avail || '—',
+        value: runtimes.length > 0
+          ? <span className="flex flex-wrap gap-2">{runtimes.map(r => <StatusBadge key={r.kind} tone="info" label={r.kind} />)}</span>
+          : '—',
       },
       {
         id: 'memory',
         label: translate(locale, 'xpanelOps.software.memoryCap'),
-        value: data?.plan.memoryMb ? `${formatNumber(data.plan.memoryMb, locale)} MiB` : '—',
+        value: data?.plan.memoryMb ? formatBytes(data.plan.memoryMb * 1024 ** 2, locale) : '—',
       },
     ]
   }, [data, locale, t])
@@ -827,48 +837,57 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       sortValue: r => r.state,
       mobileRole: 'metric',
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<AccountRuntimeView['apps'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          {r.state === 'running' ? (
-            <>
-              <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => { void runOp('app.restart', r.name) }}>
-                {translate(locale, 'xpanelOps.software.restart')}
-              </Button>
-              <Button variant="secondary" size="sm" leadingIcon={<Square className="size-3.5" />} onClick={() => { void runOp('app.stop', r.name) }}>
-                {translate(locale, 'xpanelOps.software.stop')}
-              </Button>
-            </>
-          ) : (
-            <Button variant="secondary" size="sm" leadingIcon={<Play className="size-3.5" />} onClick={() => { void runOp('app.start', r.name) }}>
-              {translate(locale, 'xpanelOps.software.start')}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={async () => {
-              try {
-                const res = await apiGet<{ lines: readonly string[] }>(`/api/account/runtime/log?target=${encodeURIComponent(`app:${r.name}`)}`)
-                setLogDialog({ name: r.name, lines: res.lines })
-              } catch (err) {
-                pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-              }
-            }}
-          >
-            {translate(locale, 'xpanelOps.software.logs')}
-          </Button>
-          <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => { void runOp('app.restart', r.name) }}>
+          {translate(locale, 'xpanelOps.software.restart')}
+        </Button>
       ),
     },
-  ], [data, locale, pushToast, t])
+    {
+      id: 'power',
+      action: r => r.state === 'running' ? (
+        <Button variant="secondary" size="sm" leadingIcon={<Square className="size-3.5" />} onClick={() => { void runOp('app.stop', r.name) }}>
+          {translate(locale, 'xpanelOps.software.stop')}
+        </Button>
+      ) : (
+        <Button variant="secondary" size="sm" leadingIcon={<Play className="size-3.5" />} onClick={() => { void runOp('app.start', r.name) }}>
+          {translate(locale, 'xpanelOps.software.start')}
+        </Button>
+      ),
+    },
+    {
+      id: 'logs',
+      action: r => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={async () => {
+            try {
+              const res = await apiGet<{ lines: readonly string[] }>(`/api/account/runtime/log?target=${encodeURIComponent(`app:${r.name}`)}`)
+              setLogDialog({ name: r.name, lines: res.lines })
+            } catch (err) {
+              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+            }
+          }}
+        >
+          {translate(locale, 'xpanelOps.software.logs')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -893,6 +912,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
           <DataTable
             rows={data.apps}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
             emptyTitle={translate(locale, 'xpanelOps.software.noRuntimeApplications')}
@@ -1129,30 +1149,32 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.software.memory'),
       cell: r => r.memoryBytes !== null ? formatBytes(r.memoryBytes, locale, 'iec') : '—',
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<AccountRuntimeView['containers'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          {r.state === 'running' ? (
-            <>
-              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.restart', r.name) }}>{translate(locale, 'xpanelOps.software.restart')}</Button>
-              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.stop', r.name) }}>{translate(locale, 'xpanelOps.software.stop')}</Button>
-            </>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.start', r.name) }}>{translate(locale, 'xpanelOps.software.start')}</Button>
-          )}
-          <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.restart', r.name) }}>{translate(locale, 'xpanelOps.software.restart')}</Button>
       ),
     },
-  ], [data, locale, t])
+    {
+      id: 'power',
+      action: r => r.state === 'running'
+        ? <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.stop', r.name) }}>{translate(locale, 'xpanelOps.software.stop')}</Button>
+        : <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.start', r.name) }}>{translate(locale, 'xpanelOps.software.start')}</Button>,
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -1185,6 +1207,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={data.containers}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
             emptyTitle={translate(locale, 'xpanelOps.software.noRootlessContainers')}
@@ -1600,12 +1623,12 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       numeric: true,
       mobileRole: 'secondary',
     },
+  ], [locale, t])
+
+  const versionActions: readonly RowAction<HtaccessView['versions'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'restore',
+      action: r => (
         <Button
           variant="secondary"
           size="sm"
@@ -1632,7 +1655,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [contentForm.setValues, domainId, load, locale, pushToast, saving, t, view])
+  ]
 
   return (
     <OpsPageShell
@@ -1739,6 +1762,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={view.versions}
             columns={versionCols}
+            rowActions={versionActions}
             getRowId={r => r.id}
             getRowLabel={r => r.at}
             searchable={false}
@@ -1863,7 +1887,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                 />
               ) : (
                 <Form
-                  className="ds-form max-w-lg"
+                  className="ds-form"
                   onSubmit={async (e: FormEvent) => {
                     e.preventDefault()
                     if (!runtimeRev || !compressionAvailable || saving) return
@@ -1889,37 +1913,39 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                   }}
                 >
                   <LiveFormNotice form={compressionForm} />
-                  <Field label={translate(locale, 'xpanelOps.software.compressionMode')}>
-                    {({ id }) => (
-                      <Select
-                        id={id}
-                        value={compMode}
-                        onValueChange={(v) => setCompMode(v as typeof compMode)}
-                        options={[
-                          { value: 'default', label: translate(locale, 'xpanelOps.software.serverDefault') },
-                          { value: 'all', label: translate(locale, 'xpanelOps.software.compressAllEligibleContent') },
-                          { value: 'types', label: translate(locale, 'xpanelOps.software.specificMimeTypes') },
-                          { value: 'disabled', label: translate(locale, 'xpanelOps.software.disabled') },
-                        ]}
-                      />
-                    )}
-                  </Field>
-                  {compMode === 'types' && (
-                    <Field label={translate(locale, 'xpanelOps.software.mimeTypesCommaseparated')}>
-                      {({ id }) => (
-                        <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
-                      )}
-                    </Field>
-                  )}
                   {runtimeRev && !compressionAvailable && (
                     <p role="note" className="text-sm text-muted">
                       {translate(locale, 'xpanelOps.software.serverDoesNotApplyPersite')}
                     </p>
                   )}
-                  <div>
-                    <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
-                      {t('common.save')}
-                    </Button>
+                  <div className="grid grid-cols-1 items-end gap-4 @min-[50rem]/page:grid-cols-4">
+                    <Field label={translate(locale, 'xpanelOps.software.compressionMode')} className="@min-[50rem]/page:col-span-2">
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={compMode}
+                          onValueChange={(v) => setCompMode(v as typeof compMode)}
+                          options={[
+                            { value: 'default', label: translate(locale, 'xpanelOps.software.serverDefault') },
+                            { value: 'all', label: translate(locale, 'xpanelOps.software.compressAllEligibleContent') },
+                            { value: 'types', label: translate(locale, 'xpanelOps.software.specificMimeTypes') },
+                            { value: 'disabled', label: translate(locale, 'xpanelOps.software.disabled') },
+                          ]}
+                        />
+                      )}
+                    </Field>
+                    {compMode === 'types' && (
+                      <Field label={translate(locale, 'xpanelOps.software.mimeTypesCommaseparated')} className="@min-[50rem]/page:col-span-2">
+                        {({ id }) => (
+                          <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
+                        )}
+                      </Field>
+                    )}
+                    <div>
+                      <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
+                        {t('common.save')}
+                      </Button>
+                    </div>
                   </div>
                 </Form>
               )}
@@ -2019,23 +2045,26 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <StatusBadge tone="ok" label={toAsciiDigits(r.version)} />,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const installedActions: readonly RowAction<{ readonly name: string; readonly version: string }>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => { void pkgOp('update', r.name) }}>
-            {translate(locale, 'xpanelOps.common.update')}
-          </Button>
-          <Button variant="danger" size="sm" disabled={busy} onClick={() => { void pkgOp('remove', r.name) }}>
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'update',
+      action: r => (
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => { void pkgOp('update', r.name) }}>
+          {translate(locale, 'xpanelOps.common.update')}
+        </Button>
       ),
     },
-  ], [busy, data, locale, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="danger" size="sm" disabled={busy} onClick={() => { void pkgOp('remove', r.name) }}>
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const searchCols = useMemo<DataTableColumn<AccountPackagesView['results'][number]>[]>(() => [
     {
@@ -2055,18 +2084,18 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <Bdi>{toAsciiDigits(r.version ?? '—')}</Bdi>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const searchActions: readonly RowAction<AccountPackagesView['results'][number]>[] = [
     {
       id: 'install',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      action: r => (
         <Button variant="primary" size="sm" disabled={busy || !data?.engine} leadingIcon={<Download className="size-3.5" />} onClick={() => { void pkgOp('install', r.name) }}>
           {translate(locale, 'xpanelOps.common.install')}
         </Button>
       ),
     },
-  ], [busy, data?.engine, locale, t])
+  ]
 
   const pear = (data: AccountPackagesView) => (
     <div className="space-y-6">
@@ -2074,7 +2103,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
 
       <Card>
         <CardHeader title={translate(locale, 'xpanelOps.software.includePathPearSearch')} />
-        <CardBody className="space-y-4">
+        <CardBody className="grid grid-cols-1 items-end gap-x-6 gap-y-4 @min-[50rem]/page:grid-cols-2">
           <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
             <Bdi>{data.includeSnippet}</Bdi>
           </div>
@@ -2115,6 +2144,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={data.results}
           columns={searchCols}
+          rowActions={searchActions}
           getRowId={r => r.name}
           getRowLabel={r => r.name}
         />
@@ -2123,6 +2153,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       <DataTable
         rows={data.packages}
         columns={installedCols}
+        rowActions={installedActions}
         getRowId={r => r.name}
         getRowLabel={r => r.name}
         emptyTitle={translate(locale, 'xpanelOps.software.noUserPearPackagesInstalled')}

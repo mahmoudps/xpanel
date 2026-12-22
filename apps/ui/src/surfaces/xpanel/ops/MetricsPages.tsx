@@ -8,9 +8,11 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
+import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -154,9 +156,9 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       id: 'method',
       header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
-        <span className="inline-flex items-center gap-2 min-w-0">
-          <StatusBadge tone="neutral" label={row.method} />
-          <TechnicalCode className="truncate max-w-[320px]">{row.path}</TechnicalCode>
+        <span className="inline-flex min-w-0 items-center gap-2 max-sm:flex-wrap">
+          <StatusBadge tone="neutral" label={row.method} className="shrink-0" />
+          <TechnicalCode>{row.path}</TechnicalCode>
         </span>
       ),
       sortValue: row => row.path,
@@ -165,14 +167,14 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'status',
       header: translate(locale, 'common.status'),
-      cell: row => <StatusBadge tone={statusTone(row.status)} label={formatNumber(row.status, locale)} />,
+      cell: row => <StatusBadge tone={statusTone(row.status)} label={String(row.status)} />,
       sortValue: row => row.status,
       mobileRole: 'metric',
     },
     {
       id: 'ip',
       header: translate(locale, 'xpanelOps.metrics.clientIp'),
-      cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
+      cell: row => <TechnicalCode className="sm:whitespace-nowrap">{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
     },
     {
@@ -181,6 +183,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -188,7 +191,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'ip',
       header: translate(locale, 'xpanelOps.metrics.ipAddress'),
-      cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
+      cell: row => <TechnicalCode className="sm:whitespace-nowrap">{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
       mobileRole: 'primary',
     },
@@ -206,6 +209,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
     {
       id: 'errors',
@@ -222,12 +226,12 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         ? <StatusBadge tone="bad" label={translate(locale, 'xpanelOps.metrics.blocked')} />
         : <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.metrics.allowed')} />,
     },
+  ], [locale])
+
+  const ipActions: readonly RowAction<TrafficMonitorView['topClientIps'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'block',
+      action: row => (
         <Button
           variant="secondary"
           size="sm"
@@ -240,13 +244,13 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [blockIp, blocking, data?.ipBlocker.available, locale, t])
+  ]
 
   const agentColumns = useMemo<DataTableColumn<TrafficMonitorView['topUserAgents'][number]>[]>(() => [
     {
       id: 'agent',
       header: translate(locale, 'xpanelOps.metrics.userAgent'),
-      cell: row => <TechnicalCode className="break-all">{row.agent}</TechnicalCode>,
+      cell: row => <TechnicalCode className="wrap-anywhere">{row.agent}</TechnicalCode>,
       sortValue: row => row.agent,
       mobileRole: 'primary',
     },
@@ -264,7 +268,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -298,6 +302,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -375,6 +380,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
                   <DataTable
                     rows={data.topClientIps}
                     columns={ipColumns}
+                    rowActions={ipActions}
                     getRowId={r => r.ip}
                     getRowLabel={r => r.ip}
                     toolbarExtra={domainToolbar}
@@ -551,9 +557,9 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       id: 'request',
       header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
-        <span className="inline-flex items-center gap-2">
-          <StatusBadge tone="neutral" label={row.method} />
-          <TechnicalCode className="truncate max-w-[340px]">{row.uri}</TechnicalCode>
+        <span className="inline-flex min-w-0 items-center gap-2 max-sm:flex-wrap">
+          <StatusBadge tone="neutral" label={row.method} className="shrink-0" />
+          <TechnicalCode>{row.uri}</TechnicalCode>
         </span>
       ),
       sortValue: row => row.uri,
@@ -562,14 +568,14 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'status',
       header: translate(locale, 'common.status'),
-      cell: row => <StatusBadge tone={statusTone(row.status)} label={formatNumber(row.status, locale)} />,
+      cell: row => <StatusBadge tone={statusTone(row.status)} label={String(row.status)} />,
       sortValue: row => row.status,
       mobileRole: 'metric',
     },
     {
       id: 'ip',
       header: 'IP',
-      cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
+      cell: row => <TechnicalCode className="sm:whitespace-nowrap">{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
     },
     {
@@ -578,6 +584,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -585,7 +592,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'time',
       header: translate(locale, 'xpanelOps.metrics.time'),
-      cell: row => row.time ? <Bdi>{toAsciiDigits(row.time)}</Bdi> : <span>—</span>,
+      cell: row => row.time ? <Bdi className="sm:whitespace-nowrap">{toAsciiDigits(row.time)}</Bdi> : <span>—</span>,
       mobileRole: 'secondary',
     },
     {
@@ -601,7 +608,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'message',
       header: translate(locale, 'xpanelOps.metrics.message'),
-      cell: row => <TechnicalCode className="break-all">{row.message}</TechnicalCode>,
+      cell: row => <TechnicalCode>{row.message}</TechnicalCode>,
       mobileRole: 'primary',
     },
   ], [locale])
@@ -629,12 +636,12 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       numeric: true,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const archiveActions: readonly RowAction<LogArchivesView['archives'][number]>[] = [
     {
       id: 'download',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      action: row => (
         <a
           href={`/api/account/logs/archives/${encodeURIComponent(row.name)}`}
           download={row.name}
@@ -645,7 +652,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
         </a>
       ),
     },
-  ], [locale, t])
+  ]
 
   const toolbarExtra = (
     <div className="flex flex-wrap items-center gap-3">
@@ -675,6 +682,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
           <span>{translate(locale, 'xpanelOps.metrics.downloadGz')}</span>
         </a>
       )}
+      {logView?.file.truncated && <CutNotice />}
     </div>
   )
 
@@ -738,6 +746,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
               <DataTable
                 rows={archives?.archives ?? []}
                 columns={archiveColumns}
+                rowActions={archiveActions}
                 getRowId={r => r.name}
                 getRowLabel={r => r.name}
                 emptyTitle={translate(locale, 'xpanelOps.metrics.noLogArchivesYet')}
@@ -760,18 +769,20 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                 />
                 <CardBody className="ds-form">
                   <LiveFormNotice form={settingsForm} />
-                  <Switch
-                    checked={archiveEnabled}
-                    onCheckedChange={setArchiveEnabled}
-                    label={translate(locale, 'xpanelOps.metrics.archiveRawAccessLogsDaily')}
-                    description={translate(locale, 'xpanelOps.metrics.saveCompressedGzAccessLogs')}
-                  />
-                  <Switch
-                    checked={removePrev}
-                    onCheckedChange={setRemovePrev}
-                    label={translate(locale, 'xpanelOps.metrics.prunePreviousMonthArchives')}
-                    description={translate(locale, 'xpanelOps.metrics.removeArchivedLogsOlderCurrent')}
-                  />
+                  <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-2">
+                    <Switch
+                      checked={archiveEnabled}
+                      onCheckedChange={setArchiveEnabled}
+                      label={translate(locale, 'xpanelOps.metrics.archiveRawAccessLogsDaily')}
+                      description={translate(locale, 'xpanelOps.metrics.saveCompressedGzAccessLogs')}
+                    />
+                    <Switch
+                      checked={removePrev}
+                      onCheckedChange={setRemovePrev}
+                      label={translate(locale, 'xpanelOps.metrics.prunePreviousMonthArchives')}
+                      description={translate(locale, 'xpanelOps.metrics.removeArchivedLogsOlderCurrent')}
+                    />
+                  </div>
                   <div className="flex flex-wrap gap-3 pt-2">
                     <Button
                       variant="primary"
@@ -980,6 +991,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatNumber(row.unique, locale),
       sortValue: row => row.unique,
       numeric: true,
+      mobileRole: 'metric',
     },
     {
       id: 'hits',
@@ -995,6 +1007,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -1002,7 +1015,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     {
       id: 'url',
       header: translate(locale, 'xpanelOps.metrics.url'),
-      cell: row => <TechnicalCode className="break-all">{row.url}</TechnicalCode>,
+      cell: row => <TechnicalCode>{row.url}</TechnicalCode>,
       sortValue: row => row.url,
       mobileRole: 'primary',
     },
@@ -1020,7 +1033,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -1038,6 +1051,8 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     })
   }
 
+  const [siteQuery, setSiteQuery] = useState('')
+  const shownSites = (data?.sites ?? []).filter(item => item.site.includes(siteQuery.trim().toLowerCase()))
   const activeSite = site || data?.selection?.site || data?.sites[0]?.site || ''
   const webalizerReady = Boolean(data?.engines.webalizer.installed && data?.engines.webalizer.entitled && activeSite)
   const engines = data ? webStatsEngines(data.engines) : { offered: [], missing: [] }
@@ -1195,35 +1210,42 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                           title={translate(locale, 'xpanelOps.metrics.noSitesAvailable')}
                         />
                       ) : (
-                        <div className="space-y-4">
-                          {data.sites.map((item) => (
-                            <div key={item.site} className="rounded-control border border-line p-4 space-y-3">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-semibold text-text">
-                                  <Bdi>{item.site}</Bdi>
-                                </span>
-                                <span className="text-[12px] leading-[18px] text-muted">
-                                  {translate(locale, 'xpanelOps.metrics.pending')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
-                                </span>
+                        <ScrollRegion
+                          label={translate(locale, 'xpanelOps.metrics.statisticsEnginesPerSite')}
+                          count={shownSites.length}
+                          query={siteQuery}
+                          onQuery={setSiteQuery}
+                        >
+                          <div className="grid grid-cols-1 gap-4 @min-[64rem]/page:grid-cols-2">
+                            {shownSites.map((item) => (
+                              <div key={item.site} className="rounded-control border border-line p-4 space-y-3">
+                                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                                  <span className="font-semibold text-text">
+                                    <Bdi>{item.site}</Bdi>
+                                  </span>
+                                  <span className="text-[12px] leading-[18px] text-muted">
+                                    {translate(locale, 'xpanelOps.metrics.pending')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-x-8 gap-y-2">
+                                  {engines.offered.map((eng) => {
+                                    const choosable = data.choice.choosable.includes(eng)
+                                    const checked = (siteChoices[item.site] ?? []).includes(eng)
+                                    return (
+                                      <Switch
+                                        key={eng}
+                                        checked={checked}
+                                        disabled={!choosable || saving}
+                                        label={WEB_STATS_ENGINE_NAMES[eng]}
+                                        onCheckedChange={(on) => toggleEngine(item.site, eng, on)}
+                                      />
+                                    )
+                                  })}
+                                </div>
                               </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                {engines.offered.map((eng) => {
-                                  const choosable = data.choice.choosable.includes(eng)
-                                  const checked = (siteChoices[item.site] ?? []).includes(eng)
-                                  return (
-                                    <Switch
-                                      key={eng}
-                                      checked={checked}
-                                      disabled={!choosable || saving}
-                                      label={WEB_STATS_ENGINE_NAMES[eng]}
-                                      onCheckedChange={(on) => toggleEngine(item.site, eng, on)}
-                                    />
-                                  )
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                            ))}
+                          </div>
+                        </ScrollRegion>
                       )}
                       {engines.missing.length > 0 && (
                         <div className="flex items-center gap-2 text-[13px] leading-[20px] text-muted">

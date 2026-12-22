@@ -21,8 +21,9 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
@@ -209,7 +210,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     {
       id: 'scope',
       header: translate(locale, 'xwhmMail.outboundSpam.scope'),
-      cell: (r) => <StatusBadge tone="warn" label={`${r.scope} (${r.window})`} />,
+      cell: (r) => <StatusBadge tone="warn" label={`${stateLabel(locale, r.scope)} (${stateLabel(locale, r.window)})`} />,
     },
     {
       id: 'count',
@@ -223,29 +224,33 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       id: 'at',
       header: translate(locale, 'xwhmMail.outboundSpam.held'),
       sortValue: (r) => r.at,
-      cell: (r) => formatTimestamp(r.at, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>,
+    },
+  ];
+
+  const holdActions: readonly RowAction<OutboundHold>[] = [
+    {
+      id: 'release',
+      action: r => (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setHoldAction({ action: 'release', hold: r })}
+        >
+          {translate(locale, 'xwhmMail.outboundSpam.release')}
+        </Button>
+      ),
     },
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setHoldAction({ action: 'release', hold: r })}
-          >
-            {translate(locale, 'xwhmMail.outboundSpam.release')}
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => setHoldAction({ action: 'delete', hold: r })}
-          >
-            {translate(locale, 'common.delete')}
-          </Button>
-        </div>
+      id: 'delete',
+      action: r => (
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => setHoldAction({ action: 'delete', hold: r })}
+        >
+          {translate(locale, 'common.delete')}
+        </Button>
       ),
     },
   ];
@@ -279,11 +284,12 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       sortValue: (r) => r.daily,
       cell: (r) => formatNumber(r.daily, locale),
     },
+  ];
+
+  const ruleActions: readonly RowAction<OutboundRule>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
+      id: 'delete',
+      action: r => (
         <Button
           size="sm"
           variant="ghost"
@@ -391,6 +397,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                 <DataTable
                   rows={data?.holds ?? []}
                   columns={holdColumns}
+                  rowActions={holdActions}
                   getRowId={(r) => `${r.scope}:${r.window}:${r.key}`}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.outboundSpam.searchHeldSendersDomains')}
@@ -542,6 +549,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                   <DataTable
                     rows={policyDraft.rules}
                     columns={ruleColumns}
+                    rowActions={ruleActions}
                     getRowId={(r) => `${r.scope}:${r.target}`}
                     emptyTitle={translate(locale, 'xwhmMail.outboundSpam.noCustomOverrides')}
                     emptyDescription={translate(locale, 'xwhmMail.outboundSpam.addPerplanPeraccountPerdomainPermailbox')}
@@ -578,16 +586,17 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                     }
                   />
                   <CardBody>
-                    <div className="space-y-2">
+                    <div className="grid gap-x-16 gap-y-2 @min-[50rem]/page:grid-cols-2">
                       {(serverData?.settings ?? []).map((item) => (
                         <div key={item.key} className="flex items-center justify-between gap-2">
-                          <div className="space-y-2">
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                             <Bdi>{item.key}</Bdi>
                             <span className="text-muted text-[12px]">
                               <Bdi>{item.observed ?? '-'}</Bdi>
                             </span>
                           </div>
                           <StatusBadge
+                            className="shrink-0"
                             tone={
                               item.state === 'match'
                                 ? 'ok'

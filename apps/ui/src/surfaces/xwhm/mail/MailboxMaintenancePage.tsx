@@ -1,6 +1,7 @@
 import { Wrench } from 'lucide-react';
 import { useState } from 'react';
 import {
+  CutNotice,
   ActionMenu,
   Button,
   DataTable,
@@ -14,6 +15,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx';
@@ -22,16 +24,15 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
-import { reasonLabel } from '../../../lib/state-labels.ts';
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts';
 import { MailingListsSection } from './MailingListsSection.tsx';
+import { mailboxesToast, maintainMailboxes, type MaintenanceOp } from './bulk.ts';
 import {
   buildBreadcrumbs,
   extractErrorMessage,
   type WorkspacePageProps,
 } from './shared.tsx';
 import './messages.ts';
-
-type MaintenanceOp = 'quota-recalc' | 'resync' | 'index';
 
 interface MailboxSummary {
   login: string;
@@ -85,6 +86,8 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
   const run = useJobRun();
+  // Mailboxes of the selection that later jobs take: this page starts each job after the one before.
+  const [waiting, setWaiting] = useState(0);
   const [activeTab, setActiveTab] = useState('mailboxes');
 
   const maintenance = useLiveResource((signal) =>
@@ -120,19 +123,14 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
 
   // The job's own meter shows each mailbox as it goes; the toast says how it ended.
   const runJob = async (operation: MaintenanceOp, mailboxes: readonly string[]) => {
-    const targets = mailboxes.slice(0, 32);
-    if (targets.length === 0) return;
-
-    try {
-      await run.follow(apiPost<{ readonly job: { readonly id: string } }>('/api/server/mail-maintenance/jobs', { operation, mailboxes: targets }));
-      pushToast({ tone: 'ok', title: opLabel(operation), description: t('progress.status.succeeded') });
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceJobFailed'),
-        description: extractErrorMessage(err, locale).message,
-      });
-    }
+    if (mailboxes.length === 0) return;
+    const result = await maintainMailboxes(operation, mailboxes, run.follow, setWaiting);
+    setWaiting(0);
+    pushToast(
+      result.error === undefined
+        ? { tone: 'ok', title: opLabel(operation), description: t('progress.status.succeeded') }
+        : mailboxesToast(result, locale),
+    );
   };
 
   const handleRepairPermissions = async () => {
@@ -182,45 +180,47 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       sortValue: (r) => r.savedQuotaMb ?? -1,
       cell: (r) =>
         r.savedQuotaMb !== null
-          ? `${formatNumber(r.savedQuotaMb, locale)} MB`
+          ? formatBytes(r.savedQuotaMb * 1_048_576, locale)
           : translate(locale, 'xwhmMail.mailboxMaintenance.unlimited'),
     },
+  ];
+
+  const rowActions: readonly RowAction<MailboxSummary>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button size="sm" variant="ghost" onClick={() => void handleInspect(r.login)}>
-            {translate(locale, 'xwhmMail.common.inspect')}
-          </Button>
-          {data?.jobsAvailable ? (
-            <ActionMenu
-              label={translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceActionsLogin', { login: r.login })}
-              items={[
-                {
-                  id: 'quota-recalc',
-                  label: opLabel('quota-recalc'),
-                  onSelect: () => void runJob('quota-recalc', [r.login]),
-                },
-                {
-                  id: 'resync',
-                  label: opLabel('resync'),
-                  onSelect: () => void runJob('resync', [r.login]),
-                },
-                ...(data.fts === 'configured'
-                  ? [
-                      {
-                        id: 'index',
-                        label: opLabel('index'),
-                        onSelect: () => void runJob('index', [r.login]),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          ) : null}
-        </div>
+      id: 'inspect',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => void handleInspect(r.login)}>
+          {translate(locale, 'xwhmMail.common.inspect')}
+        </Button>
+      ),
+    },
+    {
+      id: 'more',
+      action: r => data?.jobsAvailable && (
+        <ActionMenu
+          label={translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceActionsLogin', { login: r.login })}
+          items={[
+            {
+              id: 'quota-recalc',
+              label: opLabel('quota-recalc'),
+              onSelect: () => void runJob('quota-recalc', [r.login]),
+            },
+            {
+              id: 'resync',
+              label: opLabel('resync'),
+              onSelect: () => void runJob('resync', [r.login]),
+            },
+            ...(data.fts === 'configured'
+              ? [
+                  {
+                    id: 'index',
+                    label: opLabel('index'),
+                    onSelect: () => void runJob('index', [r.login]),
+                  },
+                ]
+              : []),
+          ]}
+        />
       ),
     },
   ];
@@ -263,6 +263,11 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       />
 
       {run.job && <JobProgress job={run.job} />}
+      {waiting > 0 && (
+        <p role="status" className="text-[13px] text-text-2">
+          {translate(locale, 'xwhmMail.bulk.waitingMailboxes', { count: formatNumber(waiting, locale) })}
+        </p>
+      )}
       <RunningJobs kindPrefix="mail.maintenance." except={run.job?.id} />
 
       <Tabs
@@ -284,6 +289,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
               <DataTable
                 rows={data?.mailboxes ?? []}
                 columns={columns}
+                rowActions={rowActions}
                 getRowId={(r) => r.login}
                 getRowLabel={(r) => r.login}
                 selectable={Boolean(data?.jobsAvailable)}
@@ -317,6 +323,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                       ]
                     : undefined
                 }
+                toolbarExtra={data?.mailboxesTruncated && <CutNotice shown={data.mailboxes.length} />}
                 emptyTitle={translate(locale, 'xwhmMail.mailboxMaintenance.noMailboxesFound')}
                 emptyDescription={translate(locale, 'xwhmMail.mailboxMaintenance.mailboxesProvisionedAcrossHostingAccounts')}
               />
@@ -365,8 +372,9 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                 <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.mailboxMaintenance.liveDovecotQuota')}</h3>
                 {report.quota.resources.map((res, idx) => (
                   <div key={`${res.root}-${res.type}-${idx}`} className="flex items-center justify-between gap-2">
-                    <span>{`${res.root || 'User'} (${res.type})`}</span>
+                    <span>{res.root ? `${res.root} (${stateLabel(locale, res.type)})` : stateLabel(locale, res.type)}</span>
                     <StatusBadge
+                      className="shrink-0"
                       tone={res.percent !== null && res.percent >= 90 ? 'warn' : 'info'}
                       label={
                         res.limit > 0
@@ -395,6 +403,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                   </div>
                 ))
               )}
+              {report.folders.truncated && <CutNotice shown={report.folders.folders.length} />}
             </div>
           </div>
         )}

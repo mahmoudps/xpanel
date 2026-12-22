@@ -16,14 +16,16 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
@@ -35,7 +37,6 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyValueButton,
   FactRow,
-  FilesCardLoading,
   FilesLoadError,
   FilesTableLoading,
   formatApiError,
@@ -219,6 +220,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const [newSshKey, setNewSshKey] = useState('')
   const [sshBusy, setSshBusy] = useState(false)
   const [sshError, setSshError] = useState<string | null>(null)
+  const [keyQuery, setKeyQuery] = useState('')
   const [deleteKeyFp, setDeleteKeyFp] = useState<string | null>(null)
 
   // Git Tree & Search Viewer
@@ -522,38 +524,43 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
         )
       },
     },
+  ], [locale, t, gitView, inspectRepository])
+
+  const repoActions = useMemo<readonly RowAction<{ readonly path: string }>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant={gitView?.selected?.path === row.path ? 'primary' : 'secondary'}
-            size="sm"
-            loading={actionBusy && gitView?.selected?.path === row.path}
-            onClick={() => {
-              void inspectRepository(row.path)
-            }}
-          >
-            {translate(locale, 'xpanelFiles.gitDeployments.inspect')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-bad hover:bg-bad-soft"
-            aria-label={translate(locale, 'xpanelFiles.gitDeployments.removePath', { path: row.path })}
-            onClick={() => setConfirmOp({ op: 'remove', path: row.path })}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+      id: 'inspect',
+      action: row => (
+        <Button
+          variant={gitView?.selected?.path === row.path ? 'primary' : 'secondary'}
+          size="sm"
+          loading={actionBusy && gitView?.selected?.path === row.path}
+          onClick={() => {
+            void inspectRepository(row.path)
+          }}
+        >
+          {translate(locale, 'xpanelFiles.gitDeployments.inspect')}
+        </Button>
       ),
     },
-  ], [locale, t, gitView, actionBusy, inspectRepository])
+    {
+      id: 'remove',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-bad hover:bg-bad-soft"
+          aria-label={translate(locale, 'xpanelFiles.gitDeployments.removePath', { path: row.path })}
+          onClick={() => setConfirmOp({ op: 'remove', path: row.path })}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
+      ),
+    },
+  ], [locale, gitView, actionBusy, inspectRepository])
 
   const selectedRepo = gitView?.selected ?? null
+  const keyWords = keyQuery.trim().toLowerCase()
+  const shownKeys = (sshView?.keys ?? []).filter(k => `${k.comment} ${k.type} ${k.fingerprint}`.toLowerCase().includes(keyWords))
 
   return (
     <div className="space-y-6">
@@ -598,6 +605,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           <DataTable
             rows={repoRows}
             columns={repoColumns}
+            rowActions={repoActions}
             getRowId={row => row.path}
             getRowLabel={row => row.path}
             searchable
@@ -623,9 +631,9 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
 
           {selectedRepo && (
             <div className="space-y-6">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <Columns>
                 {/* Repository Branch, Pull & Remote Controls */}
-                <Card className="lg:col-span-6">
+                <Card>
                   <CardHeader
                     title={<Bdi className="font-mono">{selectedRepo.path}</Bdi>}
                     subtitle={translate(locale, 'xpanelFiles.gitDeployments.branchSwitchingFastforwardPullsRequire')}
@@ -690,7 +698,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                 </Card>
 
                 {/* Deploy & Webhook Controls */}
-                <Card className="lg:col-span-6">
+                <Card>
                   <CardHeader
                     title={translate(locale, 'xpanelFiles.gitDeployments.deploymentWebhook')}
                     subtitle={translate(locale, 'xpanelFiles.gitDeployments.executesDeploymentTasksCpanelYml')}
@@ -787,7 +795,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                     )}
                   </CardBody>
                 </Card>
-              </div>
+              </Columns>
 
               {/* Commits, Tree Explorer, Search & SSH Deploy Keys */}
               <Tabs
@@ -847,160 +855,161 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                     value: 'files',
                     label: translate(locale, 'xpanelFiles.gitDeployments.browseTree'),
                     content: (
-                      <Card>
-                        <CardBody className="space-y-4 pt-0">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                leadingIcon={<ArrowUp className="size-3.5" />}
-                                disabled={!treeResult?.dir || viewerBusy}
-                                onClick={() => {
-                                  const d = treeResult?.dir ?? ''
-                                  const idx = d.lastIndexOf('/')
-                                  void loadGitTree(idx < 0 ? '' : d.slice(0, idx))
-                                }}
-                              >
-                                {translate(locale, 'xpanelFiles.common.up')}
-                              </Button>
-                              <Bdi className="font-mono text-[13px] text-text-2">{`/${treeResult?.dir ?? ''}`}</Bdi>
-                            </div>
-                            <Button variant="ghost" size="sm" loading={viewerBusy} onClick={() => { void loadGitTree(treeResult?.dir ?? '') }}>
-                              {t('common.refresh')}
-                            </Button>
-                          </div>
+                      <div className="space-y-6">
+                        {viewerBusy && !treeResult ? (
+                          <FilesTableLoading rows={4} columns={3} />
+                        ) : (
+                          <DataTable
+                            key={treeResult?.dir ?? ''}
+                            rows={treeResult?.entries ?? []}
+                            columns={[
+                              {
+                                id: 'name',
+                                header: translate(locale, 'xpanelFiles.common.name'),
+                                mobileRole: 'primary',
+                                cell: entry => {
+                                  const path = treeResult?.dir ? `${treeResult.dir}/${entry.name}` : entry.name
+                                  return entry.kind === 'tree' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void loadGitTree(path)
+                                      }}
+                                      className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent hover:underline cursor-pointer"
+                                    >
+                                      <Folder className="size-4" aria-hidden="true" />
+                                      <Bdi>{`${entry.name}/`}</Bdi>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void loadGitBlob(path)
+                                      }}
+                                      className="font-mono text-[13px] text-text hover:text-accent cursor-pointer"
+                                    >
+                                      <Bdi>{entry.name}</Bdi>
+                                    </button>
+                                  )
+                                },
+                              },
+                              {
+                                id: 'mode',
+                                header: translate(locale, 'xpanelFiles.gitDeployments.mode'),
+                                mobileRole: 'secondary',
+                                cell: entry => <Bdi className="font-mono text-[12px] text-muted">{entry.mode}</Bdi>,
+                              },
+                              {
+                                id: 'size',
+                                header: translate(locale, 'xpanelFiles.common.size'),
+                                align: 'end',
+                                numeric: true,
+                                mobileRole: 'metric',
+                                cell: entry => (
+                                  <Bdi className="text-[13px] text-text-2">
+                                    {entry.sizeBytes === null ? '—' : formatBytes(entry.sizeBytes, locale)}
+                                  </Bdi>
+                                ),
+                              },
+                            ]}
+                            getRowId={entry => entry.name}
+                            searchable={false}
+                            toolbarExtra={
+                              <>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  leadingIcon={<ArrowUp className="size-3.5" />}
+                                  disabled={!treeResult?.dir || viewerBusy}
+                                  onClick={() => {
+                                    const d = treeResult?.dir ?? ''
+                                    const idx = d.lastIndexOf('/')
+                                    void loadGitTree(idx < 0 ? '' : d.slice(0, idx))
+                                  }}
+                                >
+                                  {translate(locale, 'xpanelFiles.common.up')}
+                                </Button>
+                                <Bdi className="font-mono text-[13px] text-text-2">{`/${treeResult?.dir ?? ''}`}</Bdi>
+                                <Button variant="ghost" size="sm" loading={viewerBusy} onClick={() => { void loadGitTree(treeResult?.dir ?? '') }}>
+                                  {t('common.refresh')}
+                                </Button>
+                              </>
+                            }
+                          />
+                        )}
 
-                          {viewerBusy && !treeResult ? (
-                            <FilesCardLoading lines={4} />
-                          ) : (
-                            <div className="rounded-card border border-line overflow-hidden">
-                              <table className="ds-table">
-                                <thead>
-                                  <tr>
-                                    <th scope="col">{translate(locale, 'xpanelFiles.common.name')}</th>
-                                    <th scope="col">{translate(locale, 'xpanelFiles.gitDeployments.mode')}</th>
-                                    <th scope="col" className="text-end">{translate(locale, 'xpanelFiles.common.size')}</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {(treeResult?.entries ?? []).slice(0, 25).map((entry) => {
-                                    const full = treeResult?.dir ? `${treeResult.dir}/${entry.name}` : entry.name
-                                    return (
-                                      <tr key={full}>
-                                        <td>
-                                          {entry.kind === 'tree' ? (
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                void loadGitTree(full)
-                                              }}
-                                              className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent hover:underline cursor-pointer"
-                                            >
-                                              <Folder className="size-4" aria-hidden="true" />
-                                              <Bdi>{`${entry.name}/`}</Bdi>
-                                            </button>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                void loadGitBlob(full)
-                                              }}
-                                              className="font-mono text-[13px] text-text hover:text-accent cursor-pointer"
-                                            >
-                                              <Bdi>{entry.name}</Bdi>
-                                            </button>
-                                          )}
-                                        </td>
-                                        <td><Bdi className="font-mono text-[12px] text-muted">{entry.mode}</Bdi></td>
-                                        <td className="text-end tabular-nums">
-                                          <Bdi className="text-[13px] text-text-2">
-                                            {entry.sizeBytes === null ? '—' : formatBytes(entry.sizeBytes, locale)}
-                                          </Bdi>
-                                        </td>
-                                      </tr>
-                                    )
-                                  })}
-                                </tbody>
-                              </table>
+                        {blobResult && (
+                          <Card className="space-y-2">
+                            <div className="text-[13px] font-mono font-semibold text-text">
+                              <Bdi>{blobResult.file}</Bdi>
                             </div>
-                          )}
-
-                          {blobResult && (
-                            <div className="space-y-2">
-                              <div className="text-[13px] font-mono font-semibold text-text">
-                                <Bdi>{blobResult.file}</Bdi>
-                              </div>
-                              <pre dir="ltr" className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80">
-                                {blobResult.state === 'text'
-                                  ? (blobResult.text ?? '')
-                                  : blobResult.state === 'binary'
-                                    ? translate(locale, 'xpanelFiles.gitDeployments.binaryFilePreviewUnavailable')
-                                    : translate(locale, 'xpanelFiles.gitDeployments.fileExceedsInlinePreviewLimit')}
-                              </pre>
-                            </div>
-                          )}
-                        </CardBody>
-                      </Card>
+                            <pre dir="ltr" className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80">
+                              {blobResult.state === 'text'
+                                ? (blobResult.text ?? '')
+                                : blobResult.state === 'binary'
+                                  ? translate(locale, 'xpanelFiles.gitDeployments.binaryFilePreviewUnavailable')
+                                  : translate(locale, 'xpanelFiles.gitDeployments.fileExceedsInlinePreviewLimit')}
+                            </pre>
+                          </Card>
+                        )}
+                      </div>
                     ),
                   },
                   {
                     value: 'search',
                     label: translate(locale, 'xpanelFiles.gitDeployments.codeSearch'),
                     content: (
-                      <Card>
-                        <CardBody className="space-y-4 pt-0">
-                          <div className="flex flex-wrap items-end gap-3">
-                            <div className="flex-1 min-w-[220px]">
-                              <Field label={translate(locale, 'xpanelFiles.gitDeployments.searchRepositoryText')}>
-                                {({ id }) => (
-                                  <Input
-                                    id={id}
-                                    value={grepQuery}
-                                    onChange={e => setGrepQuery(e.target.value)}
-                                    placeholder="function"
-                                    technicalLtr
-                                  />
-                                )}
-                              </Field>
-                            </div>
-                            <Button
-                              variant="primary"
-                              leadingIcon={<Search className="size-4" />}
-                              loading={viewerBusy}
-                              disabled={!grepQuery.trim() || viewerBusy}
-                              onClick={() => {
-                                void runGitSearch()
-                              }}
-                            >
-                              {t('common.search')}
-                            </Button>
+                      <Card className="space-y-4">
+                        <div className="flex flex-wrap items-end gap-3">
+                          <div className="flex-1 min-w-[220px]">
+                            <Field label={translate(locale, 'xpanelFiles.gitDeployments.searchRepositoryText')}>
+                              {({ id }) => (
+                                <Input
+                                  id={id}
+                                  value={grepQuery}
+                                  onChange={e => setGrepQuery(e.target.value)}
+                                  placeholder="function"
+                                  technicalLtr
+                                />
+                              )}
+                            </Field>
                           </div>
+                          <Button
+                            variant="primary"
+                            leadingIcon={<Search className="size-4" />}
+                            loading={viewerBusy}
+                            disabled={!grepQuery.trim() || viewerBusy}
+                            onClick={() => {
+                              void runGitSearch()
+                            }}
+                          >
+                            {t('common.search')}
+                          </Button>
+                        </div>
 
-                          {grepResult && (
-                            <DataTable
-                              rows={grepResult.matches}
-                              columns={[
-                                {
-                                  id: 'file',
-                                  header: translate(locale, 'xpanelFiles.gitDeployments.file'),
-                                  mobileRole: 'primary',
-                                  cell: row => <Bdi className="font-mono text-[12px] font-semibold">{`${row.file}:${row.line}`}</Bdi>,
-                                },
-                                {
-                                  id: 'text',
-                                  header: translate(locale, 'xpanelFiles.gitDeployments.match'),
-                                  mobileRole: 'secondary',
-                                  cell: row => <Bdi className="font-mono text-[12px] text-text-2">{row.text}</Bdi>,
-                                },
-                              ]}
-                              getRowId={row => `${row.file}:${row.line}:${row.text.slice(0, 16)}`}
-                              searchable={false}
-                              pageSize={25}
-                              emptyTitle={translate(locale, 'xpanelFiles.gitDeployments.noMatchesFound')}
-                            />
-                          )}
-                        </CardBody>
+                        {grepResult && (
+                          <DataTable
+                            rows={grepResult.matches}
+                            columns={[
+                              {
+                                id: 'file',
+                                header: translate(locale, 'xpanelFiles.gitDeployments.file'),
+                                mobileRole: 'primary',
+                                cell: row => <Bdi className="font-mono text-[12px] font-semibold">{`${row.file}:${row.line}`}</Bdi>,
+                              },
+                              {
+                                id: 'text',
+                                header: translate(locale, 'xpanelFiles.gitDeployments.match'),
+                                mobileRole: 'secondary',
+                                cell: row => <Bdi className="font-mono text-[12px] text-text-2">{row.text}</Bdi>,
+                              },
+                            ]}
+                            getRowId={row => `${row.file}:${row.line}:${row.text.slice(0, 16)}`}
+                            searchable={false}
+                            pageSize={25}
+                            emptyTitle={translate(locale, 'xpanelFiles.gitDeployments.noMatchesFound')}
+                          />
+                        )}
                       </Card>
                     ),
                   },
@@ -1026,31 +1035,38 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                           {sshView ? (
                             <>
                               {sshView.keys.length > 0 ? (
-                                <div className="space-y-2">
-                                  {sshView.keys.map(k => (
-                                    <div
-                                      key={k.fingerprint}
-                                      className="rounded-control border border-line px-3 py-2 flex flex-wrap items-center justify-between gap-3"
-                                    >
-                                      <div className="min-w-0 space-y-0.5">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <Bdi className="font-mono text-[13px] font-semibold text-text">{k.comment || k.type}</Bdi>
-                                          <StatusBadge tone="neutral" label={k.type} />
-                                        </div>
-                                        <Bdi className="font-mono text-[12px] text-muted block truncate">{k.fingerprint}</Bdi>
-                                      </div>
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="text-bad hover:bg-bad-soft"
-                                        disabled={!sshView.capabilities.canRemove}
-                                        onClick={() => setDeleteKeyFp(k.fingerprint)}
+                                <ScrollRegion
+                                  label={translate(locale, 'xpanelFiles.gitDeployments.accountSshKeys')}
+                                  count={shownKeys.length}
+                                  query={keyQuery}
+                                  onQuery={setKeyQuery}
+                                >
+                                  <div className="space-y-2">
+                                    {shownKeys.map(k => (
+                                      <div
+                                        key={k.fingerprint}
+                                        className="rounded-control border border-line px-3 py-2 flex flex-wrap items-center justify-between gap-3"
                                       >
-                                        {t('common.delete')}
-                                      </Button>
-                                    </div>
-                                  ))}
-                                </div>
+                                        <div className="min-w-0 space-y-0.5">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <Bdi className="font-mono text-[13px] font-semibold text-text">{k.comment || k.type}</Bdi>
+                                            <StatusBadge tone="neutral" label={k.type} />
+                                          </div>
+                                          <Bdi className="font-mono text-[12px] text-muted block truncate">{k.fingerprint}</Bdi>
+                                        </div>
+                                        <Button
+                                          variant="ghost"
+                                          size="sm"
+                                          className="text-bad hover:bg-bad-soft"
+                                          disabled={!sshView.capabilities.canRemove}
+                                          onClick={() => setDeleteKeyFp(k.fingerprint)}
+                                        >
+                                          {t('common.delete')}
+                                        </Button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </ScrollRegion>
                               ) : (
                                 <p className="text-[13px] text-muted">
                                   {translate(locale, 'xpanelFiles.gitDeployments.noSshKeysAuthorizedYet')}

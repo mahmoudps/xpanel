@@ -4,6 +4,7 @@
   "senderRulesSaved": "حُفظت قواعد المرسلين",
   "doneMessagesDoneFailedFailed": "اكتملت {done} رسالة وفشلت {failed}",
   "doneMessagesDone": "اكتملت {done} رسالة",
+  "leftNotConfirmed": "لم يتأكد تنفيذ {left} رسالة.",
   "messageNoLongerHeld": "لم تعد الرسالة محتجزة.",
   "deliver": "تسليم",
   "deliverAllowSender": "تسليم والسماح للمرسل",

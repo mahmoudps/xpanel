@@ -251,7 +251,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                     <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                       {translate(locale, 'xpanelGeneral.serverInfo.hostServices')}
                     </h3>
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-2 gap-4 @min-[64rem]/page:grid-cols-3">
                       {serverInfo.services.map(svc => {
                         return (
                           <div key={svc.id} className="flex min-w-0 flex-col items-start gap-2 rounded-control border border-line bg-subtle px-3 py-2">

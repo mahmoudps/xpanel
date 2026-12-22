@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '../../components/Button.tsx'
 import { Form } from '../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../components/Card.tsx'
+import { Columns } from '../../components/Columns.tsx'
 import { Field } from '../../components/Field.tsx'
 import { Input } from '../../components/Input.tsx'
 import { Switch } from '../../components/Switch.tsx'
@@ -72,24 +73,27 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
 
   return (
     <Form className="flex flex-col gap-6" onSubmit={e => { e.preventDefault(); void save() }}>
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <Columns>
         <Card>
           <CardHeader title={t('alerting.quiet.title')} subtitle={t('alerting.quiet.subtitle')} />
           <CardBody className="flex flex-col gap-4">
-            <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
-                {({ id, describedBy, invalid }) => (
-                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid} technicalLtr inputMode="numeric"
-                    placeholder="22:00" disabled={!quietOn} value={start} onChange={e => setStart(e.target.value)} />
-                )}
-              </Field>
-              <Field label={t('alerting.quiet.end')} hint={t('alerting.quiet.utc')}>
-                {({ id, describedBy }) => (
-                  <Input id={id} aria-describedby={describedBy} technicalLtr inputMode="numeric"
-                    placeholder="07:00" disabled={!quietOn} value={end} onChange={e => setEnd(e.target.value)} />
-                )}
-              </Field>
+            {/* The switch brings 12px of its own above and below its words. */}
+            <div className="flex flex-col gap-2">
+              <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
+                  {({ id, describedBy, invalid }) => (
+                    <Input id={id} aria-describedby={describedBy} aria-invalid={invalid} technicalLtr inputMode="numeric"
+                      placeholder="22:00" disabled={!quietOn} value={start} onChange={e => setStart(e.target.value)} />
+                  )}
+                </Field>
+                <Field label={t('alerting.quiet.end')} hint={t('alerting.quiet.utc')}>
+                  {({ id, describedBy }) => (
+                    <Input id={id} aria-describedby={describedBy} technicalLtr inputMode="numeric"
+                      placeholder="07:00" disabled={!quietOn} value={end} onChange={e => setEnd(e.target.value)} />
+                  )}
+                </Field>
+              </div>
             </div>
             <Switch checked={allowCritical} disabled={!quietOn} onCheckedChange={setAllowCritical}
               label={t('alerting.quiet.allowCritical')} description={t('alerting.quiet.allowCriticalHelp')} />
@@ -106,11 +110,11 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
             </Field>
           </CardBody>
         </Card>
-      </div>
+      </Columns>
       <Card>
         <CardHeader title={t('alerting.quiet.mutedTitle')} subtitle={t('alerting.quiet.mutedSubtitle')} />
         <CardBody>
-          <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <ul className="grid grid-cols-1 gap-x-12 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
             {mutable.map(r => (
               <li key={r.id}>
                 <Switch checked={muted.includes(r.id)} label={ruleTitle(t, r.id)}

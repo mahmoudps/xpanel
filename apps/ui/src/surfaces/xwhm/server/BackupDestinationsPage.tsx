@@ -21,6 +21,7 @@ import {
   StatusBadge,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
@@ -369,12 +370,12 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       cell: row => <StatusBadge tone={stateTone(row.state)} label={stateLabel(locale, row.state)} />,
       sortValue: row => row.state,
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<BackupDestinationRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[
             {
@@ -415,7 +416,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [locale, t, data])
+  ]
 
   return (
     <div className="space-y-6">
@@ -455,6 +456,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         <DataTable
           rows={data?.destinations ?? []}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.name}
           searchMatcher={(row, q) =>
@@ -705,14 +707,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                 </span>
               </div>
             )}
-            <div className="max-h-72 overflow-y-auto space-y-2">
+            <div className="space-y-2 sm:max-h-72 sm:overflow-y-auto">
               {(retentionDialog.preview?.rows ?? []).length === 0 ? (
                 <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.backupDestinations.noRemoteArchivesListed')}</p>
               ) : (
                 retentionDialog.preview?.rows.map(item => (
                   <div key={item.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="font-mono text-[13px] text-text truncate">
+                      <div className="font-mono text-[13px] text-text wrap-anywhere">
                         <Bdi>{item.name}</Bdi>
                       </div>
                       <div className="text-[12px] text-muted" data-ds-ts="true">

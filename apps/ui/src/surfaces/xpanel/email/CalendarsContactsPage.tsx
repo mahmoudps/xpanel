@@ -4,7 +4,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -119,6 +119,79 @@ interface CollectionFormValues {
   readonly addressBooks: CollectionItem[]
   readonly taskLists: CollectionItem[]
   readonly descriptions: Record<string, string>
+}
+
+interface CollectionListProps {
+  readonly title: string
+  readonly items: readonly CollectionItem[]
+  readonly onChange: (update: (items: CollectionItem[]) => CollectionItem[]) => void
+  readonly name: string
+  readonly onNameChange: (name: string) => void
+  readonly nameLabel: string
+  readonly placeholder: string
+}
+
+/** The address books or the task lists of a mailbox: which one is the default, and the row that adds another. */
+function CollectionList({ title, items, onChange, name, onNameChange, nameLabel, placeholder }: CollectionListProps) {
+  const { t } = useI18n()
+  return (
+    <div className="min-w-0 space-y-3 border-t border-line pt-4">
+      <h3 className="text-[16px] font-semibold text-text">{title}</h3>
+      <div className="space-y-2">
+        {items.map((item, index) => (
+          <div key={item.id ?? `new-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="font-medium text-text">{item.name}</span>
+              {item.isDefault && <StatusBadge tone="ok" label={t('xpanelEmail.calendarsContacts.default')} />}
+            </div>
+            <div className="flex items-center gap-2">
+              {!item.isDefault && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onChange(all => all.map((other, i) => ({ ...other, isDefault: i === index })))}
+                >
+                  {t('xpanelEmail.calendarsContacts.setDefault')}
+                </Button>
+              )}
+              {item.removable !== false && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label={t('common.delete')}
+                  onClick={() => onChange(all => all.filter((_, i) => i !== index))}
+                >
+                  <Trash2 className="size-4 text-bad" />
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          aria-label={nameLabel}
+          value={name}
+          onChange={e => onNameChange(e.target.value)}
+          placeholder={placeholder}
+          className="max-w-xs"
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Plus className="size-3.5" />}
+          disabled={!name.trim()}
+          onClick={() => {
+            onChange(all => [...all, { id: null, name: name.trim(), description: '', isDefault: all.length === 0, removable: true }])
+            onNameChange('')
+          }}
+        >
+          {t('common.add')}
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 /** The collections form for the chosen mailbox, or the first usable one. */
@@ -395,26 +468,26 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     {
       id: 'endpoints',
       header: t('xpanelEmail.calendarsContacts.caldavCarddavUris'),
-      mobileRole: 'secondary',
+      className: 'max-sm:col-span-full',
       cell: row =>
         row.principal ? (
           <div className="space-y-1.5 text-[12px]">
             <div className="flex items-center gap-1.5">
               <span className="text-muted shrink-0">{t('xpanelEmail.calendarsContacts.principal')}</span>
-              <LtrCode className="break-all">{row.principal}</LtrCode>
+              <LtrCode className="wrap-anywhere">{row.principal}</LtrCode>
               <CopyButton value={row.principal} />
             </div>
             {row.calendar && (
               <div className="flex items-center gap-1.5">
                 <span className="text-muted shrink-0">CalDAV:</span>
-                <LtrCode className="break-all">{row.calendar}</LtrCode>
+                <LtrCode className="wrap-anywhere">{row.calendar}</LtrCode>
                 <CopyButton value={row.calendar} />
               </div>
             )}
             {row.addressBook && (
               <div className="flex items-center gap-1.5">
                 <span className="text-muted shrink-0">CardDAV:</span>
-                <LtrCode className="break-all">{row.addressBook}</LtrCode>
+                <LtrCode className="wrap-anywhere">{row.addressBook}</LtrCode>
                 <CopyButton value={row.addressBook} />
               </div>
             )}
@@ -425,26 +498,23 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           </span>
         ),
     },
-    {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row =>
-        row.profile ? (
-          <a
-            href={row.profile}
-            download="calendars-contacts.mobileconfig"
-            className="ds-btn ds-btn--secondary ds-btn--sm"
-          >
-            <Download className="size-3.5" aria-hidden="true" />
-            <span>{t('xpanelEmail.calendarsContacts.appleProfile')}</span>
-          </a>
-        ) : (
-          <span className="text-[12px] text-muted">—</span>
-        ),
-    },
   ], [t])
+
+  const davActions: readonly RowAction<DavPrincipal>[] = [
+    {
+      id: 'profile',
+      action: row => row.profile && (
+        <a
+          href={row.profile}
+          download="calendars-contacts.mobileconfig"
+          className="ds-btn ds-btn--secondary ds-btn--sm"
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>{t('xpanelEmail.calendarsContacts.appleProfile')}</span>
+        </a>
+      ),
+    },
+  ]
 
   const calColumns = useMemo<DataTableColumn<CalendarFlatRow>[]>(() => [
     {
@@ -486,42 +556,50 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           </div>
         ),
     },
+  ], [locale, t])
+
+  const calActions: readonly RowAction<CalendarFlatRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<ExternalLink className="size-3.5" />}
-            onClick={() => { void handleOpenXmail(row.mailbox, 'calendar') }}
-          >
-            {t('xpanelEmail.calendarsContacts.openXmail')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Pencil className="size-3.5" />}
-            onClick={() => openEditCalendar(row)}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteCal(row)}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Pencil className="size-3.5" />}
+          onClick={() => openEditCalendar(row)}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'mail',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<ExternalLink className="size-3.5" />}
+          onClick={() => { void handleOpenXmail(row.mailbox, 'calendar') }}
+        >
+          {t('xpanelEmail.calendarsContacts.openXmail')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteCal(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   const currentColMailbox = collections?.mailboxes.find(m => m.mailbox === colMailbox)
 
@@ -562,10 +640,11 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
               value: 'endpoints',
               label: t('xpanelEmail.calendarsContacts.caldavCarddavSync'),
               content: partFailure(data?.failures.endpoints) ?? (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <DataTable
                     rows={[...(davConfig?.principals ?? [])]}
                     columns={davColumns}
+                    rowActions={davActions}
                     getRowId={r => `${r.kind}:${r.login}`}
                     getRowLabel={r => r.login}
                     searchable
@@ -574,7 +653,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                     emptyTitle={t('xpanelEmail.calendarsContacts.noDavEndpointsAvailable')}
                   />
                   {davConfig && davConfig.unsecuredDomains.length > 0 && (
-                    <Card className="space-y-2">
+                    <Card>
                       <CardHeader
                         title={t('xpanelEmail.calendarsContacts.domainsWithoutTlsCoverage')}
                         subtitle={t('xpanelEmail.calendarsContacts.caldavCarddavRequiresHttpsInstall')}
@@ -598,6 +677,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={calendarRows}
                   columns={calColumns}
+                  rowActions={calActions}
                   getRowId={r => `${r.mailbox}:${r.id}`}
                   getRowLabel={r => r.name}
                   searchable
@@ -668,142 +748,25 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                       </div>
                     </div>
 
-                    {/* Address Books */}
-                    <div className="space-y-3 pt-4 border-t border-line">
-                      <h3 className="text-[16px] font-semibold text-text">
-                        {t('xpanelEmail.calendarsContacts.addressBooksCarddav')}
-                      </h3>
-                      <div className="space-y-2">
-                        {colAddressBooks.map((book, idx) => (
-                          <div key={book.id ?? `new-ab-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-medium text-text">{book.name}</span>
-                              {book.isDefault && <StatusBadge tone="ok" label={t('xpanelEmail.calendarsContacts.default')} />}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              {!book.isDefault && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() =>
-                                    setColAddressBooks(prev =>
-                                      prev.map((item, i) => ({ ...item, isDefault: i === idx })),
-                                    )
-                                  }
-                                >
-                                  {t('xpanelEmail.calendarsContacts.setDefault')}
-                                </Button>
-                              )}
-                              {book.removable !== false && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  iconOnly
-                                  aria-label={t('common.delete')}
-                                  onClick={() =>
-                                    setColAddressBooks(prev => prev.filter((_, i) => i !== idx))
-                                  }
-                                >
-                                  <Trash2 className="size-4 text-bad" />
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Input
-                          aria-label={t('xpanelEmail.calendarsContacts.newAddressBookName')}
-                          value={newBookName}
-                          onChange={e => setNewBookName(e.target.value)}
-                          placeholder={t('xpanelEmail.calendarsContacts.addAddressBook')}
-                          className="max-w-xs"
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          leadingIcon={<Plus className="size-3.5" />}
-                          disabled={!newBookName.trim()}
-                          onClick={() => {
-                            setColAddressBooks(prev => [
-                              ...prev,
-                              { id: null, name: newBookName.trim(), description: '', isDefault: prev.length === 0, removable: true },
-                            ])
-                            setNewBookName('')
-                          }}
-                        >
-                          {t('common.add')}
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* Task Lists */}
-                    <div className="space-y-3 pt-4 border-t border-line">
-                      <h3 className="text-[16px] font-semibold text-text">
-                        {t('xpanelEmail.calendarsContacts.taskLists')}
-                      </h3>
-                      <div className="space-y-2">
-                        {colTaskLists.map((list, idx) => (
-                          <div key={list.id ?? `new-tl-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-medium text-text">{list.name}</span>
-                              {list.isDefault && <StatusBadge tone="ok" label={t('xpanelEmail.calendarsContacts.default')} />}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              {!list.isDefault && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() =>
-                                    setColTaskLists(prev =>
-                                      prev.map((item, i) => ({ ...item, isDefault: i === idx })),
-                                    )
-                                  }
-                                >
-                                  {t('xpanelEmail.calendarsContacts.setDefault')}
-                                </Button>
-                              )}
-                              {list.removable !== false && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  iconOnly
-                                  aria-label={t('common.delete')}
-                                  onClick={() =>
-                                    setColTaskLists(prev => prev.filter((_, i) => i !== idx))
-                                  }
-                                >
-                                  <Trash2 className="size-4 text-bad" />
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Input
-                          aria-label={t('xpanelEmail.calendarsContacts.newTaskListName')}
-                          value={newTaskName}
-                          onChange={e => setNewTaskName(e.target.value)}
-                          placeholder={t('xpanelEmail.calendarsContacts.addTaskList')}
-                          className="max-w-xs"
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          leadingIcon={<Plus className="size-3.5" />}
-                          disabled={!newTaskName.trim()}
-                          onClick={() => {
-                            setColTaskLists(prev => [
-                              ...prev,
-                              { id: null, name: newTaskName.trim(), description: '', isDefault: prev.length === 0, removable: true },
-                            ])
-                            setNewTaskName('')
-                          }}
-                        >
-                          {t('common.add')}
-                        </Button>
-                      </div>
+                    <div className="grid grid-cols-1 gap-x-6 gap-y-4 @min-[50rem]/page:grid-cols-2">
+                      <CollectionList
+                        title={t('xpanelEmail.calendarsContacts.addressBooksCarddav')}
+                        items={colAddressBooks}
+                        onChange={setColAddressBooks}
+                        name={newBookName}
+                        onNameChange={setNewBookName}
+                        nameLabel={t('xpanelEmail.calendarsContacts.newAddressBookName')}
+                        placeholder={t('xpanelEmail.calendarsContacts.addAddressBook')}
+                      />
+                      <CollectionList
+                        title={t('xpanelEmail.calendarsContacts.taskLists')}
+                        items={colTaskLists}
+                        onChange={setColTaskLists}
+                        name={newTaskName}
+                        onNameChange={setNewTaskName}
+                        nameLabel={t('xpanelEmail.calendarsContacts.newTaskListName')}
+                        placeholder={t('xpanelEmail.calendarsContacts.addTaskList')}
+                      />
                     </div>
                   </Card>
                 </div>

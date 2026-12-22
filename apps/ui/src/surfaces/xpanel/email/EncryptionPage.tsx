@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -13,7 +13,7 @@ import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
-import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -189,8 +189,8 @@ export function EncryptionPage(props: WorkspacePageProps) {
       mobileRole: 'primary',
       cell: row => (
         <div className="space-y-1 min-w-0">
-          <div className="font-medium text-text break-all">{row.uids.join(', ')}</div>
-          <div className="text-[12px] text-muted break-all">
+          <div className="font-medium text-text wrap-anywhere">{row.uids.join(', ')}</div>
+          <div className="text-[12px] text-muted wrap-anywhere">
             <LtrCode>{row.fingerprint}</LtrCode>
           </div>
         </div>
@@ -203,7 +203,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
       mobileRole: 'secondary',
       cell: row => (
         <span className="tabular-nums text-[13px]">
-          <LtrCode>{row.algorithm} ({formatNumber(row.bits, locale)})</LtrCode>
+          <LtrCode>{row.algorithm} ({row.bits})</LtrCode>
         </span>
       ),
     },
@@ -230,34 +230,37 @@ export function EncryptionPage(props: WorkspacePageProps) {
         />
       ),
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<PgpKey>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Eye className="size-3.5" />}
-            onClick={() => { void openPublicKey(row) }}
-          >
-            {t('xpanelEmail.encryption.publicKey')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'publicKey',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Eye className="size-3.5" />}
+          onClick={() => { void openPublicKey(row) }}
+        >
+          {t('xpanelEmail.encryption.publicKey')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <EmailPageShell
@@ -305,6 +308,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
         <DataTable
           rows={view?.keys ?? []}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.fingerprint}
           getRowLabel={r => r.uids[0] ?? r.fingerprint}
           searchable

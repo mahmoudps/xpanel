@@ -14,6 +14,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
@@ -88,12 +89,12 @@ export function MailingListsSection() {
         <StatusBadge tone={row.passwordSet ? 'ok' : 'neutral'} label={row.passwordSet ? translate(locale, 'xwhmMail.mailingListsSection.set') : translate(locale, 'xwhmMail.mailingListsSection.notSet')} />
       ),
     },
+  ];
+
+  const rowActions: readonly RowAction<ServerMailingList>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => (
+      id: 'password',
+      action: row => (
         <Button size="sm" variant="secondary" leadingIcon={<KeyRound className="size-4" />} onClick={() => setTarget(row)}>
           {translate(locale, 'xwhmMail.mailingListsSection.changePassword')}
         </Button>
@@ -106,6 +107,7 @@ export function MailingListsSection() {
       <DataTable
         rows={data.lists}
         columns={columns}
+        rowActions={rowActions}
         getRowId={(row) => row.id}
         getRowLabel={(row) => row.address}
         searchable

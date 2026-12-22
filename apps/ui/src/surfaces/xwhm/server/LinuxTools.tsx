@@ -123,7 +123,7 @@ export function SwapCard() {
         {data.areas.length > 0 ? (
           <ul className="grid gap-2 text-[14px]">
             {data.areas.map(area => (
-              <li key={area.path} className="flex flex-wrap items-center justify-between gap-2">
+              <li key={area.path} className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <span className="flex flex-wrap items-center gap-2">
                   <Bdi className="font-mono">{area.path}</Bdi>
                   {!area.managed && <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.linuxTools.notMadePanel')} />}

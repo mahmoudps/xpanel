@@ -23,6 +23,7 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
   type StatItem,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
@@ -262,76 +263,73 @@ export function DomainsPage(props: WorkspacePageProps) {
       cell: row => (
         <Switch
           label={t('xpanelDomains.domains.forceHttps')}
+          labelHidden
           checked={row.forceHttps === true}
           disabled={!canForceHttps || row.kind === 'alias' || togglingHttpsId === row.id}
           onCheckedChange={checked => {
             void handleToggleForceHttps(row, checked)
           }}
-          className="min-w-[140px]"
         />
       ),
     },
+  ], [t, kindLabel, canForceHttps, togglingHttpsId, handleToggleForceHttps])
+
+  const rowActions = useMemo<readonly RowAction<DomainItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
-        const removal = removalMap.get(row.id)
-        const canDelete = row.kind !== 'primary' && (removal?.canRemove ?? false)
+      id: 'menu',
+      action: (row) => {
+        const canDelete = row.kind !== 'primary' && (removalMap.get(row.id)?.canRemove ?? false)
         return (
-          <div className="inline-flex items-center justify-end gap-1">
-            <ActionMenu
-              items={[
-                {
-                  id: 'edit-root',
-                  label: t('xpanelDomains.domains.editRootAction'),
-                  icon: <Pencil className="size-4" />,
-                  onSelect: () => {
-                    void openDomainDrawer(row)
-                  },
+          <ActionMenu
+            items={[
+              {
+                id: 'edit-root',
+                label: t('xpanelDomains.domains.editRootAction'),
+                icon: <Pencil className="size-4" />,
+                onSelect: () => {
+                  void openDomainDrawer(row)
                 },
-                {
-                  id: 'inspect-tls',
-                  label: t('xpanelDomains.domains.inspectTlsAction'),
-                  icon: <Lock className="size-4" />,
-                  onSelect: () => {
-                    void openDomainDrawer(row)
-                  },
+              },
+              {
+                id: 'inspect-tls',
+                label: t('xpanelDomains.domains.inspectTlsAction'),
+                icon: <Lock className="size-4" />,
+                onSelect: () => {
+                  void openDomainDrawer(row)
                 },
-                {
-                  id: 'site-settings',
-                  label: t('xpanelDomains.domains.siteSettingsAction'),
-                  icon: <Globe className="size-4" />,
-                  onSelect: () => {
-                    navigate(`/domains/site-settings?domain=${encodeURIComponent(row.id)}`)
-                  },
+              },
+              {
+                id: 'site-settings',
+                label: t('xpanelDomains.domains.siteSettingsAction'),
+                icon: <Globe className="size-4" />,
+                onSelect: () => {
+                  navigate(`/domains/site-settings?domain=${encodeURIComponent(row.id)}`)
                 },
-                {
-                  id: 'zone-editor',
-                  label: t('xpanelDomains.domains.zoneEditorAction'),
-                  icon: <Globe className="size-4" />,
-                  onSelect: () => {
-                    navigate(`/domains/zone-editor?zone=${encodeURIComponent(row.name)}`)
-                  },
+              },
+              {
+                id: 'zone-editor',
+                label: t('xpanelDomains.domains.zoneEditorAction'),
+                icon: <Globe className="size-4" />,
+                onSelect: () => {
+                  navigate(`/domains/zone-editor?zone=${encodeURIComponent(row.name)}`)
                 },
-                {
-                  id: 'delete',
-                  label: t('common.delete'),
-                  icon: <Trash2 className="size-4" />,
-                  destructive: true,
-                  disabled: !canDelete,
-                  onSelect: () => {
-                    if (canDelete) setDeleteTarget(row)
-                  },
+              },
+              {
+                id: 'delete',
+                label: t('common.delete'),
+                icon: <Trash2 className="size-4" />,
+                destructive: true,
+                disabled: !canDelete,
+                onSelect: () => {
+                  if (canDelete) setDeleteTarget(row)
                 },
-              ]}
-            />
-          </div>
+              },
+            ]}
+          />
         )
       },
     },
-  ], [t, kindLabel, canForceHttps, togglingHttpsId, handleToggleForceHttps, removalMap, openDomainDrawer, navigate])
+  ], [t, removalMap, openDomainDrawer, navigate])
 
   const formatCap = useCallback((used: number, limit: LimitValue): string => {
     const u = formatNumber(used, locale)
@@ -547,6 +545,7 @@ export function DomainsPage(props: WorkspacePageProps) {
           <DataTable
             rows={filteredDomains}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.id}
             getRowLabel={row => row.name}
             selectable
@@ -600,8 +599,8 @@ export function DomainsPage(props: WorkspacePageProps) {
             ]}
             dryRunPlan={[
               `${t('xpanelDomains.domains.dryRunKind')}: ${kindLabel(createKind)}`,
-              `${t('xpanelDomains.domains.dryRunDocRoot')}: ${resolvedCreateDocRoot}`,
-              `${t('xpanelDomains.domains.siteTypeLabel')}: ${createKind === 'alias' ? t('xpanelDomains.domains.aliasInheritedHint') : createSiteType}`,
+              <>{t('xpanelDomains.domains.dryRunDocRoot')}: <Bdi>{resolvedCreateDocRoot}</Bdi></>,
+              `${t('xpanelDomains.domains.siteTypeLabel')}: ${t(createKind === 'alias' ? 'xpanelDomains.domains.aliasInheritedHint' : createSiteType === 'php' ? 'xpanelDomains.domains.siteTypePhp' : 'xpanelDomains.domains.siteTypeStatic')}`,
             ]}
             steps={[
               {

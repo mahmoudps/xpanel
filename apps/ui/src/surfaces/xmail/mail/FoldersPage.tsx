@@ -219,6 +219,55 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     ]
   }, [locale, view?.folders])
 
+  const folderActions = (row: MailFolderView): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = []
+    if (row.selectable) {
+      items.push({
+        id: 'open',
+        label: translate(locale, 'xmailMail.folderOpenInbox'),
+        icon: <FolderOpen className="size-4" />,
+        onSelect: () => {
+          void navigate(`/mail/inbox?folder=${encodeURIComponent(row.folder)}`)
+        },
+      })
+    }
+    if (!row.system) {
+      items.push({
+        id: 'rename',
+        label: translate(locale, 'xmailMail.folderRenameAction'),
+        icon: <Pencil className="size-4" />,
+        disabled: mutating || uncertain || stale,
+        onSelect: () => {
+          setRenameTarget(row)
+          setRenameValue(row.leaf)
+          setRenameError(null)
+        },
+      })
+    }
+    if (row.folder === 'Trash' || row.folder === 'Junk') {
+      const specialFolder = row.folder
+      items.push({
+        id: 'empty',
+        label: specialFolder === 'Trash' ? translate(locale, 'xmailMail.emptyTrash') : translate(locale, 'xmailMail.emptyJunk'),
+        icon: <Trash2 className="size-4" />,
+        destructive: true,
+        disabled: mutating || uncertain || stale || row.messages === 0,
+        onSelect: () => setEmptyTarget(specialFolder),
+      })
+    }
+    if (!row.system && row.children === 0) {
+      items.push({
+        id: 'delete',
+        label: translate(locale, 'xmailMail.folderDeleteAction'),
+        icon: <Trash2 className="size-4" />,
+        destructive: true,
+        disabled: mutating || uncertain || stale,
+        onSelect: () => setDeleteTarget(row),
+      })
+    }
+    return items
+  }
+
   const columns = useMemo<DataTableColumn<MailFolderView>[]>(() => [
     {
       id: 'name',
@@ -301,62 +350,8 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           />
         ),
     },
-    {
-      id: 'actions',
-      header: translate(locale, 'xmailMail.folderColActions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
-        const items: ActionMenuItem[] = []
-        if (row.selectable) {
-          items.push({
-            id: 'open',
-            label: translate(locale, 'xmailMail.folderOpenInbox'),
-            icon: <FolderOpen className="size-4" />,
-            onSelect: () => {
-              void navigate(`/mail/inbox?folder=${encodeURIComponent(row.folder)}`)
-            },
-          })
-        }
-        if (!row.system) {
-          items.push({
-            id: 'rename',
-            label: translate(locale, 'xmailMail.folderRenameAction'),
-            icon: <Pencil className="size-4" />,
-            disabled: mutating || uncertain || stale,
-            onSelect: () => {
-              setRenameTarget(row)
-              setRenameValue(row.leaf)
-              setRenameError(null)
-            },
-          })
-        }
-        if (row.folder === 'Trash' || row.folder === 'Junk') {
-          const specialFolder = row.folder
-          items.push({
-            id: 'empty',
-            label: specialFolder === 'Trash' ? translate(locale, 'xmailMail.emptyTrash') : translate(locale, 'xmailMail.emptyJunk'),
-            icon: <Trash2 className="size-4" />,
-            destructive: true,
-            disabled: mutating || uncertain || stale || row.messages === 0,
-            onSelect: () => setEmptyTarget(specialFolder),
-          })
-        }
-        if (!row.system && row.children === 0) {
-          items.push({
-            id: 'delete',
-            label: translate(locale, 'xmailMail.folderDeleteAction'),
-            icon: <Trash2 className="size-4" />,
-            destructive: true,
-            disabled: mutating || uncertain || stale,
-            onSelect: () => setDeleteTarget(row),
-          })
-        }
-        return <ActionMenu items={items} align="end" />
-      },
-    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [locale, mutating, navigate, stale, t, uncertain])
+  ], [locale, mutating, stale, t, uncertain])
 
   return (
     <div className="space-y-6">
@@ -431,6 +426,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         <DataTable
           rows={view?.folders ?? []}
           columns={columns}
+          rowActions={[{ id: 'menu', action: row => <ActionMenu items={folderActions(row)} align="end" /> }]}
           getRowId={row => row.folder}
           getRowLabel={row => row.name}
           searchable
@@ -490,7 +486,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
                 id={id}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
-                dir="auto"
+                dir={createName ? 'auto' : undefined}
                 maxLength={64}
                 value={createName}
                 onChange={(e) => setCreateName(e.target.value)}
@@ -551,7 +547,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
                 id={id}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
-                dir="auto"
+                dir={renameValue ? 'auto' : undefined}
                 maxLength={64}
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}

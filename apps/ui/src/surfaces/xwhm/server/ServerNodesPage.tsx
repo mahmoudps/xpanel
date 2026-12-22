@@ -23,6 +23,7 @@ import {
   StatusBadge,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -284,7 +285,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         sortValue: (row) => row.label,
         cell: (row) => (
           <div>
-            <div className="font-medium text-text-1">{row.label}</div>
+            <div className="font-medium text-text">{row.label}</div>
             <div className="font-mono text-[12px] text-text-2">
               <Bdi>{`${row.hostname}:${row.port}`}</Bdi>
             </div>
@@ -323,49 +324,52 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           )
         },
       },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex items-center justify-end gap-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              loading={verifyingId === row.id}
-              aria-label={translate(locale, 'xwhmServer.serverNodes.checkChannel')}
-              onClick={() => void handleVerifyNode(row)}
-            >
-              <CheckCircle2 className="size-4" />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setEditingNode(row)
-                setEditLabel(row.label)
-                setEditRole(row.role)
-                setEditFingerprint(verificationMap[row.id]?.observedFingerprint ?? '')
-                setEditRevision(data?.savedRevision ?? '')
-              }}
-            >
-              {t('common.edit')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={translate(locale, 'xwhmServer.serverNodes.unlink')}
-              onClick={() => setUnlinkTarget(row)}
-            >
-              <Trash2 className="size-4" />
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [locale, t, verificationMap, verifyingId, data?.savedRevision],
+    [locale, verificationMap],
   )
+
+  const rowActions: readonly RowAction<ManagedNodeRow>[] = [
+    {
+      id: 'edit',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            setEditingNode(row)
+            setEditLabel(row.label)
+            setEditRole(row.role)
+            setEditFingerprint(verificationMap[row.id]?.observedFingerprint ?? '')
+            setEditRevision(data?.savedRevision ?? '')
+          }}
+        >
+          {t('common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'verify',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          loading={verifyingId === row.id}
+          aria-label={translate(locale, 'xwhmServer.serverNodes.checkChannel')}
+          onClick={() => void handleVerifyNode(row)}
+        >
+          <CheckCircle2 className="size-4" />
+        </Button>
+      ),
+    },
+    {
+      id: 'unlink',
+      action: row => (
+        <Button size="sm" variant="ghost" aria-label={translate(locale, 'xwhmServer.serverNodes.unlink')} onClick={() => setUnlinkTarget(row)}>
+          <Trash2 className="size-4" />
+        </Button>
+      ),
+    },
+  ]
 
   const nodes = data?.config.nodes ?? []
 
@@ -416,6 +420,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={[...nodes]}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={(r) => r.id}
                   getRowLabel={(r) => r.label}
                   searchable
@@ -618,7 +623,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           <p className="text-text-2">
             {translate(locale, 'xwhmServer.serverNodes.enterShortlivedCodeOtherXpanel')}
           </p>
-          <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">
+          <pre dir="ltr" className="rounded-control bg-code p-4 font-mono text-[13px] wrap-anywhere whitespace-pre-wrap text-code-text">
             {invitationResult?.code ?? ''}
           </pre>
           <p className="text-[12px] text-text-2">

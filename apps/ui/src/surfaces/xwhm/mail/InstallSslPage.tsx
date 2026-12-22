@@ -358,9 +358,9 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
 
                   {candidateExtraNames.length > 0 && (
                     <div className="space-y-2">
-                      <span className="text-[14px] leading-[22px] font-medium text-text">
+                      <p className="text-[14px] leading-[22px] font-medium text-text">
                         {translate(locale, 'xwhmMail.installSsl.additionalNamesVerifyOptional')}
-                      </span>
+                      </p>
                       <div className="flex flex-wrap gap-2">
                         {candidateExtraNames.map((name) => {
                           const checked = requiredNames.includes(name)

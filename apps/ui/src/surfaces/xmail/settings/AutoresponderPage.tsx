@@ -272,7 +272,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                         technicalLtr
                       />
                       {startLocal && (
-                        <Button variant="ghost" size="sm" onClick={() => setStartLocal('')} disabled={saving}>
+                        <Button variant="ghost" size="sm" className="shrink-0" onClick={() => setStartLocal('')} disabled={saving}>
                           {t('common.clear')}
                         </Button>
                       )}
@@ -295,7 +295,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                         technicalLtr
                       />
                       {endLocal && (
-                        <Button variant="ghost" size="sm" onClick={() => setEndLocal('')} disabled={saving}>
+                        <Button variant="ghost" size="sm" className="shrink-0" onClick={() => setEndLocal('')} disabled={saving}>
                           {t('common.clear')}
                         </Button>
                       )}
@@ -311,7 +311,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                     value={body}
                     onChange={e => setBody(e.target.value)}
                     disabled={saving}
-                    className="ds-input min-h-[140px]"
+                    rows={6}
+                    className="ds-input"
                   />
                 )}
               </Field>
@@ -327,7 +328,8 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                     value={htmlBody}
                     onChange={e => setHtmlBody(e.target.value)}
                     disabled={saving}
-                    className="ds-input min-h-[110px] font-mono"
+                    rows={4}
+                    className="ds-input font-mono"
                   />
                 )}
               </Field>
