@@ -45,13 +45,6 @@
     "hidePassword": "Hide password",
     "generatePassword": "Generate a strong password",
     "listSeparator": ", ",
-    "requestNotCompleted": "The request could not be completed.",
-    "duration": {
-      "days": "{count}d",
-      "hours": "{count}h",
-      "minutes": "{count}m",
-      "seconds": "{count}s"
-    },
     "mailFolders": {
       "inbox": "Inbox",
       "sent": "Sent",
@@ -59,6 +52,13 @@
       "junk": "Junk",
       "trash": "Trash",
       "archive": "Archive"
+    },
+    "requestNotCompleted": "The request could not be completed.",
+    "duration": {
+      "days": "{count}d",
+      "hours": "{count}h",
+      "minutes": "{count}m",
+      "seconds": "{count}s"
     }
   },
   "shell": {

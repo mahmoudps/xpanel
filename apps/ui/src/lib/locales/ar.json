@@ -45,13 +45,6 @@
     "hidePassword": "إخفاء كلمة المرور",
     "generatePassword": "توليد كلمة مرور قوية",
     "listSeparator": "، ",
-    "requestNotCompleted": "تعذر إكمال الطلب.",
-    "duration": {
-      "days": "{count} ي",
-      "hours": "{count} س",
-      "minutes": "{count} د",
-      "seconds": "{count} ث"
-    },
     "mailFolders": {
       "inbox": "البريد الوارد",
       "sent": "المرسل",
@@ -59,6 +52,13 @@
       "junk": "الرسائل المزعجة",
       "trash": "سلة المهملات",
       "archive": "الأرشيف"
+    },
+    "requestNotCompleted": "تعذر إكمال الطلب.",
+    "duration": {
+      "days": "{count} ي",
+      "hours": "{count} س",
+      "minutes": "{count} د",
+      "seconds": "{count} ث"
     }
   },
   "shell": {
