@@ -14865,8 +14865,11 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
         ),
         (Some("default"), Some("read"))
     );
-    let policy = json!({ "cidrs": ["203.0.113.0/24"], "header": "X-Forwarded-For" });
-    let put = json!({ "policy": policy, "expectedRevision": view["revision"] });
+    let policy = json!({ "cidrs": ["192.0.2.7", "203.0.113.0/24"], "header": "X-Forwarded-For" });
+    let put = json!({
+        "policy": { "cidrs": ["203.0.113.0/24", "192.0.2.7/32"], "header": "X-Forwarded-For" },
+        "expectedRevision": view["revision"],
+    });
     let (st, res) = request_from(
         &router,
         Method::PUT,
@@ -14909,7 +14912,7 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["active"]["cidrs"], json!(["203.0.113.0/24"]));
+    assert_eq!(res["active"]["cidrs"], policy["cidrs"]);
     assert_eq!(
         saved_json(&fix, "server/trusted-proxies-active.json")["policy"],
         policy
