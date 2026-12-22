@@ -101,6 +101,9 @@ const WORKLOADS: readonly Workload[] = ['small-sites', 'wordpress', 'app-hosting
 const MARGINS = [10, 20, 30, 40, 50]
 const SERVICES = ['nginx', 'apache', 'mariadb', 'redis', 'postfix', 'dovecot', 'pdns'] as const
 
+/** The largest value the kernel holds. It comes as text: a number this large is rounded in JavaScript. */
+const KERNEL_MAXIMUM = '9223372036854775807'
+
 function chosenByDefault(plan: Plan): string[] {
   return plan.items.filter(i => i.managed && i.state === 'change').map(i => i.id)
 }
@@ -135,8 +138,9 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
   const value = useCallback((v: Scalar, unit: string | null): ReactNode => {
     if (v === null) return <span className="text-muted">{t('xwhmServer.tuning.unknown')}</span>
     if (typeof v === 'boolean') return t(v ? 'xwhmServer.tuning.on' : 'xwhmServer.tuning.off')
-    if (typeof v === 'number') {
-      const n = formatNumber(v, locale)
+    if (v === KERNEL_MAXIMUM) return t('xwhmServer.tuning.noLimit')
+    if (typeof v === 'number' || /^\d+$/.test(v)) {
+      const n = formatNumber(BigInt(v), locale)
       return unit ? t('xwhmServer.tuning.valueWithUnit', { value: n, unit: t(`xwhmServer.tuning.unit.${unit}`) }) : n
     }
     return <Bdi>{v}</Bdi>

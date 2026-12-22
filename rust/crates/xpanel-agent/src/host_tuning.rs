@@ -229,7 +229,8 @@ pub async fn profile(state: &AgentAppState) -> Result<Value> {
             .ok()
             .flatten()
             .and_then(|t| whole(&t));
-        sysctl.insert(name.to_owned(), json!(v));
+        // Text, since `fs.file-max` is above 2^53 on a 64-bit kernel.
+        sysctl.insert(name.to_owned(), json!(v.map(|v| v.to_string())));
     }
 
     let (root, home, services, db, opcache, redis, nginx_v, apache_v, redis_v) = tokio::join!(
