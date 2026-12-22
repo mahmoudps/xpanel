@@ -1043,13 +1043,13 @@ export function DbServicePanel({
                     >
                       {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlMaxConn} readOnly />}
                     </Field>
+                    <Switch
+                      checked={mysqlSkipNet}
+                      onCheckedChange={setMysqlSkipNet}
+                      disabled={settingsLocked}
+                      label={translate(locale, 'xwhmSoftware.dbServicePanel.disableTcpIpNetworkingSkip')}
+                    />
                   </div>
-                  <Switch
-                    checked={mysqlSkipNet}
-                    onCheckedChange={setMysqlSkipNet}
-                    disabled={settingsLocked}
-                    label={translate(locale, 'xwhmSoftware.dbServicePanel.disableTcpIpNetworkingSkip')}
-                  />
                   {mysqlPreviewDiff ? (
                     <CodeBlock title={translate(locale, 'xwhmSoftware.common.dropinPreview')} language="Diff" code={mysqlPreviewDiff} copyable={false} />
                   ) : mysqlPreviewDiff === '' ? (

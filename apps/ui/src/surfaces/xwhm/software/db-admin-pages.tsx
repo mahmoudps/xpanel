@@ -331,13 +331,15 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
             />
             <CardBody className="space-y-4">
               <LiveFormNotice form={accessForm} />
-              <Switch
-                checked={publicAccess}
-                onCheckedChange={setPublicAccess}
-                disabled={busy || !access?.host?.installed || !access?.actions.save}
-                label={translate(locale, 'xwhmSoftware.dbAdmin.enablePublicPhpmyadminListener')}
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 @min-[50rem]/page:grid-cols-3 gap-4">
+                <div className="flex items-end">
+                  <Switch
+                    checked={publicAccess}
+                    onCheckedChange={setPublicAccess}
+                    disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    label={translate(locale, 'xwhmSoftware.dbAdmin.enablePublicPhpmyadminListener')}
+                  />
+                </div>
                 <Field label={translate(locale, 'xwhmSoftware.dbAdmin.httpsPort')}>
                   {({ id }) => (
                     <Input
@@ -376,8 +378,6 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label={translate(locale, 'xwhmSoftware.dbAdmin.basicAuthUsernameOptional')}>
                   {({ id }) => (
                     <Input
