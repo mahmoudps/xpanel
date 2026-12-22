@@ -282,6 +282,8 @@
     "destination": "Destination",
     "action": "Action",
     "existing": "Existing",
+    "mailKept": "Mail is kept",
+    "trashNotRestored": "Trash is not restored",
     "existingFilesReplacedCopiesArchive": "The existing files are replaced by the copies in the archive. This cannot be undone.",
     "restoredRestoredCountsSkippedFailed": "{restored} restored · {counts} skipped · {failed} failed",
     "continueRemainingFiles": "Continue remaining files",

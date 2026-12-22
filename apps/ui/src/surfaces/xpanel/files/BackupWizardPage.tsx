@@ -6,7 +6,7 @@ import {
   Download,
   FileDiff,
   Folder,
-  FolderOpen,
+  File,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -651,7 +651,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   </button>
                 ) : (
                   <span className="inline-flex items-center gap-2 font-mono text-[13px] text-text">
-                    <FolderOpen className="size-4 shrink-0 text-muted" aria-hidden="true" />
+                    <File className="size-4 shrink-0 text-muted" aria-hidden="true" />
                     <Bdi>{item.name}</Bdi>
                   </span>
                 ),
@@ -743,7 +743,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     cell: row => (
                       <StatusBadge
                         tone={row.action === 'refuse' ? 'bad' : row.exists === 'yes' ? 'warn' : 'ok'}
-                        label={row.action === 'refuse' ? (row.reason ?? 'refused') : row.exists === 'yes' ? translate(locale, 'xpanelFiles.backupWizard.existing') : translate(locale, 'xpanelFiles.common.restore')}
+                        label={row.action === 'refuse' ? translate(locale, row.reason === 'reserved' ? 'xpanelFiles.backupWizard.trashNotRestored' : 'xpanelFiles.backupWizard.mailKept') : row.exists === 'yes' ? translate(locale, 'xpanelFiles.backupWizard.existing') : translate(locale, 'xpanelFiles.common.restore')}
                       />
                     ),
                   },
