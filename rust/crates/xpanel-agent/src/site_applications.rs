@@ -1946,7 +1946,10 @@ pub async fn account_view(
     Ok(json!({
         "context": { "accountId": acc.account.id, "username": acc.account.username },
         "catalog": catalog,
-        "domains": owned.iter().map(|d| json!({ "id": d.id, "name": d.name })).collect::<Vec<_>>(),
+        "domains": owned
+            .iter()
+            .map(|d| json!({ "id": d.id, "name": d.name, "docRoot": d.doc_root }))
+            .collect::<Vec<_>>(),
         "instances": instances,
         "selected": selected,
     }))

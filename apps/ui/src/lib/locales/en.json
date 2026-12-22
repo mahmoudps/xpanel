@@ -1574,5 +1574,19 @@
     "favouritesHint": "Pin the pages you open most.",
     "favouritePages": "Favourite pages",
     "applications": "Registered applications"
+  },
+  "pathField": {
+    "checkingFile": "Checking the file",
+    "fileExists": "This file exists",
+    "fileMissing": "This file does not exist",
+    "folderNotFile": "This is a folder; choose a file in it",
+    "linkToFile": "This is a link; choose the file it points to",
+    "serverInvalid": "Enter a full path that starts with /, without . or ..",
+    "serverRoot": "The top folder of the server",
+    "siteRoot": "The site's root folder",
+    "browseFiles": "Browse files",
+    "filesAndFolders": "Files and folders",
+    "nothingHere": "No files or folders here",
+    "moreItems": "{count} more; type to narrow the list"
   }
 }

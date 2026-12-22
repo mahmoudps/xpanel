@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -1227,18 +1228,17 @@ export function DbServicePanel({
             <Card>
               <CardHeader title={bi(locale, 'Move data directory', 'نقل مجلد البيانات')} />
               <CardBody className="flex flex-wrap items-end gap-4">
-                <Field label={bi(locale, 'New data directory path', 'مسار مجلد البيانات الجديد')} className="flex-1 min-w-[260px]">
-                  {({ id }) => (
-                    <Input
-                      id={id}
-                      technicalLtr
-                      placeholder="/srv/postgresql"
-                      value={pgDataTarget}
-                      onChange={e => setPgDataTarget(e.target.value)}
-                      disabled={locked}
-                    />
-                  )}
-                </Field>
+                <div className="flex-1 min-w-[260px]">
+                  <FolderPathField
+                    label={bi(locale, 'New data directory path', 'مسار مجلد البيانات الجديد')}
+                    value={pgDataTarget}
+                    onChange={setPgDataTarget}
+                    expect="new"
+                    server
+                    placeholder="/srv/postgresql"
+                    disabled={locked}
+                  />
+                </div>
                 <Button
                   size="sm"
                   variant="primary"

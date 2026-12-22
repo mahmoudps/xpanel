@@ -9,6 +9,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -745,12 +746,24 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Application Root', 'المجلد الجذري للتطبيق')} required>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projRoot} onChange={e => setProjRoot(e.target.value)} placeholder="apps/api" />}
-            </Field>
-            <Field label={bi(locale, 'Startup Binary / JAR', 'ملف البدء')} required>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projStartup} onChange={e => setProjStartup(e.target.value)} placeholder="server" />}
-            </Field>
+            <FolderPathField
+              label={bi(locale, 'Application Root', 'المجلد الجذري للتطبيق')}
+              value={projRoot}
+              onChange={setProjRoot}
+              account={activeAccount?.account ?? ''}
+              placeholder="apps/api"
+              required
+            />
+            <FolderPathField
+              label={bi(locale, 'Startup Binary / JAR', 'ملف البدء')}
+              value={projStartup}
+              onChange={setProjStartup}
+              expect="file"
+              account={activeAccount?.account ?? ''}
+              siteRoot={projRoot.trim()}
+              placeholder="server"
+              required
+            />
             <Field label={bi(locale, 'Domain Binding', 'ربط النطاق')}>
               {({ id, describedBy }) => (
                 <Select

@@ -29,6 +29,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -1337,19 +1338,16 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={tr(locale, 'Document path', 'مسار الصفحة')} required>
-                {fieldProps => (
-                  <Input
-                    id={fieldProps.id}
-                    aria-describedby={fieldProps.describedBy}
-                    technicalLtr
-                    required
-                    value={newPath}
-                    onChange={e => setNewPath(e.target.value)}
-                    placeholder="/404.html"
-                  />
-                )}
-              </Field>
+              <FolderPathField
+                label={tr(locale, 'Document path', 'مسار الصفحة')}
+                value={newPath}
+                onChange={setNewPath}
+                expect="file"
+                siteRoot={domains.find(d => d.id === selectedDomainId)?.docRoot}
+                rooted
+                placeholder="/404.html"
+                required
+              />
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave || !newPath.trim()}>

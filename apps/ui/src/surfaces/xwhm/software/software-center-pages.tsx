@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -1021,6 +1022,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
 
   const apps = siteView?.host?.catalog.applications ?? []
   const deployDomainId = chosenDomainId || oneClick?.targets[0]?.domainId || ''
+  const deployTarget = oneClick?.targets.find(target => target.domainId === deployDomainId)
   const deployAppId = chosenAppId || apps[0]?.id || ''
   const deployVersion = chosenVersion || (chosenAppId ? '' : (apps[0]?.versions[0] ?? ''))
   const offeredSet = new Set(siteView?.offer.offered ?? [])
@@ -1458,18 +1460,16 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Subdirectory (optional)', 'المجلد الفرعي (اختياري)')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            placeholder="blog"
-                            value={deployPath}
-                            onChange={e => setDeployPath(e.target.value)}
-                            disabled={busy}
-                          />
-                        )}
-                      </Field>
+                      <FolderPathField
+                        label={bi(locale, 'Subdirectory (optional)', 'المجلد الفرعي (اختياري)')}
+                        value={deployPath}
+                        onChange={setDeployPath}
+                        expect="any"
+                        account={deployTarget?.username ?? ''}
+                        siteRoot={deployTarget?.docRoot}
+                        placeholder="blog"
+                        disabled={busy}
+                      />
                     </div>
                     {oneClick && !oneClick.actions.deploy && (
                       <p role="note" className="text-sm text-muted">

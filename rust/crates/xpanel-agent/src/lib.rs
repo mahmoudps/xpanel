@@ -66,6 +66,7 @@ mod host_call;
 pub mod host_composer;
 mod host_daemons;
 pub mod host_databases;
+mod host_directories;
 pub mod host_info;
 pub mod host_jobs;
 pub mod host_monitoring;

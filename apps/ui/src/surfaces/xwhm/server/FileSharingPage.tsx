@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
@@ -365,9 +366,15 @@ export default function FileSharingPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Absolute file path', 'مسار الملف الكامل')} required>
-            {({ id }) => <Input id={id} technicalLtr value={filePath} onChange={(e) => setFilePath(e.target.value)} placeholder="/home/account/archive.tar.gz" />}
-          </Field>
+          <FolderPathField
+            label={bi(locale, 'Absolute file path', 'مسار الملف الكامل')}
+            value={filePath}
+            onChange={setFilePath}
+            expect="file"
+            server
+            placeholder="/home/account/archive.tar.gz"
+            required
+          />
           <Field label={bi(locale, 'Expires in (hours)', 'صلاحية الرابط (ساعات)')} required>
             {({ id }) => <Input id={id} type="number" min={1} max={168} technicalLtr value={expiresHours} onChange={(e) => setExpiresHours(e.target.value)} />}
           </Field>
@@ -386,9 +393,13 @@ export default function FileSharingPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Directory path', 'مسار المجلد')} required>
-            {({ id }) => <Input id={id} technicalLtr value={nfsPath} onChange={(e) => setNfsPath(e.target.value)} />}
-          </Field>
+          <FolderPathField
+            label={bi(locale, 'Directory path', 'مسار المجلد')}
+            value={nfsPath}
+            onChange={setNfsPath}
+            server
+            required
+          />
           <Field label={bi(locale, 'Client IP or CIDR', 'عنوان IP أو CIDR للعميل')} required>
             {({ id }) => <Input id={id} technicalLtr value={nfsHost} onChange={(e) => setNfsHost(e.target.value)} />}
           </Field>

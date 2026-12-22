@@ -23,6 +23,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
@@ -1562,22 +1563,15 @@ export function LeechProtectionSection() {
       >
         {editing && (
           <form className="ds-form" onSubmit={(e) => { void save(e) }}>
-            <Field
+            <FolderPathField
               label={tr(locale, 'Folder', 'المجلد')}
               hint={tr(locale, 'Relative to your home folder, for example public_html/members', 'نسبةً إلى مجلدك الرئيسي، مثل public_html/members')}
+              value={editing.folder.path}
+              onChange={path => setEditing({ ...editing, folder: { ...editing.folder, path } })}
+              disabled={!editing.isNew}
+              placeholder="public_html/members"
               required
-            >
-              {({ id }) => (
-                <Input
-                  id={id}
-                  value={editing.folder.path}
-                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, path: e.target.value } })}
-                  readOnly={!editing.isNew}
-                  technicalLtr
-                  required
-                />
-              )}
-            </Field>
+            />
             <Field
               label={tr(locale, 'Sign-in addresses allowed in 2 hours', 'عدد عناوين الدخول المسموح بها خلال ساعتين')}
               hint={tr(locale, 'From 1 to 1000 different IP addresses per user', 'من 1 إلى 1000 عنوان IP مختلف لكل مستخدم')}

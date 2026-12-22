@@ -12434,6 +12434,7 @@ fn assert_host_tool(rest: &str) -> Result<(), ApiError> {
         "daemons",
         "ddns",
         "ddns-settings",
+        "directories",
         "frp-client",
         "frp-install",
         "frp-server",

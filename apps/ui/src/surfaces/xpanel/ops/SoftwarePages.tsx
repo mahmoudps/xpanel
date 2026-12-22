@@ -28,6 +28,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -384,7 +385,7 @@ interface SwApplicationsView {
     readonly expiresAt: string | null
     readonly applications: readonly { readonly id: string; readonly name: string; readonly versions: readonly string[] }[]
   }
-  readonly domains: readonly { readonly id: string; readonly name: string }[]
+  readonly domains: readonly { readonly id: string; readonly name: string; readonly docRoot: string }[]
   readonly instances: readonly {
     readonly domainId: string
     readonly domain: string
@@ -635,17 +636,14 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={tr(locale, 'Subdirectory (optional)', 'مجلد فرعي (اختياري)')}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                value={subPath}
-                                onChange={(e) => setSubPath(e.target.value)}
-                                placeholder="blog"
-                                technicalLtr
-                              />
-                            )}
-                          </Field>
+                          <FolderPathField
+                            label={tr(locale, 'Subdirectory (optional)', 'مجلد فرعي (اختياري)')}
+                            value={subPath}
+                            onChange={setSubPath}
+                            expect="any"
+                            siteRoot={data.domains.find(d => d.id === domainId)?.docRoot}
+                            placeholder="blog"
+                          />
                         </div>
                       ),
                     },
@@ -960,12 +958,22 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
           <Field label={tr(locale, 'Route path', 'مسار التوجيه')} required>
             {({ id }) => <Input id={id} value={appPath} onChange={(e) => setAppPath(e.target.value)} placeholder="/" technicalLtr required />}
           </Field>
-          <Field label={tr(locale, 'Application directory (relative to home)', 'مجلد التطبيق (نسبي للمجلد الرئيسي)')} required>
-            {({ id }) => <Input id={id} value={appRoot} onChange={(e) => setAppRoot(e.target.value)} placeholder="apps/web-api" technicalLtr required />}
-          </Field>
-          <Field label={tr(locale, 'Startup file', 'ملف التشغيل')} required>
-            {({ id }) => <Input id={id} value={appStartup} onChange={(e) => setAppStartup(e.target.value)} placeholder="server.js" technicalLtr required />}
-          </Field>
+          <FolderPathField
+            label={tr(locale, 'Application directory (relative to home)', 'مجلد التطبيق (نسبي للمجلد الرئيسي)')}
+            value={appRoot}
+            onChange={setAppRoot}
+            placeholder="apps/web-api"
+            required
+          />
+          <FolderPathField
+            label={tr(locale, 'Startup file', 'ملف التشغيل')}
+            value={appStartup}
+            onChange={setAppStartup}
+            expect="file"
+            siteRoot={appRoot.trim()}
+            placeholder="server.js"
+            required
+          />
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{t('common.create')}</Button>
@@ -1236,11 +1244,14 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             <legend className="text-[13px] font-medium text-text">{tr(locale, 'Mounts', 'نقاط الربط')}</legend>
             {ctrMounts.map((m, index) => (
               <div key={index} className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-                <Field label={tr(locale, 'Folder under ~/containers', 'مجلد داخل ~/containers')} required>
-                  {({ id }) => (
-                    <Input id={id} value={m.source} onChange={(e) => setMount(index, { source: e.target.value })} placeholder="containers/web/html" technicalLtr required />
-                  )}
-                </Field>
+                <FolderPathField
+                  label={tr(locale, 'Folder under ~/containers', 'مجلد داخل ~/containers')}
+                  value={m.source}
+                  onChange={source => setMount(index, { source })}
+                  expect="any"
+                  placeholder="containers/web/html"
+                  required
+                />
                 <Field label={tr(locale, 'Path in the container', 'المسار داخل الحاوية')} required>
                   {({ id }) => (
                     <Input id={id} value={m.target} onChange={(e) => setMount(index, { target: e.target.value })} placeholder="/usr/share/nginx/html" technicalLtr required />

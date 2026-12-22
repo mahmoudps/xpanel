@@ -1,39 +1,43 @@
-import { AlertCircle, CheckCircle2, CornerLeftUp, Folder, FolderPlus, FolderSearch, Info, Loader2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, CornerLeftUp, File, Folder, FolderPlus, FolderSearch, Info, Loader2 } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
-import { ApiError, apiPost } from '../../../lib/api-client.ts'
+import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import type { FileEntry } from './FileManagerPage.tsx'
-import { bi, DIR_MAX_MODE, formatApiError, leafName, normalizeAccountPath, parentAccountPath } from './shared.tsx'
+import { bi, DIR_MAX_MODE, formatApiError, joinAccountPath, leafName, normalizeAccountPath, parentAccountPath } from './shared.tsx'
 
 const MAX_ROWS = 100
 
 export type FolderState = 'checking' | 'folder' | 'missing' | 'no-parent' | 'file' | 'link' | 'invalid' | 'unknown'
 
+/** One listed item: what a folder check reads of each entry. */
+export type PathEntry = Pick<FileEntry, 'name' | 'path' | 'kind'>
+
 /** What the account holds at `path`. `children` is filled for a folder, `siblings` for every path but the home. */
 export interface FolderCheck {
   readonly path: string
   readonly state: FolderState
-  readonly children: readonly FileEntry[]
-  readonly siblings: readonly FileEntry[]
+  readonly children: readonly PathEntry[]
+  readonly siblings: readonly PathEntry[]
 }
 
-/** `folder`: it must exist. `new`: the name must be free. `any`: missing folders on the path are created. */
-export type FolderExpectation = 'folder' | 'new' | 'any'
+/** `folder`: it must exist. `new`: the name must be free. `any`: missing folders on the path are created.
+ *  `file`: an existing file. */
+export type FolderExpectation = 'folder' | 'new' | 'any' | 'file'
 
-type ReadFolder = (path: string) => Promise<readonly FileEntry[] | null>
+type ReadFolder = (path: string) => Promise<readonly PathEntry[] | null>
 
 const nothing = { children: [], siblings: [] } as const
 
 export async function checkFolder(path: string, read: ReadFolder): Promise<FolderCheck> {
-  let siblings: readonly FileEntry[] = []
+  let siblings: readonly PathEntry[] = []
   if (path) {
     const above = await read(parentAccountPath(path))
     if (!above) return { path, state: 'no-parent', ...nothing }
@@ -50,19 +54,23 @@ export async function checkFolder(path: string, read: ReadFolder): Promise<Folde
 export function folderAccepted(state: FolderState, expect: FolderExpectation): boolean {
   // An unanswered check never blocks: the server repeats it when the change is sent.
   if (state === 'checking' || state === 'unknown') return true
-  return expect === 'any' ? ['folder', 'missing', 'no-parent'].includes(state) : state === (expect === 'new' ? 'missing' : 'folder')
+  if (expect === 'any') return ['folder', 'missing', 'no-parent'].includes(state)
+  return state === (expect === 'new' ? 'missing' : expect === 'file' ? 'file' : 'folder')
 }
 
-/** The folders inside an existing path, then the folders beside it that the typed name matches. */
-export function folderSuggestions(check: FolderCheck): readonly string[] {
+/** The folders inside an existing path, then the folders beside it that the typed name matches;
+ *  with `files`, the files among them after the folders. */
+export function folderSuggestions(check: FolderCheck, files = false): readonly string[] {
   const typed = leafName(check.path).toLowerCase()
   const rank = (name: string) => (name.toLowerCase().startsWith(typed) ? 0 : 1)
   const hidden = (name: string) => (name.startsWith('.') ? 1 : 0)
-  const folders = (list: readonly FileEntry[]) =>
-    list.filter(item => item.kind === 'directory').sort((a, b) => hidden(a.name) - hidden(b.name) || a.name.localeCompare(b.name))
+  const order = (item: PathEntry) => (item.kind === 'directory' ? 0 : 1)
+  const folders = (list: readonly PathEntry[]) =>
+    list.filter(item => item.kind === 'directory' || (files && item.kind === 'file'))
+      .sort((a, b) => order(a) - order(b) || hidden(a.name) - hidden(b.name) || a.name.localeCompare(b.name))
   const beside = folders(check.siblings)
     .filter(item => item.path !== check.path && (check.state === 'folder' ? rank(item.name) === 0 : item.name.toLowerCase().includes(typed)))
-    .sort((a, b) => rank(a.name) - rank(b.name))
+    .sort((a, b) => order(a) - order(b) || rank(a.name) - rank(b.name))
   return [...folders(check.children), ...beside].map(item => item.path)
 }
 
@@ -74,19 +82,57 @@ export function withoutHome(raw: string, home: string): string {
   return text === base ? '' : text.startsWith(`${base}/`) ? text.slice(base.length + 1) : raw
 }
 
-function statusText(locale: LocaleCode, state: FolderState, path: string, expect: FolderExpectation): string {
-  if (state === 'checking') return bi(locale, 'Checking the folder', 'جارٍ التحقق من المجلد')
+/** What a field's value is relative to: an account folder (`base`, '' for the home) or, for a server
+ *  path, the server root. A rooted value starts with `/`. */
+export interface PathScope {
+  readonly base: string
+  readonly rooted: boolean
+}
+
+/** The account path, or the server path without its leading `/`, that a value names; null when the
+ *  value is not a path of this scope. */
+export function scopedPath(value: string, scope: PathScope): string | null {
+  if (scope.rooted && value.trim() && !value.trimStart().startsWith('/')) return null
+  try {
+    const rel = normalizeAccountPath(value)
+    return rel ? joinAccountPath(scope.base, rel) : scope.base
+  } catch {
+    return null
+  }
+}
+
+/** The value a scoped path is written as. */
+export function scopedValue(path: string, scope: PathScope): string {
+  const rel = !scope.base ? path : path === scope.base ? '' : path.slice(scope.base.length + 1)
+  return scope.rooted ? `/${rel}` : rel
+}
+
+type Translate = (key: string, vars?: Record<string, string | number>) => string
+
+function statusText(
+  locale: LocaleCode, t: Translate, state: FolderState, path: string, expect: FolderExpectation, server: boolean, top: boolean,
+): string {
+  const file = expect === 'file'
+  if (state === 'checking') return file ? t('pathField.checkingFile') : bi(locale, 'Checking the folder', 'جارٍ التحقق من المجلد')
   if (state === 'unknown') return bi(locale, 'The folder could not be checked now', 'تعذّر التحقق من المجلد الآن')
-  if (state === 'invalid') return bi(locale, 'Enter a path inside the account, without . or ..', 'أدخل مساراً داخل الحساب من دون . أو ..')
+  if (state === 'invalid') {
+    return server ? t('pathField.serverInvalid') : bi(locale, 'Enter a path inside the account, without . or ..', 'أدخل مساراً داخل الحساب من دون . أو ..')
+  }
   if (state === 'no-parent') {
     return expect === 'any'
       ? bi(locale, 'These folders will be created', 'ستُنشأ هذه المجلدات')
       : bi(locale, 'The folder above this one does not exist', 'المجلد الذي فوقه غير موجود')
   }
+  if (file) {
+    if (state === 'file') return t('pathField.fileExists')
+    if (state === 'missing') return t('pathField.fileMissing')
+    if (state === 'link') return t('pathField.linkToFile')
+    return t('pathField.folderNotFile')
+  }
   if (expect === 'new') {
     return state === 'missing'
       ? bi(locale, 'This name is free', 'هذا الاسم متاح')
-      : path
+      : !top
         ? bi(locale, 'This name is already used; add a new one', 'هذا الاسم مستخدم؛ أضف اسماً جديداً')
         : bi(locale, 'Choose a folder, then add a new name', 'اختر مجلداً ثم أضف اسماً جديداً')
   }
@@ -97,7 +143,8 @@ function statusText(locale: LocaleCode, state: FolderState, path: string, expect
   }
   if (state === 'file') return bi(locale, 'This is a file, not a folder', 'هذا ملف وليس مجلداً')
   if (state === 'link') return bi(locale, 'This is a link; choose the folder it points to', 'هذا رابط؛ اختر المجلد الذي يشير إليه')
-  return path ? bi(locale, 'This folder exists', 'هذا المجلد موجود') : bi(locale, 'Account home folder', 'المجلد الرئيسي للحساب')
+  if (!top) return bi(locale, 'This folder exists', 'هذا المجلد موجود')
+  return server ? t('pathField.serverRoot') : path ? t('pathField.siteRoot') : bi(locale, 'Account home folder', 'المجلد الرئيسي للحساب')
 }
 
 export interface FolderPathFieldProps {
@@ -119,20 +166,34 @@ export interface FolderPathFieldProps {
   /** Why this existing folder cannot be used here; it replaces the confirmation. */
   readonly problem?: string | null
   readonly onCheck?: (check: FolderCheck) => void
+  /** The account folder a site serves, when the value is relative to it rather than to the home. */
+  readonly siteRoot?: string
+  /** The value is written with a leading `/`, as a site's own URL paths are. */
+  readonly rooted?: boolean
+  /** An absolute path on the server, listed through root's directory reads. */
+  readonly server?: boolean
 }
 
-/** An account folder: typed with live suggestions, or picked from the folders that exist, and checked on the server. */
+/** An account folder or file, or a server path for root: typed with live suggestions, or picked from
+ *  what exists, and checked on the server. */
 export function FolderPathField({
-  label, value, onChange, expect = 'folder', hint, required, disabled = false, home, account, autoFocus, placeholder = 'public_html',
-  browsing = false, problem, onCheck,
+  label, value, onChange, expect = 'folder', hint, required, disabled = false, home, account, autoFocus, placeholder,
+  browsing = false, problem, onCheck, siteRoot, rooted = false, server = false,
 }: FolderPathFieldProps) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   const { principal, me } = useAuth()
   const username = account ?? principal?.username ?? ''
   const endpoint = `/api/accounts/${encodeURIComponent(username)}/files`
+  const scope: PathScope = {
+    base: server || !siteRoot ? '' : scopedPath(withoutHome(siteRoot, home || `/home/${username}`), { base: '', rooted: false }) ?? '',
+    rooted: server || rooted,
+  }
   // Without the file manager the server refuses every listing; the field is then a plain path.
   // An administrator's own feature list does not apply to the account it acts for.
-  const readable = Boolean(username) && (account !== undefined || !me?.disabledFeatures?.includes('file-manager'))
+  const readable = server
+    ? principal?.kind === 'root'
+    : Boolean(username) && (account !== undefined || !me?.disabledFeatures?.includes('file-manager'))
+  const files = expect === 'file'
   const [open, setOpen] = useState(browsing)
   const [active, setActive] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -141,12 +202,9 @@ export function FolderPathField({
   const statusId = useId()
   const activeRow = useRef<HTMLButtonElement>(null)
 
-  let path: string | null = null
-  try {
-    path = normalizeAccountPath(value)
-  } catch {
-    // Shown as the `invalid` state.
-  }
+  // null is shown as the `invalid` state.
+  const path = scopedPath(value, scope)
+  const top = path === scope.base
   const [settled, setSettled] = useState(path)
   useEffect(() => {
     const timer = window.setTimeout(() => setSettled(path), 200)
@@ -157,14 +215,20 @@ export function FolderPathField({
     async signal => readable && settled !== null
       ? checkFolder(settled, async dir => {
           try {
-            return (await apiPost<{ entries: readonly FileEntry[] }>(endpoint, { op: 'list', path: dir, showHidden: true }, { signal })).entries
+            if (!server) {
+              return (await apiPost<{ entries: readonly PathEntry[] }>(endpoint, { op: 'list', path: dir, showHidden: true }, { signal })).entries
+            }
+            const listed = await apiGet<{ entries: readonly PathEntry[] }>(
+              `/api/server/host-tools/directories?path=${encodeURIComponent(`/${dir}`)}`, { signal },
+            )
+            return listed.entries.map(entry => ({ ...entry, path: entry.path.slice(1) }))
           } catch (err) {
             if (err instanceof ApiError && err.code === 'NOT_FOUND') return null
             throw err
           }
         })
       : null,
-    { topics: ['state', 'job'], deps: [readable, endpoint, settled] },
+    { topics: ['state', 'job'], deps: [readable, server, endpoint, settled] },
   )
   const current = data?.path === path ? data : null
   const state: FolderState = path === null ? 'invalid'
@@ -180,11 +244,13 @@ export function FolderPathField({
   }, [readable, current, path, state])
 
   // While a new path is checked, the last folders stay and narrow to what is typed.
-  const known = current ? folderSuggestions(current)
-    : data && path ? folderSuggestions(data).filter(item => item.toLowerCase().includes(path.toLowerCase()))
-    : []
+  const inScope = (item: string) => !scope.base || item.startsWith(`${scope.base}/`)
+  const known = (current ? folderSuggestions(current, files)
+    : data && path ? folderSuggestions(data, files).filter(item => item.toLowerCase().includes(path.toLowerCase()))
+    : []).filter(inScope)
+  const fileRows = new Set([...(data?.children ?? []), ...(data?.siblings ?? [])].filter(item => item.kind === 'file').map(item => item.path))
   const rows = known.slice(0, MAX_ROWS)
-  const up = path ? parentAccountPath(path) : null
+  const up = path !== null && !top ? parentAccountPath(path) : null
   const options = up === null ? rows : [up, ...rows]
   // Only where the folder must exist: elsewhere Enter would replace a new name with an existing folder.
   const first = expect === 'folder' && state === 'missing' ? rows[0] ?? null : null
@@ -195,10 +261,19 @@ export function FolderPathField({
     if (shown) activeRow.current?.scrollIntoView({ block: 'nearest' })
   }, [shown, chosen])
 
-  const edit = (next: string) => {
+  const choose = (next: string) => {
     setActive(null)
     setCreateError(null)
-    onChange(withoutHome(next, home || `/home/${username}`))
+    onChange(scopedValue(next, scope))
+  }
+  // A pasted absolute path inside the account becomes the value this field takes.
+  const type = (raw: string) => {
+    setActive(null)
+    setCreateError(null)
+    if (server) return onChange(raw)
+    const inner = withoutHome(raw, home || `/home/${username}`)
+    const pasted = inner !== raw ? scopedPath(inner, { base: '', rooted: false }) : null
+    onChange(pasted !== null && (pasted === scope.base || inScope(pasted)) ? scopedValue(pasted, scope) : inner)
   }
 
   const createFolder = async () => {
@@ -215,8 +290,9 @@ export function FolderPathField({
     }
   }
 
-  const message = createError ?? (problem && state === 'folder' ? problem : statusText(locale, state, path ?? '', expect))
-  const neutral = state === 'checking' || state === 'unknown' || (expect === 'new' && !path)
+  const message = createError
+    ?? (problem && state === (files ? 'file' : 'folder') ? problem : statusText(locale, t, state, path ?? '', expect, server, top))
+  const neutral = state === 'checking' || state === 'unknown' || (expect === 'new' && top)
   const Icon = state === 'checking' ? Loader2 : neutral ? Info : accepted && !createError ? CheckCircle2 : AlertCircle
   const tone = neutral ? 'text-muted' : accepted && !createError ? 'text-ok' : 'text-bad'
 
@@ -230,7 +306,7 @@ export function FolderPathField({
               value={value}
               disabled={disabled}
               onChange={event => {
-                edit(event.target.value)
+                type(event.target.value)
                 setOpen(true)
               }}
               onKeyDown={event => {
@@ -244,7 +320,7 @@ export function FolderPathField({
                   setActive(options[(from + step + options.length) % options.length]!)
                 } else if ((event.key === 'Enter' || event.key === 'Tab') && shown && chosen !== null) {
                   event.preventDefault()
-                  edit(chosen)
+                  choose(chosen)
                 } else if (event.key === 'Escape' && shown) {
                   setOpen(false)
                 }
@@ -259,7 +335,7 @@ export function FolderPathField({
                 'aria-activedescendant': shown && chosen !== null ? `${listId}-${options.indexOf(chosen)}` : undefined,
               })}
               autoComplete="off"
-              placeholder={placeholder}
+              placeholder={placeholder ?? (server ? '/srv' : 'public_html')}
               technicalLtr
               autoFocus={autoFocus}
               data-dialog-initial={autoFocus || undefined}
@@ -269,8 +345,8 @@ export function FolderPathField({
               <Button
                 iconOnly
                 disabled={disabled}
-                aria-label={bi(locale, 'Browse folders', 'تصفّح المجلدات')}
-                title={bi(locale, 'Browse folders', 'تصفّح المجلدات')}
+                aria-label={files ? t('pathField.browseFiles') : bi(locale, 'Browse folders', 'تصفّح المجلدات')}
+                title={files ? t('pathField.browseFiles') : bi(locale, 'Browse folders', 'تصفّح المجلدات')}
                 aria-expanded={shown}
                 aria-controls={listId}
                 onClick={() => setOpen(!shown)}
@@ -285,7 +361,7 @@ export function FolderPathField({
                 <Icon className={`mt-0.5 size-4 shrink-0 ${state === 'checking' ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
                 <span className="min-w-0 wrap-anywhere">{message}</span>
               </p>
-              {state === 'missing' && expect === 'folder' && !disabled && (
+              {state === 'missing' && expect === 'folder' && !server && !disabled && (
                 <Button size="sm" loading={creating} leadingIcon={<FolderPlus className="size-3.5" />} onClick={() => { void createFolder() }}>
                   {bi(locale, 'Create folder', 'إنشاء المجلد')}
                 </Button>
@@ -297,7 +373,7 @@ export function FolderPathField({
               <ul
                 id={listId}
                 role="listbox"
-                aria-label={bi(locale, 'Folders', 'المجلدات')}
+                aria-label={files ? t('pathField.filesAndFolders') : bi(locale, 'Folders', 'المجلدات')}
                 className="max-h-56 list-none space-y-1 overflow-y-auto overscroll-contain p-2"
               >
                 {options.map((option, index) => (
@@ -310,7 +386,7 @@ export function FolderPathField({
                       tabIndex={-1}
                       aria-selected={option === chosen}
                       onMouseDown={event => event.preventDefault()}
-                      onClick={() => edit(option)}
+                      onClick={() => choose(option)}
                       className={`flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-3 py-2 text-start text-[13px] leading-(--ds-lh-13) sm:min-h-9 ${
                         option === chosen ? 'bg-accent-soft text-accent ring-2 ring-inset ring-focus' : 'text-text hover:bg-subtle'
                       }`}
@@ -322,8 +398,10 @@ export function FolderPathField({
                         </>
                       ) : (
                         <>
-                          <Folder className="size-4 shrink-0 text-accent" aria-hidden="true" />
-                          <Bdi className="min-w-0 font-mono wrap-anywhere">{option}</Bdi>
+                          {fileRows.has(option)
+                            ? <File className="size-4 shrink-0 text-text-2" aria-hidden="true" />
+                            : <Folder className="size-4 shrink-0 text-accent" aria-hidden="true" />}
+                          <Bdi className="min-w-0 font-mono wrap-anywhere">{scopedValue(option, scope) || option}</Bdi>
                         </>
                       )}
                     </button>
@@ -333,12 +411,14 @@ export function FolderPathField({
               {(rows.length === 0 && current) || known.length > rows.length ? (
                 <p className="px-3 pb-3 text-[13px] leading-(--ds-lh-13) text-muted">
                   {known.length > rows.length
-                    ? bi(
-                        locale,
-                        `${formatNumber(known.length - rows.length, locale)} more folders; type to narrow the list`,
-                        `مجلدات أخرى: ${formatNumber(known.length - rows.length, locale)}؛ اكتب لتضييق القائمة`,
-                      )
-                    : bi(locale, 'No folders here', 'لا توجد مجلدات هنا')}
+                    ? files
+                      ? t('pathField.moreItems', { count: formatNumber(known.length - rows.length, locale) })
+                      : bi(
+                          locale,
+                          `${formatNumber(known.length - rows.length, locale)} more folders; type to narrow the list`,
+                          `مجلدات أخرى: ${formatNumber(known.length - rows.length, locale)}؛ اكتب لتضييق القائمة`,
+                        )
+                    : files ? t('pathField.nothingHere') : bi(locale, 'No folders here', 'لا توجد مجلدات هنا')}
                 </p>
               ) : null}
             </div>

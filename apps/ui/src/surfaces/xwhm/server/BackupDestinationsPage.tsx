@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
@@ -522,15 +523,20 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </Field>
           )}
 
-          <Field
-            label={kind === 'local' ? bi(locale, 'Folder on a separate disk', 'مجلد على قرص منفصل') : bi(locale, 'Path prefix', 'بادئة المسار')}
-            hint={kind === 'local'
-              ? bi(locale, 'An existing absolute folder owned by root, writable by root only, on another disk than the local archives.', 'مجلد موجود بمسار مطلق يملكه root ولا يكتب فيه غيره، على قرص غير قرص الأرشيفات المحلية.')
-              : undefined}
-            required
-          >
-            {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
-          </Field>
+          {kind === 'local' ? (
+            <FolderPathField
+              label={bi(locale, 'Folder on a separate disk', 'مجلد على قرص منفصل')}
+              hint={bi(locale, 'An existing absolute folder owned by root, writable by root only, on another disk than the local archives.', 'مجلد موجود بمسار مطلق يملكه root ولا يكتب فيه غيره، على قرص غير قرص الأرشيفات المحلية.')}
+              value={pathPrefix}
+              onChange={setPathPrefix}
+              server
+              required
+            />
+          ) : (
+            <Field label={bi(locale, 'Path prefix', 'بادئة المسار')} required>
+              {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
+            </Field>
+          )}
 
           {(kind === 's3' || kind === 'backblaze') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

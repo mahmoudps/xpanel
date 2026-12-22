@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { relocateProblem, type FileEntry } from '../surfaces/xpanel/files/FileManagerPage.tsx'
-import { checkFolder, folderAccepted, folderSuggestions, withoutHome } from '../surfaces/xpanel/files/FolderPathField.tsx'
+import { checkFolder, folderAccepted, folderSuggestions, scopedPath, scopedValue, withoutHome } from '../surfaces/xpanel/files/FolderPathField.tsx'
 
 const entry = (path: string, kind: FileEntry['kind'] = 'directory'): FileEntry =>
   ({ name: path.split('/').at(-1)!, path, kind, sizeBytes: 0, mode: 0o750, mtime: '2026-01-01T00:00:00Z' })
@@ -38,6 +38,27 @@ describe('account folder path', () => {
     for (const expectation of ['folder', 'new', 'any'] as const) {
       expect(folderAccepted('checking', expectation) && folderAccepted('unknown', expectation)).toBe(true)
     }
+  })
+
+  it('lists files after folders when the field takes a file, and accepts only an existing file', async () => {
+    expect(folderSuggestions(await check('public_html'), true)).toEqual(['public_html/assets', 'public_html/.well-known', 'public_html/index.html', 'public_html2'])
+    expect(folderSuggestions(await check('no'), true)).toEqual(['notes.txt'])
+    expect(['file', 'folder', 'missing', 'link'].map(state => folderAccepted(state as 'file', 'file'))).toEqual([true, false, false, false])
+  })
+
+  it('reads a value relative to a site root, a rooted URL path or a server path', () => {
+    const site = { base: 'public_html', rooted: false }
+    expect([scopedPath('', site), scopedPath('blog', site), scopedPath('../etc', site)]).toEqual(['public_html', 'public_html/blog', null])
+    expect(scopedValue('public_html/blog', site)).toBe('blog')
+    expect(scopedValue('public_html', site)).toBe('')
+    const url = { base: 'public_html', rooted: true }
+    expect([scopedPath('/404.html', url), scopedPath('404.html', url)]).toEqual(['public_html/404.html', null])
+    expect(scopedValue('public_html/errors/404.html', url)).toBe('/errors/404.html')
+    const server = { base: '', rooted: true }
+    expect([scopedPath('/', server), scopedPath('/srv/backups', server), scopedPath('srv', server), scopedPath('/srv/../etc', server)])
+      .toEqual(['', 'srv/backups', null, null])
+    expect(scopedValue('srv/backups', server)).toBe('/srv/backups')
+    expect(scopedValue('', server)).toBe('/')
   })
 
   it('reads a pasted absolute path inside the home only', () => {

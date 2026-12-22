@@ -2799,6 +2799,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
+        "host_directories_list",
+        GET,
+        "/api/server/host-tools/directories",
+    ),
+    f(
+        "server",
         "host_daemons_create",
         POST,
         "/api/server/host-tools/daemons",

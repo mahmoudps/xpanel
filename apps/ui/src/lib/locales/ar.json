@@ -1574,5 +1574,19 @@
     "favouritesHint": "ثبّت الصفحات التي تفتحها أكثر.",
     "favouritePages": "الصفحات المفضلة",
     "applications": "التطبيقات المسجلة"
+  },
+  "pathField": {
+    "checkingFile": "جارٍ التحقق من الملف",
+    "fileExists": "هذا الملف موجود",
+    "fileMissing": "هذا الملف غير موجود",
+    "folderNotFile": "هذا مجلد؛ اختر ملفاً داخله",
+    "linkToFile": "هذا رابط؛ اختر الملف الذي يشير إليه",
+    "serverInvalid": "أدخل مساراً كاملاً يبدأ بـ / من دون . أو ..",
+    "serverRoot": "المجلد الأعلى في الخادم",
+    "siteRoot": "المجلد الجذر للموقع",
+    "browseFiles": "تصفّح الملفات",
+    "filesAndFolders": "الملفات والمجلدات",
+    "nothingHere": "لا توجد ملفات أو مجلدات هنا",
+    "moreItems": "عناصر أخرى: {count}؛ اكتب لتضييق القائمة"
   }
 }
