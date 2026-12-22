@@ -854,7 +854,7 @@ body {
       position: relative;
       align-self: stretch;
       flex: 1 1 0;
-      min-block-size: 360px;
+      min-block-size: 280px;
     }
 
     .ds-held:not(:only-child) > .ds-card {
@@ -1017,10 +1017,17 @@ body {
   border-block-end: 1px solid var(--accent-line);
 }
 
+/* The frame of what is placed inside it, so a text for screen readers in a row out of sight never lengthens the page. */
 .ds-table-wrap {
+  position: relative;
   scroll-padding-block-start: 48px;
   overflow-x: auto;
   max-block-size: 640px;
+}
+
+/* A few rows over the limit: the table grows instead of scrolling by a row or two. */
+.ds-table-wrap[data-grows] {
+  max-block-size: none;
 }
 
 .ds-table-wrap:focus-visible {
@@ -1047,6 +1054,7 @@ body {
   line-height: var(--ds-lh-12);
   font-weight: 600;
   color: var(--text-2);
+  text-align: start;
   white-space: nowrap;
 }
 
@@ -1057,18 +1065,29 @@ body {
 .ds-table tbody td {
   padding-block: var(--ds-row-py);
   padding-inline: var(--ds-space-16);
-  border-block-end: 1px solid var(--line);
   color: var(--text);
   vertical-align: middle;
 }
 
-.ds-table tbody tr:last-child td {
+.ds-table tbody :is(td, th) {
+  border-block-end: 1px solid var(--line);
+}
+
+.ds-table tbody tr:last-child :is(td, th) {
   border-block-end: none;
 }
 
-/* A button's column is as wide as its longest word: the table never breaks a label inside a word. */
-.ds-table tbody .ds-btn {
-  overflow-wrap: normal;
+/* Beside its neighbours a button or a badge stays on one line; a table too wide for its card scrolls inside it. */
+@media (min-width: 40.0625rem) {
+  .ds-table tbody :is(.ds-btn, .ds-badge, .ds-badge bdi) {
+    white-space: nowrap;
+  }
+}
+
+@container page (min-width: 1024px) {
+  .ds-table tbody td[data-cell="actions"] > * {
+    flex-wrap: nowrap;
+  }
 }
 
 .ds-table tbody tr:hover td {
@@ -1103,8 +1122,11 @@ body {
     border-block-end: none;
   }
 
-  .ds-table tbody td {
+  .ds-table tbody :is(td, th) {
     border-block-end: none;
+  }
+
+  .ds-table tbody td {
     padding-block: 0;
     padding-inline: 0;
   }

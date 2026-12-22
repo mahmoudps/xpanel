@@ -62,6 +62,8 @@ export interface DataTableProps<T> {
   readonly className?: string
 }
 
+/** About eleven rows fit into the table's limit of 640px; up to three more are left to grow. */
+const GROWS_TO = 14
 /** How long typing pauses before the server is asked. */
 const SEARCH_DELAY_MS = 300
 
@@ -395,6 +397,7 @@ export function DataTable<T>({
         tabIndex={0}
         aria-label={scrollRegionLabel ?? `${t('table.scrollRegionLabel')} — ${tableLabel}`}
         className="ds-table-wrap"
+        data-grows={pagedRows.length <= GROWS_TO || undefined}
       >
         <table id={tableId} aria-label={tableLabel} className="ds-table ds-table-records">
           <thead>

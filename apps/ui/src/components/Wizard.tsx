@@ -192,7 +192,7 @@ export function Wizard({
           {summaryItems.length > 0 && (
             <section aria-labelledby={summaryId} className="mt-6 border-t border-line pt-6">
               <h3 id={summaryId} className="text-[16px] leading-(--ds-lh-16) font-semibold text-text">{t('wizard.summaryTitle')}</h3>
-              <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+              <dl className={`mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 ${summaryItems.length === 4 ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
                 {summaryItems.map((item, idx) => (
                   <div key={idx} className="min-w-0 space-y-2">
                     <dt className="text-[12px] leading-(--ds-lh-12) font-medium text-muted">{item.label}</dt>

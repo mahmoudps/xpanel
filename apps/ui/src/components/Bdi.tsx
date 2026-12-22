@@ -3,6 +3,8 @@ import { Children, Fragment, type ReactNode } from 'react'
 export interface BdiProps {
   readonly children: ReactNode
   readonly className?: string
+  /** Marks a date for the design gates. */
+  readonly 'data-ds-ts'?: 'true'
 }
 
 /**
@@ -15,12 +17,17 @@ function breakable(text: string): ReactNode {
 }
 
 /** Isolates technical values (domains, emails, IPs, paths, timestamps) in LTR inside RTL contexts. */
-export function Bdi({ children, className }: BdiProps) {
+export function Bdi({ children, className, 'data-ds-ts': timestamp }: BdiProps) {
   return (
-    <bdi dir="ltr" className={className}>
+    <bdi dir="ltr" className={className} data-ds-ts={timestamp}>
       {Children.map(children, child => (typeof child === 'string' ? breakable(child) : child))}
     </bdi>
   )
+}
+
+/** A formatted date in a table: on one line beside its neighbours. */
+export function DateCell({ children }: { readonly children: string }) {
+  return <Bdi data-ds-ts="true" className="tabular-nums sm:whitespace-nowrap">{children}</Bdi>
 }
 
 export interface IsolatedTextProps {

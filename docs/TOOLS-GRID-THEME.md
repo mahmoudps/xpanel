@@ -120,7 +120,9 @@ account information, when the plan allows their feature.
   The first section stays first and each column keeps the catalog order. The information panels head the last column,
   and on a wide page they keep it to themselves while it ends within 120 px of the tools beside it. Heights follow from
   the number of tools, notices and plugins (`sectionHeight`, `panelsHeight`), so nothing is measured in the browser. The
-  panels' height of the last visit is reserved while the account is read: the sections take their place once.
+  panels' height of the last visit is reserved while the account is read: the sections take their place once. In one
+  column the account's notices stand above the tools, which are drawn when the account has answered, or after three
+  seconds with the notices under them; the other panels follow the tools.
 - *List (xWHM).* The sections run down CSS columns of at least 280 px in menu order; the browser keeps them level and
   never breaks a section.
 
