@@ -148,7 +148,8 @@ async function checkExamples(browser, [surface, origin, path, role, preview], la
       if (url.origin !== origin.replace('https:', 'wss:') || url.pathname !== '/api/ws') unexpected.push('socket')
     })
     await context.route('**/*', route => {
-      requests++
+      // The header's alerts read themselves again every 30 seconds while the page is offline.
+      if (!Object.hasOwn(headerAlertReplies, new URL(route.request().url()).pathname)) requests++
       const req = route.request()
       const url = new URL(req.url())
       if (req.method() === 'GET' && url.origin === origin) {
