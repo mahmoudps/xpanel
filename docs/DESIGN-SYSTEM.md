@@ -116,7 +116,7 @@ A page is read by someone with a task. What needs action comes first with its re
 | Short cards beside a taller one | `<Column>` inside `Columns` stacks them. |
 | Peers: current and new, options, plans | `<Columns peers>`: one width, one height, and their headers, contents and footers each on one line. Give them the same fields in the same order; a note about all of them goes under the pair. |
 | A long log or list beside shorter cards | `<Card held>` with `<ScrollRegion label={title}>` in its `CardBody`: it ends with its neighbour (never under `280px`) and scrolls inside. On its own a `ScrollRegion` scrolls from `640px` on. |
-| A table, a large form, a detailed result | The full width. A `DataTable` scrolls under its header from `640px` on, but grows when only a few rows are over; beside its neighbours a button or a badge stays on one line. |
+| A table, a large form, a detailed result | The full width. A `DataTable` scrolls under its header from `640px` on, but grows when only a few rows are over; beside its neighbours a button or a badge stays on one line. A wide matrix keeps its row headers in sight with `ds-table--pinned`; the name of a group of rows stands in a `<span>`. |
 | A check result, a long message | `Dialog` or `Drawer`; it never lengthens a card. |
 
 - **A card is as tall as its content;** only peers and tiles take the height of their row. To level two columns, change their number or width, move an independent card, or stack short cards beside the long one. Never stretch a card, separate what belongs together, add a filler or measure a height in JavaScript.
