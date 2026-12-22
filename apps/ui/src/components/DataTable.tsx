@@ -16,6 +16,7 @@ export interface DataTableColumn<T> {
   readonly cell: (row: T) => ReactNode
   readonly sortValue?: (row: T) => string | number
   readonly align?: 'start' | 'end'
+  /** A number or a size: digits of one width, and the value with its unit on one line of the table. */
   readonly numeric?: boolean
   readonly mobileRole?: 'primary' | 'secondary' | 'metric' | 'actions'
   /**
@@ -492,7 +493,7 @@ export function DataTable<T>({
                     {columns.map((col, idx) => {
                       const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : col.numeric ? 'metric' : idx === 1 ? 'secondary' : 'detail')
                       const alignClass = alignment(col)
-                      const numClass = col.numeric ? 'tabular-nums' : ''
+                      const numClass = col.numeric ? 'tabular-nums sm:whitespace-nowrap' : ''
                       const value = col.cell(row)
                       const none = col.phone !== undefined && !value && value !== 0
                       const content = none ? <span className="text-muted">—</span> : value
