@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
@@ -6,6 +6,7 @@ import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { EmptyState } from './EmptyState.tsx'
 import { Pagination } from './Pagination.tsx'
+import { SearchField } from './SearchField.tsx'
 
 export type SortDirection = 'asc' | 'desc'
 
@@ -277,40 +278,14 @@ export function DataTable<T>({
       {hasToolbar && (
         <div className="ds-table-toolbar ds-table-filters">
           {showSearch && (
-            <div className="relative flex-auto basis-48 min-w-0 max-w-sm">
-              <Search
-                className="pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 size-4 text-muted"
-                aria-hidden="true"
-              />
-              <input
-                ref={search}
-                type="search"
-                autoComplete="off"
-                aria-controls={tableId}
-                value={query}
-                onChange={e => changeQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Escape' && query && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    clearSearch()
-                  }
-                }}
-                placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
-                aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
-                className="ds-input ds-input--search"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={clearSearch}
-                  aria-label={`${t('common.clear')} — ${searchPlaceholder ?? t('table.searchPlaceholder')}`}
-                  className="absolute inset-e-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-control text-muted hover:text-text cursor-pointer"
-                >
-                  <X className="size-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
+            <SearchField
+              ref={search}
+              value={query}
+              onChange={changeQuery}
+              onClear={clearSearch}
+              placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
+              controls={tableId}
+            />
           )}
           {toolbarExtra && <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">{toolbarExtra}</div>}
         </div>
