@@ -12,7 +12,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -27,7 +27,6 @@ import { Field } from '../../../components/Field.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
-import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
@@ -292,6 +291,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const websiteView = scheduleData?.websiteView ?? null
   const websiteError = scheduleData?.websiteFailure ? formatApiError(scheduleData.websiteFailure, locale) : null
   const cronError = scheduleData?.cronFailure ? formatApiError(scheduleData.cronFailure, locale) : null
+  // The server keeps ten of a site, so the list shows them all.
+  const snapshots = websiteView?.selected?.backups ?? []
+  const websiteDomainFieldId = useId()
   const websiteDomainId = websiteDomainChoice || (websiteView?.domains[0]?.id ?? '')
   const backupCron = useMemo(() => {
     const cron = scheduleData?.cron
@@ -654,7 +656,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 header: translate(locale, 'xpanelFiles.common.size'),
                 align: 'end',
                 numeric: true,
-                mobileRole: 'metric',
+                mobileRole: 'secondary',
                 cell: item => <Bdi className="text-[13px] text-text-2">{formatBytes(item.bytes, locale)}</Bdi>,
               },
             ]}
@@ -1008,10 +1010,43 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   </CardBody>
                 </Card>}
 
-                {canBackUpSites && <Card held>
+                {canBackUpSites && <Card>
                   <CardHeader
                     title={translate(locale, 'xpanelFiles.backupWizard.perwebsiteSnapshots')}
                     subtitle={translate(locale, 'xpanelFiles.backupWizard.sitescopedFileDatabaseSnapshots')}
+                    actions={websiteView && websiteView.domains.length > 0 ? (
+                      <>
+                        <label htmlFor={websiteDomainFieldId} className="text-[14px] leading-(--ds-lh-14) font-medium text-text">
+                          {translate(locale, 'xpanelFiles.common.domain')}
+                        </label>
+                        <Select
+                          id={websiteDomainFieldId}
+                          className="w-auto"
+                          value={websiteDomainId}
+                          onValueChange={setWebsiteDomainId}
+                          options={websiteView.domains.map(d => ({ value: d.id, label: d.name }))}
+                        />
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!websiteView.available || Boolean(websiteView.job)}
+                          onClick={() => {
+                            const started = apiPost<JobStarted>('/api/account/website-backups', {
+                              op: 'create',
+                              domainId: websiteDomainId,
+                              databases: websiteView.databases,
+                              notify: websiteView.contactEmail || null,
+                            })
+                            void started.then(() => loadWebsiteAndSchedule(), () => undefined)
+                            void backupJob.follow(started).catch((err: unknown) => {
+                              pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                            }).finally(() => void loadWebsiteAndSchedule())
+                          }}
+                        >
+                          {translate(locale, 'xpanelFiles.backupWizard.snapshotSite')}
+                        </Button>
+                      </>
+                    ) : undefined}
                   />
                   <CardBody className="space-y-4">
                     {websiteError && <FilesLoadError error={websiteError} onRetry={loadWebsiteAndSchedule} />}
@@ -1020,104 +1055,64 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                         {translate(locale, 'xpanelFiles.backupWizard.persiteSnapshotsNotAvailableServer')}
                       </p>
                     )}
-                    {websiteView && websiteView.domains.length > 0 ? (
-                      <>
-                        <div className="flex flex-wrap items-end gap-3">
-                          <div className="flex-1 min-w-[200px]">
-                            <Field label={translate(locale, 'xpanelFiles.common.domain')}>
-                              {({ id }) => (
-                                <Select
-                                  id={id}
-                                  value={websiteDomainId}
-                                  onValueChange={setWebsiteDomainId}
-                                  options={websiteView.domains.map(d => ({ value: d.id, label: d.name }))}
-                                />
-                              )}
-                            </Field>
-                          </div>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={!websiteView.available || Boolean(websiteView.job)}
-                            onClick={() => {
-                              const started = apiPost<JobStarted>('/api/account/website-backups', {
-                                op: 'create',
-                                domainId: websiteDomainId,
-                                databases: websiteView.databases,
-                                notify: websiteView.contactEmail || null,
-                              })
-                              void started.then(() => loadWebsiteAndSchedule(), () => undefined)
-                              void backupJob.follow(started).catch((err: unknown) => {
-                                pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
-                              }).finally(() => void loadWebsiteAndSchedule())
-                            }}
+                    {snapshots.length > 0 ? (
+                      <div className="space-y-2">
+                        {snapshots.map(snap => (
+                          <div
+                            key={snap.id}
+                            className="rounded-control border border-line px-3 py-1 flex flex-wrap items-center justify-between gap-2"
                           >
-                            {translate(locale, 'xpanelFiles.backupWizard.snapshotSite')}
-                          </Button>
-                        </div>
-
-                        <ScrollRegion label={translate(locale, 'xpanelFiles.backupWizard.perwebsiteSnapshots')}>
-                          {(websiteView.selected?.backups ?? []).length === 0 ? (
-                            <EmptyState title={translate(locale, 'xpanelFiles.backupWizard.noSnapshotsRecordedSiteYet')} />
-                          ) : (
-                            <div className="space-y-2">
-                              {websiteView.selected?.backups.map(snap => (
-                                <div
-                                  key={snap.id}
-                                  className="rounded-control border border-line px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
-                                >
-                                  <div className="flex flex-wrap items-baseline gap-x-3">
-                                    <Bdi className="text-[13px] font-medium text-text" data-ds-ts="true">
-                                      {formatDateTime(snap.createdAt, locale)}
-                                    </Bdi>
-                                    <Bdi className="text-[12px] text-muted tabular-nums">
-                                      {formatBytes(snap.bytes, locale)}
-                                    </Bdi>
-                                  </div>
-                                  <div className="inline-flex flex-wrap items-center gap-2">
-                                    <a
-                                      href={`/api/account/website-backups/download?domainId=${encodeURIComponent(websiteDomainId)}&id=${encodeURIComponent(snap.id)}`}
-                                      download
-                                      className="ds-btn ds-btn--secondary ds-btn--sm"
-                                    >
-                                      <Download className="size-3.5" aria-hidden="true" />
-                                      <span>{translate(locale, 'xpanelFiles.common.download')}</span>
-                                    </a>
-                                    <Button
-                                      variant="secondary"
-                                      size="sm"
-                                      leadingIcon={<RotateCcw className="size-3.5" />}
-                                      disabled={!websiteView.available || Boolean(websiteView.job)}
-                                      onClick={() => {
-                                        const started = apiPost<JobStarted>('/api/account/website-backups', {
-                                          op: 'extract',
-                                          domainId: websiteDomainId,
-                                          id: snap.id,
-                                        })
-                                        void started.then(() => loadWebsiteAndSchedule(), () => undefined)
-                                        void restoreJob.follow(started).catch((err: unknown) => {
-                                          pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
-                                        }).finally(() => void loadWebsiteAndSchedule())
-                                      }}
-                                    >
-                                      {translate(locale, 'xpanelFiles.backupWizard.extract')}
-                                    </Button>
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      leadingIcon={<Trash2 className="size-3.5" />}
-                                      disabled={Boolean(websiteView.job)}
-                                      onClick={() => setWebsiteDeleteId(snap.id)}
-                                    >
-                                      {translate(locale, 'common.delete')}
-                                    </Button>
-                                  </div>
-                                </div>
-                              ))}
+                            <div className="flex flex-wrap items-baseline gap-x-3">
+                              <Bdi className="text-[13px] font-medium text-text" data-ds-ts="true">
+                                {formatDateTime(snap.createdAt, locale)}
+                              </Bdi>
+                              <Bdi className="text-[12px] text-muted tabular-nums">
+                                {formatBytes(snap.bytes, locale)}
+                              </Bdi>
                             </div>
-                          )}
-                        </ScrollRegion>
-                      </>
+                            <div className="inline-flex flex-wrap items-center gap-2">
+                              <a
+                                href={`/api/account/website-backups/download?domainId=${encodeURIComponent(websiteDomainId)}&id=${encodeURIComponent(snap.id)}`}
+                                download
+                                className="ds-btn ds-btn--secondary ds-btn--sm"
+                              >
+                                <Download className="size-3.5" aria-hidden="true" />
+                                <span>{translate(locale, 'xpanelFiles.common.download')}</span>
+                              </a>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                leadingIcon={<RotateCcw className="size-3.5" />}
+                                disabled={!websiteView?.available || Boolean(websiteView.job)}
+                                onClick={() => {
+                                  const started = apiPost<JobStarted>('/api/account/website-backups', {
+                                    op: 'extract',
+                                    domainId: websiteDomainId,
+                                    id: snap.id,
+                                  })
+                                  void started.then(() => loadWebsiteAndSchedule(), () => undefined)
+                                  void restoreJob.follow(started).catch((err: unknown) => {
+                                    pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                                  }).finally(() => void loadWebsiteAndSchedule())
+                                }}
+                              >
+                                {translate(locale, 'xpanelFiles.backupWizard.extract')}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                leadingIcon={<Trash2 className="size-3.5" />}
+                                disabled={Boolean(websiteView?.job)}
+                                onClick={() => setWebsiteDeleteId(snap.id)}
+                              >
+                                {translate(locale, 'common.delete')}
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : websiteView && websiteView.domains.length > 0 ? (
+                      <EmptyState title={translate(locale, 'xpanelFiles.backupWizard.noSnapshotsRecordedSiteYet')} />
                     ) : !websiteError && (
                       <p className="text-[13px] text-muted">
                         {translate(locale, 'xpanelFiles.backupWizard.noSiteSnapshotsAvailableAccount')}

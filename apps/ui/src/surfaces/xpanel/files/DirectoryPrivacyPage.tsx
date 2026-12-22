@@ -375,7 +375,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
   ], [locale, t, canSave, openEditorDrawer])
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}

@@ -1,6 +1,6 @@
 import { AlertTriangle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -165,7 +165,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
       sortValue: row => row.createdAt,
       cell: row => (
         <span className="text-[13px] text-text-2 tabular-nums">
-          <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>
+          <DateCell>{formatDateTime(row.createdAt, locale)}</DateCell>
         </span>
       ),
     },

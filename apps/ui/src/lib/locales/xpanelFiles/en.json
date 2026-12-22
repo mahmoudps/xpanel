@@ -400,8 +400,6 @@
     "sshDeployKeys": "SSH deploy keys",
     "accountSshKeys": "Account SSH keys",
     "publicSshKeysAuthorizedHosting": "Public SSH keys authorized for this hosting account.",
-    "key": "Key",
-    "type": "Type",
     "noSshKeysAuthorizedYet": "No SSH keys authorized yet.",
     "addPublicSshKey": "Add public SSH key",
     "addSshKey": "Add SSH key",

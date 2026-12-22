@@ -244,7 +244,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.redirects.toUrl'),
       sortValue: row => row.target,
       mobileRole: 'secondary',
-      cell: row => <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.target}</Bdi></span>,
+      cell: row => <span className="font-mono text-[13px] text-text-2 wrap-anywhere"><Bdi>{row.target}</Bdi></span>,
     },
     {
       id: 'actions',
@@ -311,7 +311,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
         row.redirect
           ? (
               <span className="flex flex-col gap-1">
-                <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.redirect.to}</Bdi></span>
+                <span className="font-mono text-[13px] text-text-2 wrap-anywhere"><Bdi>{row.redirect.to}</Bdi></span>
                 <span className="text-[12px] text-muted">
                   {row.redirect.keepPath ? t('xpanelDomains.redirects.keepsPath') : t('xpanelDomains.redirects.dropsPath')}
                 </span>

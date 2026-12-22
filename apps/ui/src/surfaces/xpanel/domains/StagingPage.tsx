@@ -6,6 +6,7 @@ import {
   Button,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Drawer,
   ErrorState,
   LiveReadState,
@@ -201,8 +202,8 @@ export function StagingPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.common.createdAt'),
       sortValue: row => row.record?.createdAt ?? '',
       cell: row => (
-        <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={row.record ? 'true' : undefined}>
-          {row.record ? <Bdi>{formatDateTime(row.record.createdAt, locale)}</Bdi> : '—'}
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {row.record ? <DateCell>{formatDateTime(row.record.createdAt, locale)}</DateCell> : '—'}
         </span>
       ),
     },
@@ -211,8 +212,8 @@ export function StagingPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.staging.promotedAt'),
       sortValue: row => row.record?.promotedAt ?? '',
       cell: row => (
-        <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={row.record?.promotedAt ? 'true' : undefined}>
-          {row.record?.promotedAt ? <Bdi>{formatDateTime(row.record.promotedAt, locale)}</Bdi> : '—'}
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {row.record?.promotedAt ? <DateCell>{formatDateTime(row.record.promotedAt, locale)}</DateCell> : '—'}
         </span>
       ),
     },

@@ -262,12 +262,12 @@ export function DomainsPage(props: WorkspacePageProps) {
       cell: row => (
         <Switch
           label={t('xpanelDomains.domains.forceHttps')}
+          labelHidden
           checked={row.forceHttps === true}
           disabled={!canForceHttps || row.kind === 'alias' || togglingHttpsId === row.id}
           onCheckedChange={checked => {
             void handleToggleForceHttps(row, checked)
           }}
-          className="min-w-[140px]"
         />
       ),
     },

@@ -454,7 +454,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                         subtitle={live?.plan?.name ?? home?.plan.name}
                         actions={<LiveReadState state={usage ? 'verified' : missingState} />}
                       />
-                      <CardBody className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <CardBody className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
                         <QuotaMeter
                           label={translate(locale, 'xpanelGeneral.common.diskSpace')}
                           usedLabel={typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable')}

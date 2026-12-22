@@ -2,7 +2,6 @@ import { RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { Column, Columns } from '../../../components/Columns.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -186,56 +185,33 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
             />
           )}
 
-          <Columns>
-            <Card>
-              <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.hostNetworkIdentity')} />
-              <CardBody>
-                <dl className="grid grid-cols-2 gap-4">
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.hostname')} value={serverInfo?.hostname} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.operatingSystem')} value={osString} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.architecture')} value={serverInfo?.os.arch} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.kernel')} value={serverInfo?.os.kernel} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.sharedDedicatedIpv4')} value={home.account.ipv4} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.ipv6Address')} value={home.account.ipv6 ?? t('common.none')} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.common.accountUsername')} value={home.account.username} mono />
-                  <FactItem
-                    label="UID / GID"
-                    value={`${String(home.account.uid)} / ${String(home.account.gid)}`}
-                    mono
-                  />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.homeDirectory')} value={home.account.home} mono />
-                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.shellAccess')} value={home.account.shell} mono />
-                </dl>
-              </CardBody>
-            </Card>
-            <Column>
-              {serverInfo && (
-                <Card>
-                  <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.softwareVersionsBinaryPaths')} />
-                  <CardBody className="space-y-6">
-                    <dl className="grid grid-cols-2 gap-4 @min-[64rem]/page:grid-cols-3">
-                      <FactItem label="Nginx" value={serverInfo.versions.nginx ?? t('common.unavailable')} mono />
-                      <FactItem label="Apache" value={serverInfo.versions.apache ?? t('common.unavailable')} mono />
-                      <FactItem label="MariaDB" value={serverInfo.versions.mariadb ?? t('common.unavailable')} mono />
-                      <FactItem label="PostgreSQL" value={serverInfo.versions.postgresql ?? t('common.unavailable')} mono />
-                      <FactItem label="Perl" value={serverInfo.versions.perl ?? t('common.unavailable')} mono />
-                      <FactItem label="Python" value={serverInfo.versions.python ?? t('common.unavailable')} mono />
-                      <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.sendmailPath')} value={serverInfo.paths.sendmail} mono />
-                      <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.perlPath')} value={serverInfo.paths.perl} mono />
-                    </dl>
-
-                    {!serverInfo.services && (
-                      <p className="pt-4 border-t border-line text-[13px] leading-(--ds-lh-13) text-text-2">
-                        {translate(locale, 'xpanelGeneral.serverInfo.serverDidNotReportServices')}
-                      </p>
-                    )}
-                  </CardBody>
-                </Card>
-              )}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <div className="space-y-6">
+              <Card>
+                <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.hostNetworkIdentity')} />
+                <CardBody>
+                  <dl className="grid grid-cols-2 gap-4">
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.hostname')} value={serverInfo?.hostname} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.operatingSystem')} value={osString} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.architecture')} value={serverInfo?.os.arch} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.kernel')} value={serverInfo?.os.kernel} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.sharedDedicatedIpv4')} value={home.account.ipv4} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.ipv6Address')} value={home.account.ipv6 ?? t('common.none')} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.common.accountUsername')} value={home.account.username} mono />
+                    <FactItem
+                      label="UID / GID"
+                      value={`${String(home.account.uid)} / ${String(home.account.gid)}`}
+                      mono
+                    />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.homeDirectory')} value={home.account.home} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.shellAccess')} value={home.account.shell} mono />
+                  </dl>
+                </CardBody>
+              </Card>
               <Card>
                 <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.accountProvisioningMetadata')} />
                 <CardBody>
-                  <dl className="grid grid-cols-2 gap-4 @min-[40rem]/page:grid-cols-3">
+                  <dl className="grid grid-cols-2 gap-4">
                     <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.created')} value={formatDateTime(home.account.createdAt, locale)} />
                     <FactItem
                       label={translate(locale, 'xpanelGeneral.serverInfo.activeConfigGeneration')}
@@ -249,22 +225,48 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                   </dl>
                 </CardBody>
               </Card>
-            </Column>
-          </Columns>
+            </div>
 
-          {serverInfo?.services && serverInfo.services.length > 0 && (
-            <Card>
-              <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.hostServices')} />
-              <CardBody className="grid grid-cols-2 gap-3 @min-[40rem]/page:grid-cols-3 @min-[64rem]/page:grid-cols-6">
-                {serverInfo.services.map(svc => (
-                  <div key={svc.id} className="flex min-w-0 flex-col items-start gap-2 rounded-control border border-line bg-subtle px-3 py-2">
-                    <span className="max-w-full wrap-anywhere text-[13px] leading-(--ds-lh-13) font-medium text-text">{svc.label}</span>
-                    <StatusBadge tone={hostServiceTone(svc.state)} label={stateLabel(locale, svc.state)} />
+            {serverInfo && <Card>
+              <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.softwareVersionsBinaryPaths')} />
+              <CardBody className="space-y-6">
+                <dl className="grid grid-cols-2 gap-4">
+                  <FactItem label="Nginx" value={serverInfo?.versions.nginx ?? t('common.unavailable')} mono />
+                  <FactItem label="Apache" value={serverInfo?.versions.apache ?? t('common.unavailable')} mono />
+                  <FactItem label="MariaDB" value={serverInfo?.versions.mariadb ?? t('common.unavailable')} mono />
+                  <FactItem label="PostgreSQL" value={serverInfo?.versions.postgresql ?? t('common.unavailable')} mono />
+                  <FactItem label="Perl" value={serverInfo?.versions.perl ?? t('common.unavailable')} mono />
+                  <FactItem label="Python" value={serverInfo?.versions.python ?? t('common.unavailable')} mono />
+                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.sendmailPath')} value={serverInfo?.paths.sendmail} mono />
+                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.perlPath')} value={serverInfo?.paths.perl} mono />
+                </dl>
+
+                {serverInfo && !serverInfo.services && (
+                  <p className="pt-4 border-t border-line text-[13px] leading-(--ds-lh-13) text-text-2">
+                    {translate(locale, 'xpanelGeneral.serverInfo.serverDidNotReportServices')}
+                  </p>
+                )}
+                {serverInfo?.services && serverInfo.services.length > 0 && (
+                  <div className="pt-4 border-t border-line space-y-3">
+                    <h3 className="text-[14px] leading-[22px] font-semibold text-text">
+                      {translate(locale, 'xpanelGeneral.serverInfo.hostServices')}
+                    </h3>
+                    <div className="grid grid-cols-2 gap-4 @min-[64rem]/page:grid-cols-3">
+                      {serverInfo.services.map(svc => {
+                        return (
+                          <div key={svc.id} className="flex min-w-0 flex-col items-start gap-2 rounded-control border border-line bg-subtle px-3 py-2">
+                            <span className="max-w-full wrap-anywhere text-[13px] leading-(--ds-lh-13) font-medium text-text">{svc.label}</span>
+                            <StatusBadge tone={hostServiceTone(svc.state)} label={stateLabel(locale, svc.state)} />
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
-                ))}
+                )}
               </CardBody>
-            </Card>
-          )}
+            </Card>}
+          </div>
+
         </>
       ) : null}
     </div>

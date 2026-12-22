@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -437,7 +437,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           />
           {row.expiresAt && (
             <div className="text-[11px] leading-[16px] text-muted tabular-nums">
-              <Bdi>{formatDateTime(row.expiresAt, locale)}</Bdi>
+              <DateCell>{formatDateTime(row.expiresAt, locale)}</DateCell>
             </div>
           )}
         </div>
@@ -455,7 +455,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </div>
           {row.signIn.lastLoginAt && (
             <div className="text-[12px] leading-[18px] text-muted tabular-nums">
-              <Bdi>{formatDateTime(row.signIn.lastLoginAt, locale)}</Bdi>
+              <DateCell>{formatDateTime(row.signIn.lastLoginAt, locale)}</DateCell>
             </div>
           )}
         </div>

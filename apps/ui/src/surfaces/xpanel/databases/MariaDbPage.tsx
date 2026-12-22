@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu, type ActionMenuItem } from '../../../components/ActionMenu.tsx'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -547,7 +547,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'secondary',
       cell: row => (
         <span className="text-[13px] text-text-2 tabular-nums">
-          <Bdi>{formatDateTime(row.trashedAt, locale)}</Bdi>
+          <DateCell>{formatDateTime(row.trashedAt, locale)}</DateCell>
         </span>
       ),
     },

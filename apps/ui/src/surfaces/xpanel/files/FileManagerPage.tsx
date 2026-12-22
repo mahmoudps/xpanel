@@ -34,7 +34,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ActionMenu, type ActionMenuItem } from '../../../components/ActionMenu.tsx'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -1012,9 +1012,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
       sortValue: row => row.mtime,
       mobileRole: 'secondary',
       cell: row => (
-        <Bdi className="text-[13px] leading-[20px] text-muted tabular-nums" data-ds-ts="true">
-          {formatDateTime(row.mtime, locale)}
-        </Bdi>
+        <span className="text-[13px] leading-[20px] text-muted">
+          <DateCell>{formatDateTime(row.mtime, locale)}</DateCell>
+        </span>
       ),
     },
     {

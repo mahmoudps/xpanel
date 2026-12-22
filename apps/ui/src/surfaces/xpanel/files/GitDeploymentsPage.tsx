@@ -25,6 +25,7 @@ import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
@@ -219,6 +220,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const [newSshKey, setNewSshKey] = useState('')
   const [sshBusy, setSshBusy] = useState(false)
   const [sshError, setSshError] = useState<string | null>(null)
+  const [keyQuery, setKeyQuery] = useState('')
   const [deleteKeyFp, setDeleteKeyFp] = useState<string | null>(null)
 
   // Git Tree & Search Viewer
@@ -554,6 +556,8 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   ], [locale, t, gitView, actionBusy, inspectRepository])
 
   const selectedRepo = gitView?.selected ?? null
+  const keyWords = keyQuery.trim().toLowerCase()
+  const shownKeys = (sshView?.keys ?? []).filter(k => `${k.comment} ${k.type} ${k.fingerprint}`.toLowerCase().includes(keyWords))
 
   return (
     <div className="space-y-6">
@@ -1026,53 +1030,46 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                         <CardBody className="space-y-4">
                           {sshView ? (
                             <>
-                              <DataTable
-                                rows={sshView.keys}
-                                columns={[
-                                  {
-                                    id: 'key',
-                                    header: translate(locale, 'xpanelFiles.gitDeployments.key'),
-                                    sortValue: k => k.comment || k.type,
-                                    mobileRole: 'primary',
-                                    cell: k => (
-                                      <div className="space-y-0.5">
-                                        <Bdi className="font-mono text-[13px] font-semibold text-text">{k.comment || k.type}</Bdi>
-                                        <Bdi className="block wrap-anywhere font-mono text-[12px] text-muted">{k.fingerprint}</Bdi>
-                                      </div>
-                                    ),
-                                  },
-                                  {
-                                    id: 'type',
-                                    header: translate(locale, 'xpanelFiles.gitDeployments.type'),
-                                    sortValue: k => k.type,
-                                    mobileRole: 'metric',
-                                    cell: k => <StatusBadge tone="neutral" label={k.type} />,
-                                  },
-                                  {
-                                    id: 'actions',
-                                    header: t('common.actions'),
-                                    align: 'end',
-                                    mobileRole: 'actions',
-                                    cell: k => (
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="text-bad hover:bg-bad-soft"
-                                        disabled={!sshView.capabilities.canRemove}
-                                        onClick={() => setDeleteKeyFp(k.fingerprint)}
+                              {sshView.keys.length > 0 ? (
+                                <ScrollRegion
+                                  label={translate(locale, 'xpanelFiles.gitDeployments.accountSshKeys')}
+                                  count={shownKeys.length}
+                                  query={keyQuery}
+                                  onQuery={setKeyQuery}
+                                >
+                                  <div className="space-y-2">
+                                    {shownKeys.map(k => (
+                                      <div
+                                        key={k.fingerprint}
+                                        className="rounded-control border border-line px-3 py-2 flex flex-wrap items-center justify-between gap-3"
                                       >
-                                        {t('common.delete')}
-                                      </Button>
-                                    ),
-                                  },
-                                ]}
-                                getRowId={k => k.fingerprint}
-                                getRowLabel={k => k.comment || k.type}
-                                searchable={sshView.keys.length > 10}
-                                emptyTitle={translate(locale, 'xpanelFiles.gitDeployments.noSshKeysAuthorizedYet')}
-                              />
+                                        <div className="min-w-0 space-y-0.5">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <Bdi className="font-mono text-[13px] font-semibold text-text">{k.comment || k.type}</Bdi>
+                                            <StatusBadge tone="neutral" label={k.type} />
+                                          </div>
+                                          <Bdi className="font-mono text-[12px] text-muted block truncate">{k.fingerprint}</Bdi>
+                                        </div>
+                                        <Button
+                                          variant="ghost"
+                                          size="sm"
+                                          className="text-bad hover:bg-bad-soft"
+                                          disabled={!sshView.capabilities.canRemove}
+                                          onClick={() => setDeleteKeyFp(k.fingerprint)}
+                                        >
+                                          {t('common.delete')}
+                                        </Button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </ScrollRegion>
+                              ) : (
+                                <p className="text-[13px] text-muted">
+                                  {translate(locale, 'xpanelFiles.gitDeployments.noSshKeysAuthorizedYet')}
+                                </p>
+                              )}
 
-                              <div className="space-y-3">
+                              <div className="pt-3 border-t border-line space-y-3">
                                 <Field label={translate(locale, 'xpanelFiles.gitDeployments.addPublicSshKey')}>
                                   {({ id }) => (
                                     <textarea

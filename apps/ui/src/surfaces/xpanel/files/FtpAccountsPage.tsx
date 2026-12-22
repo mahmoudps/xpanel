@@ -658,18 +658,20 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                     <LiveFormNotice form={anonForm} />
                     {anonView ? (
                       <>
-                        <Switch
-                          checked={anonEnabled}
-                          onCheckedChange={setAnonEnabled}
-                          disabled={!anonView.server.enabled || !anonView.server.anonymous || anonBusy}
-                          label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousDownloadsPublicFtp')}
-                        />
-                        <Switch
-                          checked={anonUploads}
-                          onCheckedChange={setAnonUploads}
-                          disabled={!anonView.server.enabled || !anonView.server.anonymous || !anonEnabled || !anonView.server.anonymousUploads || anonBusy}
-                          label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousUploadsPublicFtp')}
-                        />
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <Switch
+                            checked={anonEnabled}
+                            onCheckedChange={setAnonEnabled}
+                            disabled={!anonView.server.enabled || !anonView.server.anonymous || anonBusy}
+                            label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousDownloadsPublicFtp')}
+                          />
+                          <Switch
+                            checked={anonUploads}
+                            onCheckedChange={setAnonUploads}
+                            disabled={!anonView.server.enabled || !anonView.server.anonymous || !anonEnabled || !anonView.server.anonymousUploads || anonBusy}
+                            label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousUploadsPublicFtp')}
+                          />
+                        </div>
                         <Field label={translate(locale, 'xpanelFiles.ftpAccounts.welcomeBannerMessage')}>
                           {({ id }) => (
                             <textarea
@@ -711,7 +713,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                   </CardBody>
                 </Card>}
 
-                {canReadReports && <div className="space-y-4">
+                {canReadReports && <div className="space-y-6">
                   <div className="flex flex-wrap items-end justify-between gap-4">
                     <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                       {translate(locale, 'xpanelFiles.ftpAccounts.monthlyFtpTransferSummary')}

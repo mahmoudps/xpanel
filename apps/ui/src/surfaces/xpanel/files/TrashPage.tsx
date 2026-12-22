@@ -1,7 +1,7 @@
 import { RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -187,9 +187,9 @@ export function TrashPage(props: WorkspacePageProps) {
       sortValue: row => row.deletedAt,
       mobileRole: 'secondary',
       cell: row => (
-        <Bdi className="text-[13px] leading-[20px] text-muted tabular-nums" data-ds-ts="true">
-          {formatDateTime(row.deletedAt, locale)}
-        </Bdi>
+        <span className="text-[13px] leading-[20px] text-muted">
+          <DateCell>{formatDateTime(row.deletedAt, locale)}</DateCell>
+        </span>
       ),
     },
     {

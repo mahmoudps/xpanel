@@ -306,7 +306,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       sortValue: r => r.ttl,
       mobileRole: 'metric',
       cell: r => (
-        <span className="tabular-nums text-[13px] text-text-2">
+        <span className="tabular-nums whitespace-nowrap text-[13px] text-text-2">
           <Bdi>{`${formatNumber(r.ttl, locale)} (${formatDuration(r.ttl, locale)})`}</Bdi>
         </span>
       ),
@@ -316,7 +316,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.zoneEditor.recordValue'),
       sortValue: r => r.content,
       cell: r => (
-        <div className="font-mono text-[13px] text-text break-all">
+        <div className="font-mono text-[13px] text-text wrap-anywhere">
           {r.priority !== null && (
             <span className="me-2 font-semibold text-muted tabular-nums">
               [{formatNumber(r.priority, locale)}]

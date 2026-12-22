@@ -6,6 +6,7 @@ import {
   Button,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   Drawer,
   ErrorState,
@@ -169,8 +170,8 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.dynamicDns.lastChanged'),
       sortValue: r => r.lastChangedAt ?? r.updatedAt,
       cell: r => (
-        <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={r.lastChangedAt ? 'true' : undefined}>
-          {r.lastChangedAt ? <Bdi>{formatDateTime(r.lastChangedAt, locale)}</Bdi> : '—'}
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {r.lastChangedAt ? <DateCell>{formatDateTime(r.lastChangedAt, locale)}</DateCell> : '—'}
         </span>
       ),
     },
