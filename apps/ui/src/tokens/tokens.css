@@ -540,7 +540,9 @@ body {
   }
 
   .ds-footer a {
+    justify-content: center;
     min-block-size: 44px;
+    min-inline-size: 44px;
   }
 }
 
