@@ -97,7 +97,6 @@
     "colOrg": "المؤسسة",
     "colGroups": "المجموعات",
     "colAccess": "الصلاحية",
-    "colActions": "الإجراءات",
     "emptyTitle": "لا توجد جهات اتصال بعد",
     "emptyBody": "أضف جهة اتصال أو استورد ملف vCard (.vcf) لبناء دليلك.",
     "drawerCreateDesc": "أنشئ جهة اتصال متزامنة عبر CardDAV في دفتر عناوين بريدك.",

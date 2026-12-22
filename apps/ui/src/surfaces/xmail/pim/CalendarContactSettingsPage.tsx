@@ -15,7 +15,8 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Columns } from '../../../components/Columns.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -357,14 +358,14 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
             : <StatusBadge tone="neutral" label={t('xmailPim.pim.readOnly')} />
       ),
     },
+  ], [t, locale])
+
+  const calendarActions = useMemo<readonly RowAction<PimCalendar>[]>(() => [
     {
-      id: 'actions',
-      header: t('xmailPim.contacts.colActions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
-          label={`${t('xmailPim.contacts.colActions')}: ${row.name}`}
+          label={`${t('common.actions')}: ${row.name}`}
           items={[
             ...(row.canManage
               ? [
@@ -443,14 +444,14 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         </span>
       ),
     },
+  ], [t, locale])
+
+  const groupActions = useMemo<readonly RowAction<PimContactGroup>[]>(() => [
     {
-      id: 'actions',
-      header: t('xmailPim.contacts.colActions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
-          label={`${t('xmailPim.contacts.colActions')}: ${row.name}`}
+          label={`${t('common.actions')}: ${row.name}`}
           items={[
             {
               id: 'rename',
@@ -550,6 +551,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                 <DataTable
                   rows={calWorkspace?.calendars ?? []}
                   columns={calendarColumns}
+                  rowActions={calendarActions}
                   getRowId={row => row.id}
                   getRowLabel={row => row.name}
                   searchable
@@ -562,54 +564,6 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
               label: t('xmailPim.settings.tabAddressBooks'),
               content: (
                 <div className="space-y-6">
-                  <Card>
-                    <CardHeader
-                      title={t('xmailPim.settings.abPrimaryTitle')}
-                      actions={
-                        groupsSnapshot ? (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            leadingIcon={<FolderPlus className="size-4" />}
-                            onClick={openCreateGroup}
-                          >
-                            {t('xmailPim.settings.abCreateGroup')}
-                          </Button>
-                        ) : undefined
-                      }
-                    />
-                    <CardBody>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div className="space-y-1">
-                          <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abPrimaryTitle')}</div>
-                          <div className="text-[14px] leading-[22px] font-semibold text-text">
-                            {t('xmailPim.settings.abPrimaryName')}
-                          </div>
-                        </div>
-                        {groupsSnapshot && (
-                          <>
-                            <div className="space-y-1">
-                              <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abCapacityLabel')}</div>
-                              <div className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
-                                <Bdi>
-                                  {`${formatNumber(groupsSnapshot.capacity.ownedContacts, locale)} / ${formatNumber(groupsSnapshot.capacity.maxContacts, locale)}`}
-                                </Bdi>
-                              </div>
-                            </div>
-                            <div className="space-y-1">
-                              <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abGroupsTitle')}</div>
-                              <div className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
-                                <Bdi>
-                                  {`${formatNumber(groupsSnapshot.capacity.groups, locale)} / ${formatNumber(groupsSnapshot.capacity.maxGroups, locale)}`}
-                                </Bdi>
-                              </div>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </CardBody>
-                  </Card>
-
                   {groupsError && (
                     <ErrorState
                       tone="warn"
@@ -620,27 +574,77 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                       onRetry={loadAll}
                     />
                   )}
-                  {groupsSnapshot && (
-                    <DataTable
-                      rows={groupsSnapshot.groups}
-                      columns={groupColumns}
-                      getRowId={row => row.name}
-                      getRowLabel={row => row.name}
-                      searchable
-                      pageSize={25}
-                      emptyTitle={t('xmailPim.contacts.noGroups')}
-                      emptyAction={
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          leadingIcon={<Plus className="size-4" />}
-                          onClick={openCreateGroup}
-                        >
-                          {t('xmailPim.settings.abCreateGroup')}
-                        </Button>
-                      }
-                    />
-                  )}
+                  <Columns split="8:4">
+                    {groupsSnapshot && (
+                      <DataTable
+                        rows={groupsSnapshot.groups}
+                        columns={groupColumns}
+                        rowActions={groupActions}
+                        getRowId={row => row.name}
+                        getRowLabel={row => row.name}
+                        searchable
+                        pageSize={25}
+                        emptyTitle={t('xmailPim.contacts.noGroups')}
+                        emptyAction={
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            leadingIcon={<Plus className="size-4" />}
+                            onClick={openCreateGroup}
+                          >
+                            {t('xmailPim.settings.abCreateGroup')}
+                          </Button>
+                        }
+                      />
+                    )}
+                    <Card>
+                      <CardHeader
+                        title={t('xmailPim.settings.abPrimaryTitle')}
+                        actions={
+                          groupsSnapshot ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              leadingIcon={<FolderPlus className="size-4" />}
+                              onClick={openCreateGroup}
+                            >
+                              {t('xmailPim.settings.abCreateGroup')}
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+                      <CardBody>
+                        <div className="grid gap-4 @min-[36rem]/page:grid-cols-3 @min-[50rem]/page:grid-cols-1">
+                          <div className="space-y-1">
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abPrimaryTitle')}</div>
+                            <div className="text-[14px] leading-[22px] font-semibold text-text">
+                              {t('xmailPim.settings.abPrimaryName')}
+                            </div>
+                          </div>
+                          {groupsSnapshot && (
+                            <>
+                              <div className="space-y-1">
+                                <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abCapacityLabel')}</div>
+                                <div className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
+                                  <Bdi>
+                                    {`${formatNumber(groupsSnapshot.capacity.ownedContacts, locale)} / ${formatNumber(groupsSnapshot.capacity.maxContacts, locale)}`}
+                                  </Bdi>
+                                </div>
+                              </div>
+                              <div className="space-y-1">
+                                <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abGroupsTitle')}</div>
+                                <div className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
+                                  <Bdi>
+                                    {`${formatNumber(groupsSnapshot.capacity.groups, locale)} / ${formatNumber(groupsSnapshot.capacity.maxGroups, locale)}`}
+                                  </Bdi>
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </CardBody>
+                    </Card>
+                  </Columns>
                 </div>
               ),
             },
@@ -707,7 +711,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                         </div>
 
                         {davConfig.server && (
-                          <div className="space-y-3">
+                          <div className="grid gap-3 @min-[50rem]/page:grid-cols-2">
                             {davEndpoints.map((entry) => (
                               <div
                                 key={entry.id}
@@ -717,7 +721,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                                   <div className="text-[12px] leading-[18px] font-medium text-muted">
                                     {entry.label}
                                   </div>
-                                  <div className="text-[13px] leading-[20px] font-mono text-text break-all">
+                                  <div className="text-[13px] leading-[20px] font-mono text-text wrap-anywhere">
                                     <Bdi>{entry.value ?? '—'}</Bdi>
                                   </div>
                                 </div>
