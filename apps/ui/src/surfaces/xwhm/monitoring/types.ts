@@ -1,3 +1,4 @@
+import type { HostServiceRow } from '../../../lib/host-services.ts'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 
 export interface WorkspacePageProps {
@@ -33,14 +34,6 @@ export interface OverviewHostSample {
   readonly sampledAt: string | null
   readonly enforcedLimits: { readonly cpu: boolean; readonly memory: boolean; readonly io: boolean; readonly pids: boolean } | null
   readonly observedLimits: HostLimitObservation | null
-}
-
-export interface OverviewHostService {
-  readonly name: string
-  readonly unit: string
-  readonly active: boolean
-  readonly installed: boolean
-  readonly checked: boolean
 }
 
 export interface OverviewCertificateRow {
@@ -91,7 +84,7 @@ export interface ServerOverviewPayload {
   readonly hostname: string | null
   readonly panelHostname: string | null
   readonly hostSample: OverviewHostSample | null
-  readonly services: readonly OverviewHostService[] | null
+  readonly services: readonly HostServiceRow[] | null
   readonly driftCount: number | null
   readonly driftCheckedAt: string | null
   readonly autoSsl: AutoSslSchedulerSummary | null
@@ -132,18 +125,21 @@ export type ServerHealthCheckId =
   | 'reboot'
   | 'bandwidth'
 
+/** What was measured, by name: sizes end in `Bytes`, shares in `Percent`. */
+export type ServerHealthFacts = Readonly<Record<string, string | number | boolean | null>>
+
 export interface ServerHealthItem {
   readonly name: string
   readonly state: ServerHealthState
   readonly reason: string
-  readonly evidence: string
+  readonly facts: ServerHealthFacts
 }
 
 export interface ServerHealthCheck {
   readonly id: ServerHealthCheckId
   readonly state: ServerHealthState
   readonly reason: string
-  readonly evidence: string
+  readonly facts: ServerHealthFacts
   readonly items?: readonly ServerHealthItem[]
   readonly omitted?: number
 }
@@ -172,7 +168,7 @@ export interface SupportSummaryPayload {
     readonly uptimeSeconds: number | null
     readonly services: {
       readonly state: 'read' | 'unavailable'
-      readonly items: readonly { readonly id: string; readonly label: string; readonly unit: string | null; readonly state: string }[]
+      readonly items: readonly HostServiceRow[]
     }
     readonly generation: { readonly state: 'read' | 'none' | 'unavailable'; readonly id?: number; readonly activatedAt?: string | null }
     readonly drift: { readonly state: 'read' | 'none' | 'unavailable'; readonly count?: number }

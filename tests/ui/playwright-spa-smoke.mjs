@@ -295,6 +295,16 @@ function buildSmokeFixtures() {
         { domainId: 'dom-2', childCount: 0, serviceUserCount: 0, canRemove: true },
       ],
     },
+    serverHealth: {
+      observedAt: '2026-12-14T00:00:00.000Z',
+      host: 'read',
+      thresholds: {},
+      counts: { ok: 1, warning: 1, problem: 0, unavailable: 0 },
+      checks: [
+        { id: 'load', state: 'ok', reason: 'load_ok', facts: { load1: 0.42, load5: 0.35, load15: 0.28, processors: 4, perProcessor: 0.09 } },
+        { id: 'reboot', state: 'warning', reason: 'reboot_required', facts: {} },
+      ],
+    },
     serverOverview: {
       hostname: 'panel.example.test',
       panelHostname: 'panel.example.test',
@@ -319,8 +329,8 @@ function buildSmokeFixtures() {
         observedLimits: null,
       },
       services: [
-        { name: 'NGINX', unit: 'nginx.service', version: '1.26', active: true, enabled: true, rssMb: 24, role: 'web', installed: true, checked: true },
-        { name: 'MariaDB', unit: 'mariadb.service', version: '11.4', active: true, enabled: true, rssMb: 128, role: 'db', installed: true, checked: true },
+        { id: 'nginx', label: 'nginx', unit: 'nginx.service', state: 'active' },
+        { id: 'mariadb', label: 'MariaDB', unit: 'mariadb.service', state: 'active' },
       ],
       driftCount: 0,
       driftCheckedAt: '2026-12-14T00:00:00Z',
@@ -630,6 +640,7 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
           ...headerAlertReplies,
           '/api/domains': fixtures.domainsWorkspace,
           '/api/server/overview': fixtures.serverOverview,
+          '/api/server/server-health': fixtures.serverHealth,
           '/api/accounts': fixtures.accountsResponse,
           '/api/plans': fixtures.plansResponse,
           '/api/resellers': fixtures.resellersResponse,

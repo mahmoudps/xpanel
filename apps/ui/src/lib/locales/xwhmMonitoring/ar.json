@@ -341,8 +341,6 @@
     "manageServices": "إدارة الخدمات",
     "noHostServiceProbe": "لا تتوفر قراءة للخدمات",
     "connectHostAgentInspectLive": "اربط وكيل الخادم لفحص وحدات systemd المباشرة.",
-    "notInstalled": "غير مثبّت",
-    "inactive": "متوقف",
     "configurationDrift": "الإعدادات والانحراف",
     "checked": "آخر فحص",
     "reconcile": "مواءمة",

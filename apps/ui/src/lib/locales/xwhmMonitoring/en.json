@@ -341,8 +341,6 @@
     "manageServices": "Manage services",
     "noHostServiceProbe": "No host service probe",
     "connectHostAgentInspectLive": "Connect the host agent to inspect live systemd units.",
-    "notInstalled": "Not installed",
-    "inactive": "Inactive",
     "configurationDrift": "Configuration & drift",
     "checked": "Checked",
     "reconcile": "Reconcile",
