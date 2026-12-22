@@ -54,7 +54,7 @@ it('lists each inbox file with its size, its UTC date and one inspect action, in
     const html = render(<InboxFileList listing={listing} disabled={false} onInspect={() => {}} />, language)
     expect(html).toContain('<bdi dir="ltr" class="font-mono font-medium wrap-anywhere">backup-12.20.2026_bob.tar.gz</bdi>')
     expect(html).toContain('<bdi dir="ltr">3.0 GiB</bdi>')
-    expect(html).toContain('<bdi dir="ltr">2026-12-20 08:05 UTC</bdi>')
+    expect(html).toMatch(/<bdi dir="ltr"[^>]*>2026-12-20 08:05 UTC<\/bdi>/)
     expect(html.match(new RegExp(`>${action}</button>`, 'g'))).toHaveLength(1)
     vi.unstubAllGlobals()
   }

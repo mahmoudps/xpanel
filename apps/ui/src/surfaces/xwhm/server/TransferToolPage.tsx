@@ -6,8 +6,10 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Columns,
   ConfirmDialog,
   DataTable,
+  DateCell,
   ErrorState,
   Field,
   Input,
@@ -22,6 +24,7 @@ import {
   Wizard,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type WizardStep,
 } from '../../../components/index.ts'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -712,6 +715,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
+  const handleDeleteCredential = async (credential: (typeof credentials.items)[number]) => {
+    try {
+      await apiDelete(`/api/transfers/credentials/${credential.id}`, { expectedRevision: credentials.revision })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.actionFailed', { action: `${t('common.delete')}: ${credential.label}` }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    }
+  }
+
   const handleCreateSession = async () => {
     setSubmitting(true)
     try {
@@ -883,26 +896,28 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       content: (
         <div className="space-y-6">
           <div className="ds-form">
-            <Field label={<IsolatedText text={translate(locale, 'xwhmServer.transferTool.archiveFileTarTarGz')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
-              {({ id }) => (
-                <input
-                  id={id}
-                  type="file"
-                  disabled={submitting}
-                  accept=".tar,.tar.gz,.tgz,.tar.zst,.tzst,application/x-tar,application/gzip,application/zstd"
-                  onChange={(e) => setArchiveFile(e.target.files?.[0] ?? null)}
-                  className="ds-input"
-                />
-              )}
-            </Field>
-            <Field
-              label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}
-              problem={isUsername(cpanelTargetUser.trim()) ? null : t('forms.username')}
-            >
-              {({ id }) => (
-                <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
-              )}
-            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label={<IsolatedText text={translate(locale, 'xwhmServer.transferTool.archiveFileTarTarGz')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
+                {({ id }) => (
+                  <input
+                    id={id}
+                    type="file"
+                    disabled={submitting}
+                    accept=".tar,.tar.gz,.tgz,.tar.zst,.tzst,application/x-tar,application/gzip,application/zstd"
+                    onChange={(e) => setArchiveFile(e.target.files?.[0] ?? null)}
+                    className="ds-input"
+                  />
+                )}
+              </Field>
+              <Field
+                label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}
+                problem={isUsername(cpanelTargetUser.trim()) ? null : t('forms.username')}
+              >
+                {({ id }) => (
+                  <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
+                )}
+              </Field>
+            </div>
             <div>
               <Button
                 variant="primary"
@@ -936,7 +951,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             <h3 className="text-[15px] font-semibold text-text">
               {translate(locale, 'xwhmServer.transferTool.fetchOverSsh')}
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
               <Field label={translate(locale, 'xwhmServer.transferTool.remoteHost')}>
                 {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
               </Field>
@@ -1285,54 +1300,46 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'createdAt',
       header: translate(locale, 'xwhmServer.common.created'),
-      cell: row => <span data-ds-ts="true"><Bdi>{formatTimestamp(row.session.createdAt, locale)}</Bdi></span>,
+      cell: row => <DateCell>{formatTimestamp(row.session.createdAt, locale)}</DateCell>,
     },
+  ], [locale, t])
+
+  const sessionActions: readonly RowAction<TransferSessionEntry>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" size="sm" onClick={() => setSelectedSessionId(row.session.id)}>
-            {translate(locale, 'xwhmServer.common.open')}
-          </Button>
-          {TRANSFER_SETUP_STATES.includes(row.session.state) && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={submitting}
-              onClick={() => void handleSessionAction(row, 'cancel')}
-            >
-              {t('common.cancel')}
-            </Button>
-          )}
-          {row.session.state === 'applying' && (
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<Square className="size-4" />}
-              disabled={submitting}
-              onClick={() => void handleSessionAction(row, 'stop')}
-            >
-              {translate(locale, 'xwhmServer.common.stop')}
-            </Button>
-          )}
-          {TRANSFER_FINAL_STATES.includes(row.session.state) && (
-            <Button
-              variant="ghost"
-              size="sm"
-              leadingIcon={<Trash2 className="size-4" />}
-              disabled={submitting}
-              onClick={() => setRemoveSession(row)}
-            >
-              {t('common.delete')}
-            </Button>
-          )}
-        </div>
+      id: 'open',
+      action: row => (
+        <Button variant="ghost" size="sm" onClick={() => setSelectedSessionId(row.session.id)}>
+          {translate(locale, 'xwhmServer.common.open')}
+        </Button>
       ),
     },
-  ], [locale, t, submitting, workspace])
+    {
+      id: 'end',
+      action: row => TRANSFER_SETUP_STATES.includes(row.session.state) ? (
+        <Button variant="ghost" size="sm" disabled={submitting} onClick={() => void handleSessionAction(row, 'cancel')}>
+          {t('common.cancel')}
+        </Button>
+      ) : row.session.state === 'applying' && (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Square className="size-4" />}
+          disabled={submitting}
+          onClick={() => void handleSessionAction(row, 'stop')}
+        >
+          {translate(locale, 'xwhmServer.common.stop')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => TRANSFER_FINAL_STATES.includes(row.session.state) && (
+        <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-4" />} disabled={submitting} onClick={() => setRemoveSession(row)}>
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const importColumns = useMemo<DataTableColumn<CpanelImportRecord>[]>(() => [
     {
@@ -1367,42 +1374,43 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       ),
       mobileRole: 'metric',
     },
+  ], [locale, t])
+
+  const importActions: readonly RowAction<CpanelImportRecord>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap justify-end gap-2">
-          {row.sourceFetchedAt && row.state === 'imported' && (
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<RefreshCw className="size-4" />}
-              loading={syncPending === row.id}
-              disabled={stale || Boolean(syncPending)}
-              onClick={() => row.syncReviewRequired ? setReviewRevision(row.revision)
-                : row.origin === 'account' ? setSignInFor({ revision: row.revision, reviewed: false })
-                  : void handleSyncImport(row)}
-            >
-              {row.syncReviewRequired
-                ? translate(locale, 'xwhmServer.transferTool.reviewBeforeRetry')
-                : translate(locale, 'xwhmServer.common.syncChanges')}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<Trash2 className="size-4" />}
-            disabled={row.state === 'syncing' || syncPending === row.id}
-            onClick={() => void handleDiscardImport(row)}
-          >
-            {row.state === 'queued' ? translate(locale, 'xwhmServer.transferTool.removeQueue') : t('common.delete')}
-          </Button>
-        </div>
+      id: 'sync',
+      action: row => row.sourceFetchedAt && row.state === 'imported' && (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<RefreshCw className="size-4" />}
+          loading={syncPending === row.id}
+          disabled={stale || Boolean(syncPending)}
+          onClick={() => row.syncReviewRequired ? setReviewRevision(row.revision)
+            : row.origin === 'account' ? setSignInFor({ revision: row.revision, reviewed: false })
+              : void handleSyncImport(row)}
+        >
+          {row.syncReviewRequired
+            ? translate(locale, 'xwhmServer.transferTool.reviewBeforeRetry')
+            : translate(locale, 'xwhmServer.common.syncChanges')}
+        </Button>
       ),
     },
-  ], [locale, t, stale, syncPending])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Trash2 className="size-4" />}
+          disabled={row.state === 'syncing' || syncPending === row.id}
+          onClick={() => void handleDiscardImport(row)}
+        >
+          {row.state === 'queued' ? translate(locale, 'xwhmServer.transferTool.removeQueue') : t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-6">
@@ -1462,6 +1470,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={workspace?.cpanelImports ?? []}
                     columns={importColumns}
+                    rowActions={importActions}
                     getRowId={r => r.id}
                     getRowLabel={r => r.filename}
                     searchable={false}
@@ -1496,8 +1505,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               label: translate(locale, 'xwhmServer.transferTool.xpanelServerTransfer'),
               content: (
                 <div className="space-y-6">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <Card className="lg:col-span-6">
+                  <Columns split="5:7">
+                    <Card>
                       <CardHeader title={translate(locale, 'xwhmServer.transferTool.sourceApiCredentials')} />
                       <CardBody className="ds-form">
                         <Field label={translate(locale, 'xwhmServer.common.label')}>
@@ -1515,9 +1524,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                               key={c.id}
                               variant="ghost"
                               size="sm"
-                              onClick={() => {
-                                void apiDelete(`/api/transfers/credentials/${c.id}`, { expectedRevision: credentials.revision }).then(() => loadAll())
-                              }}
+                              aria-label={`${t('common.delete')}: ${c.label}`}
+                              onClick={() => void handleDeleteCredential(c)}
                             >
                               {c.label} ×
                             </Button>
@@ -1526,9 +1534,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                       </CardBody>
                     </Card>
 
-                    <Card className="lg:col-span-6">
+                    <Card>
                       <CardHeader title={translate(locale, 'xwhmServer.transferTool.startDiscoverySession')} />
-                      <CardBody className="ds-form">
+                      <CardBody className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
                         <Field label={translate(locale, 'xwhmServer.transferTool.sourceUrlHttps')}>
                           {({ id }) => <Input id={id} technicalLtr value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://source.example.com:2087" />}
                         </Field>
@@ -1542,11 +1550,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={translate(locale, 'xwhmServer.transferTool.tlsSha256FingerprintOptional')}>
+                        <Field className="sm:col-span-2" label={translate(locale, 'xwhmServer.transferTool.tlsSha256FingerprintOptional')}>
                           {({ id }) => <Input id={id} technicalLtr value={sourceTlsPin} onChange={(e) => setSourceTlsPin(e.target.value)} />}
                         </Field>
                         {workspace?.capabilities.live && (
                           <Switch
+                            className="sm:col-span-2"
                             checked={liveMove}
                             onCheckedChange={setLiveMove}
                             label={translate(locale, 'xwhmServer.transferTool.liveTransferShortCutover')}
@@ -1555,6 +1564,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                         )}
                         <Button
                           variant="primary"
+                          className="sm:col-span-2"
                           loading={submitting}
                           disabled={!workspace?.capabilities.discover || !sourceUrl.trim() || !sourceCredId}
                           aria-describedby={workspace?.capabilities.execute ? undefined : 'transfer-run-unavailable'}
@@ -1563,17 +1573,18 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                           {translate(locale, 'xwhmServer.transferTool.connectDiscover')}
                         </Button>
                         {workspace && !workspace.capabilities.execute && (
-                          <p id="transfer-run-unavailable" className="text-sm text-muted">
+                          <p id="transfer-run-unavailable" className="text-sm text-muted sm:col-span-2">
                             {translate(locale, 'xwhmServer.transferTool.discoveryConflictReviewRunHere')}
                           </p>
                         )}
                       </CardBody>
                     </Card>
-                  </div>
+                  </Columns>
 
                   <DataTable
                     rows={workspace?.sessions ?? []}
                     columns={sessionColumns}
+                    rowActions={sessionActions}
                     getRowId={r => r.session.id}
                     getRowLabel={r => r.summary.source || r.session.id}
                     emptyTitle={translate(locale, 'xwhmServer.transferTool.noTransferSessions')}

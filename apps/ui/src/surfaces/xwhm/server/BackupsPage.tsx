@@ -7,14 +7,18 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Column,
+  Columns,
   CronBuilder,
   DataTable,
+  DateCell,
   ErrorState,
   Field,
   Input,
   LiveFormNotice,
   LiveReadState,
   PageHeader,
+  ScrollRegion,
   Select,
   Skeleton,
   StatStrip,
@@ -181,6 +185,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
   const scheduleForm = useLiveForm(savedSchedule, { ...DEFAULT_SCHEDULE, revision: '' })
   const draft = scheduleForm.values
   const setDraft = scheduleForm.setValues
+  const [accountQuery, setAccountQuery] = useState('')
   const [saving, setSaving] = useState(false)
   const [startingRun, setStartingRun] = useState(false)
 
@@ -244,6 +249,9 @@ export default function BackupsPage(props: WorkspacePageProps) {
     }
   }
 
+  const wanted = accountQuery.trim().toLowerCase()
+  const foundAccounts = (workspace?.accounts ?? []).filter(acct => `${acct.username} ${acct.primaryDomain}`.toLowerCase().includes(wanted))
+
   const toggleAccount = (username: string, checked: boolean) => {
     setDraft(prev => {
       const allUsers = workspace?.accounts.map(a => a.username) ?? []
@@ -305,11 +313,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     {
       id: 'startedAt',
       header: translate(locale, 'xwhmServer.backups.started'),
-      cell: row => (
-        <span data-ds-ts="true">
-          <Bdi>{formatTimestamp(row.startedAt, locale)}</Bdi>
-        </span>
-      ),
+      cell: row => <DateCell>{formatTimestamp(row.startedAt, locale)}</DateCell>,
       sortValue: row => row.startedAt,
       mobileRole: 'primary',
     },
@@ -340,7 +344,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
       id: 'retention',
       header: translate(locale, 'xwhmServer.backups.remoteCleanup'),
       cell: row => {
-        if (row.retention.length === 0) return <span className="text-text-muted">{translate(locale, 'xwhmServer.common.notRun')}</span>
+        if (row.retention.length === 0) return <span className="text-muted">{translate(locale, 'xwhmServer.common.notRun')}</span>
         const failed = row.retention.filter(r => r.outcome === 'failed').length
         const skipped = row.retention.filter(r => r.outcome === 'skipped').length
         const deleted = row.retention.reduce((n, r) => n + (r.deleted ?? 0), 0)
@@ -409,11 +413,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     {
       id: 'createdAt',
       header: translate(locale, 'xwhmServer.common.created'),
-      cell: row => (
-        <span data-ds-ts="true" className="text-text-2">
-          <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>
-        </span>
-      ),
+      cell: row => <DateCell>{formatTimestamp(row.createdAt, locale)}</DateCell>,
       sortValue: row => row.createdAt,
     },
   ], [locale, t])
@@ -471,8 +471,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
                 value: 'schedule',
                 label: translate(locale, 'xwhmServer.backups.scheduleRetention'),
                 content: (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <Card className="lg:col-span-8">
+                  <Columns split="8:4">
+                    <Card>
                       <CardHeader
                         title={translate(locale, 'xwhmServer.backups.backupPolicy')}
                         subtitle={translate(locale, 'xwhmServer.backups.configureAutomaticBackupCadenceRetention')}
@@ -633,7 +633,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                       </CardFooter>
                     </Card>
 
-                    <div className="lg:col-span-4 space-y-6">
+                    <Column>
                       <Card>
                         <CardHeader title={translate(locale, 'xwhmServer.backups.targetDestinations')} />
                         <CardBody>
@@ -660,21 +660,26 @@ export default function BackupsPage(props: WorkspacePageProps) {
 
                       <Card>
                         <CardHeader title={translate(locale, 'xwhmServer.backups.accountSelection')} />
-                        <CardBody>
-                          <div className="space-y-3">
-                            <Switch
-                              checked={draft.selectedAccounts === 'all'}
-                              onCheckedChange={(all) =>
-                                setDraft(prev => ({
-                                  ...prev,
-                                  selectedAccounts: all ? 'all' : workspace?.accounts.map(a => a.username) ?? [],
-                                }))
-                              }
-                              label={translate(locale, 'xwhmServer.backups.backUpAllAccounts')}
-                            />
-                            {draft.selectedAccounts !== 'all' && (
-                              <div className="max-h-56 overflow-y-auto space-y-2 border-t border-line pt-3">
-                                {workspace?.accounts.map(acct => (
+                        <CardBody className="space-y-3">
+                          <Switch
+                            checked={draft.selectedAccounts === 'all'}
+                            onCheckedChange={(all) =>
+                              setDraft(prev => ({
+                                ...prev,
+                                selectedAccounts: all ? 'all' : workspace?.accounts.map(a => a.username) ?? [],
+                              }))
+                            }
+                            label={translate(locale, 'xwhmServer.backups.backUpAllAccounts')}
+                          />
+                          {draft.selectedAccounts !== 'all' && (
+                            <ScrollRegion
+                              label={translate(locale, 'xwhmServer.backups.accountSelection')}
+                              count={foundAccounts.length}
+                              query={accountQuery}
+                              onQuery={setAccountQuery}
+                            >
+                              <div className="space-y-2">
+                                {foundAccounts.map(acct => (
                                   <Switch
                                     key={acct.id}
                                     checked={Array.isArray(draft.selectedAccounts) && draft.selectedAccounts.includes(acct.username)}
@@ -684,8 +689,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                   />
                                 ))}
                               </div>
-                            )}
-                          </div>
+                            </ScrollRegion>
+                          )}
                         </CardBody>
                       </Card>
 
@@ -716,8 +721,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           </div>
                         </CardBody>
                       </Card>
-                    </div>
-                  </div>
+                    </Column>
+                  </Columns>
                 ),
               },
               {

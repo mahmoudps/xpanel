@@ -7,8 +7,10 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   ErrorState,
   Field,
@@ -230,7 +232,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         id: 'at',
         header: translate(locale, 'xwhmServer.common.time'),
         sortValue: (row) => row.at,
-        cell: (row) => <Bdi>{formatTimestamp(row.at, locale)}</Bdi>,
+        cell: (row) => <DateCell>{formatTimestamp(row.at, locale)}</DateCell>,
       },
     ],
     [locale],
@@ -312,18 +314,24 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                 value: 'configuration',
                 label: translate(locale, 'xwhmServer.whmcs.provisioningConfiguration'),
                 content: (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <Card className="lg:col-span-7">
+                  <Columns split="8:4">
+                    <Card>
                       <CardHeader
                         title={translate(locale, 'xwhmServer.whmcs.billingProvisioningIntegration')}
                         actions={<ShoppingBag className="size-4 text-text-2" />}
                       />
-                      <CardBody className="ds-form">
-                        <LiveFormNotice form={settingsForm} />
+                      <CardBody className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+                        <LiveFormNotice form={settingsForm} className="sm:col-span-2" />
                         <Switch
                           checked={enabled}
                           onCheckedChange={setEnabled}
                           label={translate(locale, 'xwhmServer.whmcs.enableWhmcsProvisioningApi')}
+                        />
+
+                        <Switch
+                          checked={autoCreate}
+                          onCheckedChange={setAutoCreate}
+                          label={translate(locale, 'xwhmServer.whmcs.createMissingHostingPackagesAutomatically')}
                         />
 
                         <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPortalUrl')}>
@@ -335,19 +343,6 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                               value={whmcsUrl}
                               onChange={(e) => setWhmcsUrl(e.target.value)}
                               placeholder="https://billing.example.com"
-                            />
-                          )}
-                        </Field>
-
-                        <Field label={translate(locale, 'xwhmServer.whmcs.allowedBillingServerIpCidr')}>
-                          {({ id }) => (
-                            <textarea
-                              id={id}
-                              rows={3}
-                              dir="ltr"
-                              value={allowedIpsText}
-                              onChange={(e) => setAllowedIpsText(e.target.value)}
-                              className="ds-input font-mono"
                             />
                           )}
                         </Field>
@@ -367,11 +362,18 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
 
-                        <Switch
-                          checked={autoCreate}
-                          onCheckedChange={setAutoCreate}
-                          label={translate(locale, 'xwhmServer.whmcs.createMissingHostingPackagesAutomatically')}
-                        />
+                        <Field label={translate(locale, 'xwhmServer.whmcs.allowedBillingServerIpCidr')}>
+                          {({ id }) => (
+                            <textarea
+                              id={id}
+                              rows={5}
+                              dir="ltr"
+                              value={allowedIpsText}
+                              onChange={(e) => setAllowedIpsText(e.target.value)}
+                              className="ds-input font-mono"
+                            />
+                          )}
+                        </Field>
 
                         <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPackageXpanelPlanMapping')}>
                           {({ id }) => (
@@ -398,7 +400,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                       </CardFooter>
                     </Card>
 
-                    <Card className="lg:col-span-5">
+                    <Card>
                       <CardHeader title={translate(locale, 'xwhmServer.whmcs.credentialsModulePackage')} />
                       <CardBody className="space-y-4 text-[14px]">
                         <div className="grid min-w-0 gap-2 wrap-anywhere">
@@ -425,14 +427,14 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         <a
                           href="/api/server/panel/whmcs/module"
                           download="xpanel_whmcs_module.zip"
-                          className="ds-btn ds-btn-ghost ds-btn-md"
+                          className="ds-btn ds-btn--ghost"
                         >
-                          <Download className="size-4 me-1.5" />
+                          <Download className="size-4" />
                           {translate(locale, 'xwhmServer.whmcs.downloadPhpModule')}
                         </a>
                       </CardFooter>
                     </Card>
-                  </div>
+                  </Columns>
                 ),
               },
               {
@@ -483,7 +485,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
           <p className="text-text-2">
             {translate(locale, 'xwhmServer.whmcs.copyTokenWhmcsXpanelServer')}
           </p>
-          <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">
+          <pre dir="ltr" className="rounded-control bg-code p-4 font-mono text-[13px] wrap-anywhere whitespace-pre-wrap text-code-text">
             {revealedToken ?? ''}
           </pre>
         </div>

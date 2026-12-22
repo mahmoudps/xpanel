@@ -3,8 +3,9 @@ import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -131,10 +132,12 @@ export function ConfigCluster() {
         )
       },
     },
+  ]
+
+  const rowActions: readonly RowAction<Version>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           label={t('common.actions')}
           items={[
@@ -155,7 +158,7 @@ export function ConfigCluster() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <Columns split="4:8">
         <Card>
           <CardHeader title={translate(locale, 'xwhmServer.configCluster.members')} subtitle={translate(locale, 'xwhmServer.configCluster.linkedServersReceiveSettingsOne')} />
           <CardBody className="ds-form">
@@ -186,9 +189,11 @@ export function ConfigCluster() {
         <Card>
           <CardHeader title={translate(locale, 'xwhmServer.configCluster.newVersion')} subtitle={translate(locale, 'xwhmServer.configCluster.copyChosenSettingsTheyNow')} />
           <CardBody className="ds-form">
-            {data.sections.map(id => (
-              <Switch key={id} label={sectionLabel(locale, id)} checked={sections.includes(id)} onCheckedChange={on => setSections(toggle(sections, id, on))} />
-            ))}
+            <div className="grid grid-cols-1 gap-x-8 gap-y-1 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
+              {data.sections.map(id => (
+                <Switch key={id} label={sectionLabel(locale, id)} checked={sections.includes(id)} onCheckedChange={on => setSections(toggle(sections, id, on))} />
+              ))}
+            </div>
             <Field label={translate(locale, 'xwhmServer.configCluster.note')}>
               {({ id }) => <Input id={id} dir="auto" maxLength={200} value={note} onChange={event => setNote(event.target.value)} />}
             </Field>
@@ -208,11 +213,12 @@ export function ConfigCluster() {
             </Button>
           </CardFooter>
         </Card>
-      </div>
+      </Columns>
 
       <DataTable
         rows={[...data.versions]}
         columns={columns}
+        rowActions={rowActions}
         getRowId={row => String(row.number)}
         getRowLabel={row => translate(locale, 'xwhmServer.configCluster.versionNumber', { number: String(row.number) })}
         emptyTitle={translate(locale, 'xwhmServer.configCluster.noVersionsYet')}

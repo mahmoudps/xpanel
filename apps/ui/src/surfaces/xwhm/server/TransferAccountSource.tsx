@@ -309,7 +309,7 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
           </div>
         </div>
       )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
         <Field required label={translate(locale, 'xwhmServer.transferAccountSource.cpanelUsername')}>
           {({ id }) => (
             <Input
