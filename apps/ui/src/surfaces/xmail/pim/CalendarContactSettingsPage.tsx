@@ -577,7 +577,6 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   <Columns split="8:4">
                     {groupsSnapshot && (
                       <DataTable
-                        held
                         rows={groupsSnapshot.groups}
                         columns={groupColumns}
                         rowActions={groupActions}

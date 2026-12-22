@@ -497,6 +497,8 @@ const KEPT = [
   { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the values that were changed' },
   { route: '/mail/inbox', signal: 'outer-gap', size: 167, reason: 'folders and messages share one frame, and a mailbox with two messages is shorter than its folders' },
   { route: '/mail/calendar', signal: 'inner-gap', size: 74, reason: 'the last week of a month can be empty' },
+  { route: '/mail/settings/calendars', signal: 'outer-gap', size: 457, reason: 'the list of groups is the page, and the facts of the address book stand beside it' },
+  { route: '/mail/settings/calendars', signal: 'uneven-peers', size: 47, reason: 'the list of groups is the page, and the facts of the address book stand beside it' },
   { route: '/mail/settings/forwarders', signal: 'first-screen', size: 332, reason: 'a notice of the account owner stands above the table' },
   { route: '/mail/overview', signal: 'uneven-peers', size: 27, reason: 'on a tablet the folder tiles are taller than the four facts beside them' },
   { route: '/databases/phppgadmin', signal: 'uneven-peers', size: 37, reason: 'on a tablet two facts take a second line' },
