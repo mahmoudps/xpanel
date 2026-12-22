@@ -8,9 +8,8 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
-import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -224,12 +223,12 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         ? <StatusBadge tone="bad" label={translate(locale, 'xpanelOps.metrics.blocked')} />
         : <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.metrics.allowed')} />,
     },
+  ], [locale])
+
+  const ipActions: readonly RowAction<TrafficMonitorView['topClientIps'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'block',
+      action: row => (
         <Button
           variant="secondary"
           size="sm"
@@ -242,7 +241,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [blockIp, blocking, data?.ipBlocker.available, locale, t])
+  ]
 
   const agentColumns = useMemo<DataTableColumn<TrafficMonitorView['topUserAgents'][number]>[]>(() => [
     {
@@ -377,6 +376,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
                   <DataTable
                     rows={data.topClientIps}
                     columns={ipColumns}
+                    rowActions={ipActions}
                     getRowId={r => r.ip}
                     getRowLabel={r => r.ip}
                     toolbarExtra={domainToolbar}
@@ -631,12 +631,12 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       numeric: true,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const archiveActions: readonly RowAction<LogArchivesView['archives'][number]>[] = [
     {
       id: 'download',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      action: row => (
         <a
           href={`/api/account/logs/archives/${encodeURIComponent(row.name)}`}
           download={row.name}
@@ -647,7 +647,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
         </a>
       ),
     },
-  ], [locale, t])
+  ]
 
   const toolbarExtra = (
     <div className="flex flex-wrap items-center gap-3">
@@ -743,6 +743,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
               <DataTable
                 rows={archives?.archives ?? []}
                 columns={archiveColumns}
+                rowActions={archiveActions}
                 getRowId={r => r.name}
                 getRowLabel={r => r.name}
                 emptyTitle={translate(locale, 'xpanelOps.metrics.noLogArchivesYet')}
@@ -890,9 +891,6 @@ export function webStatsEngines(engines: WebStatsView['engines']): { offered: We
   const entitled = WEB_STATS_GENERATORS.filter(eng => engines[eng].entitled)
   return { offered: entitled.filter(eng => engines[eng].installed), missing: entitled.filter(eng => !engines[eng].installed) }
 }
-
-/** A list of sites gets a search field from this many on. */
-const SEARCH_FROM = 10
 
 export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
@@ -1207,53 +1205,42 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                           title={translate(locale, 'xpanelOps.metrics.noSitesAvailable')}
                         />
                       ) : (
-                        <>
-                          {(data.sites.length >= SEARCH_FROM || siteQuery) && (
-                            <Input
-                              type="search"
-                              className="max-w-sm"
-                              aria-label={t('common.search')}
-                              placeholder={t('common.search')}
-                              value={siteQuery}
-                              onChange={e => setSiteQuery(e.target.value)}
-                            />
-                          )}
-                          {shownSites.length === 0 ? (
-                            <EmptyState title={t('states.noResultsTitle')} description={t('states.noResultsBody', { query: siteQuery.trim() })} />
-                          ) : (
-                            <ScrollRegion label={translate(locale, 'xpanelOps.metrics.statisticsEnginesPerSite')}>
-                            <div className="grid grid-cols-1 gap-4 @min-[64rem]/page:grid-cols-2">
-                              {shownSites.map((item) => (
-                                <div key={item.site} className="rounded-control border border-line p-4 space-y-3">
-                                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                                    <span className="font-semibold text-text">
-                                      <Bdi>{item.site}</Bdi>
-                                    </span>
-                                    <span className="text-[12px] leading-[18px] text-muted">
-                                      {translate(locale, 'xpanelOps.metrics.pending')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
-                                    </span>
-                                  </div>
-                                  <div className="flex flex-wrap gap-x-8 gap-y-2">
-                                    {engines.offered.map((eng) => {
-                                      const choosable = data.choice.choosable.includes(eng)
-                                      const checked = (siteChoices[item.site] ?? []).includes(eng)
-                                      return (
-                                        <Switch
-                                          key={eng}
-                                          checked={checked}
-                                          disabled={!choosable || saving}
-                                          label={WEB_STATS_ENGINE_NAMES[eng]}
-                                          onCheckedChange={(on) => toggleEngine(item.site, eng, on)}
-                                        />
-                                      )
-                                    })}
-                                  </div>
+                        <ScrollRegion
+                          label={translate(locale, 'xpanelOps.metrics.statisticsEnginesPerSite')}
+                          count={shownSites.length}
+                          query={siteQuery}
+                          onQuery={setSiteQuery}
+                        >
+                          <div className="grid grid-cols-1 gap-4 @min-[64rem]/page:grid-cols-2">
+                            {shownSites.map((item) => (
+                              <div key={item.site} className="rounded-control border border-line p-4 space-y-3">
+                                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                                  <span className="font-semibold text-text">
+                                    <Bdi>{item.site}</Bdi>
+                                  </span>
+                                  <span className="text-[12px] leading-[18px] text-muted">
+                                    {translate(locale, 'xpanelOps.metrics.pending')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
+                                  </span>
                                 </div>
-                              ))}
-                            </div>
-                            </ScrollRegion>
-                          )}
-                        </>
+                                <div className="flex flex-wrap gap-x-8 gap-y-2">
+                                  {engines.offered.map((eng) => {
+                                    const choosable = data.choice.choosable.includes(eng)
+                                    const checked = (siteChoices[item.site] ?? []).includes(eng)
+                                    return (
+                                      <Switch
+                                        key={eng}
+                                        checked={checked}
+                                        disabled={!choosable || saving}
+                                        label={WEB_STATS_ENGINE_NAMES[eng]}
+                                        onCheckedChange={(on) => toggleEngine(item.site, eng, on)}
+                                      />
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </ScrollRegion>
                       )}
                       {engines.missing.length > 0 && (
                         <div className="flex items-center gap-2 text-[13px] leading-[20px] text-muted">

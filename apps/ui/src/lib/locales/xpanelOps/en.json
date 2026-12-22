@@ -21,7 +21,6 @@
     "command": "Command",
     "state": "State",
     "unsupported": "Unsupported",
-    "actions": "Actions",
     "deleteJob": "Delete job",
     "activeJobs": "Active jobs",
     "quotaUsed": "Quota used",

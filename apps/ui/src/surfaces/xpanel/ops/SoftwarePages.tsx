@@ -24,7 +24,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock, Form } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -495,72 +495,72 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
       sortValue: r => r.updatedAt,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const instanceActions: readonly RowAction<SwApplicationsView['instances'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        const catalogApp = data?.catalog.applications.find(a => a.id === r.appId)
-        const latestVersion = catalogApp?.versions[0]
-        return (
-          <div className="inline-flex flex-wrap gap-2">
-            {latestVersion && latestVersion !== r.version && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={async () => {
-                  try {
-                    const targetView = await apiGet<SwApplicationsView>(
-                      `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
-                    )
-                    if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                    followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
-                      domainId: r.domainId,
-                      path: r.path,
-                      action: 'update',
-                      appId: r.appId,
-                      version: latestVersion,
-                      expectedRevision: targetView.selected.revision,
-                      expectedCatalogRevision: targetView.catalog.revision,
-                    }))
-                  } catch (err) {
-                    pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                  }
-                }}
-              >
-                {translate(locale, 'xpanelOps.common.update')}
-              </Button>
-            )}
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={async () => {
-                try {
-                  const targetView = await apiGet<SwApplicationsView>(
-                    `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
-                  )
-                  if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                  followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
-                    domainId: r.domainId,
-                    path: r.path,
-                    action: 'remove',
-                    appId: r.appId,
-                    expectedRevision: targetView.selected.revision,
-                    expectedCatalogRevision: targetView.catalog.revision,
-                  }))
-                } catch (err) {
-                  pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                }
-              }}
-            >
-              {t('common.delete')}
-            </Button>
-          </div>
+      id: 'update',
+      action: (r) => {
+        const latestVersion = data?.catalog.applications.find(a => a.id === r.appId)?.versions[0]
+        return latestVersion && latestVersion !== r.version && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={async () => {
+              try {
+                const targetView = await apiGet<SwApplicationsView>(
+                  `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
+                )
+                if (!targetView.selected?.revision || !targetView.catalog.revision) return
+                followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
+                  domainId: r.domainId,
+                  path: r.path,
+                  action: 'update',
+                  appId: r.appId,
+                  version: latestVersion,
+                  expectedRevision: targetView.selected.revision,
+                  expectedCatalogRevision: targetView.catalog.revision,
+                }))
+              } catch (err) {
+                pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+              }
+            }}
+          >
+            {translate(locale, 'xpanelOps.common.update')}
+          </Button>
         )
       },
     },
-  ], [data?.catalog.applications, followChange, locale, pushToast, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="danger"
+          size="sm"
+          onClick={async () => {
+            try {
+              const targetView = await apiGet<SwApplicationsView>(
+                `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
+              )
+              if (!targetView.selected?.revision || !targetView.catalog.revision) return
+              followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
+                domainId: r.domainId,
+                path: r.path,
+                action: 'remove',
+                appId: r.appId,
+                expectedRevision: targetView.selected.revision,
+                expectedCatalogRevision: targetView.catalog.revision,
+              }))
+            } catch (err) {
+              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+            }
+          }}
+        >
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -585,6 +585,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                 <DataTable
                   rows={data.instances}
                   columns={instanceCols}
+                  rowActions={instanceActions}
                   getRowId={r => `${r.domainId}:${r.path}:${r.appId}`}
                   getRowLabel={r => `${r.appId} (${r.domain})`}
                   emptyTitle={translate(locale, 'xpanelOps.software.noApplicationsInstalled')}
@@ -829,48 +830,57 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       sortValue: r => r.state,
       mobileRole: 'metric',
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<AccountRuntimeView['apps'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          {r.state === 'running' ? (
-            <>
-              <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => { void runOp('app.restart', r.name) }}>
-                {translate(locale, 'xpanelOps.software.restart')}
-              </Button>
-              <Button variant="secondary" size="sm" leadingIcon={<Square className="size-3.5" />} onClick={() => { void runOp('app.stop', r.name) }}>
-                {translate(locale, 'xpanelOps.software.stop')}
-              </Button>
-            </>
-          ) : (
-            <Button variant="secondary" size="sm" leadingIcon={<Play className="size-3.5" />} onClick={() => { void runOp('app.start', r.name) }}>
-              {translate(locale, 'xpanelOps.software.start')}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={async () => {
-              try {
-                const res = await apiGet<{ lines: readonly string[] }>(`/api/account/runtime/log?target=${encodeURIComponent(`app:${r.name}`)}`)
-                setLogDialog({ name: r.name, lines: res.lines })
-              } catch (err) {
-                pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-              }
-            }}
-          >
-            {translate(locale, 'xpanelOps.software.logs')}
-          </Button>
-          <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => { void runOp('app.restart', r.name) }}>
+          {translate(locale, 'xpanelOps.software.restart')}
+        </Button>
       ),
     },
-  ], [data, locale, pushToast, t])
+    {
+      id: 'power',
+      action: r => r.state === 'running' ? (
+        <Button variant="secondary" size="sm" leadingIcon={<Square className="size-3.5" />} onClick={() => { void runOp('app.stop', r.name) }}>
+          {translate(locale, 'xpanelOps.software.stop')}
+        </Button>
+      ) : (
+        <Button variant="secondary" size="sm" leadingIcon={<Play className="size-3.5" />} onClick={() => { void runOp('app.start', r.name) }}>
+          {translate(locale, 'xpanelOps.software.start')}
+        </Button>
+      ),
+    },
+    {
+      id: 'logs',
+      action: r => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={async () => {
+            try {
+              const res = await apiGet<{ lines: readonly string[] }>(`/api/account/runtime/log?target=${encodeURIComponent(`app:${r.name}`)}`)
+              setLogDialog({ name: r.name, lines: res.lines })
+            } catch (err) {
+              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+            }
+          }}
+        >
+          {translate(locale, 'xpanelOps.software.logs')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -895,6 +905,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
           <DataTable
             rows={data.apps}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
             emptyTitle={translate(locale, 'xpanelOps.software.noRuntimeApplications')}
@@ -1133,28 +1144,30 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       numeric: true,
       mobileRole: 'secondary',
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<AccountRuntimeView['containers'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          {r.state === 'running' ? (
-            <>
-              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.restart', r.name) }}>{translate(locale, 'xpanelOps.software.restart')}</Button>
-              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.stop', r.name) }}>{translate(locale, 'xpanelOps.software.stop')}</Button>
-            </>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.start', r.name) }}>{translate(locale, 'xpanelOps.software.start')}</Button>
-          )}
-          <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.restart', r.name) }}>{translate(locale, 'xpanelOps.software.restart')}</Button>
       ),
     },
-  ], [data, locale, t])
+    {
+      id: 'power',
+      action: r => r.state === 'running'
+        ? <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.stop', r.name) }}>{translate(locale, 'xpanelOps.software.stop')}</Button>
+        : <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.start', r.name) }}>{translate(locale, 'xpanelOps.software.start')}</Button>,
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <OpsPageShell
@@ -1187,6 +1200,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={data.containers}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
             emptyTitle={translate(locale, 'xpanelOps.software.noRootlessContainers')}
@@ -1602,12 +1616,12 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       numeric: true,
       mobileRole: 'secondary',
     },
+  ], [locale, t])
+
+  const versionActions: readonly RowAction<HtaccessView['versions'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'restore',
+      action: r => (
         <Button
           variant="secondary"
           size="sm"
@@ -1634,7 +1648,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [contentForm.setValues, domainId, load, locale, pushToast, saving, t, view])
+  ]
 
   return (
     <OpsPageShell
@@ -1741,6 +1755,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={view.versions}
             columns={versionCols}
+            rowActions={versionActions}
             getRowId={r => r.id}
             getRowLabel={r => r.at}
             searchable={false}
@@ -2023,23 +2038,26 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <StatusBadge tone="ok" label={toAsciiDigits(r.version)} />,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const installedActions: readonly RowAction<{ readonly name: string; readonly version: string }>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => { void pkgOp('update', r.name) }}>
-            {translate(locale, 'xpanelOps.common.update')}
-          </Button>
-          <Button variant="danger" size="sm" disabled={busy} onClick={() => { void pkgOp('remove', r.name) }}>
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'update',
+      action: r => (
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => { void pkgOp('update', r.name) }}>
+          {translate(locale, 'xpanelOps.common.update')}
+        </Button>
       ),
     },
-  ], [busy, data, locale, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="danger" size="sm" disabled={busy} onClick={() => { void pkgOp('remove', r.name) }}>
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const searchCols = useMemo<DataTableColumn<AccountPackagesView['results'][number]>[]>(() => [
     {
@@ -2059,18 +2077,18 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <Bdi>{toAsciiDigits(r.version ?? '—')}</Bdi>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const searchActions: readonly RowAction<AccountPackagesView['results'][number]>[] = [
     {
       id: 'install',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      action: r => (
         <Button variant="primary" size="sm" disabled={busy || !data?.engine} leadingIcon={<Download className="size-3.5" />} onClick={() => { void pkgOp('install', r.name) }}>
           {translate(locale, 'xpanelOps.common.install')}
         </Button>
       ),
     },
-  ], [busy, data?.engine, locale, t])
+  ]
 
   const pear = (data: AccountPackagesView) => (
     <div className="space-y-6">
@@ -2119,6 +2137,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={data.results}
           columns={searchCols}
+          rowActions={searchActions}
           getRowId={r => r.name}
           getRowLabel={r => r.name}
         />
@@ -2127,6 +2146,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       <DataTable
         rows={data.packages}
         columns={installedCols}
+        rowActions={installedActions}
         getRowId={r => r.name}
         getRowLabel={r => r.name}
         emptyTitle={translate(locale, 'xpanelOps.software.noUserPearPackagesInstalled')}

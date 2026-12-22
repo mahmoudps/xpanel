@@ -24,9 +24,10 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder, describeCronExpression } from '../../../components/CronBuilder.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -383,42 +384,48 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           </div>
         ),
       },
-      {
-        id: 'actions',
-        header: translate(locale, 'xpanelOps.advanced.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: row => (
-          <div className="flex items-center justify-end gap-2">
-            {data?.capabilities.runNow && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={runningId === row.id}
-                onClick={() => void runJobNow(row)}
-              >
-                <Play className="size-3.5" />
-                {translate(locale, 'xpanelOps.common.run')}
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" onClick={() => openEdit(row)}>
-              {translate(locale, 'common.edit')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              iconOnly
-              aria-label={translate(locale, 'xpanelOps.advanced.deleteJob')}
-              onClick={() => setConfirmDelete(row)}
-            >
-              <Trash2 className="size-4 text-bad" />
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [locale, data?.capabilities.runNow, runningId, toggleEnabled, runJobNow],
+    [locale, toggleEnabled],
   )
+
+  const rowActions: readonly RowAction<CronJobRecord>[] = [
+    {
+      id: 'run',
+      action: row => data?.capabilities.runNow && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={runningId === row.id}
+          onClick={() => void runJobNow(row)}
+        >
+          <Play className="size-3.5" />
+          {translate(locale, 'xpanelOps.common.run')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: row => (
+        <Button size="sm" variant="ghost" onClick={() => openEdit(row)}>
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          iconOnly
+          aria-label={translate(locale, 'xpanelOps.advanced.deleteJob')}
+          onClick={() => setConfirmDelete(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   const stats: readonly StatItem[] = data
     ? [
@@ -482,6 +489,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
 
           <DataTable
             columns={columns}
+            rowActions={rowActions}
             rows={[...data.jobs]}
             getRowId={r => r.id}
             getRowLabel={r => r.command}
@@ -1121,11 +1129,11 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
           description={translate(locale, 'xpanelOps.advanced.addDomainBeforeConfiguringDirectory')}
         />
       ) : (
-        <div className="space-y-6">
+        <Columns split="7:5">
           <Card>
             <CardHeader title={translate(locale, 'xpanelOps.common.targetDomain')} />
             <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+              <div className="grid grid-cols-1 items-end gap-4 md:grid-cols-[2fr_3fr]">
                 <Field label={translate(locale, 'xpanelOps.common.domain')}>
                   {fieldProps => (
                     <Select
@@ -1181,7 +1189,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
-        </div>
+        </Columns>
       )}
     </OpsPageShell>
   )
@@ -1288,12 +1296,11 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                 mobileRole: 'primary',
                 cell: r => <TechnicalCode>{r.path}</TechnicalCode>,
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'xpanelOps.advanced.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'delete',
+                action: r => (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1453,12 +1460,11 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
                 mobileRole: 'secondary',
                 cell: r => <TechnicalCode>{r.extensions.join(' ')}</TechnicalCode>,
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'xpanelOps.advanced.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'delete',
+                action: r => (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1642,12 +1648,11 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
                 mobileRole: 'secondary',
                 cell: r => <TechnicalCode>{r.extensions.join(' ')}</TechnicalCode>,
               },
+            ]}
+            rowActions={[
               {
-                id: 'actions',
-                header: translate(locale, 'xpanelOps.advanced.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
+                id: 'delete',
+                action: r => (
                   <Button
                     size="sm"
                     variant="ghost"
