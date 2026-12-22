@@ -44,27 +44,38 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// A measure not taken is left out, never sent as `null`: readers test for its presence.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     /// The planned steps in order; empty when the job has no fixed plan.
     pub steps: Vec<ProgressStep>,
     /// What the job does now: a step of the plan or a finer activity inside one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// The thing worked on now: an account, a database, a file. A technical value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
     /// Items done of `total`, counted in `unit` (`accounts`, `databases`, `files`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     /// Bytes the current phase has moved, of `bytes_total` when that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_total: Option<u64>,
     /// Bytes per second over the last seconds of the current phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate: Option<u64>,
     /// Items done of `total` when it is known, else bytes of `bytes_total`; `None` is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
     /// Seconds left for the bytes of the current phase, at the measured rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eta_seconds: Option<u64>,
     pub started_at: String,
     pub updated_at: String,
@@ -412,7 +423,12 @@ mod tests {
             serde_json::json!({"id":"files","state":"running"})
         );
         assert_eq!(wire["bytesTotal"], 2);
-        assert!(wire.get("etaSeconds").is_some());
         assert_eq!(wire["startedAt"], "2027-01-15T08:00:00Z");
+        // A measure not taken yet is left out, and the wire reads back as it was.
+        for unmeasured in ["rate", "etaSeconds", "done", "total", "unit"] {
+            assert!(wire.get(unmeasured).is_none(), "{unmeasured}: {wire}");
+        }
+        let back: Progress = serde_json::from_value(wire).unwrap();
+        assert_eq!(&back, t.progress());
     }
 }
