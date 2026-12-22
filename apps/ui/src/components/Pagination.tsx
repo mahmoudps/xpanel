@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type MouseEvent } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
-import { Bdi, IsolatedText } from './Bdi.tsx'
+import { IsolatedText } from './Bdi.tsx'
 
 export interface PaginationProps {
   readonly controls?: string
@@ -98,6 +98,7 @@ export function Pagination({
             <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
           </Button>
           <div className="flex items-center gap-2 min-w-0 text-[13px] text-text-2 tabular-nums">
+            <span aria-hidden="true">{t('table.page')}</span>
             <input
               ref={jump}
               type="number"
@@ -124,7 +125,7 @@ export function Pagination({
               }}
               className="min-h-[44px] sm:min-h-[32px] min-w-11 w-16 rounded-control border border-line-strong aria-invalid:border-bad bg-surface px-2 text-center text-text tabular-nums"
             />
-            <span aria-hidden="true" className="whitespace-nowrap">/ <Bdi>{formatNumber(totalPages, locale)}</Bdi></span>
+            <span aria-hidden="true" className="whitespace-nowrap">{t('table.ofPages', { totalPages: formatNumber(totalPages, locale) })}</span>
           </div>
           <Button
             variant="secondary"

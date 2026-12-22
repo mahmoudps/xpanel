@@ -14,10 +14,13 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
+import { diskUsedPercent, formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
+import { hostServiceTone } from '../../../lib/host-services.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
+import { diskSplit } from './i18n.ts'
+import { ServerHealthCard } from './ServerHealthCard.tsx'
 import AdminHome from '../AdminHome.tsx'
 import type { ServerOverviewPayload, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -179,7 +182,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
     const memPct = memTotal && memTotal > 0 && memUsed !== undefined ? (memUsed / memTotal) * 100 : null
 
     const disk = host?.disk
-    const diskPct = disk && disk.totalBytes > 0 ? (disk.usedBytes / disk.totalBytes) * 100 : null
+    const diskPct = disk ? diskUsedPercent(disk) : null
 
     const driftCount = data?.driftCount ?? null
     const driftTone = driftCount === null ? 'neutral' : driftCount === 0 ? 'ok' : 'warn'
@@ -222,7 +225,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         value: diskPct !== null ? formatPercent(diskPct, locale, 1) : '—',
         helper: disk ? (
           <span>
-            <Bdi>{disk.mount}</Bdi> · <Bdi>{`${formatBytes(disk.usedBytes, locale)} / ${formatBytes(disk.totalBytes, locale)}`}</Bdi>
+            <Bdi>{disk.mount}</Bdi> · <Bdi>{`${formatBytes(disk.usedBytes, locale)} / ${formatBytes(disk.totalBytes, locale)}`}</Bdi> · {diskSplit(disk, locale)}
           </span>
         ) : t('states.unavailable'),
         badge: diskPct !== null ? { tone: diskPct >= 95 ? 'bad' : diskPct >= 85 ? 'warn' : 'ok', label: formatPercent(diskPct, locale, 0) } : undefined,
@@ -232,7 +235,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.dashboard.configDrift'),
         value: driftCount !== null ? formatNumber(driftCount, locale) : '—',
         helper: data?.generationId !== null && data?.generationId !== undefined
-          ? translate(locale, 'xwhmMonitoring.common.generationId').replace('{id}', formatNumber(data.generationId, locale))
+          ? translate(locale, 'xwhmMonitoring.common.generationId').replace('{id}', String(data.generationId))
           : t('states.unavailable'),
         badge: { tone: driftTone, label: driftLabel },
       },
@@ -328,6 +331,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
         </Card>
       ) : data ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <ServerHealthCard className="lg:col-span-2" />
+
           <Card>
             <CardHeader
               title={translate(locale, 'xwhmMonitoring.dashboard.servicesStatus')}
@@ -358,29 +363,18 @@ export default function DashboardPage(props: WorkspacePageProps) {
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
                   {data.services.map((svc) => (
                     <div
-                      key={svc.unit || svc.name}
+                      key={svc.id}
                       className="rounded-control border border-line bg-subtle p-3 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
                     >
                       <div className="min-w-0">
-                        <p className="text-[14px] leading-[22px] font-medium text-text wrap-anywhere">{svc.name}</p>
+                        <p className="text-[14px] leading-[22px] font-medium text-text wrap-anywhere">{svc.label}</p>
                         {svc.unit && (
                           <p className="text-[12px] leading-[18px] text-muted font-mono wrap-anywhere">
                             <Bdi>{svc.unit}</Bdi>
                           </p>
                         )}
                       </div>
-                      <StatusBadge
-                        tone={!svc.checked ? 'neutral' : !svc.installed ? 'neutral' : svc.active ? 'ok' : 'bad'}
-                        label={
-                          !svc.checked
-                            ? t('common.unknown')
-                            : !svc.installed
-                              ? translate(locale, 'xwhmMonitoring.dashboard.notInstalled')
-                              : svc.active
-                                ? t('common.active')
-                                : translate(locale, 'xwhmMonitoring.dashboard.inactive')
-                        }
-                      />
+                      <StatusBadge tone={hostServiceTone(svc.state)} label={stateLabel(locale, svc.state)} />
                     </div>
                   ))}
                 </div>
@@ -415,7 +409,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                 <div className="rounded-control border border-line bg-subtle p-3">
                   <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.activeGeneration')}</div>
                   <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
-                    {data.generationId !== null ? `#${formatNumber(data.generationId, locale)}` : '—'}
+                    {data.generationId !== null ? `#${String(data.generationId)}` : '—'}
                   </div>
                   {data.generationActivatedAt && (
                     <div className="mt-1 text-[12px] leading-[18px] text-muted" data-ds-ts="true">
@@ -426,7 +420,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                 <div className="rounded-control border border-line bg-subtle p-3">
                   <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.rollbackTarget')}</div>
                   <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
-                    {data.rollbackGenerationId !== null ? `#${formatNumber(data.rollbackGenerationId, locale)}` : '—'}
+                    {data.rollbackGenerationId !== null ? `#${String(data.rollbackGenerationId)}` : '—'}
                   </div>
                   <div className="mt-1 text-[12px] leading-[18px] text-muted">
                     {data.driftCount === null
@@ -441,9 +435,6 @@ export default function DashboardPage(props: WorkspacePageProps) {
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => navigate('/whm/monitoring/repair')}>
                   {translate(locale, 'xwhmMonitoring.dashboard.openRepairCenter')}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => navigate('/whm/monitoring/health')}>
-                  {translate(locale, 'xwhmMonitoring.common.serverHealth')}
                 </Button>
               </div>
             </CardBody>

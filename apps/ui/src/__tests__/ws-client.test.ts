@@ -35,11 +35,32 @@ describe('LiveWsClient', () => {
       throw new Error('401')
     })
     client = new LiveWsClient(verify)
-    client.connect()
+    client.reset()
     await vi.runAllTimersAsync()
     expect(verify).toHaveBeenCalledTimes(1)
     expect(RefusedSocket.made).toBe(1)
     expect(client.status).toBe('offline')
+  })
+
+  it('starts its first connection after the event the session was read at', () => {
+    const urls: string[] = []
+    vi.stubGlobal('WebSocket', class extends EventTarget {
+      static OPEN = 1
+      static CONNECTING = 0
+      readyState = 0
+      constructor(url: string) {
+        super()
+        urls.push(url)
+      }
+      close(): void {}
+    })
+    vi.stubGlobal('window', { location: { protocol: 'https:', host: 'panel.test' } })
+    const client = new LiveWsClient(async () => ({}))
+    client.connect()
+    expect(urls).toEqual([])
+    client.reset(41)
+    client.reset(57)
+    expect(urls).toEqual(['wss://panel.test/api/ws?afterSeq=41'])
   })
 
   it('keeps retrying with backoff while the session is valid', async () => {
@@ -52,7 +73,7 @@ describe('LiveWsClient', () => {
     })
     RefusedSocket.made = 0
     const client = new LiveWsClient(async () => ({}))
-    client.connect()
+    client.reset()
     await vi.advanceTimersByTimeAsync(4_000)
     expect(RefusedSocket.made).toBeGreaterThan(1)
     expect(client.status).toBe('reconnecting')

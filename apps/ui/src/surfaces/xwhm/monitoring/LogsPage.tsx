@@ -480,7 +480,7 @@ export default function LogsPage(props: WorkspacePageProps) {
             <div className="flex flex-wrap gap-2">
               <StatusBadge tone={priorityTone(selectedLogEntry.priority)} label={`P${selectedLogEntry.priority ?? '?'}`} />
               {selectedLogEntry.pid !== null && (
-                <StatusBadge tone="neutral" label={`PID ${formatNumber(selectedLogEntry.pid, locale)}`} />
+                <StatusBadge tone="neutral" label={`PID ${String(selectedLogEntry.pid)}`} />
               )}
               {selectedLogEntry.messageTruncated && (
                 <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.logs.truncated4Kib')} />

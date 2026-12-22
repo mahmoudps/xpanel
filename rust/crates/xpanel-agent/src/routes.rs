@@ -1963,29 +1963,13 @@ async fn host_server_observation_handler(
             Ok(json_no_store(StatusCode::OK, &out))
         }
         "role" => {
-            let services = read_host_services(&state.executor)
-                .await
-                .unwrap_or_default();
-            let items: Vec<serde_json::Value> = services
-                .into_iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "id": s.id,
-                        "label": s.label,
-                        "unit": s.unit.unwrap_or_default(),
-                        "state": s.state,
-                    })
-                })
-                .collect();
+            let services = match read_host_services(&state.executor).await {
+                Ok(items) => serde_json::json!({ "state": "read", "items": items }),
+                Err(_) => serde_json::json!({ "state": "unavailable", "items": [] }),
+            };
             Ok(json_response(
                 StatusCode::OK,
-                &serde_json::json!({
-                    "observedAt": observed,
-                    "services": {
-                        "state": "read",
-                        "items": items,
-                    },
-                }),
+                &serde_json::json!({ "observedAt": observed, "services": services }),
             ))
         }
         "timers" => {
@@ -2116,7 +2100,13 @@ async fn host_services_sub_get_handler(
                 .await
         }
         "certificates" => {
-            crate::service_detail::certificates(settings.as_ref().map(|s| s.hostname.as_str()))
+            crate::service_detail::certificates(
+                run,
+                settings.as_ref().map(|s| s.hostname.as_str()),
+                &read_host_services(run).await.unwrap_or_default(),
+                crate::compiler::pure_ftpd_tls_pem(state.os.family),
+            )
+            .await
         }
         "dns" => {
             let saved = state.store.list_dns_zones(None).ok().map(|zones| {

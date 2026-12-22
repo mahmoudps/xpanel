@@ -3,7 +3,7 @@
 //! Every host read is independent; a read that fails is `unavailable`, never `ok`. The check ids,
 //! reasons and evidence are the ones the panel's Server Health and Alerts pages read.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
@@ -64,7 +64,7 @@ const UNGRADED_FILESYSTEMS: [&str; 7] = [
     "tmpfs", "devtmpfs", "ramfs", "squashfs", "overlay", "efivarfs", "iso9660",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthState {
     Problem,
@@ -84,26 +84,93 @@ impl HealthState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Every reason a check or an item gives. The Server Health page has words for each one in both
+/// languages (`monitoringLabels.healthReasons`).
+pub const REASONS: [&str; 54] = [
+    "load_ok",
+    "load_high",
+    "load_overloaded",
+    "load_unread",
+    "processors_unread",
+    "memory_ok",
+    "memory_low",
+    "memory_exhausted",
+    "memory_unread",
+    "swap_none",
+    "swap_ok",
+    "swap_high",
+    "swap_exhausted",
+    "swap_unread",
+    "filesystems_ok",
+    "filesystems_warning",
+    "filesystems_problem",
+    "filesystems_unread",
+    "space_ok",
+    "space_high",
+    "space_full",
+    "no_inode_tables",
+    "inodes_ok",
+    "inodes_high",
+    "inodes_full",
+    "services_ok",
+    "services_failed",
+    "services_partial",
+    "services_unread",
+    "service_failed",
+    "service_unchecked",
+    "drift_none",
+    "drift_found",
+    "drift_unread",
+    "no_generation",
+    "manifest_missing",
+    "file_missing",
+    "file_metadata",
+    "file_changed",
+    "certificates_none",
+    "certificates_ok",
+    "certificates_warning",
+    "certificates_problem",
+    "certificates_unread",
+    "cert_expiring",
+    "cert_expired",
+    "cert_unread",
+    "reboot_required",
+    "reboot_not_required",
+    "reboot_unread",
+    "bandwidth_ok",
+    "bandwidth_warning",
+    "bandwidth_problem",
+    "bandwidth_unread",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HealthItem {
     pub name: String,
     pub state: HealthState,
     pub reason: String,
+    /// What was measured, by name; the page writes the sentence in the reader's language.
+    pub facts: Value,
+    /// The same in English, for the alert messages this server sends.
+    #[serde(skip)]
     pub evidence: String,
     /// The measured value the item was graded on (percent used, or days left), for alert rules.
     #[serde(skip)]
     pub value: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HealthCheck {
     pub id: String,
     pub state: HealthState,
     pub reason: String,
+    /// As [`HealthItem::facts`].
+    pub facts: Value,
+    /// As [`HealthItem::evidence`].
+    #[serde(skip)]
     pub evidence: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<HealthItem>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub omitted: Option<usize>,
     /// The measured scalar (load per processor, % available memory, % swap used), for alert rules.
     #[serde(skip)]
@@ -136,11 +203,13 @@ fn clean(text: &str, max: usize) -> String {
     }
 }
 
-fn check(id: &str, state: HealthState, reason: &str, evidence: &str) -> HealthCheck {
+fn check(id: &str, state: HealthState, reason: &str, facts: Value, evidence: &str) -> HealthCheck {
+    debug_assert!(REASONS.contains(&reason), "unlisted health reason {reason}");
     HealthCheck {
         id: id.to_owned(),
         state,
         reason: reason.to_owned(),
+        facts,
         evidence: clean(evidence, 1024),
         items: None,
         omitted: None,
@@ -158,13 +227,16 @@ fn item(
     name: &str,
     state: HealthState,
     reason: &str,
+    facts: Value,
     evidence: &str,
     value: Option<f64>,
 ) -> HealthItem {
+    debug_assert!(REASONS.contains(&reason), "unlisted health reason {reason}");
     HealthItem {
         name: clean(name, 512),
         state,
         reason: reason.to_owned(),
+        facts,
         evidence: clean(evidence, 256),
         value,
     }
@@ -204,16 +276,25 @@ fn graded(state: HealthState, ok: &str, warning: &str, problem: &str) -> String 
     .to_owned()
 }
 
-/// The worst item decides; reasons are `<prefix>_<state>`.
-fn aggregate(id: &str, prefix: &str, mut items: Vec<HealthItem>, evidence: &str) -> HealthCheck {
+/// The reason `<prefix>_<state>`.
+fn by_state(prefix: &str) -> impl Fn(HealthState) -> String {
+    move |state| match state {
+        HealthState::Unavailable => format!("{prefix}_unread"),
+        _ => format!("{prefix}_{}", state.word()),
+    }
+}
+
+/// The worst item decides the state, and the state the reason.
+fn aggregate(
+    id: &str,
+    mut items: Vec<HealthItem>,
+    facts: Value,
+    evidence: &str,
+    reason: impl Fn(HealthState) -> String,
+) -> HealthCheck {
     items.sort_by(|a, b| a.state.cmp(&b.state).then_with(|| a.name.cmp(&b.name)));
     let state = items.first().map_or(HealthState::Ok, |i| i.state);
-    let word = if state == HealthState::Unavailable {
-        "unread"
-    } else {
-        state.word()
-    };
-    let mut c = check(id, state, &format!("{prefix}_{word}"), evidence);
+    let mut c = check(id, state, &reason(state), facts, evidence);
     c.omitted = Some(items.len().saturating_sub(MAX_ITEMS));
     items.truncate(MAX_ITEMS);
     c.items = Some(items);
@@ -235,12 +316,12 @@ pub fn load_check(loadavg: Option<&str>, cpuinfo: Option<&str>) -> HealthCheck {
             .count()
     });
     let Some(load) = load.clone().filter(|_| cores > 0) else {
-        let why = if load.is_none() {
-            "/proc/loadavg could not be read"
+        let (reason, why) = if load.is_none() {
+            ("load_unread", "/proc/loadavg could not be read")
         } else {
-            "/proc/cpuinfo listed no processors"
+            ("processors_unread", "/proc/cpuinfo listed no processors")
         };
-        return check("load", HealthState::Unavailable, "load_unread", why);
+        return check("load", HealthState::Unavailable, reason, json!({}), why);
     };
     let per_core = round(load[1] / cores as f64);
     let state = above(per_core, LOAD_PER_CORE);
@@ -248,6 +329,10 @@ pub fn load_check(loadavg: Option<&str>, cpuinfo: Option<&str>) -> HealthCheck {
         "load",
         state,
         &graded(state, "load_ok", "load_high", "load_overloaded"),
+        json!({
+            "load1": load[0], "load5": load[1], "load15": load[2],
+            "processors": cores, "perProcessor": per_core,
+        }),
         &format!(
             "load average 1m={} 5m={} 15m={}; processors={cores}; 5m per processor={per_core}",
             load[0], load[1], load[2]
@@ -279,6 +364,7 @@ pub fn memory_checks(meminfo: Option<&str>) -> [HealthCheck; 2] {
                 "memory",
                 state,
                 &graded(state, "memory_ok", "memory_low", "memory_exhausted"),
+                json!({ "availableBytes": avail, "totalBytes": total, "availablePercent": percent }),
                 &format!("MemAvailable={avail} B of MemTotal={total} B ({percent}% available)"),
             );
             c.value = Some(percent);
@@ -288,6 +374,7 @@ pub fn memory_checks(meminfo: Option<&str>) -> [HealthCheck; 2] {
             "memory",
             HealthState::Unavailable,
             "memory_unread",
+            json!({}),
             "/proc/meminfo MemTotal or MemAvailable could not be read",
         ),
     };
@@ -296,6 +383,7 @@ pub fn memory_checks(meminfo: Option<&str>) -> [HealthCheck; 2] {
             "swap",
             HealthState::Ok,
             "swap_none",
+            json!({}),
             "SwapTotal=0 B; no swap is configured",
         ),
         (Some(total), Some(free)) if free <= total => {
@@ -305,6 +393,7 @@ pub fn memory_checks(meminfo: Option<&str>) -> [HealthCheck; 2] {
                 "swap",
                 state,
                 &graded(state, "swap_ok", "swap_high", "swap_exhausted"),
+                json!({ "usedBytes": total - free, "totalBytes": total, "usedPercent": percent }),
                 &format!(
                     "swap used={} B of SwapTotal={total} B ({percent}% used)",
                     total - free
@@ -317,6 +406,7 @@ pub fn memory_checks(meminfo: Option<&str>) -> [HealthCheck; 2] {
             "swap",
             HealthState::Unavailable,
             "swap_unread",
+            json!({}),
             "/proc/meminfo SwapTotal or SwapFree could not be read",
         ),
     };
@@ -330,6 +420,7 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
             id,
             HealthState::Unavailable,
             "filesystems_unread",
+            json!({}),
             "df -B1 -P -T could not be read",
         )
     };
@@ -367,6 +458,10 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
                 mount,
                 state,
                 &graded(state, "space_ok", "space_high", "space_full"),
+                json!({
+                    "device": dev, "type": ty, "usedBytes": used, "availableBytes": avail,
+                    "usedPercent": percent,
+                }),
                 &format!("{dev} {ty}: used={used} B available={avail} B ({percent}% used)"),
                 Some(percent),
             )
@@ -377,17 +472,19 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
             "disk-space",
             HealthState::Unavailable,
             "filesystems_unread",
+            json!({}),
             "df listed no gradable filesystem",
         )
     } else {
         aggregate(
             "disk-space",
-            "filesystems",
             space_items,
+            json!({ "graded": graded_fs.len(), "skipped": skipped }),
             &format!(
                 "{} filesystems graded; {skipped} pseudo or image filesystems not graded",
                 graded_fs.len()
             ),
+            by_state("filesystems"),
         )
     };
     let Some(inodes) = inodes else {
@@ -397,6 +494,7 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
                 "disk-inodes",
                 HealthState::Unavailable,
                 "filesystems_unread",
+                json!({}),
                 "df -i -P: inode counts could not be read",
             ),
         ];
@@ -424,6 +522,7 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
                 mount,
                 state,
                 &graded(state, "inodes_ok", "inodes_high", "inodes_full"),
+                json!({ "device": dev, "used": used, "total": total, "usedPercent": percent }),
                 &format!("{dev}: inodes used={used} of {total} ({percent}% used)"),
                 Some(percent),
             )
@@ -434,18 +533,20 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
             "disk-inodes",
             HealthState::Ok,
             "no_inode_tables",
+            json!({}),
             "no graded filesystem reports a fixed inode table",
         )
     } else {
         aggregate(
             "disk-inodes",
-            "filesystems",
             inode_items,
+            json!({ "graded": tables.len(), "dynamic": graded_fs.len() - tables.len() }),
             &format!(
                 "{} inode tables graded; {} filesystems allocate inodes dynamically",
                 tables.len(),
                 graded_fs.len() - tables.len()
             ),
+            by_state("filesystems"),
         )
     };
     [disk, inode]
@@ -457,16 +558,23 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
             "services",
             HealthState::Unavailable,
             "services_unread",
+            json!({}),
             "systemctl show could not run",
         );
     };
     let count = |s: &str| rows.iter().filter(|r| r.state == s).count();
+    let facts = json!({
+        "total": rows.len(), "active": count("active"), "failed": count("failed"),
+        "inactive": count("inactive"), "unused": count("unused"),
+        "notInstalled": count("not-installed"), "unchecked": count("unchecked"),
+    });
     let evidence = format!(
-        "{} services: {} active, {} failed, {} inactive, {} not installed, {} not checked",
+        "{} services: {} active, {} failed, {} inactive, {} not used, {} not installed, {} not checked",
         rows.len(),
         count("active"),
         count("failed"),
         count("inactive"),
+        count("unused"),
         count("not-installed"),
         count("unchecked")
     );
@@ -475,6 +583,7 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
             "services",
             HealthState::Unavailable,
             "services_unread",
+            facts,
             &evidence,
         );
     }
@@ -485,6 +594,7 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
                 &r.label,
                 HealthState::Problem,
                 "service_failed",
+                json!({ "unit": r.unit }),
                 &format!(
                     "unit={} ActiveState=failed",
                     r.unit.as_deref().unwrap_or("-")
@@ -495,6 +605,7 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
                 &r.label,
                 HealthState::Unavailable,
                 "service_unchecked",
+                json!({}),
                 "systemctl show did not answer",
                 None,
             )),
@@ -502,17 +613,21 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
         })
         .collect();
     if items.is_empty() {
-        return listed(check("services", HealthState::Ok, "services_ok", &evidence));
+        return listed(check(
+            "services",
+            HealthState::Ok,
+            "services_ok",
+            facts,
+            &evidence,
+        ));
     }
-    let failed = count("failed") > 0;
-    let mut c = aggregate("services", "services", items, &evidence);
-    c.reason = if failed {
-        "services_failed"
-    } else {
-        "services_partial"
-    }
-    .to_owned();
-    c
+    aggregate("services", items, facts, &evidence, |state| {
+        match state {
+            HealthState::Problem => "services_failed",
+            _ => "services_partial",
+        }
+        .to_owned()
+    })
 }
 
 pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
@@ -521,6 +636,7 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
             "drift",
             HealthState::Unavailable,
             "drift_unread",
+            json!({}),
             "configuration drift could not be read",
         );
     };
@@ -529,6 +645,7 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
             "drift",
             HealthState::Unavailable,
             "no_generation",
+            json!({}),
             "no configuration generation is active",
         );
     };
@@ -537,6 +654,7 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
             "drift",
             HealthState::Problem,
             "manifest_missing",
+            json!({ "generation": generation }),
             &format!("generation {generation}: the file manifest is missing"),
         );
     }
@@ -544,8 +662,15 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
         "generation {generation}: {} managed files differ",
         r.items.len()
     );
+    let facts = json!({ "generation": generation, "files": r.items.len() });
     if r.items.is_empty() {
-        return listed(check("drift", HealthState::Ok, "drift_none", &evidence));
+        return listed(check(
+            "drift",
+            HealthState::Ok,
+            "drift_none",
+            facts,
+            &evidence,
+        ));
     }
     let items = r
         .items
@@ -556,12 +681,19 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
                 "metadata_mismatch" => "file_metadata",
                 _ => "file_changed",
             };
-            item(&d.path, HealthState::Problem, reason, &d.reason, None)
+            item(
+                &d.path,
+                HealthState::Problem,
+                reason,
+                json!({}),
+                &d.reason,
+                None,
+            )
         })
         .collect();
-    let mut c = aggregate("drift", "drift", items, &evidence);
-    c.reason = "drift_found".to_owned();
-    c
+    aggregate("drift", items, facts, &evidence, |_| {
+        "drift_found".to_owned()
+    })
 }
 
 pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> HealthCheck {
@@ -585,6 +717,10 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
                 c.auto_renew.unwrap_or(false),
                 c.names.join(",")
             );
+            let facts = json!({
+                "notAfter": c.not_after, "source": source,
+                "autoRenew": c.auto_renew.unwrap_or(false), "names": c.names.join(", "),
+            });
             let Ok(not_after) =
                 OffsetDateTime::parse(&c.not_after, &time::format_description::well_known::Rfc3339)
             else {
@@ -592,6 +728,7 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
                     name,
                     HealthState::Unavailable,
                     "cert_unread",
+                    facts,
                     &evidence,
                     None,
                 ));
@@ -603,6 +740,7 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
                     name,
                     HealthState::Problem,
                     "cert_expired",
+                    facts,
                     &evidence,
                     days,
                 ))
@@ -611,6 +749,7 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
                     name,
                     HealthState::Warning,
                     "cert_expiring",
+                    facts,
                     &evidence,
                     days,
                 ))
@@ -620,6 +759,10 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
         })
         .collect();
     let n = |s| items.iter().filter(|i| i.state == s).count();
+    let facts = json!({
+        "saved": certs.len(), "expiring": n(HealthState::Warning),
+        "expired": n(HealthState::Problem), "days": CERTIFICATE_EXPIRY_DAYS,
+    });
     let evidence = format!(
         "{} saved certificates; {} expire within {CERTIFICATE_EXPIRY_DAYS} days; {} expired",
         certs.len(),
@@ -631,6 +774,7 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
             "certificates",
             HealthState::Ok,
             "certificates_none",
+            facts,
             &evidence,
         ));
     }
@@ -639,10 +783,17 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
             "certificates",
             HealthState::Ok,
             "certificates_ok",
+            facts,
             &evidence,
         ));
     }
-    aggregate("certificates", "certificates", items, &evidence)
+    aggregate(
+        "certificates",
+        items,
+        facts,
+        &evidence,
+        by_state("certificates"),
+    )
 }
 
 /// Whether an installed update waits for a restart of the server.
@@ -664,7 +815,7 @@ pub fn reboot_check(required: Option<bool>) -> HealthCheck {
             "an installed update waits for a restart",
         ),
     };
-    check("reboot", state, reason, evidence)
+    check("reboot", state, reason, json!({}), evidence)
 }
 
 /// Accounts graded against their plan's monthly bandwidth; an unmeasured account with a limit is
@@ -675,6 +826,7 @@ pub fn bandwidth_check(report: Option<&Value>) -> HealthCheck {
             "bandwidth",
             HealthState::Unavailable,
             "bandwidth_unread",
+            json!({}),
             "bandwidth has not been measured on this host",
         );
     };
@@ -691,6 +843,7 @@ pub fn bandwidth_check(report: Option<&Value>) -> HealthCheck {
                 user,
                 HealthState::Unavailable,
                 "bandwidth_unread",
+                json!({ "limitBytes": limit }),
                 &format!("limit {limit} bytes; traffic not measured"),
                 None,
             ));
@@ -698,41 +851,48 @@ pub fn bandwidth_check(report: Option<&Value>) -> HealthCheck {
         };
         let state = above(used, BANDWIDTH_USED_PERCENT);
         if state != HealthState::Ok {
-            let mode = if row["limited"] == true {
-                "limit page served"
+            let (mode, words) = if row["limited"] == true {
+                ("limited", "limit page served")
             } else if row["enforced"] == true {
-                "enforced"
+                ("enforced", "enforced")
             } else {
-                "not enforced"
+                ("open", "not enforced")
             };
+            let total = row["totalBytes"].as_u64().unwrap_or(0);
             items.push(item(
                 user,
                 state,
                 &format!("bandwidth_{}", state.word()),
-                &format!(
-                    "{} of {limit} bytes in {month}; {mode} ({used}% used)",
-                    row["totalBytes"].as_u64().unwrap_or(0)
-                ),
+                json!({
+                    "usedBytes": total, "limitBytes": limit, "usedPercent": used, "month": month,
+                    "mode": mode,
+                }),
+                &format!("{total} of {limit} bytes in {month}; {words} ({used}% used)"),
                 Some(used),
             ));
         }
     }
     let limited = accounts.iter().filter(|a| a["limitBytes"].is_u64()).count();
+    let serving = accounts.iter().filter(|a| a["limited"] == true).count();
+    let facts = json!({
+        "limited": limited, "unlimited": accounts.len() - limited, "month": month,
+        "serving": serving,
+    });
     let evidence = format!(
-        "{limited} accounts with a monthly limit in {month}; {} unlimited; counted {}; {} serving the limit page",
+        "{limited} accounts with a monthly limit in {month}; {} unlimited; counted {}; {serving} serving the limit page",
         accounts.len() - limited,
         r["state"].as_str().unwrap_or("-"),
-        accounts.iter().filter(|a| a["limited"] == true).count()
     );
     if items.is_empty() {
         return listed(check(
             "bandwidth",
             HealthState::Ok,
             "bandwidth_ok",
+            facts,
             &evidence,
         ));
     }
-    aggregate("bandwidth", "bandwidth", items, &evidence)
+    aggregate("bandwidth", items, facts, &evidence, by_state("bandwidth"))
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.sssZ`, the form the panel's records use.
@@ -815,6 +975,7 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
             "certificates",
             HealthState::Unavailable,
             "certificates_unread",
+            json!({}),
             "the saved certificates could not be read",
         ),
     };
@@ -921,5 +1082,7 @@ mod tests {
         assert_eq!(v["observedAt"], "2026-12-16T10:00:00.000Z");
         assert_eq!(v["thresholds"]["loadPerCore"]["problem"], 2.0);
         assert!(v["checks"][0].get("value").is_none());
+        assert!(v["checks"][0].get("evidence").is_none());
+        assert_eq!(v["checks"][0]["facts"]["perProcessor"], 1.5);
     }
 }

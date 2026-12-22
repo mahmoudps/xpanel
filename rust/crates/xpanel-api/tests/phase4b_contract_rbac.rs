@@ -1215,13 +1215,13 @@ fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, S
             200,
             json!({
                 "cpu": { "cores": 2 },
-                "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 0 },
+                "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 2_147_483_648u64 },
                 "disks": { "root": { "mount": "/", "totalBytes": 85_899_345_920u64, "availableBytes": 64_424_509_440u64, "type": "ssd" } },
                 "os": { "name": "Test Linux", "kernel": "6.8.0", "virtualization": "kvm" },
                 "services": { "nginx": "active", "apache": "active", "mariadb": "active", "redis": "active" },
                 "opcache": { "memoryMib": 64, "files": 10000 },
                 "redis": { "maxMemoryBytes": redis_max, "usedMemoryBytes": 1_048_576, "policy": "noeviction" },
-                "sysctl": { "vm.swappiness": 60, "net.core.somaxconn": 4096, "fs.file-max": 9_223_372_036_854_775_807u64 },
+                "sysctl": { "vm.swappiness": "60", "net.core.somaxconn": "4096", "fs.file-max": "9223372036854775807" },
                 "journal": { "read": true, "systemMaxUse": null },
                 "database": {
                     "state": "read",

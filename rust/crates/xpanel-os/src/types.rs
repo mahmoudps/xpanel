@@ -879,7 +879,10 @@ pub struct HostTuning {
     pub swappiness: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub somaxconn: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        with = "xpanel_core::exact_integer",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub file_max: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journal_max_use_mib: Option<u64>,

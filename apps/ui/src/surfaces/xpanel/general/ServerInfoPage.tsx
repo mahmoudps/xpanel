@@ -9,7 +9,8 @@ import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
-import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { formatDateTime } from '../../../lib/formatters.ts'
+import { hostServiceTone } from '../../../lib/host-services.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -199,7 +200,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                     <FactItem label={translate(locale, 'xpanelGeneral.common.accountUsername')} value={home.account.username} mono />
                     <FactItem
                       label="UID / GID"
-                      value={`${formatNumber(home.account.uid, locale)} / ${formatNumber(home.account.gid, locale)}`}
+                      value={`${String(home.account.uid)} / ${String(home.account.gid)}`}
                       mono
                     />
                     <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.homeDirectory')} value={home.account.home} mono />
@@ -214,7 +215,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                     <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.created')} value={formatDateTime(home.account.createdAt, locale)} />
                     <FactItem
                       label={translate(locale, 'xpanelGeneral.serverInfo.activeConfigGeneration')}
-                      value={home.generationId !== null ? formatNumber(home.generationId, locale) : '—'}
+                      value={home.generationId !== null ? String(home.generationId) : '—'}
                       mono
                     />
                     <FactItem
@@ -252,11 +253,10 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                     </h3>
                     <div className="grid grid-cols-2 gap-4">
                       {serverInfo.services.map(svc => {
-                        const healthy = svc.state === 'active' || svc.state === 'running'
                         return (
                           <div key={svc.id} className="flex min-w-0 flex-col items-start gap-2 rounded-control border border-line bg-subtle px-3 py-2">
                             <span className="max-w-full wrap-anywhere text-[13px] leading-(--ds-lh-13) font-medium text-text">{svc.label}</span>
-                            <StatusBadge tone={healthy ? 'ok' : 'warn'} label={stateLabel(locale, svc.state)} />
+                            <StatusBadge tone={hostServiceTone(svc.state)} label={stateLabel(locale, svc.state)} />
                           </div>
                         )
                       })}

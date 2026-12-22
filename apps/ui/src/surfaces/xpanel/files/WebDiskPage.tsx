@@ -17,7 +17,6 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { formatNumber } from '../../../lib/formatters.ts'
 import {
   CopyValueButton,
   downloadTextFile,
@@ -417,7 +416,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
             toolbarExtra={
               view ? (
                 <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                  {translate(locale, 'xpanelFiles.webDisk.portPortHttps', { port: formatNumber(view.port, locale) })}
+                  {translate(locale, 'xpanelFiles.webDisk.portPortHttps', { port: String(view.port) })}
                 </span>
               ) : undefined
             }
@@ -436,7 +435,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                     value={
                       <span className="inline-flex flex-wrap items-center gap-2">
                         <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.webDisk.basicOverTlsHttps')} icon={<Lock className="size-3.5" />} />
-                        <Bdi className="font-mono text-[13px]">{`:${formatNumber(view.port, locale)}`}</Bdi>
+                        <Bdi className="font-mono text-[13px]">{`:${String(view.port)}`}</Bdi>
                       </span>
                     }
                   />
@@ -663,7 +662,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
             />
             <FactRow
               label={translate(locale, 'xpanelFiles.webDisk.portTls')}
-              value={<Bdi className="font-mono">{`${formatNumber(view.port, locale)} (HTTPS)`}</Bdi>}
+              value={<Bdi className="font-mono">{`${String(view.port)} (HTTPS)`}</Bdi>}
             />
 
             {primaryAddress && (

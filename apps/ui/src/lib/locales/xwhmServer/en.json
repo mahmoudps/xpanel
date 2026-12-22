@@ -262,7 +262,6 @@
     "setHostname": "Set hostname",
     "administratorEmail": "Administrator email",
     "defaultNameserversOnePerLine": "Default nameservers (one per line)",
-    "webBackendEngine": "Web backend engine",
     "saveServerSettings": "Save server settings",
     "dnsResolversEtcResolvConf": "DNS resolvers (/etc/resolv.conf)",
     "resolverIpAddressesOnePer": "Resolver IP addresses (one per line)",
@@ -1856,7 +1855,14 @@
     "activeRoutes": "Active routes",
     "observed": "Observed",
     "domainName": "Domain name",
-    "destinationUrl": "Destination URL"
+    "destinationUrl": "Destination URL",
+    "loopback": "Loopback",
+    "destination": "Destination",
+    "gateway": "Gateway",
+    "directlyConnected": "Directly connected",
+    "protocol": "Protocol",
+    "metric": "Metric",
+    "noRoutesRead": "No routes were read from this server"
   },
   "myPreferences": {
     "preferencesSaved": "Preferences saved",
@@ -2239,15 +2245,17 @@
       "swappiness": "A low value keeps sites and the database in memory and swaps only under pressure.",
       "somaxconn": "A longer queue of waiting connections absorbs bursts.",
       "fileMax": "Room for the open files of every service.",
-      "swap": "For {memoryMib} MiB of memory, by the common sizing table, and at most a tenth of the free disk. The panel does not create swap.",
-      "swapHdd": "For {memoryMib} MiB of memory. Swap on a spinning disk is slow, so keep it as a safety net only. The panel does not create swap.",
+      "swap": "For {memoryMib} MiB of memory, by the common sizing table, and at most a tenth of the free disk. Set the size on the server setup page.",
+      "swapHdd": "For {memoryMib} MiB of memory. Swap on a spinning disk is slow, so keep it as a safety net only. Set the size on the server setup page.",
       "journal": "About 5% of the {rootMib} MiB root disk, so logs cannot fill it. Older entries go when the limit is passed.",
       "journalDefault": "No limit is set, so the journal may take up to 10% of the {rootMib} MiB root disk. A fixed limit keeps room for sites. Older entries go when the limit is passed.",
       "firewall": "A firewall should be on. Manage it on the Firewall page.",
       "sshBan": "Blocking an address after repeated failed SSH sign-ins stops password guessing.",
       "backups": "A backup schedule should be on, so a failed disk or a bad change can be recovered.",
-      "redisNoEviction": "A cap keeps the cache from pushing the server into swap. This Redis removes no keys, so writes fail when it is full. Choose an eviction policy on the Redis page."
-    }
+      "redisNoEviction": "A cap keeps the cache from pushing the server into swap. This Redis removes no keys, so writes fail when it is full. Choose an eviction policy on the Redis page.",
+      "swappinessNoSwap": "This server has no swap, so the value has no effect. It stays as it is."
+    },
+    "noLimit": "No limit"
   },
   "sourcePlan": {
     "discover": "Inspect source",

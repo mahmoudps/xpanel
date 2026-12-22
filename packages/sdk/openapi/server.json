@@ -52972,20 +52972,37 @@
                     "services": {
                       "items": {
                         "properties": {
-                          "active": {
-                            "type": "boolean"
+                          "fpm": {
+                            "properties": {
+                              "failed": {
+                                "type": "number"
+                              },
+                              "masters": {
+                                "type": "number"
+                              },
+                              "running": {
+                                "type": "number"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
                           },
-                          "checked": {
-                            "type": "boolean"
+                          "id": {
+                            "type": "string"
                           },
-                          "installed": {
-                            "type": "boolean"
+                          "label": {
+                            "type": "string"
                           },
-                          "name": {
+                          "state": {
                             "type": "string"
                           },
                           "unit": {
-                            "type": "string"
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "type": "object"
@@ -67067,8 +67084,8 @@
                     "checks": {
                       "items": {
                         "properties": {
-                          "evidence": {
-                            "type": "string"
+                          "facts": {
+                            "type": "object"
                           },
                           "id": {
                             "examples": [
@@ -67088,8 +67105,8 @@
                           "items": {
                             "items": {
                               "properties": {
-                                "evidence": {
-                                  "type": "string"
+                                "facts": {
+                                  "type": "object"
                                 },
                                 "name": {
                                   "type": "string"
@@ -67792,78 +67809,44 @@
                 "schema": {
                   "properties": {
                     "services": {
-                      "anyOf": [
-                        {
-                          "items": {
+                      "items": {
+                        "properties": {
+                          "fpm": {
                             "properties": {
-                              "id": {
-                                "type": "string"
+                              "failed": {
+                                "type": "number"
                               },
-                              "label": {
-                                "type": "string"
+                              "masters": {
+                                "type": "number"
                               },
-                              "state": {
-                                "type": "string"
+                              "running": {
+                                "type": "number"
                               },
-                              "unit": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
+                              "version": {
+                                "type": "string"
                               }
                             },
                             "type": "object"
                           },
-                          "type": "array"
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
                         },
-                        {
-                          "items": {
-                            "properties": {
-                              "fpm": {
-                                "properties": {
-                                  "failed": {
-                                    "type": "number"
-                                  },
-                                  "masters": {
-                                    "type": "number"
-                                  },
-                                  "running": {
-                                    "type": "number"
-                                  },
-                                  "version": {
-                                    "type": "string"
-                                  }
-                                },
-                                "type": "object"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "label": {
-                                "type": "string"
-                              },
-                              "state": {
-                                "examples": [
-                                  "active",
-                                  "failed",
-                                  "inactive",
-                                  "not-installed",
-                                  "unchecked"
-                                ],
-                                "type": "string"
-                              },
-                              "unit": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "type": "object"
@@ -74420,6 +74403,9 @@
                             "items": {
                               "items": {
                                 "properties": {
+                                  "fpm": {
+                                    "type": "object"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },

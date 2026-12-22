@@ -105,7 +105,7 @@
     "trashedTrash": "{trashed} in trash",
     "observedSchemas": "Observed schemas",
     "usersGrants": "Users & grants",
-    "grantsGrantsAcrossAccountsAccounts": "{grants} grants across {accounts} accounts",
+    "grantsGrantsAcrossAccountsAccounts": "Grants: {grants}, in accounts: {accounts}",
     "schemaDrift": "Schema drift",
     "reviewDrift": "Review drift",
     "tables": "Tables",
@@ -211,7 +211,7 @@
     "signonPrerequisites": "Sign-on prerequisites",
     "passed": "Passed",
     "publicListenerBasicAuth": "Public listener & basic auth",
-    "keepPublicAccessOffRestrict": "Keep public access off to restrict phpMyAdmin to panel single sign-on.",
+    "keepPublicAccessOffRestrict": "xPanel opens phpMyAdmin through this listener, so it must be on. A user name and password can protect it.",
     "enablePublicPhpmyadminListener": "Enable public phpMyAdmin listener",
     "httpsPort": "HTTPS port",
     "httpPortOptional": "HTTP port (optional)",
@@ -289,7 +289,8 @@
     "createMissingRoles": "Create missing roles",
     "newPostgresAdminPassword": "New postgres admin password",
     "postgresqlPasswordUpdated": "PostgreSQL password updated.",
-    "changePostgresPassword": "Change postgres password"
+    "changePostgresPassword": "Change postgres password",
+    "turnOnListenerToOpen": "To open phpMyAdmin from here, turn on the public listener below and save."
   },
   "project": {
     "inspectionFailed": "Inspection failed",

@@ -46,13 +46,21 @@ pub fn parse_interfaces(text: &str) -> Option<Vec<Value>> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let loopback = r["link_type"] == "loopback"
-                || r["flags"]
+            let flag = |name: &str| {
+                r["flags"]
                     .as_array()
-                    .is_some_and(|f| f.iter().any(|f| f == "LOOPBACK"));
+                    .is_some_and(|f| f.iter().any(|f| f == name))
+            };
+            let loopback = r["link_type"] == "loopback" || flag("LOOPBACK");
+            // A driver that sets no state (loopback, tunnels) reads UNKNOWN; the kernel
+            // (Documentation/networking/operstates) then counts a running interface as up.
+            let state = match r["operstate"].as_str() {
+                Some("UNKNOWN") if flag("LOWER_UP") => "UP",
+                other => other.unwrap_or("UNKNOWN"),
+            };
             Some(json!({
                 "name": r["ifname"].as_str()?,
-                "operstate": r["operstate"].as_str().unwrap_or("UNKNOWN"),
+                "operstate": state,
                 "mtu": r["mtu"].as_u64(),
                 "loopback": loopback,
                 "addresses": addresses,
@@ -256,11 +264,13 @@ fn usec_iso(value: &Value) -> Option<String> {
 }
 
 /// `systemctl list-timers --all --output=json`; `activates` is one unit or, on older systemd, a list.
+/// A timer systemd lists without one starts the service of its own name (systemd.timer(5)).
 pub fn parse_timers(text: &str) -> Option<Vec<Value>> {
     let rows: Vec<Value> = serde_json::from_str(text).ok()?;
     rows.iter()
         .map(|t| {
-            let activates = match &t["activates"] {
+            let unit = t["unit"].as_str()?;
+            let mut activates = match &t["activates"] {
                 Value::String(u) => u.clone(),
                 Value::Array(list) => list
                     .iter()
@@ -269,8 +279,11 @@ pub fn parse_timers(text: &str) -> Option<Vec<Value>> {
                     .join(", "),
                 _ => String::new(),
             };
+            if activates.is_empty() {
+                activates = format!("{}.service", unit.trim_end_matches(".timer"));
+            }
             Some(json!({
-                "unit": t["unit"].as_str()?,
+                "unit": unit,
                 "activates": activates,
                 "next": usec_iso(&t["next"]),
                 "last": usec_iso(&t["last"]),
@@ -318,13 +331,14 @@ mod tests {
 
     #[test]
     fn timers_carry_iso_times_and_cron_d_names_are_listed() {
-        let timers = parse_timers(r#"[{"next":1765879200000000,"left":1,"last":0,"passed":null,"unit":"logrotate.timer","activates":"logrotate.service"},{"next":null,"last":1765879260500000,"unit":"old.timer","activates":["a.service","b.service"]}]"#).unwrap();
+        let timers = parse_timers(r#"[{"next":1765879200000000,"left":1,"last":0,"passed":null,"unit":"logrotate.timer","activates":"logrotate.service"},{"next":null,"last":1765879260500000,"unit":"old.timer","activates":["a.service","b.service"]},{"next":null,"last":0,"unit":"job.timer","activates":""}]"#).unwrap();
         assert_eq!(
             timers[0],
             json!({ "unit": "logrotate.timer", "activates": "logrotate.service", "next": "2025-12-16T10:00:00.000Z", "last": null })
         );
         assert_eq!(timers[1]["last"], "2025-12-16T10:01:00.500Z");
         assert_eq!(timers[1]["activates"], "a.service, b.service");
+        assert_eq!(timers[2]["activates"], "job.service");
 
         let root = crate::test_dir::TestDir::new("xpanel-crond");
         let dir = root.join("cron.d");
@@ -386,10 +400,13 @@ mod tests {
 
     #[test]
     fn ip_json_and_resolvers_are_parsed() {
-        let addr = r#"[{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP"],"mtu":65536,"operstate":"UNKNOWN","link_type":"loopback","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8,"scope":"host"}]},
+        let addr = r#"[{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"mtu":65536,"operstate":"UNKNOWN","link_type":"loopback","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8,"scope":"host"}]},
             {"ifindex":2,"ifname":"eth0","flags":["UP"],"mtu":1500,"operstate":"UP","link_type":"ether","addr_info":[{"family":"inet","local":"198.51.100.20","prefixlen":24,"scope":"global"},{"family":"inet6","local":"fe80::1","prefixlen":64,"scope":"link"}]}]"#;
         let items = parse_interfaces(addr).unwrap();
-        assert_eq!(items[0]["loopback"], true);
+        assert_eq!(
+            (&items[0]["loopback"], &items[0]["operstate"]),
+            (&json!(true), &json!("UP"))
+        );
         assert_eq!(
             items[1]["addresses"][0],
             json!({ "family": 4, "address": "198.51.100.20", "prefixLength": 24, "scope": "global" })

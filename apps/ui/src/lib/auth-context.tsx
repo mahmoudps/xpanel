@@ -350,7 +350,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   useEffect(() => {
     if (!me || me.passwordChangeRequired) return
     if (surface !== 'xpanel' || !me.principal.accountId || me.mailbox || me.mfaEnrollmentRequired) {
-      liveWsClient.reset()
+      liveWsClient.reset(me.eventSeq)
       return
     }
     // Install the session listener in the same turn as opening the socket.
@@ -359,7 +359,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       const next = await apiGet<AuthMeResponse>('/api/auth/me', { signal: controller.signal })
       if (!controller.signal.aborted) setMe(current => current === me ? applyAccountFeatures(me, next) : current)
     })
-    liveWsClient.reset()
+    liveWsClient.reset(me.eventSeq)
     return () => {
       controller.abort()
       stop()

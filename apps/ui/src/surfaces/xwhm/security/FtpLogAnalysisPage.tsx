@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {
   Bdi,
@@ -69,6 +69,8 @@ export function FtpLogAnalysisPage(props: WorkspacePageProps) {
     { deps: [kindFilter] },
   )
 
+  const kindLabel = useCallback((kind: string) => t(`xwhmSecurity.ftpLogAnalysis.kinds.${kind}`), [t])
+
   const columns = useMemo<DataTableColumn<FtpLogEvent>[]>(
     () => [
       {
@@ -89,9 +91,9 @@ export function FtpLogAnalysisPage(props: WorkspacePageProps) {
         mobileRole: 'primary',
         cell: (row) => (
           <div className="flex flex-col gap-0.5">
-            <span className="font-mono font-medium text-text">
-              <Bdi>{row.user ?? t('xwhmSecurity.ftpLogAnalysis.anonymous')}</Bdi>
-            </span>
+            {row.user
+              ? <span className="font-mono font-medium text-text"><Bdi>{row.user}</Bdi></span>
+              : <span className="font-medium text-text">{t('xwhmSecurity.ftpLogAnalysis.beforeSignIn')}</span>}
             <span className="font-mono text-[12px] text-muted">
               <Bdi>{row.client}</Bdi>
             </span>
@@ -112,7 +114,7 @@ export function FtpLogAnalysisPage(props: WorkspacePageProps) {
                 : row.kind === 'upload' || row.kind === 'download' || row.kind === 'login'
                   ? 'ok'
                   : 'info'
-          return <StatusBadge tone={tone} label={row.kind} />
+          return <StatusBadge tone={tone} label={kindLabel(row.kind)} />
         },
       },
       {
@@ -135,7 +137,7 @@ export function FtpLogAnalysisPage(props: WorkspacePageProps) {
         cell: (row) => (row.bytes !== null ? formatBytes(row.bytes, locale) : '—'),
       },
     ],
-    [t, formatTs, locale],
+    [t, formatTs, kindLabel, locale],
   )
 
   return (
@@ -184,14 +186,8 @@ export function FtpLogAnalysisPage(props: WorkspacePageProps) {
                 ariaLabel={t('xwhmSecurity.ftpLogAnalysis.eventType')}
                 options={[
                   { value: 'all', label: t('xwhmSecurity.ftpLogAnalysis.allEvents') },
-                  { value: 'login', label: 'login' },
-                  { value: 'login-failed', label: 'login-failed' },
-                  { value: 'upload', label: 'upload' },
-                  { value: 'download', label: 'download' },
-                  { value: 'delete', label: 'delete' },
-                  { value: 'connect', label: 'connect' },
-                  { value: 'logout', label: 'logout' },
-                  { value: 'timeout', label: 'timeout' },
+                  ...['login', 'login-failed', 'upload', 'download', 'delete', 'connect', 'logout', 'timeout']
+                    .map(value => ({ value, label: kindLabel(value) })),
                 ]}
               />
             </div>

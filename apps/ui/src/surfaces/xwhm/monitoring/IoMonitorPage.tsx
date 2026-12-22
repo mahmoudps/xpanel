@@ -100,7 +100,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       cell: (row) => (
         <div>
           <div className="font-mono font-semibold text-text"><Bdi>{row.username}</Bdi></div>
-          <div className="text-[12px] text-muted tabular-nums">UID {formatNumber(row.uid, locale)}</div>
+          <div className="text-[12px] text-muted tabular-nums">UID {String(row.uid)}</div>
         </div>
       ),
       sortValue: (row) => row.username,

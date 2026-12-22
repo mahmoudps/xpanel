@@ -18,6 +18,8 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
+import { webStackName } from '../../../lib/web-stack.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -133,7 +135,7 @@ const DEFAULT_WEB: ServerWebSettings = {
 }
 
 export function WebServerPage(props: WorkspacePageProps) {
-  const { locale, t, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'engine' | 'directives' | 'stack'>('engine')
@@ -462,13 +464,13 @@ export function WebServerPage(props: WorkspacePageProps) {
                       },
                       {
                         id: 'backend',
-                        label: t('xwhmSecurity.webServer.backendEngine'),
-                        value: engine === 'openlitespeed' ? 'OpenLiteSpeed' : `Apache (${apacheMpm})`,
+                        label: t('xwhmSecurity.webServer.webEngine'),
+                        value: webStackName(engine),
                       },
                       {
                         id: 'ports',
                         label: t('xwhmSecurity.webServer.loopbackBackendPorts'),
-                        value: `${formatNum(s.backendPort)} / ${formatNum(s.backendTlsPort)}`,
+                        value: `${s.backendPort} / ${s.backendTlsPort}`,
                         technical: true,
                       },
                       {
@@ -480,7 +482,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                             : t('xwhmSecurity.common.inactive')
                           : t('xwhmSecurity.common.notInstalled'),
                         badge: ols?.installed
-                          ? { tone: ols.active ? 'ok' : 'warn', label: ols.state }
+                          ? { tone: ols.active ? 'ok' : 'warn', label: stateLabel(locale, ols.state) }
                           : { tone: 'neutral', label: t('common.optional') },
                       },
                     ]}
@@ -496,7 +498,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                         <div className="ds-form">
                           <LiveFormNotice form={settingsForm} />
                           <Field
-                            label={t('xwhmSecurity.webServer.originWebEngine')}
+                            label={t('xwhmSecurity.webServer.webEngine')}
                             hint={olsSwitchBlocked
                               ? t('xwhmSecurity.webServer.openlitespeedNotInstalledServerBuild')
                               : undefined}
@@ -507,8 +509,8 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 value={engine}
                                 onValueChange={(v) => setEngine(v as 'apache' | 'openlitespeed')}
                                 options={[
-                                  { value: 'apache', label: 'Apache HTTP Server' },
-                                  { value: 'openlitespeed', label: 'OpenLiteSpeed', disabled: olsSwitchBlocked },
+                                  { value: 'apache', label: webStackName('apache') },
+                                  { value: 'openlitespeed', label: webStackName('openlitespeed'), disabled: olsSwitchBlocked },
                                 ]}
                               />
                             )}

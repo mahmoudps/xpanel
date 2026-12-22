@@ -6,6 +6,7 @@ pub mod audit;
 pub mod authz;
 pub mod catalog;
 pub mod display;
+pub mod exact_integer;
 pub mod i18n;
 pub mod progress;
 pub mod security;

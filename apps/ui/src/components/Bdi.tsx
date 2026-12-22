@@ -1,15 +1,24 @@
-import type { ReactNode } from 'react'
+import { Children, Fragment, type ReactNode } from 'react'
 
 export interface BdiProps {
   readonly children: ReactNode
   readonly className?: string
 }
 
+/**
+ * A host name or a path has no place to break, so a narrow column cut it inside a word. It may break
+ * after a dot or a slash that a letter follows; a number (`43.9`, `10.0.0.1`) stays whole.
+ */
+function breakable(text: string): ReactNode {
+  const parts = text.split(/(?<=[./])(?=\p{L})/u)
+  return parts.length < 2 ? text : parts.map((part, index) => <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>)
+}
+
 /** Isolates technical values (domains, emails, IPs, paths, timestamps) in LTR inside RTL contexts. */
 export function Bdi({ children, className }: BdiProps) {
   return (
     <bdi dir="ltr" className={className}>
-      {children}
+      {Children.map(children, child => (typeof child === 'string' ? breakable(child) : child))}
     </bdi>
   )
 }

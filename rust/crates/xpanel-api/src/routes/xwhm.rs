@@ -1512,28 +1512,10 @@ async fn server_overview(
         })
     });
 
-    let services = host_services_val.as_ref().and_then(|v| {
-        v.get("services").and_then(Value::as_array).map(|arr| {
-            arr.iter()
-                .filter_map(|row| {
-                    let label = row.get("label").and_then(Value::as_str)?;
-                    if label.is_empty() || label.len() > 80 {
-                        return None;
-                    }
-                    let svc_state = row.get("state").and_then(Value::as_str).unwrap_or("");
-                    let installed = matches!(svc_state, "active" | "inactive" | "failed");
-                    let checked = installed || svc_state == "not-installed";
-                    Some(json!({
-                        "name": label,
-                        "unit": row.get("unit").and_then(Value::as_str).unwrap_or(""),
-                        "active": svc_state == "active",
-                        "installed": installed,
-                        "checked": checked,
-                    }))
-                })
-                .collect::<Vec<_>>()
-        })
-    });
+    let services = host_services_val
+        .as_ref()
+        .and_then(|v| v.get("services"))
+        .cloned();
 
     // The agent checks drift live on this request: its report counts the drifted files.
     let drift_count = host_drift_val

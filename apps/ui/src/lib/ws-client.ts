@@ -24,7 +24,8 @@ export class LiveWsClient {
   readonly #verifySession: () => Promise<unknown>
   #socket: WebSocket | null = null
   #status: WsConnectionStatus = 'offline'
-  #disposed = false
+  // Closed until the session opens it: a page mounts, and asks to connect, before that.
+  #disposed = true
   #reconnectTimer: number | null = null
   #attempt = 0
   #lastSeq: number | null = null
@@ -60,9 +61,11 @@ export class LiveWsClient {
     this.#setStatus('offline')
   }
 
-  reset(): void {
+  /** Opens the socket for a session read at `eventSeq`: the first connection starts after that event. */
+  reset(eventSeq?: number): void {
     this.#disposed = false
     this.#attempt = 0
+    this.#lastSeq ??= eventSeq ?? null
     this.connect()
   }
 
@@ -92,7 +95,7 @@ export class LiveWsClient {
   #openSocket(): void {
     if (this.#disposed || typeof window === 'undefined') return
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const query = this.#lastSeq !== null ? `?afterSeq=${this.#lastSeq}` : '?replay=1'
+    const query = this.#lastSeq !== null ? `?afterSeq=${this.#lastSeq}` : ''
     const url = `${protocol}//${window.location.host}/api/ws${query}`
 
     try {

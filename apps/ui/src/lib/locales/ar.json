@@ -188,7 +188,9 @@
     "previousPage": "الصفحة السابقة",
     "nextPage": "الصفحة التالية",
     "sortBy": "ترتيب حسب {column}",
-    "scrollRegionLabel": "جدول البيانات"
+    "scrollRegionLabel": "جدول البيانات",
+    "page": "صفحة",
+    "ofPages": "من {totalPages}"
   },
   "cron": {
     "fieldCount": "أدخل حقول الجدول الخمسة بالترتيب.",

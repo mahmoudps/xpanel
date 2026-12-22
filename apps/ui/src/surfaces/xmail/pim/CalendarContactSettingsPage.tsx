@@ -688,7 +688,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                           <div className="rounded-control border border-line bg-subtle p-4 space-y-1">
                             <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.syncPortLabel')}</div>
                             <div className="text-[14px] leading-[22px] font-mono font-semibold text-text tabular-nums">
-                              <Bdi>{formatNumber(davConfig.port, locale)}</Bdi>
+                              <Bdi>{String(davConfig.port)}</Bdi>
                             </div>
                           </div>
                           <div className="rounded-control border border-line bg-subtle p-4 space-y-1">
