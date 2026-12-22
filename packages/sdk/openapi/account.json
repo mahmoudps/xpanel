@@ -11402,6 +11402,137 @@
         "x-xpanel-scope": "jobs:read"
       }
     },
+    "/api/account/jobs/{id}/cancel": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "jobs_cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "jobs:write"
+            ]
+          }
+        ],
+        "summary": "Jobs: cancel",
+        "tags": [
+          "jobs"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "cancel",
+          "module": "jobs"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "jobs:write"
+      }
+    },
+    "/api/account/jobs/{id}/log": {
+      "get": {
+        "operationId": "jobs_log_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "totalBytes": {
+                      "type": "number"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "totalBytes"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "jobs:read"
+            ]
+          }
+        ],
+        "summary": "Jobs: log list",
+        "tags": [
+          "jobs"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "log_list",
+          "module": "jobs"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "jobs:read"
+      }
+    },
     "/api/account/leech-protection": {
       "get": {
         "operationId": "edge_leech_protection_get",

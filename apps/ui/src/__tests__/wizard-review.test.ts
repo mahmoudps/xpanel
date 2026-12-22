@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { provisioningState } from '../surfaces/xwhm/accounts/CreateAccountPage.tsx'
+import { createdAccount } from '../surfaces/xwhm/accounts/CreateAccountPage.tsx'
 import {
   componentsReady, filesReady, inspected, partsVerified, restoreVerified,
   type FilePreview, type MailPreview, type RestoreResult,
@@ -79,18 +79,14 @@ describe('restore review', () => {
 })
 
 describe('account creation evidence', () => {
-  it('requires the requested identity or a confirmed operation with the same ID', () => {
+  it('requires the account the server answered to be the one requested', () => {
     const account = { username: 'sample', id: 'acc', primaryDomain: 'example.invalid' }
-    const check = (reply: Parameters<typeof provisioningState>[0], id?: string) =>
-      provisioningState(reply, account.username, account.primaryDomain, id)
-    expect(check({})).toBe('unknown')
-    expect(check({ account })).toBe('succeeded')
-    expect(check({ account: { ...account, username: 'other' } })).toBe('unknown')
-    expect(check({ account, status: 'accepted' })).toBe('unknown')
-    expect(check({ operation: { id: 'a', status: 'queued' } })).toBe('queued')
-    expect(check({ operation: { id: 'a', status: 'running' } }, 'a')).toBe('running')
-    expect(check({ operation: { id: 'a', status: 'succeeded' } }, 'b')).toBe('unknown')
-    expect(check({ operation: { id: 'a', status: 'succeeded' } }, 'a')).toBe('succeeded')
-    expect(check({ operation: { id: 'a', status: 'failed' }, result: { account } }, 'a')).toBe('failed')
+    const check = (reply: Parameters<typeof createdAccount>[0]) =>
+      createdAccount(reply, account.username, account.primaryDomain)
+    expect(check({})).toBe(false)
+    expect(check(null)).toBe(false)
+    expect(check({ account })).toBe(true)
+    expect(check({ account: { ...account, username: 'other' } })).toBe(false)
+    expect(check({ account: { ...account, id: '' } })).toBe(false)
   })
 })

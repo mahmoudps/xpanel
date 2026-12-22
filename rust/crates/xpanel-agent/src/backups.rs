@@ -639,8 +639,31 @@ fn plain_staging(staging: &str) -> &str {
         .unwrap_or(staging)
 }
 
+/// A stop asked of the current job, taken only between whole steps: what the job made is removed
+/// and nothing half-written is kept.
+pub fn stop_point(message: &'static str) -> Result<()> {
+    if !job_progress::cancel_requested() {
+        return Ok(());
+    }
+    Err(xpanel_err_detail(
+        ErrorCode::Conflict,
+        message,
+        &[
+            ("reason", serde_json::json!("cancelled")),
+            ("stateChanged", serde_json::json!(false)),
+        ],
+    ))
+}
+
+/// Whether `e` is a [`stop_point`] stop rather than a failure.
+pub fn is_stopped(e: &xpanel_core::XpanelError) -> bool {
+    e.detail.get("reason") == Some(&serde_json::json!("cancelled"))
+}
+
 /// Archives the account home, plus a dump of each of `databases` the account owns under
-/// `.xpanel-backup-data/` (pass none for a files-only archive).
+/// `.xpanel-backup-data/` (pass none for a files-only archive). A stop asked of the job is taken
+/// between its steps (before the dumps, before the archive, between archive steps and before the
+/// copy to the store); the staged files are removed and no archive is kept.
 pub async fn create_account_backup(
     executor: &LinuxHostExecutor,
     root: &Path,
@@ -708,6 +731,7 @@ pub async fn create_account_backup(
         })
         .await?;
 
+    stop_point("stopped as asked before the database dumps; no archive was made")?;
     let dumps = crate::backup_restore::stage_database_dumps(
         executor,
         account,
@@ -730,6 +754,8 @@ pub async fn create_account_backup(
         .map(|_| plain_staging(&staging).to_string());
 
     let create_res: Result<u64> = async {
+        let stopped = "stopped as asked before the archive was stored; no archive was kept";
+        stop_point(stopped)?;
         job_progress::phase("archive");
         if content.level.is_none() {
             executor
@@ -745,6 +771,7 @@ pub async fn create_account_backup(
         }
         let count = steps.len();
         for (index, argv) in steps.into_iter().enumerate() {
+            stop_point(stopped)?;
             let argv = match content.local {
                 Some(local) => bounded_writer(argv, local.limit, local.deadline, executor.timeout)?,
                 None => argv,
@@ -791,6 +818,8 @@ pub async fn create_account_backup(
         {
             return Err(local_unavailable());
         }
+        // The copy to the store is atomic and is never stopped once it starts.
+        stop_point(stopped)?;
         job_progress::phase("store");
         stream_copy_atomic_file(
             &mut src,
@@ -1774,6 +1803,15 @@ impl BackupRunController {
                         "uploads": uploads,
                     }));
                     !upload_failed
+                }
+                Err(e) if is_stopped(&e) => {
+                    cancelled = true;
+                    rows.push(serde_json::json!({
+                        "username": acc.account.username,
+                        "archive": null,
+                        "outcome": "cancelled",
+                    }));
+                    false
                 }
                 Err(e) => {
                     failed += 1;

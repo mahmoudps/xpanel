@@ -16,6 +16,8 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx';
+import { useJobRun } from '../../../lib/jobs.ts';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
@@ -81,6 +83,7 @@ interface MaintenanceResponse {
 export function MailboxMaintenancePage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
+  const run = useJobRun();
   const [activeTab, setActiveTab] = useState('mailboxes');
 
   const maintenance = useLiveResource((signal) =>
@@ -114,27 +117,14 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
     }
   };
 
+  // The job's own meter shows each mailbox as it goes; the toast says how it ended.
   const runJob = async (operation: MaintenanceOp, mailboxes: readonly string[]) => {
     const targets = mailboxes.slice(0, 32);
     if (targets.length === 0) return;
 
     try {
-      const res = await apiPost<{ job: { id: string; kind: string; status: string } }>(
-        '/api/server/mail-maintenance/jobs',
-        {
-          operation,
-          mailboxes: targets,
-        },
-      );
-      pushToast({
-        tone: 'ok',
-        title: bi(locale, 'Maintenance job queued', 'تمت جدولة مهمة الصيانة'),
-        description: bi(
-          locale,
-          `Job ${res.job.id} (${res.job.status}) for ${formatNumber(targets.length, locale)} mailbox(es).`,
-          `المهمة ${res.job.id} (${res.job.status}) لـ ${formatNumber(targets.length, locale)} صندوق بريد.`,
-        ),
-      });
+      await run.follow(apiPost<{ readonly job: { readonly id: string } }>('/api/server/mail-maintenance/jobs', { operation, mailboxes: targets }));
+      pushToast({ tone: 'ok', title: opLabel(operation), description: t('progress.status.succeeded') });
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -274,6 +264,9 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
           },
         ]}
       />
+
+      {run.job && <JobProgress job={run.job} />}
+      <RunningJobs kindPrefix="mail.maintenance." except={run.job?.id} />
 
       <Tabs
         value={activeTab}

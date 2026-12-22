@@ -26,6 +26,8 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { useJobRun } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -107,7 +109,6 @@ function updaterResultText(locale: LocaleCode, result: UpdaterResult): string {
 interface UpgradeStatusResponse {
   readonly state?: string
   readonly targetVersion?: string | null
-  readonly progress?: number | { readonly percent?: number } | null
   readonly message?: string | null
   readonly lock?: { readonly locked?: boolean; readonly targetVersion?: string | null }
   readonly maintenance?: { readonly active?: boolean }
@@ -213,6 +214,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const [rollbackTarget, setRollbackTarget] = useState<GenerationRow | null>(null)
   const [reconciling, setReconciling] = useState(false)
   const [retryingPackages, setRetryingPackages] = useState(false)
+  // The upgrade and the package repair run as jobs; their meters show how they go and end.
+  const upgradeJob = useJobRun()
+  const packagesJob = useJobRun()
 
   const handleSavePrefs = async () => {
     if (!prefs) return
@@ -286,15 +290,11 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const handleStartUpgrade = async () => {
     const version = targetVersion.trim()
     if (!version) return
-    await apiPost('/api/server/upgrade/start', {
+    const reply = await apiPost<{ readonly job: { readonly id: string } }>('/api/server/upgrade/start', {
       targetVersion: version,
       expectedRevision: upgradePlan?.revision ?? prefs?.revision ?? '',
     })
-    pushToast({
-      tone: 'ok',
-      title: bi(locale, 'Upgrade job queued', 'تمت جدولة عملية الترقية'),
-      description: version,
-    })
+    void upgradeJob.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void loadAll())
     await loadAll()
   }
 
@@ -332,13 +332,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const handleRetryPackages = async () => {
     setRetryingPackages(true)
     try {
-      await apiPost('/api/server/upgrade/packages/retry', {
+      await packagesJob.follow(apiPost<{ readonly job: { readonly id: string } }>('/api/server/upgrade/packages/retry', {
         expectedRevision: packagesInfo?.revision ?? prefs?.revision ?? '',
-      })
-      pushToast({
-        tone: 'ok',
-        title: bi(locale, 'Package repair queued', 'تمت جدولة إعادة تثبيت الحزم'),
-      })
+      }))
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
@@ -454,6 +450,10 @@ export default function UpgradePage(props: WorkspacePageProps) {
           },
         ]}
       />
+
+      {upgradeJob.job && <JobProgress job={upgradeJob.job} />}
+      {packagesJob.job && <JobProgress job={packagesJob.job} />}
+      <RunningJobs kindPrefix="panel.upgrade" except={upgradeJob.job?.id} />
 
       {loading ? (
         <Skeleton heightClass="h-60" />

@@ -16,6 +16,7 @@ vi.mock('../lib/api-client.ts', async original => ({
   ...await original<typeof import('../lib/api-client.ts')>(),
   apiGet: vi.fn(),
 }))
+vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xwhm' }) }))
 // Every tab's content renders, so a section's read state shows without switching tabs.
 vi.mock('@radix-ui/react-tabs', async original => ({
   ...await original<typeof import('@radix-ui/react-tabs')>(),

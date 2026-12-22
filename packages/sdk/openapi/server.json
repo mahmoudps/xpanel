@@ -400,50 +400,6 @@
                         }
                       },
                       "type": "object"
-                    },
-                    "operation": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "progress": {
-                          "type": "number"
-                        },
-                        "status": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "problem": {
-                      "properties": {
-                        "detail": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "result": {
-                      "properties": {
-                        "account": {
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "primaryDomain": {
-                              "type": "string"
-                            },
-                            "username": {
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "status": {
-                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -1848,69 +1804,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "account": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "primaryDomain": {
-                          "type": "string"
-                        },
-                        "username": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "operation": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "progress": {
-                          "type": "number"
-                        },
-                        "status": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "problem": {
-                      "properties": {
-                        "detail": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "result": {
-                      "properties": {
-                        "account": {
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "primaryDomain": {
-                              "type": "string"
-                            },
-                            "username": {
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "status": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -19721,7 +19615,7 @@
             ]
           }
         ],
-        "summary": "Jobs: get",
+        "summary": "List the jobs, newest first",
         "tags": [
           "jobs"
         ],
@@ -20018,7 +19912,7 @@
             ]
           }
         ],
-        "summary": "Jobs: get item",
+        "summary": "Follow a job's progress until it ends",
         "tags": [
           "jobs"
         ],
@@ -20328,7 +20222,7 @@
             ]
           }
         ],
-        "summary": "Jobs: cancel",
+        "summary": "Stop a job where it can stop safely; it reports how it ended",
         "tags": [
           "jobs"
         ],
@@ -20404,7 +20298,7 @@
             ]
           }
         ],
-        "summary": "Jobs: log list",
+        "summary": "Show a job's log",
         "tags": [
           "jobs"
         ],
@@ -43959,12 +43853,6 @@
                       "properties": {
                         "id": {
                           "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string"
                         }
                       },
                       "type": "object"
@@ -44241,12 +44129,6 @@
                       "properties": {
                         "id": {
                           "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string"
                         }
                       },
                       "type": "object"
@@ -44324,12 +44206,6 @@
                     "job": {
                       "properties": {
                         "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
                           "type": "string"
                         }
                       },
@@ -46123,12 +45999,6 @@
                     "job": {
                       "properties": {
                         "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
                           "type": "string"
                         }
                       },
@@ -77243,7 +77113,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -77369,7 +77254,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -77457,7 +77357,6 @@
                         "null"
                       ]
                     },
-                    "progress": {},
                     "state": {
                       "type": "string"
                     },

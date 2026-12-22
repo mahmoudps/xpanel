@@ -899,7 +899,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"job":{"id":"8e3d2c1b-4a5f-4d6e-9f70-2b3c4d5e6f70"}}"#
                     } else if head.starts_with("POST /host/accounts/repair/run ") {
                         if head.contains("ownership") {
-                            r#"{"accounts":1,"job":{"id":"job-11","kind":"accounts.repair.ownership","status":"queued"},"reconcile":null}"#
+                            r#"{"accounts":1,"job":{"id":"1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d","kind":"accounts.repair.ownership","status":"queued"},"reconcile":null}"#
                         } else {
                             r#"{"accounts":1,"job":null,"reconcile":"applied"}"#
                         }
@@ -24168,12 +24168,35 @@ async fn repair_runs_answer_accepted_only_for_queued_jobs() {
             .await
         }
     };
+    // The agent saves the repair's job in the shared jobs table; the reply shows that job.
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        fix.base_state.db.as_ref().unwrap(),
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some("1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d".into()),
+            kind: "accounts.repair.ownership".into(),
+            account_id: None,
+            actor: "root".into(),
+            summary: Some("Repair ownership of 1 account".into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        },
+    )
+    .unwrap();
     let (st, res) = req(
         "/api/accounts/repair/run",
         json!({ "accounts": ["alice"], "fixes": ["ownership"] }),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(
+        res["accounts"],
+        json!(1),
+        "the reply keeps the agent's other fields"
+    );
     assert_eq!(res["job"]["kind"], json!("accounts.repair.ownership"));
     let (st, res) = req(
         "/api/accounts/repair/run",

@@ -365,6 +365,42 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "List the delivery log, newest first",
     ),
+    c(
+        "job",
+        "list",
+        Get,
+        "/api/jobs",
+        None,
+        &[],
+        "List the jobs, newest first",
+    ),
+    c(
+        "job",
+        "watch",
+        Get,
+        "/api/jobs/{id}",
+        Some("id"),
+        &[],
+        "Follow a job's progress until it ends",
+    ),
+    c(
+        "job",
+        "log",
+        Get,
+        "/api/jobs/{id}/log",
+        Some("id"),
+        &[],
+        "Show a job's log",
+    ),
+    c(
+        "job",
+        "stop",
+        Post,
+        "/api/jobs/{id}/cancel",
+        Some("id"),
+        &[],
+        "Stop a job where it can stop safely; it reports how it ended",
+    ),
 ];
 
 /// Everyday account commands of `xuapi`, in the same form.
@@ -477,6 +513,42 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "List the delivery log, newest first",
     ),
+    c(
+        "job",
+        "list",
+        Get,
+        "/api/account/jobs",
+        None,
+        &[],
+        "List the jobs, newest first",
+    ),
+    c(
+        "job",
+        "watch",
+        Get,
+        "/api/account/jobs/{id}",
+        Some("id"),
+        &[],
+        "Follow a job's progress until it ends",
+    ),
+    c(
+        "job",
+        "log",
+        Get,
+        "/api/account/jobs/{id}/log",
+        Some("id"),
+        &[],
+        "Show a job's log",
+    ),
+    c(
+        "job",
+        "stop",
+        Post,
+        "/api/account/jobs/{id}/cancel",
+        Some("id"),
+        &[],
+        "Stop a job where it can stop safely; it reports how it ended",
+    ),
 ];
 
 pub fn commands_for(command: CliApiCommand) -> &'static [CliCommand] {
@@ -484,6 +556,11 @@ pub fn commands_for(command: CliApiCommand) -> &'static [CliCommand] {
         CliApiCommand::Xwhmapi => XWHMAPI_COMMANDS,
         CliApiCommand::Xuapi => XUAPI_COMMANDS,
     }
+}
+
+/// Whether the command follows the job it reads until the job ends, as a call that starts one.
+pub fn follows_job(cmd: &CliCommand) -> bool {
+    cmd.noun == "job" && cmd.verb == "watch"
 }
 
 pub fn find_command(command: CliApiCommand, noun: &str, verb: &str) -> Option<&'static CliCommand> {

@@ -534,6 +534,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_point_ends_an_archive_cancelled_with_nothing_kept() {
+        assert!(crate::backups::stop_point("stopped as asked outside a job").is_ok());
+        let (_dir, db) = db().await;
+        let jobs = TrackedJobs::new(db.clone());
+        let gate = Arc::new(Notify::new());
+        let open = gate.clone();
+        let job = jobs
+            .start(spec(true), async move {
+                phase("databases");
+                open.notified().await;
+                // The work maps a stop to its true end state, as the account backup route does.
+                match crate::backups::stop_point("stopped as asked before the archive") {
+                    Err(e) if crate::backups::is_stopped(&e) => Ok(json!({ "backup": null })),
+                    Err(e) => Err(e),
+                    Ok(()) => Ok(json!({ "backup": "made" })),
+                }
+            })
+            .await
+            .unwrap();
+        jobs.cancel(&job.id).unwrap().unwrap();
+        gate.notify_one();
+        let done = wait_final(&db, &job.id).await;
+        assert_eq!(done.status, "cancelled");
+        assert!(done.error.is_none());
+        assert_eq!(done.detail["result"]["backup"], Value::Null);
+        assert_eq!(done.detail["meter"]["steps"][0]["state"], "skipped");
+        let _ = std::fs::remove_dir_all(_dir);
+    }
+
+    #[tokio::test]
     async fn reports_outside_a_job_do_nothing_and_a_running_row_is_settled() {
         phase("archive");
         bytes(1, None);

@@ -183,23 +183,4 @@ describe('wizard feedback', () => {
     )
     expect(html).toMatch(/<button[^>]* disabled=""[^>]*>Restore</)
   })
-
-  it('names the progress indicator, exposes real percentages and leaves missing measurements indeterminate', () => {
-    const wizard = (percent?: number, status: 'running' | 'failed' = 'running') => render(
-      <Wizard steps={[{ id: 'check', title: 'Review', content: 'Plan' }]} onSubmit={vi.fn()}
-        jobProgress={{ status, message: 'Checking', percent }} />,
-    )
-    const measured = wizard(12.5)
-    expect(measured).toContain('aria-current="step"')
-    expect(measured).toMatch(/<progress[^>]* aria-label="[^"]+"/)
-    expect(measured).toContain('12.5%')
-    expect(measured).toContain('value="12.5"')
-    expect(wizard(0)).toContain('value="0"')
-    for (const percent of [undefined, Number.NaN, Infinity, -1, 101]) {
-      const unknown = wizard(percent)
-      expect(unknown).toContain('<progress')
-      expect(unknown).not.toMatch(/<progress[^>]* value=/)
-    }
-    expect(wizard(undefined, 'failed')).not.toContain('<progress')
-  })
 })

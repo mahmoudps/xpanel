@@ -26,7 +26,7 @@ import {
   type StatItem,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { cancelJob, useJobRun, useRunningJobs, type JobStarted } from '../../../lib/jobs.ts'
+import { useJobRun, useRunningJobs, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
@@ -243,14 +243,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
     }
   }
 
-  const stopRun = async (id: string) => {
-    try {
-      await cancelJob(id)
-    } catch (err) {
-      pushToast({ title: extractErrorInfo(err, locale).message, tone: 'bad' })
-    }
-  }
-
   const toggleAccount = (username: string, checked: boolean) => {
     setDraft(prev => {
       const allUsers = workspace?.accounts.map(a => a.username) ?? []
@@ -457,8 +449,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
           },
         ]}
       />
-      {followedRun && <JobProgress job={followedRun} onCancel={() => void stopRun(followedRun.id)} />}
-      <RunningJobs kindPrefix="backup.run" except={followedRun?.id} onCancel={job => void stopRun(job.id)} />
+      {followedRun && <JobProgress job={followedRun} />}
+      <RunningJobs kindPrefix="backup.run" except={followedRun?.id} />
 
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAll()} />

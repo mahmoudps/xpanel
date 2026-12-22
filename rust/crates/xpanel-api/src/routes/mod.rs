@@ -393,7 +393,7 @@ pub fn json_response(body: Value) -> Response {
 }
 
 /// The job the agent started (`{"job": {"id": …}}`) as `/api/jobs/{id}` shows it; `None` when the
-/// agent answered at once.
+/// agent answered at once, or named a run that is no job row (a synchronous change's id).
 pub async fn started_job(
     state: &AppState,
     caller: &CallerContext,
@@ -403,29 +403,49 @@ pub async fn started_job(
     let Some(id) = res.pointer("/job/id").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let mut read = state
+    match state
         .db_op(
             Some(caller),
             "jobs.get",
             json!({ "id": id, "locale": reader_locale(headers) }),
         )
-        .await?;
-    Ok(Some(read["job"].take()))
+        .await
+    {
+        Ok(mut read) => Ok(Some(read["job"].take())),
+        Err(e) if e.code == ErrorCode::NotFound.as_str() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-/// Answers what the agent answered: `202` with the job it started, which pages and the CLI
-/// follow, or its reply with `ok`.
+/// Answers what the agent answered: `202` with the job it started as `/api/jobs/{id}` shows it,
+/// beside the reply's other fields, which pages and the CLI follow; or its reply with `ok`.
 pub async fn agent_reply(
     state: &AppState,
     caller: &CallerContext,
     headers: &HeaderMap,
-    res: Value,
+    mut res: Value,
     ok: StatusCode,
 ) -> Result<Response, ApiError> {
     Ok(match started_job(state, caller, headers, &res).await? {
-        Some(job) => json_status(json!({ "job": job }), StatusCode::ACCEPTED),
+        Some(job) => {
+            res["job"] = job;
+            json_status(res, StatusCode::ACCEPTED)
+        }
         None => json_status(res, ok),
     })
+}
+
+/// Answers a job the agent changed (a stop request) as `/api/jobs/{id}` shows it.
+pub async fn job_reply(
+    state: &AppState,
+    caller: &CallerContext,
+    headers: &HeaderMap,
+    res: Value,
+) -> Result<Response, ApiError> {
+    let job = started_job(state, caller, headers, &res).await?;
+    Ok(json_response(
+        json!({ "job": job.unwrap_or_else(|| res["job"].clone()) }),
+    ))
 }
 
 /// Serializes `body` as JSON with the given `StatusCode` and canonical security headers.

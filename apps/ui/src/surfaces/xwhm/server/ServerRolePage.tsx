@@ -144,7 +144,6 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       : review.changes.map(c => `${c.change === 'enable' ? '+' : '-'} ${stateLabel(locale, c.role)}`)
   const [submittingProfile, setSubmittingProfile] = useState(false)
   const [savingDaemons, setSavingDaemons] = useState(false)
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
 
   const handleProfileChange = (nextProfile: ServerProfileId) => {
     setProfile(nextProfile)
@@ -182,10 +181,6 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   const handleSubmitProfile = async () => {
     if (!roleData || !canApply || !review || submittingProfile) return
     setSubmittingProfile(true)
-    setJobProgress({
-      status: 'running',
-      message: bi(locale, 'Applying server role profile…', 'جارٍ تطبيق ملف أدوار الخادم…'),
-    })
     try {
       const saved = await apiPut<{ revision: string; savedOnly: readonly unknown[] }>('/api/server/role-profile', {
         profile,
@@ -196,20 +191,16 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
       }
       profileForm.markSaved()
-      setJobProgress({
-        status: 'succeeded',
-        message: saved.savedOnly.length
-          ? bi(locale, 'Profile saved. Manage the remaining services in Service Manager.', 'حُفظ ملف الأدوار. أدِر الخدمات المتبقية من مدير الخدمات.')
-          : bi(locale, 'Server role profile saved.', 'حُفظ ملف أدوار الخادم.'),
-      })
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Server role profile updated', 'تم تحديث ملف أدوار الخادم'),
+        description: saved.savedOnly.length
+          ? bi(locale, 'Profile saved. Manage the remaining services in Service Manager.', 'حُفظ ملف الأدوار. أدِر الخدمات المتبقية من مدير الخدمات.')
+          : undefined,
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      setJobProgress({ status: parsed.unknownOutcome ? 'warning' : 'failed', message: parsed.message })
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
         title: parsed.unknownOutcome ? t('states.unknownOutcomeTitle') : bi(locale, 'Role profile update failed', 'فشل تحديث ملف الأدوار'),
@@ -411,7 +402,6 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                   submitDisabled={!canApply}
                   onPreflight={handlePreflight}
                   dryRunPlan={dryRunPlan}
-                  jobProgress={jobProgress}
                   submitLabel={bi(locale, 'Apply role profile', 'تطبيق ملف الأدوار')}
                   onSubmit={handleSubmitProfile}
                   submitting={submittingProfile}

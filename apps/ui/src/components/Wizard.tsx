@@ -1,11 +1,9 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
-import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { Card, CardFooter } from './Card.tsx'
-import { ProgressBar } from './ProgressMeter.tsx'
 import { StatusBadge } from './StatusBadge.tsx'
 
 export interface WizardStep {
@@ -28,11 +26,6 @@ export interface WizardProps {
   readonly preflightKey?: string
   readonly onPreflight?: (signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly message: string }>
   readonly dryRunPlan?: readonly string[]
-  readonly jobProgress?: {
-    readonly status: 'running' | 'succeeded' | 'failed' | 'warning'
-    readonly message: string
-    readonly percent?: number
-  } | null
   readonly submitLabel?: string
   readonly submitDisabled?: boolean
   readonly onSubmit: () => Promise<void> | void
@@ -101,7 +94,6 @@ export function Wizard({
   preflightKey,
   onPreflight,
   dryRunPlan = [],
-  jobProgress = null,
   submitLabel,
   submitDisabled = false,
   onSubmit,
@@ -118,9 +110,6 @@ export function Wizard({
     previousStep.current = stepIndex
   }, [stepIndex])
 
-  const reported = jobProgress?.percent
-  const percent = typeof reported === 'number' && Number.isFinite(reported) && reported >= 0 && reported <= 100
-    ? reported : undefined
   const activeStep = steps[stepIndex]
   const isFirst = stepIndex === 0
   const isLast = stepIndex === steps.length - 1
@@ -217,36 +206,6 @@ export function Wizard({
                   <li key={i}>{line}</li>
                 ))}
               </ul>
-            </div>
-          )}
-
-          {jobProgress && (
-            <div className="mt-4 rounded-control border border-line bg-subtle p-4 space-y-2" role="status">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13px] leading-(--ds-lh-13) font-semibold text-text flex items-center gap-2">
-                  {jobProgress.status === 'running' && <Loader2 className="size-4 shrink-0 motion-safe:animate-spin text-accent" aria-hidden="true" />}
-                  {t('wizard.liveProgressTitle')}
-                </span>
-                <StatusBadge
-                  tone={jobProgress.status === 'succeeded' ? 'ok' : jobProgress.status === 'failed' ? 'bad'
-                    : jobProgress.status === 'warning' ? 'warn' : 'info'}
-                  label={jobProgress.message}
-                />
-              </div>
-              {(percent !== undefined || jobProgress.status === 'running') && (
-                <div className="flex items-center gap-3">
-                  <div className="min-w-0 flex-1">
-                    <ProgressBar
-                      percent={percent}
-                      label={t('wizard.liveProgressTitle')}
-                      valueText={percent !== undefined ? `${percent}%, ${jobProgress.message}` : jobProgress.message}
-                    />
-                  </div>
-                  {percent !== undefined && (
-                    <Bdi className="text-[13px] font-medium tabular-nums text-text">{percent}%</Bdi>
-                  )}
-                </div>
-              )}
             </div>
           )}
 

@@ -624,6 +624,14 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/jobs/{id}/cancel", post(job_cancel_handler))
         .route("/databases/{id}/dump", get(database_dump_handler))
         // Account-scoped routes
+        .route(
+            "/accounts/{username}/jobs/{id}/log",
+            get(account_job_log_handler),
+        )
+        .route(
+            "/accounts/{username}/jobs/{id}/cancel",
+            post(account_job_cancel_handler),
+        )
         .route("/accounts/{username}/files", post(account_files_handler))
         .route(
             "/accounts/{username}/directory-privacy",
@@ -1148,12 +1156,15 @@ async fn job_actor(state: &AgentAppState, headers: &HeaderMap, acc: &AccountReco
     format!("account:{}", acc.account.username)
 }
 
+/// An account job's spec. `cancellable` marks work that stops at its next safe point when asked
+/// (an archive between its steps, a restore between databases); the rest runs to its end.
 fn account_job(
     kind: &'static str,
     acc: &AccountRecord,
     actor: &str,
     summary: &str,
     steps: &'static [&'static str],
+    cancellable: bool,
 ) -> crate::job_progress::JobSpec {
     crate::job_progress::JobSpec {
         kind,
@@ -1161,7 +1172,7 @@ fn account_job(
         actor: actor.to_owned(),
         summary: format!("{summary} {}", acc.account.username),
         steps,
-        cancellable: false,
+        cancellable,
     }
 }
 
@@ -4378,6 +4389,7 @@ async fn account_backups_create_handler(
         &caller.actor,
         "Back up account",
         &["databases", "archive", "store"],
+        true,
     );
     let work = {
         let state = state.clone();
@@ -4393,8 +4405,15 @@ async fn account_backups_create_handler(
                     ..Default::default()
                 },
             )
-            .await?;
-            Ok(serde_json::json!({ "backup": archive }))
+            .await;
+            match archive {
+                Ok(archive) => Ok(serde_json::json!({ "backup": archive })),
+                // Stopped as asked: the job ends cancelled and keeps no archive.
+                Err(e) if crate::backups::is_stopped(&e) => {
+                    Ok(serde_json::json!({ "backup": null }))
+                }
+                Err(e) => Err(e),
+            }
         }
     };
     start_job(&state, permit, spec, &uri, work).await
@@ -4572,6 +4591,7 @@ async fn account_backup_restore_handler(
         &caller.actor,
         "Restore the home of",
         &["recovery", "files", "verify"],
+        false,
     );
     let work = {
         let state = state.clone();
@@ -4633,17 +4653,19 @@ async fn account_backup_components_handler(
             "restore.databases",
             "Restore databases of",
             &["databases"][..],
+            true,
         )),
-        "restore" => Some(("restore.mail", "Restore mail of", &[][..])),
+        "restore" => Some(("restore.mail", "Restore mail of", &[][..], false)),
         _ => None,
     };
     let spec = match job {
-        Some((kind, summary, steps)) => Some(account_job(
+        Some((kind, summary, steps, cancellable)) => Some(account_job(
             kind,
             &acc,
             &job_actor(&state, &headers, &acc).await,
             summary,
             steps,
+            cancellable,
         )),
         None => None,
     };
@@ -4734,6 +4756,7 @@ async fn restore_files(
             &job_actor(state, headers, &acc).await,
             "Restore files of",
             &[],
+            false,
         ))
     } else {
         None
@@ -8299,14 +8322,79 @@ async fn job_log_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let job = state
-        .db
-        .get_durable_job(&id)
+    let job = read_job(&state, &id, None, &uri).await?;
+    job_log_reply(&state, &job, &uri)
+}
+
+async fn job_cancel_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    cancel_job(&state, &id, &caller.actor, &uri).await
+}
+
+/// The log of a job the account ran; a job of another account or of the server is missing.
+async fn account_job_log_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, id)): Path<(String, String)>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    assert_account_caller(&caller, &acc, state.db.as_ref(), "jobs.read")
         .await
-        .map_err(|e| RouteError::from_err(e, &uri))?
-        .ok_or_else(|| {
-            RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri)
-        })?;
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let job = read_job(&state, &id, Some(&acc.account.id), &uri).await?;
+    job_log_reply(&state, &job, &uri)
+}
+
+/// Stops a job the account ran, where the job can stop safely.
+async fn account_job_cancel_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, id)): Path<(String, String)>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    assert_account_caller(&caller, &acc, state.db.as_ref(), "jobs.cancel")
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    read_job(&state, &id, Some(&acc.account.id), &uri).await?;
+    cancel_job(&state, &id, &caller.actor, &uri).await
+}
+
+/// The job row `id`; with `account`, only a job of that account.
+async fn read_job(
+    state: &AgentAppState,
+    id: &str,
+    account: Option<&str>,
+    uri: &Uri,
+) -> RouteResult<crate::ports::DurableJobRecord> {
+    state
+        .db
+        .get_durable_job(id)
+        .await
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .filter(|job| account.is_none_or(|a| job.account_id.as_deref() == Some(a)))
+        .ok_or_else(|| RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), uri))
+}
+
+fn job_log_reply(
+    state: &AgentAppState,
+    job: &crate::ports::DurableJobRecord,
+    uri: &Uri,
+) -> RouteResult<Response> {
     let query: std::collections::HashMap<String, String> = uri
         .query()
         .map(|q| {
@@ -8324,12 +8412,12 @@ async fn job_log_handler(
                         ErrorCode::Validation,
                         format!("{key} must be a whole number"),
                     ),
-                    &uri,
+                    uri,
                 )
             })
         })
     };
-    let text = state.jobs.log_text(&job);
+    let text = state.jobs.log_text(job);
     let total = text.len();
     let mut offset = number("offset", 0)?.min(total);
     while !text.is_char_boundary(offset) {
@@ -8353,23 +8441,20 @@ async fn job_log_handler(
     ))
 }
 
-async fn job_cancel_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(id): Path<String>,
+async fn cancel_job(
+    state: &AgentAppState,
+    id: &str,
+    actor: &str,
+    uri: &Uri,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     // A backup run stops between two accounts; its row says so once it has stopped.
-    if let Some(asked) = state.backups.tracked().cancel(&id) {
-        asked.map_err(|e| RouteError::from_err(e, &uri))?;
+    if let Some(asked) = state.backups.tracked().cancel(id) {
+        asked.map_err(|e| RouteError::from_err(e, uri))?;
         let job = state
             .db
-            .get_durable_job(&id)
+            .get_durable_job(id)
             .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+            .map_err(|e| RouteError::from_err(e, uri))?;
         return Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({ "job": job }),
@@ -8377,9 +8462,9 @@ async fn job_cancel_handler(
     }
     let job = state
         .jobs
-        .cancel(&id, &caller.actor)
+        .cancel(id, actor)
         .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+        .map_err(|e| RouteError::from_err(e, uri))?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({ "job": job }),
