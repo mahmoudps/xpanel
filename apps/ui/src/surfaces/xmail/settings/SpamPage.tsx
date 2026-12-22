@@ -55,8 +55,7 @@ interface MailboxSpamView {
     readonly spamBoxEnabled: boolean
     readonly source: 'account' | 'mailbox'
   }
-  readonly capabilities: { readonly canSave: boolean; readonly mta: 'unverified'; readonly sieve: 'unverified' }
-  readonly application: { readonly status: 'saved_only'; readonly applied: false }
+  readonly capabilities: { readonly canSave: boolean }
 }
 
 const EXACT_EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/

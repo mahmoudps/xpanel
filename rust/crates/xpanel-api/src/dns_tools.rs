@@ -167,11 +167,7 @@ pub(crate) fn zone_file_preview(store: &StateStore, name: &str, body: &Value) ->
                 .find(|(_, s)| identity(s) == identity(r))
                 .map(|(id, _)| id.clone())
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let mut row = json!({ "id": id, "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content });
-            if let Some(p) = r.priority {
-                row["priority"] = json!(p);
-            }
-            row
+            json!({ "id": id, "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority })
         })
         .collect();
     Ok(json!({

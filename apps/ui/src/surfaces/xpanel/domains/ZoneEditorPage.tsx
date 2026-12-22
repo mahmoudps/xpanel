@@ -138,7 +138,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     nextRecords: readonly DnsRecordItem[],
     expectedRevision: string | null,
   ) => {
-    const res = await apiPut<{ zone: DnsZoneItem; revision: string }>(
+    const res = await apiPut<{ zone: Omit<DnsZoneItem, 'revision'>; revision: string }>(
       `/api/dns/zones/${encodeURIComponent(zoneName)}`,
       {
         records: serializeRecords(nextRecords, zoneName),
