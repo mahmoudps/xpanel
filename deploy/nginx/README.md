@@ -70,7 +70,10 @@ in a source file, environment example, command argument, report or build log.
 `entrypoints.conf.example` is a generic nginx HTTP-context example, not an
 installed or live-qualified configuration. It serves the static SPA bundle from
 `/opt/xpanel/current/apps/ui/dist` (`/` and `/assets/`, `/fonts/`) gated by
-`auth_request /_xpanel_gate` (`/api/internal/ingress-gate`), and proxies
+`auth_request /_xpanel_gate` (`/api/internal/ingress-gate`). Each listener falls
+back to its own shell (`index.html`, `xwhm.html`, `xmail.html`: the same page with
+the panel's title and colours); a path with a dot names a file, so a missing one
+is a 404 and `/robots.txt` refuses indexing. It proxies
 `/api/*` (including WebSocket upgrades on `/api/ws` and `/api/terminal/ws`),
 `/branding/*`, `/login/handoff`, `/login/temporary/*`, `/share/*`, `/hook/*`,
 `/nic/update`, and `/mail/unsubscribe` to `xpanel-api`. Review all of these

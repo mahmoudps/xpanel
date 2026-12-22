@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router'
 import { Card } from './components/Card.tsx'
 import { ErrorState } from './components/ErrorState.tsx'
@@ -9,8 +9,9 @@ import { StatusBadge } from './components/StatusBadge.tsx'
 import { useAuth } from './lib/auth-context.tsx'
 import { ACCOUNT_PASSWORD_ROUTE, passwordSettingsRoute } from './lib/password-settings.ts'
 import { useI18n } from './lib/i18n.tsx'
-import { getDefaultHomeRoute, getSurfaceManifest } from './surfaces/manifests.ts'
-import { opsAssistantRoute } from './surfaces/xwhm/monitoring/ops-assistant-route.ts'
+import { useSurfaceName } from './components/surface-brand.ts'
+import { findRouteMatch, getDefaultHomeRoute, getSurfaceManifest } from './surfaces/manifests.ts'
+import { OPS_ASSISTANT_TITLE, opsAssistantRoute } from './surfaces/xwhm/monitoring/ops-assistant-route.ts'
 import { UiThemeShell } from './themes/UiThemeShell.tsx'
 
 const WorkspaceView = lazy(() => import('./surfaces/WorkspaceView.tsx'))
@@ -58,10 +59,33 @@ function ForbiddenView({ title }: { readonly title: string }) {
   )
 }
 
+/** The browser tab names the page and its panel: "Accounts · xWHM". */
+function usePageTitle(pathname: string) {
+  const { loading, authenticated, me, surface } = useAuth()
+  const { t, tPage } = useI18n()
+  const panel = useSurfaceName()
+  const page = findRouteMatch(surface, pathname)?.page
+  const name = loading
+    ? null
+    : !authenticated
+      ? t('auth.signInButton')
+      : pathname === ACCOUNT_PASSWORD_ROUTE
+        ? t('shell.changePassword')
+        : page
+          ? tPage(surface, page.id, page.name)
+          : pathname === opsAssistantRoute(surface, me)
+            ? OPS_ASSISTANT_TITLE
+            : t('auth.notFoundTitle')
+  useEffect(() => {
+    document.title = name && name !== panel ? `${name} · ${panel}` : panel
+  }, [name, panel])
+}
+
 export function AppRouter() {
   const { pathname, search } = useLocation()
   const { loading, offline, authenticated, me, surface, canAccessPage } = useAuth()
   const { t, tPage } = useI18n()
+  usePageTitle(pathname)
 
   if (loading) {
     return <BootFallback />

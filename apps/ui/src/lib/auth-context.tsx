@@ -19,9 +19,14 @@ import { liveWsClient, type WsConnectionStatus } from './ws-client.ts'
 const THEME_STORAGE_KEY = 'xpanel_ui_theme'
 const DENSITY_STORAGE_KEY = 'xpanel_ui_density'
 
+/** The panel this page was served for, from its shell: known before the server answers. */
+const SHELL_SURFACE = ((surface?: string): Surface => (surface === 'xwhm' || surface === 'xmail' ? surface : 'xpanel'))(
+  typeof document === 'undefined' ? undefined : document.documentElement.dataset.surface,
+)
+
 export const DEFAULT_AUTH_CONTEXT: AuthContextResponse = {
-  surface: 'xpanel',
-  entryPoint: 'xpanel',
+  surface: SHELL_SURFACE,
+  entryPoint: SHELL_SURFACE,
   mfaMode: 'disabled',
   supportEmail: null,
   supportUrl: null,
