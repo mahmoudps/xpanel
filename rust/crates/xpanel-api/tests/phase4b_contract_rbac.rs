@@ -381,12 +381,52 @@ fn inplace_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, 
     Some((200, answer.to_string()))
 }
 
-fn spawn_state_apply_stub(sock: PathBuf) {
+/// A job of `kind` the agent ran, already ended in the shared jobs table: with the work's reply as
+/// its result, or with `failure` (the error the work met). Answers the agent's start reply.
+fn ended_agent_job(
+    db: &Db,
+    kind: &str,
+    account_id: Option<&str>,
+    outcome: Result<Value, Value>,
+) -> String {
+    use xpanel_db::repos::jobs::{
+        EnqueueDurableJobInput, JobStatus, enqueue_durable_job, finish_job,
+    };
+    let id = Uuid::new_v4().to_string();
+    enqueue_durable_job(
+        db,
+        &EnqueueDurableJobInput {
+            id: Some(id.clone()),
+            kind: kind.into(),
+            account_id: account_id.map(str::to_owned),
+            actor: "root".into(),
+            summary: Some(kind.into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        },
+    )
+    .unwrap();
+    let (status, key, value) = match outcome {
+        Ok(result) => (JobStatus::Succeeded, "result", result),
+        Err(failure) => (JobStatus::Failed, "failure", failure),
+    };
+    let error = value["message"].as_str().map(str::to_owned);
+    let detail = BTreeMap::from([(key.to_owned(), value)]);
+    finish_job(db, &id, status, error.as_deref(), None, Some(&detail)).unwrap();
+    json!({ "job": { "id": id } }).to_string()
+}
+
+fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
     let listener = tokio::net::UnixListener::bind(&sock).expect("bind stub agent socket");
     let drop_log = sock.with_file_name("agent-drops.log");
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let drop_log = drop_log.clone();
+            let db = db.clone();
             tokio::spawn(async move {
                 let buf = read_request(&mut stream).await;
                 let head = String::from_utf8_lossy(&buf).into_owned();
@@ -408,7 +448,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                 }
                 let answer = match ssl_agent_answer(&drop_log, &head).await {
                     Some(a) => Some(a),
-                    None => notifications_agent_answer(&drop_log, &head)
+                    None => certificate_issue_answer(&drop_log, &head, &db)
+                        .or_else(|| notifications_agent_answer(&drop_log, &head))
                         .or_else(|| ols_switch_agent_answer(&drop_log, &head))
                         .or_else(|| tuning_agent_answer(&drop_log, &head))
                         .or_else(|| applications_agent_answer(&drop_log, &head))
@@ -593,12 +634,29 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     std::io::Write::write_all(&mut log, format!("{line} {body}\n").as_bytes())
                         .unwrap();
                 }
-                if head.starts_with("POST /transfers/cpanel-imports/")
-                    && head.contains("/restore ")
-                    && let Ok(body) =
-                        fs::read_to_string(drop_log.with_file_name("cpanel-restore-refusal"))
-                    && !body.is_empty()
+                // A refusal before extraction answers at once; one after it ends the job failed.
+                let refusal = fs::read_to_string(drop_log.with_file_name("cpanel-restore-refusal"))
+                    .ok()
+                    .and_then(|body| serde_json::from_str::<Value>(&body).ok());
+                let restore = head.starts_with("POST /transfers/cpanel-imports/")
+                    && head.contains("/restore ");
+                if restore
+                    && let Some(refused) = refusal.as_ref()
+                    && refused["details"]["restoreStarted"] != json!(false)
                 {
+                    let detail = refused.get("details").cloned().unwrap_or_else(|| json!({}));
+                    let failure = json!({ "code": refused["code"], "message": refused["detail"], "detail": detail, "status": 412 });
+                    let body = ended_agent_job(&db, "restore.cpanel-import", None, Err(failure));
+                    let resp = format!(
+                        "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+                if restore && let Some(refused) = refusal {
+                    let body = refused.to_string();
                     let resp = format!(
                         "HTTP/1.1 412 X\r\ncontent-type: application/problem+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
@@ -624,6 +682,14 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"revision":"runs-rev","lastScheduledAt":"2026-12-16T02:00:00Z","scheduler":{"state":"running","tickSeconds":300},"runs":[{"id":"r1","trigger":"scheduled","state":"succeeded","startedAt":"2026-12-16T02:00:00Z","finishedAt":"2026-12-16T02:01:00Z","accounts":[{"username":"alice","archive":"xpanel-backup-alice-20261216T020000Z.tar.gz","outcome":"created"}]}]}"#
                     } else if head.starts_with("POST /host/backups/runs ") {
                         r#"{"job":{"id":"6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11"}}"#
+                    } else if head.starts_with("POST /accounts/alice/files ")
+                        && head.contains(r#""op":"compress""#)
+                    {
+                        r#"{"job":{"id":"5b0c2d4e-1f3a-4c5b-8d6e-7f8091a2b3c4"}}"#
+                    } else if head.starts_with("POST /accounts/alice/files ")
+                        && head.contains(r#""op":"extract""#)
+                    {
+                        r#"{"job":{"id":"6c1d3e5f-2a4b-4d6c-9e7f-8091a2b3c4d5"}}"#
                     } else if head.starts_with("GET /accounts/alice/backups/files/list ") {
                         r#"{"archives":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10,"integrity":"unverified"}]}"#
                     } else if head.starts_with("GET /accounts/alice/backups ") {
@@ -799,18 +865,21 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                                 .map_or(1_766_140_000, |s| s.parse::<u64>().unwrap());
                         let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": started });
                         Box::leak(got.to_string().into_boxed_str())
-                    } else if head.starts_with("POST /transfers/cpanel-imports/")
-                        && head.contains(r#""cleanup":["#)
-                    {
-                        r#"{"home":{"files":2,"compared":true},"cleanupTrashId":"ba6f5f00-3c88-49e5-bcd3-536deae92ea0","certificates":[]}"#
-                    } else if head.starts_with("POST /transfers/cpanel-imports/")
-                        && let Ok(answer) =
-                            fs::read_to_string(drop_log.with_file_name("cpanel-restore-answer"))
-                    {
-                        // A test's own restore result, such as certificates it installed.
-                        Box::leak(answer.into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
-                        r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#
+                        // The restore runs as a job; its result is what the host restored.
+                        let restored = if head.contains(r#""cleanup":["#) {
+                            r#"{"home":{"files":2,"compared":true},"cleanupTrashId":"ba6f5f00-3c88-49e5-bcd3-536deae92ea0","certificates":[]}"#.to_owned()
+                        } else if let Ok(answer) =
+                            fs::read_to_string(drop_log.with_file_name("cpanel-restore-answer"))
+                        {
+                            // A test's own restore result, such as certificates it installed.
+                            answer
+                        } else {
+                            r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#.to_owned()
+                        };
+                        let restored = serde_json::from_str(&restored).unwrap();
+                        let job = ended_agent_job(&db, "restore.cpanel-import", None, Ok(restored));
+                        Box::leak(job.into_boxed_str())
                     } else if head.starts_with("GET /accounts/alice/git ") {
                         r#"{"available":true}"#
                     } else if head.starts_with("POST /accounts/alice/git ") {
@@ -1236,6 +1305,40 @@ async fn read_request(stream: &mut tokio::net::UnixStream) -> Vec<u8> {
 
 /// The agent's SSL storage and certificate install routes, run by the agent's own code against
 /// the sandbox: state in the fixture store, SSL files in `<sandbox>/ssl`.
+/// The agent's certificate request once the host's ACME engine is present (`ssl-issue-host`): an
+/// `ssl.issue` job of the account, ended with the issued row. Each request is logged.
+fn certificate_issue_answer(
+    drop_log: &std::path::Path,
+    head: &str,
+    db: &Db,
+) -> Option<(u16, String)> {
+    let line = head.lines().next()?;
+    let (username, _) = line
+        .strip_prefix("POST /accounts/")?
+        .split_once("/certificates/issue ")?;
+    if !drop_log.with_file_name("ssl-issue-host").exists() {
+        return None;
+    }
+    let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(drop_log)
+        .ok()?;
+    std::io::Write::write_all(&mut log, format!("{line} {body}\n").as_bytes()).ok()?;
+    let store = StateStore::new(StateStoreConfig {
+        root: drop_log.parent()?.to_path_buf(),
+        state_gid: None,
+    });
+    let account = store.get_account(username).ok()??;
+    let domain = serde_json::from_str::<Value>(body).ok()?["domain"].clone();
+    let row = json!({ "domain": domain, "username": username, "outcome": "issued", "names": [domain], "certificateId": Uuid::new_v4().to_string(), "notAfter": "2027-03-22T00:00:00.000Z" });
+    Some((
+        202,
+        ended_agent_job(db, "ssl.issue", Some(&account.id), Ok(row)),
+    ))
+}
+
 async fn ssl_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     let line = head.lines().next()?;
     let mut parts = line.split(' ');
@@ -1287,9 +1390,16 @@ async fn ssl_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
 
 /// The agent's notification routes, run by its own code against the sandbox's extended state;
 /// a test message answers with one delivered and one refused channel. Each call is logged.
+/// The jobs the site applications agent answers for its changes, seeded by the test as ended.
+const APP_INSTALL_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000001";
+const APP_UPDATE_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000002";
+const APP_REMOVE_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000003";
+const APP_BROKEN_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000004";
+
 /// The site applications agent: a release that asks for a database is refused until the API
-/// sends one (`application-account` holds the account id the agent names), a removal returns the
-/// database it retired, and appId `broken` fails its readback after the database was created.
+/// sends one (`application-account` holds the account id the agent names); then every change
+/// answers its job: a removal's returns the database it retired, and appId `broken`'s failed its
+/// readback after the database was created.
 fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     let line = head.lines().next()?;
     let path = line.split(' ').nth(1)?;
@@ -1310,7 +1420,12 @@ fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(
     let account =
         std::fs::read_to_string(drop_log.with_file_name("application-account")).unwrap_or_default();
     let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let job = |kind: &str| json!({ "job": { "id": "t1", "kind": kind, "status": "succeeded", "accountId": account, "detail": {} } });
+    let job = |id: &str| {
+        Some((
+            202,
+            json!({ "job": { "id": id, "status": "running", "accountId": account } }).to_string(),
+        ))
+    };
     let refuse = |reason: &str, extra: Value| {
         let mut details = json!({ "stateChanged": false, "reason": reason });
         details.as_object_mut()?.extend(extra.as_object()?.clone());
@@ -1340,17 +1455,14 @@ fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(
             "results": [{ "transactionId": "t0", "state": "restored", "verified": true }],
             "discard": [{ "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" }],
         }).to_string())),
-        (false, _) if req["action"] == "remove" => {
-            let mut out = job("application.remove");
-            out["retired"] = json!({ "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" });
-            Some((200, out.to_string()))
-        }
+        (false, _) if req["action"] == "remove" => job(APP_REMOVE_JOB),
         (false, _) if req["action"] == "install" && req["database"].is_null() => refuse(
             "application_database_required",
             json!({ "accountId": account, "database": { "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" } }),
         ),
-        (false, _) if req["appId"] == "broken" => refuse("application_readback_unverified", json!({ "recovery": "restored" })),
-        (false, _) => Some((200, job(&format!("application.{}", req["action"].as_str()?)).to_string())),
+        (false, _) if req["appId"] == "broken" => job(APP_BROKEN_JOB),
+        (false, _) if req["action"] == "update" => job(APP_UPDATE_JOB),
+        (false, _) => job(APP_INSTALL_JOB),
         _ => None,
     }
 }
@@ -1389,8 +1501,8 @@ fn notifications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<
 
 async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
     let sandbox = TempStateRoot::new();
-    spawn_state_apply_stub(sandbox.root.join("agent.sock"));
     let db = Arc::new(Db::open_test().expect("open test DB"));
+    spawn_state_apply_stub(sandbox.root.join("agent.sock"), db.clone());
     let store = Arc::new(StateStore::new(StateStoreConfig {
         root: sandbox.root.clone(),
         state_gid: None,
@@ -18547,6 +18659,11 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
+    // The host restores the archive as a job, which the start names; its end is the restore's.
+    assert_eq!(started["cpanelImport"]["state"], json!("importing"));
+    assert_eq!(started["job"]["kind"], json!("restore.cpanel-import"));
+    assert_eq!(started["job"]["status"], json!("succeeded"), "{started}");
+    assert_eq!(started["job"]["result"]["home"]["compared"], json!(true));
     let made: Vec<_> = store
         .list_plans(Some(None))
         .unwrap()
@@ -19221,6 +19338,198 @@ async fn an_import_whose_kept_password_is_not_saved_fails_and_removes_the_accoun
             .contains("the partial account was removed"),
         "{rec}"
     );
+}
+
+#[tokio::test]
+async fn a_certificate_request_answers_its_job_which_ends_with_the_issued_certificate() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    fs::write(fix._sandbox.root.join("ssl-issue-host"), "").unwrap();
+    let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
+    let request = json!({ "domain": "alice.example.test" });
+    // Root on the server surface and the account on its own panel start the same job.
+    for ep in [EntryPoint::Xwhm, EntryPoint::Xpanel] {
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let user = if ep == EntryPoint::Xwhm {
+            "root"
+        } else {
+            "alice"
+        };
+        let (_, rc, rx, _) = sign_in(&fix, ep, user);
+        let (cookie, csrf) = (rc.unwrap(), rx);
+        let (st, started) = authed_request(
+            &router,
+            ep,
+            Method::POST,
+            "/api/accounts/alice/certificates",
+            &cookie,
+            csrf.as_deref(),
+            Some(request.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{ep:?}: {started}");
+        let job = &started["job"];
+        assert_eq!(job["kind"], json!("ssl.issue"));
+        assert_eq!(job["accountId"], json!(alice.id));
+        assert_eq!(job["status"], json!("succeeded"), "{started}");
+        assert_eq!(job["result"]["outcome"], json!("issued"));
+        assert_eq!(job["result"]["domain"], json!("alice.example.test"));
+        // Each surface reads the job it started where its pages follow it.
+        let path = match ep {
+            EntryPoint::Xwhm => format!("/api/jobs/{}", job["id"].as_str().unwrap()),
+            _ => format!("/api/account/jobs/{}", job["id"].as_str().unwrap()),
+        };
+        let (st, read) = authed_request(
+            &router,
+            ep,
+            Method::GET,
+            &path,
+            &cookie,
+            csrf.as_deref(),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{read}");
+        assert_eq!(read["job"]["result"], job["result"]);
+    }
+    assert_eq!(
+        agent_log(&fix)
+            .matches(r#"POST /accounts/alice/certificates/issue HTTP/1.1 {"domain":"alice.example.test"}"#)
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_import_whose_restore_is_refused_or_fails_removes_the_account_and_says_so() {
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let archive = cpanel_archive();
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (rc.unwrap(), rx);
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &whm,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                &cookie,
+                csrf.as_deref(),
+                body,
+            )
+            .await
+        }
+    };
+    let record = |id: String| {
+        let call = &call;
+        async move {
+            let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+            ws["cpanelImports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id.as_str())
+                .cloned()
+                .unwrap()
+        }
+    };
+    // An archive uploaded and reviewed for `target`, and the path of its record.
+    let reviewed = |target: &'static str| {
+        let (call, archive, record) = (&call, &archive, &record);
+        async move {
+            let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": target });
+            let (st, init) = call(
+                Method::POST,
+                "/api/transfers/cpanel-imports".into(),
+                Some(create),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED, "{init}");
+            let id = init["cpanelImport"]["id"].as_str().unwrap().to_owned();
+            let data = base64::engine::general_purpose::STANDARD.encode(archive);
+            let item = format!("/api/transfers/cpanel-imports/{id}");
+            let (st, put) = call(
+                Method::PUT,
+                item.clone(),
+                Some(json!({ "offset": 0, "data": data })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{put}");
+            let mut review = Value::Null;
+            for _ in 0..200 {
+                review = record(id.clone()).await;
+                if review["state"] == "review" || review["state"] == "failed" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert_eq!(review["state"], json!("review"), "{review}");
+            (id, item, review)
+        }
+    };
+    let import = |review: Value| json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id });
+    let refusal = fix._sandbox.root.join("cpanel-restore-refusal");
+    let store = &fix.base_state.store;
+
+    // The host refuses the restore before it begins: the request answers the refusal at once.
+    let (id, item, review) = reviewed("bobref").await;
+    fs::write(
+        &refusal,
+        json!({ "code": "PRECONDITION_FAILED", "detail": "the cPanel archive is not on this server", "details": { "restoreStarted": false } }).to_string(),
+    )
+    .unwrap();
+    let (st, refused) = call(Method::PATCH, item, Some(import(review))).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["details"]["restoreStarted"], json!(false));
+    assert_eq!(refused["details"]["verificationRequired"], json!(true));
+    assert!(refused.get("job").is_none(), "{refused}");
+    let rec = record(id).await;
+    assert_eq!(rec["state"], json!("failed"), "{rec}");
+    assert!(
+        rec["error"]
+            .as_str()
+            .unwrap()
+            .contains("the cPanel archive is not on this server; the partial account was removed"),
+        "{rec}"
+    );
+    assert!(store.get_account("bobref").unwrap().is_none());
+
+    // The restore fails once it began: the start answers its job, which ends failed, and the
+    // record says why once the account is removed.
+    let (id, item, review) = reviewed("bobfail").await;
+    fs::write(
+        &refusal,
+        json!({ "code": "PRECONDITION_FAILED", "detail": "the restored home differs from the archive" }).to_string(),
+    )
+    .unwrap();
+    let (st, started) = call(Method::PATCH, item, Some(import(review))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["cpanelImport"]["state"], json!("importing"));
+    assert_eq!(started["job"]["kind"], json!("restore.cpanel-import"));
+    assert_eq!(started["job"]["status"], json!("failed"), "{started}");
+    assert_eq!(
+        started["job"]["failure"]["code"],
+        json!("PRECONDITION_FAILED")
+    );
+    let mut rec = Value::Null;
+    for _ in 0..200 {
+        rec = record(id.clone()).await;
+        if rec["state"] != "importing" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(rec["state"], json!("failed"), "{rec}");
+    assert!(
+        rec["error"].as_str().unwrap().contains(
+            "the restored home differs from the archive; the partial account was removed"
+        ),
+        "{rec}"
+    );
+    assert!(store.get_account("bobfail").unwrap().is_none());
+    fs::write(&refusal, "").unwrap();
 }
 
 /// A HestiaCP account backup: a plain tar whose site and mail are archives of their own.
@@ -24042,6 +24351,18 @@ async fn an_account_cannot_change_or_delete_a_neighbours_cron_job() {
 }
 
 /// Saves the job a fake agent answers it started, as the real agent saves it in the shared table.
+/// Waits up to four seconds for `done`, which work the API goes on with after its reply makes
+/// true.
+async fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..200 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    done()
+}
+
 fn seed_agent_job(fix: &TestFixture, id: &str, kind: &str, account_id: Option<&str>) {
     xpanel_db::repos::jobs::enqueue_durable_job(
         fix.base_state.db.as_ref().unwrap(),
@@ -24124,6 +24445,62 @@ async fn panel_snapshot_restore_and_delete_reach_their_agent_routes_and_never_sn
         !before.contains("POST /host/panel-backups HTTP"),
         "no snapshot was taken: {before}"
     );
+}
+
+#[tokio::test]
+async fn compress_and_extract_answer_their_jobs_and_other_file_operations_answer_at_once() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap();
+    let compress = "5b0c2d4e-1f3a-4c5b-8d6e-7f8091a2b3c4";
+    let extract = "6c1d3e5f-2a4b-4d6c-9e7f-8091a2b3c4d5";
+    // The agent saves each archive run in the shared jobs table once the helper's checks pass.
+    seed_agent_job(&fix, compress, "files.compress", Some(alice.id.as_str()));
+    seed_agent_job(&fix, extract, "files.extract", Some(alice.id.as_str()));
+    let req = |path: &'static str, body: Value| {
+        let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &router,
+                EntryPoint::Xpanel,
+                Method::POST,
+                path,
+                &cookie,
+                Some(&csrf),
+                Some(body),
+            )
+            .await
+        }
+    };
+
+    let (st, res) = req(
+        "/api/accounts/alice/files",
+        json!({ "op": "compress", "paths": ["public_html"], "destination": "site.tar.gz" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], json!(compress));
+    assert_eq!(res["job"]["kind"], json!("files.compress"));
+    assert_eq!(res["job"]["accountId"], json!(alice.id));
+
+    let (st, res) = req(
+        "/api/accounts/alice/files",
+        json!({ "op": "extract", "path": "site.tar.gz", "destination": "restored" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], json!(extract));
+    assert_eq!(res["job"]["kind"], json!("files.extract"));
+
+    let (st, res) = req(
+        "/api/accounts/alice/files",
+        json!({ "op": "list", "path": "public_html" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert!(res.get("job").is_none(), "{res}");
 }
 
 #[tokio::test]
@@ -27940,6 +28317,12 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let (st, started) = root(Method::PATCH, item.clone(), Some(run.clone())).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
     assert_eq!(started["session"]["state"], json!("applying"));
+    // The run is a job the CLI and the pages follow; it stops between two accounts.
+    let run_job = started["job"]["id"].as_str().unwrap().to_owned();
+    assert!(Uuid::parse_str(&run_job).is_ok(), "{started}");
+    assert_eq!(started["job"]["kind"], json!("transfer.run"));
+    assert_eq!(started["job"]["cancellable"], json!(true));
+    assert_eq!(started["session"]["job"], json!(run_job));
     let mut session = Value::Null;
     for _ in 0..400 {
         let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
@@ -27952,6 +28335,35 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let s = &session["session"];
     assert_eq!(s["state"], json!("completed"), "{session}");
     assert_eq!(s["progress"]["carol"]["phase"], json!("done"), "{session}");
+    // The job ended with the run: its meter counts the moved accounts, its result says what moved.
+    let (st, read) = root(Method::GET, format!("/api/jobs/{run_job}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{read}");
+    let ended = &read["job"];
+    assert_eq!(ended["status"], json!("succeeded"), "{read}");
+    assert_eq!(
+        (
+            &ended["meter"]["done"],
+            &ended["meter"]["total"],
+            &ended["meter"]["unit"]
+        ),
+        (&json!(1), &json!(1), &json!("accounts")),
+        "{read}"
+    );
+    assert_eq!(
+        ended["result"],
+        json!({ "state": "completed", "moved": 1, "failed": 0, "accounts": 1 })
+    );
+    let (st, body) = root(
+        Method::POST,
+        format!("/api/jobs/{run_job}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "a finished run does not stop: {body}"
+    );
     assert_eq!(s["progress"]["carol"]["bytes"], json!(2048), "{session}");
     assert!(
         s["progress"]["carol"]["phaseStartedAt"].is_string(),
@@ -28101,6 +28513,51 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
         s["results"]["carol"] = json!({ "createdAccountId": left });
     }
     fs::write(&file, saved.to_string()).unwrap();
+    // The finished job's session runs again: a stop of that job reaches no other run.
+    let (st, body) = root(
+        Method::POST,
+        format!("/api/jobs/{run_job}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    // A stop of the running run's job is the run's own stop after its current account.
+    let running = Uuid::new_v4().to_string();
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        &db,
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some(running.clone()),
+            kind: "transfer.run".into(),
+            actor: "root".into(),
+            detail: BTreeMap::from([
+                ("session".to_owned(), session["session"]["id"].clone()),
+                ("cancellable".to_owned(), json!(true)),
+            ]),
+            max_attempts: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    xpanel_db::repos::jobs::update_job_progress(&db, &running, 0, None).unwrap();
+    for s in saved["sessions"].as_array_mut().into_iter().flatten() {
+        assert!(s["stopRequestedAt"].is_null());
+        s["job"] = json!(running);
+    }
+    fs::write(&file, saved.to_string()).unwrap();
+    let (st, body) = root(
+        Method::POST,
+        format!("/api/jobs/{running}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["job"]["id"], json!(running));
+    assert_eq!(body["job"]["cancelRequested"], json!(true), "{body}");
+    let stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(
+        stored["sessions"][0]["stopRequestedAt"].is_string(),
+        "{stored}"
+    );
     let (_, listed) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
     let stopped = listed["sessions"]
         .as_array()
@@ -28112,6 +28569,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     assert_eq!(stopped["session"]["state"], json!("failed"), "{stopped}");
     let (st, body) = root(Method::PATCH, item.clone(), Some(json!({ "expectedRevision": stopped["revision"], "action": "retry", "digest": reviewed["digest"] }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let retried = body["job"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        retried != run_job && retried != running,
+        "a retry is a job of its own: {body}"
+    );
     let mut resumed = Value::Null;
     for _ in 0..400 {
         let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
@@ -29259,6 +29721,39 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         .expect("read alice")
         .expect("alice exists");
     std::fs::write(fix._sandbox.root.join("application-account"), &alice.id).unwrap();
+    // The agent saves each change's job in the shared jobs table; these ended as the test needs.
+    let ended = |id: &str, kind: &str, status: xpanel_db::repos::jobs::JobStatus, detail: Value| {
+        let db = fix.base_state.db.as_ref().unwrap();
+        seed_agent_job(&fix, id, kind, Some(&alice.id));
+        let detail: BTreeMap<String, Value> = serde_json::from_value(detail).unwrap();
+        let error = (status == xpanel_db::repos::jobs::JobStatus::Failed)
+            .then_some("the application files did not read back as planned");
+        xpanel_db::repos::jobs::finish_job(db, id, status, error, None, Some(&detail)).unwrap();
+    };
+    let done = xpanel_db::repos::jobs::JobStatus::Succeeded;
+    let changed = |version: &str| json!({ "result": { "application": { "appId": "demo", "version": version }, "retired": null } });
+    ended(
+        APP_INSTALL_JOB,
+        "application.install",
+        done,
+        changed("1.0.0"),
+    );
+    ended(APP_UPDATE_JOB, "application.update", done, changed("1.1.0"));
+    ended(
+        APP_REMOVE_JOB,
+        "application.remove",
+        done,
+        json!({ "result": { "application": { "appId": "demo", "version": null },
+            "retired": { "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" } } }),
+    );
+    ended(
+        APP_BROKEN_JOB,
+        "application.install",
+        xpanel_db::repos::jobs::JobStatus::Failed,
+        json!({ "failure": { "status": 503, "code": "SERVICE_UNAVAILABLE",
+            "message": "the application files did not read back as planned",
+            "detail": { "stateChanged": false, "reason": "application_readback_unverified", "recovery": "restored" } } }),
+    );
     store
         .server_settings()
         .write_json(
@@ -29349,15 +29844,16 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
     assert!(!agent_log(&fix).contains("POST /accounts/alice/applications/jobs"));
 
     // The agent names the database; the API creates it with its own user, then the install runs
-    // with a generated password that only the agent request carries.
+    // as a job with a generated password that only the agent request carries.
     let (st, res) = call(
         Method::POST,
         "/api/account/applications/jobs".into(),
         Some(install("demo")),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["job"]["status"], "succeeded");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], APP_INSTALL_JOB);
+    assert_eq!(res["job"]["kind"], "application.install");
     assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), false)]);
     assert_eq!(users(), vec!["alice_appdeadbeef".to_owned()]);
     let log = agent_log(&fix);
@@ -29391,7 +29887,7 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         "the database is applied to the host"
     );
 
-    // A removal moves the database it retired to the trash and deletes its user.
+    // Once its job ends, a removal moves the database it retired to the trash and deletes its user.
     let remove = json!({ "domainId": "dom-1", "path": "blog", "action": "remove", "appId": "demo",
         "expectedRevision": "c".repeat(64), "expectedCatalogRevision": "d".repeat(64) });
     let (st, res) = call(
@@ -29400,13 +29896,17 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(remove),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["job"]["detail"]["databaseRetired"], true);
-    assert!(res.get("retired").is_none());
-    assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), true)]);
-    assert!(users().is_empty());
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["result"]["retired"]["name"], "alice_appdeadbeef");
+    assert!(
+        eventually(|| dbs() == vec![("alice_appdeadbeef".to_owned(), true)] && users().is_empty())
+            .await,
+        "{:?} {:?}",
+        dbs(),
+        users()
+    );
 
-    // An install that did not happen purges the database created for it.
+    // An install whose job failed with its files restored purges the database created for it.
     store
         .delete_database(
             &store.list_databases(Some(&alice.id)).unwrap()[0].id,
@@ -29419,10 +29919,11 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(install("broken")),
     )
     .await;
-    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
-    assert_eq!(res["details"]["reason"], "application_readback_unverified");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["status"], "failed");
+    assert_eq!(res["job"]["failure"]["detail"]["recovery"], "restored");
     assert!(
-        dbs().is_empty() && users().is_empty(),
+        eventually(|| dbs().is_empty() && users().is_empty()).await,
         "{:?} {:?}",
         dbs(),
         users()
@@ -29511,7 +30012,8 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(update("e".repeat(64))),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], APP_UPDATE_JOB);
     assert_eq!(res["job"]["kind"], "application.update");
     let log = agent_log(&fix);
     assert!(
@@ -29538,7 +30040,8 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(deploy),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], APP_INSTALL_JOB);
     assert_eq!(res["job"]["kind"], "application.install");
     assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), false)]);
 }

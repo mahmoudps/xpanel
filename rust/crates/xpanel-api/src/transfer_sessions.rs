@@ -179,6 +179,9 @@ pub(crate) struct Session {
     /// A live transfer: after the first copy the source is frozen, synced again and cut over.
     #[serde(default)]
     pub live: bool,
+    /// The jobs-table row of the last run, which `/api/jobs/{id}` and the CLI follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 /// One account of a run: pending, exporting, copying, importing, reconciling, then for a live
@@ -1144,6 +1147,10 @@ pub(crate) fn project(s: &Session) -> Value {
     })
 }
 
+/// Why a run that a restart stopped failed.
+pub(crate) const INTERRUPTED: &str =
+    "the transfer was interrupted by a restart; review the accounts it reached";
+
 pub(crate) const LIVE_REVIEW: &str = "Live transfer unconfirmed. The destination was kept. Check DNS, mail and new writes on both servers before starting a new transfer.";
 
 pub(crate) fn requires_recovery(s: &Session) -> bool {
@@ -1221,7 +1228,7 @@ fn settle(sessions: &mut [Session]) -> Vec<String> {
         } else if s.live {
             "the transfer was interrupted by a restart; review the accounts it reached, here and on the source, where one may stay suspended for its move".to_owned()
         } else {
-            "the transfer was interrupted by a restart; review the accounts it reached".to_owned()
+            INTERRUPTED.to_owned()
         });
     }
     settled
@@ -1356,6 +1363,7 @@ pub(crate) fn create(store: &StateStore, caller: &CallerContext, body: &Value) -
         results: BTreeMap::new(),
         stop_requested_at: None,
         live,
+        job: None,
     };
     let _guard = lock()?;
     let mut all = read_all(store)?;
@@ -1798,6 +1806,7 @@ mod tests {
             results: BTreeMap::new(),
             stop_requested_at: None,
             live: false,
+            job: None,
         }
     }
 

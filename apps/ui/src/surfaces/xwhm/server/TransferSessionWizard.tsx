@@ -20,7 +20,6 @@ import { useLiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { extractErrorInfo, formatCount } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import type { Meter } from '../../../lib/jobs.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -31,7 +30,6 @@ export interface TransferAccountProgress {
   readonly phaseStartedAt?: string
   readonly bytes?: number
   readonly copied?: number
-  readonly meter?: Meter
   readonly history?: readonly { readonly at: string; readonly phase: string; readonly error?: string }[]
 }
 
@@ -149,6 +147,8 @@ export interface TransferSessionEntry {
     readonly progress?: Readonly<Record<string, TransferAccountProgress>>
     readonly results?: Readonly<Record<string, TransferAccountResult>>
     readonly log?: readonly { readonly at: string; readonly event: string; readonly detail: string }[]
+    /** The job of the last run, which carries its progress. */
+    readonly job?: string
   }
   readonly revision: string
   readonly digest: string | null

@@ -1,4 +1,4 @@
-import { RotateCcw, Square } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   Bdi,
@@ -17,18 +17,15 @@ import { apiPatch } from '../../../lib/api-client.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
-import { translate, useI18n } from '../../../lib/i18n.tsx'
-import { ProgressMeter } from '../../../components/ProgressMeter.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import { useJob } from '../../../lib/jobs.ts'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
 import { extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 import type { TransferAccountProgress, TransferRevertImpact, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
 import './messages.ts'
 
 // Final states of a run; a session in one of them can be removed.
 export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
-
-// An account between its first and its final phase; its meter shows above the table.
-const moving = (progress: TransferAccountProgress | null): boolean =>
-  Boolean(progress && !['pending', 'done', 'failed'].includes(progress.phase))
 
 export function sessionStateTone(state: string): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
   if (state === 'completed') return 'ok'
@@ -102,11 +99,14 @@ interface TransferRunPanelProps {
   readonly onChanged: () => Promise<void>
 }
 
-/** One run as it moves: each account's phase, what was copied and checked, with stop, retry and revert. */
+/**
+ * One run as it moves: its job's meter with its stop, then each account's phase, what was copied
+ * and checked, with retry and revert.
+ */
 export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelProps) {
   const { pushToast } = useToast()
-  const { t } = useI18n()
   const { session, summary } = entry
+  const { data: job } = useJob(session.job ?? null)
   const [busy, setBusy] = useState(false)
   const [revertPreview, setRevertPreview] = useState<TransferRevertImpact | null>(null)
   const errorTitle = translate(locale, 'xwhmServer.transferRunPanel.actionNotDone')
@@ -158,15 +158,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     }))
   }, [session.progress, session.results])
 
-  const counts = useMemo(() => {
-    const phases = rows.map(r => r.progress?.phase ?? 'pending')
-    return {
-      done: phases.filter(p => p === 'done').length,
-      failed: phases.filter(p => p === 'failed').length,
-      total: rows.length,
-    }
-  }, [rows])
-  const left = counts.total - counts.done
+  const left = rows.filter(r => r.progress?.phase !== 'done').length
   // What the run did about PHP versions this server lacked; a retry repeats a line, shown once.
   const phpNotes = useMemo(
     () => [...new Set((session.log ?? []).filter(e => e.event === 'php').map(e => e.detail))],
@@ -293,17 +285,6 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         actions={
           <div className="inline-flex flex-wrap items-center gap-2">
             <StatusBadge tone={sessionStateTone(session.state)} label={stateLabel(locale, session.state)} />
-            {session.state === 'applying' && (
-              <Button
-                variant="secondary"
-                size="sm"
-                leadingIcon={<Square className="size-4" />}
-                disabled={busy}
-                onClick={() => void act({ action: 'stop', expectedRevision: entry.revision }, translate(locale, 'xwhmServer.common.stopRequested'))}
-              >
-                {translate(locale, 'xwhmServer.transferRunPanel.stopAfterCurrentAccount')}
-              </Button>
-            )}
             {canRetry && (
               <Button
                 variant="primary"
@@ -323,14 +304,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         }
       />
       <CardBody className="space-y-4">
-        <p role="status" className="text-sm text-text-2 tabular-nums">
-          {translate(locale, counts.failed ? 'xwhmServer.transferRunPanel.accountsMovedFailed' : 'xwhmServer.transferRunPanel.accountsMoved', {
-            done: formatCount(counts.done, locale),
-            total: formatCount(counts.total, locale),
-            failed: formatCount(counts.failed, locale),
-          })}
-          {session.state === 'applying' && ` ${translate(locale, 'xwhmServer.transferRunPanel.viewUpdatesEachAccountMoves')}`}
-        </p>
+        {job && <JobProgress job={job} />}
         {phpNotes.length > 0 && (
           <ul className="space-y-1 p-0 list-none text-sm text-text-2">
             {phpNotes.map(note => <li key={note}>{note}</li>)}
@@ -338,15 +312,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         )}
         {recovery ? (
           <ErrorState message={translate(locale, 'xwhmServer.transferRunPanel.retryBlockedDnsMailMay')} />
-        ) : session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
-        {rows.filter(row => moving(row.progress)).map(row => (
-          <ProgressMeter
-            key={row.source}
-            title={t('progress.kind.transfer_account', { account: `\u2068${row.source}\u2069` })}
-            status="running"
-            meter={row.progress?.meter ?? null}
-          />
-        ))}
+        ) : !job && session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
         <DataTable
           rows={rows}
           columns={columns}

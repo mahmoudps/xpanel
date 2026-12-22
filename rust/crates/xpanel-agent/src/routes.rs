@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
+use xpanel_core::protocol::AccountFileRequest;
 use xpanel_core::{AccountStatus, ErrorCode, Limit, XpanelError};
 use xpanel_os::SupportedOs;
 use xpanel_os::web::XP_SSL_DIR;
@@ -1157,7 +1158,8 @@ async fn job_actor(state: &AgentAppState, headers: &HeaderMap, acc: &AccountReco
 }
 
 /// An account job's spec. `cancellable` marks work that stops at its next safe point when asked
-/// (an archive between its steps, a restore between databases); the rest runs to its end.
+/// (an archive between its steps, a database restore between databases, a home restore before
+/// its files are extracted); the rest runs to its end.
 fn account_job(
     kind: &'static str,
     acc: &AccountRecord,
@@ -3202,7 +3204,7 @@ async fn account_files_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -3214,7 +3216,7 @@ async fn account_files_handler(
     let raw_body: RawFileBody = parse_json_body(&body, &uri)?;
     let (file_req, _) = parse_file_request(raw_body).map_err(|e| RouteError::from_err(e, &uri))?;
     let envelope = list_envelope_key(&file_req);
-    let runner = state.file_runner.as_ref().ok_or_else(|| {
+    let runner = state.file_runner.clone().ok_or_else(|| {
         RouteError::from_err(
             xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -3231,15 +3233,108 @@ async fn account_files_handler(
     }
     let home_root = acc.account.home.clone();
     let disk_quota_mb = account_disk_limit(&state, &acc);
-    let outcome = runner
-        .execute_request(&acc, &home_root, disk_quota_mb, file_req)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let outcome = match envelope {
-        Some(key) => serde_json::json!({ key: outcome }),
-        None => outcome,
+    let job: Option<(_, _, &'static [&'static str], _)> = match &file_req {
+        AccountFileRequest::Compress { .. } => Some((
+            "files.compress",
+            "Create an archive for",
+            &["archive"],
+            None,
+        )),
+        AccountFileRequest::Extract { destination, .. } => Some((
+            "files.extract",
+            "Extract an archive for",
+            &["extract"],
+            Some(destination.clone()),
+        )),
+        _ => None,
     };
-    Ok(json_no_store(StatusCode::OK, &outcome))
+    let Some((kind, summary, steps, extract_to)) = job else {
+        let outcome = runner
+            .execute_request(&acc, &home_root, disk_quota_mb, file_req)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let outcome = match envelope {
+            Some(key) => serde_json::json!({ key: outcome }),
+            None => outcome,
+        };
+        return Ok(json_no_store(StatusCode::OK, &outcome));
+    };
+
+    // The helper's own checks (names, paths, the destination, the scan against the quota) answer
+    // this request; the work after its first progress line runs as the job.
+    let (progress_tx, mut progress) = tokio::sync::watch::channel(None);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let feed = crate::account_files::ArchiveFeed {
+        progress: progress_tx,
+        stop: stop_rx,
+    };
+    let spec = account_job(kind, &acc, &caller.actor, summary, steps, true);
+    let mut run = tokio::spawn(async move {
+        runner
+            .execute_archive(&acc, &home_root, disk_quota_mb, file_req, feed)
+            .await
+    });
+    let ended = |joined: std::result::Result<xpanel_core::Result<serde_json::Value>, _>| {
+        joined.unwrap_or_else(|_| {
+            Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the archive run stopped unexpectedly",
+            ))
+        })
+    };
+    if progress.changed().await.is_err() {
+        let outcome = ended((&mut run).await).map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_no_store(StatusCode::OK, &outcome));
+    }
+    let first = progress.borrow_and_update().clone();
+    let work = async move {
+        crate::job_progress::phase(steps[0]);
+        if let Some(first) = first {
+            crate::account_files::report_progress(&first);
+        }
+        let mut stop = Some(stop_tx);
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                changed = progress.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if let Some(now) = progress.borrow_and_update().clone() {
+                        crate::account_files::report_progress(&now);
+                    }
+                }
+                _ = tick.tick(), if stop.is_some() => {
+                    if crate::job_progress::cancel_requested()
+                        && let Some(stop) = stop.take()
+                    {
+                        let _ = stop.send(());
+                    }
+                }
+            }
+        }
+        match ended(run.await) {
+            Ok(outcome) => {
+                // A stop asked after the helper's last stop point came too late: it finished.
+                crate::job_progress::finished_before_stop();
+                Ok(outcome)
+            }
+            // Stopped as asked: the staging entry is gone and nothing was published.
+            Err(e)
+                if crate::account_files::is_stopped(&e)
+                    && crate::job_progress::cancel_requested() =>
+            {
+                Ok(match extract_to {
+                    Some(destination) => {
+                        serde_json::json!({ "destination": destination, "entries": 0, "bytes": 0 })
+                    }
+                    None => serde_json::Value::Null,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 async fn account_directory_privacy_handler(
@@ -4242,7 +4337,7 @@ async fn account_certificate_issue_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -4268,22 +4363,29 @@ async fn account_certificate_issue_handler(
         .to_owned();
     let cert_id = payload
         .get("certificateId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let path = uri.path().to_string();
-    // A certificate request waits on the CA's validation, which outlasts the default timeout.
-    with_route_timeout(
-        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
-        path,
-        async move {
-            let row =
-                crate::autossl::issue_domain(&state, &acc.account.id, &domain, cert_id.as_deref())
-                    .await
-                    .map_err(|e| RouteError::from_err(e, &uri))?;
-            Ok(json_response(StatusCode::CREATED, &row))
-        },
-    )
-    .await
+        .and_then(serde_json::Value::as_str);
+    let request = crate::autossl::prepare_issue(&state, &acc.account.id, &domain, cert_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let actor = job_actor(&state, &headers, &acc).await;
+    // The request waits on the CA's validation, so it runs as a job whose result is the row.
+    let spec = account_job(
+        "ssl.issue",
+        &acc,
+        &actor,
+        "Issue a certificate for a domain of",
+        crate::autossl::ISSUE_STEPS,
+        false,
+    );
+    let work = {
+        let state = state.clone();
+        async move { crate::autossl::issue(&state, request).await }
+    };
+    let started = start_job(&state, permit, spec, &uri, work).await;
+    // A job that never started gives the AutoSSL slot back; a started one does at its end.
+    if started.is_err() {
+        crate::autossl::finish_run();
+    }
+    started
 }
 
 async fn account_certificates_handler(
@@ -4590,7 +4692,7 @@ async fn account_backup_restore_handler(
         &caller.actor,
         "Restore the home of",
         &["recovery", "files", "verify"],
-        false,
+        true,
     );
     let work = {
         let state = state.clone();
@@ -4653,6 +4755,7 @@ async fn account_backup_components_handler(
             &["databases"][..],
             true,
         )),
+        // Mail is extracted in one archive run (two for a differential), so it cannot stop part way.
         "restore" => Some(("restore.mail", "Restore mail of", &[][..], false)),
         _ => None,
     };
@@ -4754,6 +4857,7 @@ async fn restore_files(
             &job_actor(state, headers, &acc).await,
             "Restore files of",
             &[],
+            // One archive run (two for a differential) writes the files; no safe stop within it.
             false,
         ))
     } else {
@@ -9699,13 +9803,16 @@ async fn account_applications_handler(
     Ok(json_no_store(StatusCode::OK, &view))
 }
 
-/// Runs one reviewed application change of `acc` to the end.
-async fn run_application_change(
-    state: &AgentAppState,
-    acc: &crate::ports::AccountRecord,
+/// Checks one reviewed application change of `acc` at once and runs it as a job, which cannot
+/// be stopped: from its snapshot on, only recovery may put the files back.
+async fn start_application_change(
+    state: &Arc<AgentAppState>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    acc: crate::ports::AccountRecord,
+    actor: String,
     body: &serde_json::Value,
     uri: &Uri,
-) -> RouteResult<serde_json::Value> {
+) -> RouteResult<Response> {
     use crate::site_applications as apps;
     if acc.account.status != xpanel_core::AccountStatus::Active {
         return Err(RouteError::from_err(
@@ -9728,16 +9835,22 @@ async fn run_application_change(
             )
         })?;
     let target =
-        apps::target(acc, &domain, &change.path).map_err(|e| RouteError::from_err(e, uri))?;
-    apps::run_change(
-        &apps::Runner::Account(Box::new(acc.clone())),
-        &Default::default(),
-        acc,
-        &target,
-        change,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, uri))
+        apps::target(&acc, &domain, &change.path).map_err(|e| RouteError::from_err(e, uri))?;
+    let runner = apps::Runner::Account(Box::new(acc.clone()));
+    let paths = crate::site_software::CatalogPaths::default();
+    let checked = apps::check_change(&runner, &paths, &acc, &target, change)
+        .await
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    let spec = crate::job_progress::JobSpec {
+        kind: checked.kind(),
+        account_id: Some(acc.account.id.clone()),
+        actor,
+        summary: checked.summary(),
+        steps: checked.steps(),
+        cancellable: false,
+    };
+    let work = async move { apps::run_change(&runner, &paths, &acc, checked).await };
+    start_job(state, permit, spec, uri, work).await
 }
 
 async fn account_applications_jobs_handler(
@@ -9748,7 +9861,7 @@ async fn account_applications_jobs_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
         &state,
         peer.as_deref(),
@@ -9759,8 +9872,8 @@ async fn account_applications_jobs_handler(
     )
     .await?;
     let body = parse_json_value(&body, &uri)?;
-    let out = run_application_change(&state, &acc, &body, &uri).await?;
-    Ok(json_no_store(StatusCode::OK, &out))
+    let actor = job_actor(&state, &headers, &acc).await;
+    start_application_change(&state, permit, acc, actor, &body, &uri).await
 }
 
 async fn account_applications_recover_handler(
@@ -9887,13 +10000,12 @@ async fn host_site_software_jobs_handler(
     uri: Uri,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let body = parse_json_value(&body, &uri)?;
     let domain_id = body["domainId"].as_str().unwrap_or_default().to_owned();
     let (acc, _) = application_site(&state, &domain_id, &uri)?;
-    let out = run_application_change(&state, &acc, &body, &uri).await?;
-    Ok(json_no_store(StatusCode::OK, &out))
+    start_application_change(&state, permit, acc, caller.actor, &body, &uri).await
 }
 
 /// Whether git is installed; repositories and their releases are the API's saved state.
@@ -11222,7 +11334,10 @@ async fn transfers_inbox_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Restores a reviewed cPanel archive into the account the panel created from its plan.
+/// Restores a reviewed cPanel archive into the account the panel created from its plan: what
+/// can be refused is refused at once, then the restore runs as a `restore.cpanel-import` job
+/// (`202 {"job": …}`) whose result is the restore's reply. One job restores one account whole; a
+/// failure leaves the API to remove that account, so the job is not stopped halfway.
 async fn transfers_cpanel_restore_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -11231,11 +11346,11 @@ async fn transfers_cpanel_restore_handler(
     Path(id): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let username = parsed
         .get("username")
@@ -11251,27 +11366,50 @@ async fn transfers_cpanel_restore_handler(
         .store
         .get_plan(&acc.account.plan_id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let files = plan
-        .as_ref()
-        .zip(state.file_runner.as_ref())
-        .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
-            runner,
-            account: &acc,
-            disk_quota_mb: acc.effective_resources(plan).disk_mb,
-        });
-    // The home and the databases of the account are extracted, compared and loaded here.
-    let out = crate::cpanel_import::restore(
-        &LinuxHostExecutor::for_account_data(),
+    let executor = LinuxHostExecutor::for_account_data();
+    let prepared = crate::cpanel_import::prepare_restore(
+        &executor,
         &state.store,
         &id,
         &acc,
-        &databases,
         &parsed,
-        files.as_ref(),
+        plan.is_some() && state.file_runner.is_some(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let spec = account_job(
+        "restore.cpanel-import",
+        &acc,
+        &caller.actor,
+        "Restore the imported archive into",
+        crate::cpanel_import::RESTORE_STEPS,
+        false,
+    );
+    let work = {
+        let state = state.clone();
+        async move {
+            let files = plan
+                .as_ref()
+                .zip(state.file_runner.as_ref())
+                .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
+                    runner,
+                    account: &acc,
+                    disk_quota_mb: acc.effective_resources(plan).disk_mb,
+                });
+            // The home and the databases of the account are extracted, compared and loaded here.
+            crate::cpanel_import::restore(
+                &executor,
+                &id,
+                &acc,
+                &databases,
+                prepared,
+                &state.store,
+                files.as_ref(),
+            )
+            .await
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 fn uuid_path(id: &str, uri: &Uri) -> RouteResult<()> {

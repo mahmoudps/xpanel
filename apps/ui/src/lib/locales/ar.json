@@ -665,11 +665,19 @@
       "restore_mail": "استعادة البريد",
       "restore_databases": "استعادة قواعد البيانات",
       "restore_panel": "استعادة إعدادات اللوحة",
-      "transfer_account": "نقل الحساب {account}",
+      "transfer_run": "نقل الحسابات من خادم آخر",
       "backup_website": "نسخ احتياطي للموقع",
       "restore_website": "استعادة الموقع",
       "restore_website-extract": "نسخ الموقع إلى مجلد جديد",
-      "ssl_autossl_run": "تشغيل SSL التلقائي"
+      "ssl_autossl_run": "تشغيل SSL التلقائي",
+      "files_compress": "إنشاء أرشيف",
+      "files_extract": "فك ضغط أرشيف",
+      "restore_cpanel-import": "استعادة الأرشيف المستورد",
+      "ssl_issue": "طلب شهادة",
+      "application_install": "تثبيت تطبيق",
+      "application_update": "تحديث تطبيق",
+      "application_rollback": "إرجاع تطبيق إلى إصدار سابق",
+      "application_remove": "إزالة تطبيق"
     },
     "phase": {
       "waiting": "بانتظار انتهاء النسخ الجاري",
@@ -690,7 +698,23 @@
       "verifying": "فحص المواقع",
       "freezing": "تجميد المصدر",
       "syncing": "مزامنة آخر التغييرات",
-      "cutting-over": "التحويل"
+      "cutting-over": "التحويل",
+      "extract": "استخراج الملفات",
+      "check-archive": "فحص الأرشيف",
+      "unpack": "فك الأرشيف",
+      "certificates": "تثبيت شهادات الأرشيف",
+      "dkim": "مفاتيح توقيع البريد",
+      "cleanup": "نقل العناصر المحذوفة إلى سلة المهملات",
+      "names": "التحقق من أن الأسماء تشير إلى هذا الخادم",
+      "order": "الطلب والتحقق لدى جهة إصدار الشهادات",
+      "install": "تثبيت الشهادة",
+      "reload": "إعادة تحميل خادم الويب",
+      "release": "فحص الإصدار الموقّع",
+      "snapshot": "حفظ الملفات الحالية",
+      "apply": "كتابة ملفات التطبيق",
+      "readback": "فحص الملفات المكتوبة",
+      "commit": "اعتماد التغيير",
+      "recover": "استعادة الملفات السابقة"
     },
     "step": {
       "pending": "لم تبدأ",
@@ -705,7 +729,8 @@
       "files": "الملفات",
       "steps": "الخطوات",
       "domains": "النطاقات",
-      "mailboxes": "صناديق البريد"
+      "mailboxes": "صناديق البريد",
+      "items": "العناصر"
     },
     "of": "{done} من {total}",
     "item": "يعمل الآن على",
