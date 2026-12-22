@@ -117,7 +117,7 @@ async function checkNavigation(browser, surface, language, theme) {
     const heading = page.locator('.tg-group__toggle')
     const allTools = page.locator('.tg-home .tg-tool')
     // Compare the rendered destinations with the Rust catalog independently of the React manifest.
-    // The panel home and server information live in the information column. Mail has duplicate shortcuts.
+    // The panel home and server information live in the information bands. Mail has duplicate shortcuts.
     const directory = page.locator(surface === 'xpanel' ? '.tg-home .tg-tool, .tg-home .tg-panel__links a' : '.tg-home .tg-tool')
     const expected = surface === 'xpanel' ? [...canonical, '/account/password'].sort() : canonical
     await expect(directory).toHaveCount(expected.length)

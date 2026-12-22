@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { matchesToolSearch } from '../../lib/tool-search.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { passwordSettingsRoute } from '../../lib/password-settings.ts'
@@ -101,26 +101,78 @@ export function useMotionAfterFirstPaint(): 'on' | undefined {
   return on ? 'on' : undefined
 }
 
-// Ordered shortest-column packing: each item, in priority order, goes into the column that is
-// currently shortest (ties go to the inline-start column). The first row holds the first items,
-// no column keeps a hole, and no item is stretched.
-// `reserved` is the height already taken at the top of the last column (the home's information panels).
-export function packColumns<T>(items: readonly T[], heights: readonly number[], columns: number, gap: number, reserved = 0): T[][] {
-  const lanes = Array.from({ length: Math.max(1, Math.floor(columns)) }, () => ({ items: [] as T[], used: 0 }))
-  const last = lanes[lanes.length - 1]
-  if (last && reserved > 0) last.used = reserved + gap
-  items.forEach((item, index) => {
-    // Strict `<` keeps the earliest lane on a tie.
-    const lane = lanes.reduce((best, next) => (next.used < best.used ? next : best))
-    lane.used += (lane.items.length > 0 ? gap : 0) + (heights[index] ?? 0)
-    lane.items.push(item)
-  })
-  return lanes.map(lane => lane.items)
+// Tiles stand two in a row in every column, so a section's height follows from how many tools it has: its heading
+// (50px), then 48px for each row and 21px around them. tools-grid.css draws exactly this.
+const TILES_IN_ROW = 2
+export const SECTION_GAP = 16
+export function sectionHeight(tools: number, open: boolean): number {
+  return open ? 71 + 48 * Math.ceil(tools / TILES_IN_ROW) : 50
 }
 
-// How many columns of at least `minWidth` fit in `width` with `gap` between them.
-export function columnCount(width: number, minWidth: number, gap: number): number {
-  return Math.max(1, Math.floor((width + gap) / (minWidth + gap)))
+// Splits whose ends differ by less than this look equally level: the one closer to the catalog order is used.
+const LEVEL = 24
+// The information panels keep their column to themselves while it ends at most this far from the tools beside it.
+const PANELS_APART = 120
+
+/**
+ * Shares the sections out among the columns so that the columns end as close together as they can. Every split is
+ * compared, not one section placed after another. `heights` are in catalog order, `top` is the height of the panels at
+ * the head of the last column: no section stands under them unless the page would end too unevenly. The first section
+ * stays first, and each column keeps the catalog order. Answers the indexes of each column's sections.
+ */
+export function shareColumns(heights: readonly number[], columns: number, top: number): number[][] {
+  if (columns > 1 && top > 0) {
+    const tools = splitEvenly(heights, columns - 1, 0)
+    const ends = tools.map(indexes => indexes.reduce((end, index) => end + SECTION_GAP + (heights[index] ?? 0), -SECTION_GAP))
+    if (Math.max(...ends, top) - Math.min(...ends, top) <= PANELS_APART) return [...tools, []]
+  }
+  return splitEvenly(heights, columns, top)
+}
+
+function splitEvenly(heights: readonly number[], columns: number, top: number): number[][] {
+  // shortcut: compares columns^(sections - 1) splits, 19683 for ten sections in three columns; bound the search when a home has more than ten.
+  let level = Infinity
+  const splits: { readonly at: readonly number[]; readonly apart: number }[] = []
+  const at: number[] = []
+  const ends = Array.from({ length: columns }, (_, column) => (column === columns - 1 && top > 0 ? top : -SECTION_GAP))
+  const place = (index: number) => {
+    const height = heights[index]
+    if (height === undefined) {
+      const apart = Math.max(...ends) - Math.min(...ends)
+      if (apart > level + LEVEL) return
+      level = Math.min(level, apart)
+      splits.push({ at: [...at], apart })
+      return
+    }
+    for (let column = 0; column < (index === 0 ? 1 : columns); column++) {
+      at[index] = column
+      ends[column] = (ends[column] ?? 0) + SECTION_GAP + height
+      place(index + 1)
+      ends[column] = (ends[column] ?? 0) - SECTION_GAP - height
+    }
+    at.length = index
+  }
+  place(0)
+  // How often a reader who goes down the columns meets a section before one that precedes it in the catalog.
+  const moved = (split: readonly number[]) => split.reduce((sum, column, i) => sum + split.slice(i + 1).filter(later => later < column).length, 0)
+  const best = splits.filter(split => split.apart <= level + LEVEL)
+    .map(split => ({ ...split, moved: moved(split.at) }))
+    .sort((a, b) => a.moved - b.moved || a.apart - b.apart)[0]
+  return Array.from({ length: columns }, (_, column) => heights.flatMap((_height, index) => (best?.at[index] === column ? [index] : [])))
+}
+
+// Two columns from the width where the navigation leaves its drawer. Three from 1360px on: narrower than that, some
+// English tool names take three lines.
+const COLUMN_WIDTHS = ['(min-width: 960px)', '(min-width: 1360px)']
+function onColumnChange(listener: () => void): () => void {
+  const queries = COLUMN_WIDTHS.map(query => window.matchMedia(query))
+  for (const query of queries) query.addEventListener('change', listener)
+  return () => { for (const query of queries) query.removeEventListener('change', listener) }
+}
+const countColumns = () => 1 + COLUMN_WIDTHS.filter(query => window.matchMedia(query).matches).length
+
+export function useColumnCount(): number {
+  return useSyncExternalStore(onColumnChange, countColumns, () => 1)
 }
 
 // A first visit on a phone opens the first section of a long directory. Explicit choices,

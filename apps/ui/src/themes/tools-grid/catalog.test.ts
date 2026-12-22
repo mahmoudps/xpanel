@@ -4,7 +4,7 @@ import type { Surface } from '../../lib/types.ts'
 import { getSurfaceManifest } from '../../surfaces/manifests.ts'
 import { CORE_ROUTE_TOOLS, PANEL_INFO_PAGES, SURFACE_GROUPS, TOOLS_HOME_ROUTES } from './catalog.ts'
 import { GROUP_ICONS, TOOL_ICONS } from './icons.ts'
-import { columnCount, filterToolGroups, initialClosedGroups, packColumns, type ResolvedGroup } from './tools.ts'
+import { filterToolGroups, initialClosedGroups, type ResolvedGroup } from './tools.ts'
 
 const SURFACES: readonly Surface[] = ['xpanel', 'xwhm', 'xmail']
 
@@ -98,32 +98,5 @@ describe('filterToolGroups', () => {
   it('keeps a whole group when its name matches', () => {
     expect(filterToolGroups(groups, 'files')[0]?.tools).toHaveLength(1)
     expect(filterToolGroups(groups, 'nothing-here')).toEqual([])
-  })
-})
-
-describe('packColumns', () => {
-  it('puts the first items across the top row, then fills the shortest column in order', () => {
-    // Heights: a tall first item, then short ones that settle under the shorter columns.
-    expect(packColumns(['a', 'b', 'c', 'd', 'e', 'f'], [300, 60, 100, 60, 60, 60], 3, 16))
-      .toEqual([['a'], ['b', 'd', 'f'], ['c', 'e']])
-  })
-
-  it('sends ties to the inline-start column and keeps one column on narrow screens', () => {
-    expect(packColumns(['a', 'b', 'c'], [50, 50, 50], 2, 16)).toEqual([['a', 'c'], ['b']])
-    expect(packColumns(['a', 'b'], [50, 50], 0, 16)).toEqual([['a', 'b']])
-  })
-
-  it('fills the last column under the space reserved at its top', () => {
-    // 400px of information panels: the first groups go beside them, the last one under them.
-    expect(packColumns(['a', 'b', 'c', 'd'], [200, 200, 100, 100], 2, 16, 400))
-      .toEqual([['a', 'b', 'c'], ['d']])
-  })
-})
-
-describe('columnCount', () => {
-  it('fits whole columns of the minimum width', () => {
-    expect(columnCount(950, 280, 16)).toBe(3)
-    expect(columnCount(870, 280, 16)).toBe(2)
-    expect(columnCount(200, 280, 16)).toBe(1)
   })
 })

@@ -4,12 +4,13 @@ import { Bdi } from '../../components/Bdi.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
 import { Skeleton } from '../../components/Skeleton.tsx'
 import { apiGet, ApiError } from '../../lib/api-client.ts'
-import { PluginAnchor, usePluginLinks } from '../../surfaces/PluginLinks.tsx'
+import { PluginAnchor, usePluginLinks, type PluginLink } from '../../surfaces/PluginLinks.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../lib/formatters.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { AccountHomePayload, LimitValue } from '../../surfaces/xpanel/general/shared.tsx'
 import { OVERVIEW_VIEW } from './catalog.ts'
+import { ToolsHome } from './ToolsHome.tsx'
 
 const MIB = 1024 * 1024
 
@@ -52,10 +53,55 @@ function buildStats(data: AccountHomePayload | null, t: (key: string) => string,
   ]
 }
 
-// The account panel's right-hand column: General Information, then Statistics.
-export function AccountInfo() {
+// The heights of the panels, from what they hold: two facts and two statistics to a row, three plugins, and the lines a
+// notice needs at about 80 letters each. tools-grid.css draws exactly this; an Arabic line is 2px higher.
+const NOTICE_LETTERS = 80
+const PLUGINS_IN_ROW = 3
+const PANEL = 70
+const rows = (count: number, height: number, gap: number) => count * height + Math.max(0, count - 1) * gap
+
+export interface PanelContent {
+  readonly notices: readonly { readonly title: string; readonly body: string }[]
+  readonly plugins: number
+}
+
+export function panelsHeight({ notices, plugins }: PanelContent, locale: string): number {
+  const line = (height: number) => height + (locale === 'ar' ? 2 : 0)
+  const lines = (text: string) => Math.max(1, Math.ceil(text.length / NOTICE_LETTERS))
+  const notice = notices.reduce((sum, item) => sum + line(22) * lines(item.title) + 4 + line(20) * lines(item.body), 0)
+  const panels = [
+    ...(notices.length ? [PANEL + notice + (notices.length - 1) * 12] : []),
+    PANEL + rows(3, line(18) + 8 + line(22), 16) + 56,
+    ...(plugins ? [PANEL + rows(Math.ceil(plugins / PLUGINS_IN_ROW), 40, 8)] : []),
+    PANEL + rows(5, line(20) + 8 + line(20) + 8 + 8, 16),
+  ]
+  return panels.reduce((sum, height) => sum + height, 0) + (panels.length - 1) * 16
+}
+const ERROR_HEIGHT = 200
+
+// What the panels took on the last visit is reserved on the next, so the sections stand still while the data loads.
+const RESERVED_KEY = 'xpanel_tools_grid_panels'
+function readReserved(): number | null {
+  try {
+    return Number(window.localStorage.getItem(RESERVED_KEY)) || null
+  } catch {
+    return null
+  }
+}
+function keepReserved(height: number): void {
+  try {
+    window.localStorage.setItem(RESERVED_KEY, String(height))
+  } catch {
+    // Storage can be unavailable; the usual height is reserved then.
+  }
+}
+
+/**
+ * The account's tools home. Its panels report their content together once both reads have answered; until then the
+ * height of the last visit is reserved. A later live update changes a panel, never the columns of the tools beside it.
+ */
+export function AccountHome() {
   const { locale, t } = useI18n()
-  const { me } = useAuth()
   const plugins = usePluginLinks()
   const [data, setData] = useState<AccountHomePayload | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -77,17 +123,47 @@ export function AccountInfo() {
     return () => controller.abort()
   }, [load])
 
+  const state = error ? 'error' : data && plugins ? 'read' : 'reserved'
+  const [reserved, setReserved] = useState(() => ({ state: 'reserved', height: readReserved() ?? panelsHeight({ notices: [], plugins: 0 }, locale) }))
+  if (state !== 'reserved' && reserved.state !== state) {
+    const notices = (data?.announcements ?? []).map(item => ({ title: item.title[locale] || item.title.en, body: item.body[locale] || item.body.en }))
+    setReserved({ state, height: state === 'error' ? ERROR_HEIGHT : panelsHeight({ notices, plugins: plugins?.length ?? 0 }, locale) })
+  }
+
+  useEffect(() => {
+    if (reserved.state === 'read') keepReserved(reserved.height)
+  }, [reserved])
+
+  return (
+    <ToolsHome
+      title={t('toolsGrid.homeTitle')}
+      aside={<AccountInfo data={state === 'read' ? data : null} plugins={plugins ?? []} error={error} onRetry={() => load()} />}
+      asideHeight={reserved.height}
+    />
+  )
+}
+
+// The panels at the head of the last column: notices, General Information, Statistics, then the plugins.
+function AccountInfo({ data, plugins, error, onRetry }: {
+  readonly data: AccountHomePayload | null
+  readonly plugins: readonly PluginLink[]
+  readonly error: string | null
+  readonly onRetry: () => Promise<void>
+}) {
+  const { locale, t } = useI18n()
+  const { me } = useAuth()
+
   if (error) {
     return (
       <section className="tg-panel" aria-labelledby="tg-info-general">
         <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
-        <ErrorState message={error} onRetry={() => load()} />
+        <ErrorState message={error} onRetry={onRetry} />
       </section>
     )
   }
 
-  // The first load shows the same panels with the values left out: the tools home packs its
-  // columns by height, so a shorter placeholder would move the tool groups when the data comes.
+  // The first load shows the same panels with the values left out: a shorter placeholder would move
+  // the sections under them when the data comes.
   const bytes = (value: number) => formatBytes(value, locale)
   const count = (value: number) => formatNumber(value, locale)
   const stats = buildStats(data, t, bytes, count)
@@ -135,15 +211,6 @@ export function AccountInfo() {
         </ul>
       </section>
 
-      {plugins.length > 0 && (
-        <section className="tg-panel" aria-labelledby="tg-info-plugins">
-          <h2 id="tg-info-plugins" className="tg-panel__title">{t('toolsGrid.info.plugins')}</h2>
-          <ul className="tg-panel__links">
-            {plugins.map(link => <li key={`${link.plugin}/${link.id}`}><PluginAnchor link={link} className="gap-2" /></li>)}
-          </ul>
-        </section>
-      )}
-
       <section className="tg-panel" aria-labelledby="tg-info-stats" aria-busy={!data}>
         <h2 id="tg-info-stats" className="tg-panel__title">{t('toolsGrid.info.statistics')}</h2>
         <ul className="tg-stats">
@@ -189,6 +256,15 @@ export function AccountInfo() {
           })}
         </ul>
       </section>
+
+      {data && plugins.length > 0 && (
+        <section className="tg-panel" aria-labelledby="tg-info-plugins">
+          <h2 id="tg-info-plugins" className="tg-panel__title">{t('toolsGrid.info.plugins')}</h2>
+          <ul className="tg-panel__links tg-panel__links--plugins">
+            {plugins.map(link => <li key={`${link.plugin}/${link.id}`}><PluginAnchor link={link} className="gap-2" /></li>)}
+          </ul>
+        </section>
+      )}
     </>
   )
 }

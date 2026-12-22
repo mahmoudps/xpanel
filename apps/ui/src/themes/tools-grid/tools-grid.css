@@ -607,13 +607,6 @@
 }
 
 /* Tools home */
-.tg-home__layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--ds-space-24);
-  align-items: start;
-}
-
 .tg-home__tools {
   min-inline-size: 0;
   container-type: inline-size;
@@ -716,27 +709,39 @@
   font-weight: 700;
 }
 
+/* The information panels at the head of the last column. AccountInfo's panelsHeight() counts these gaps and rows. */
 .tg-home__aside {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: var(--ds-space-16);
 }
 
-.tg-groups {
-  display: flex;
-  align-items: flex-start;
+/* Tiles: ToolsHome shares the sections out among the columns so that these end together. */
+.tg-groups[data-layout="tiles"] {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: start;
   gap: var(--ds-space-16);
 }
-
-/* Columns come from ToolsHome's ordered shortest-column packing (280px list or 440px tile
-   minimum, 16px gap); the information panels head the last column. */
 
 .tg-groups__column {
   display: flex;
-  flex: 1 1 0;
   flex-direction: column;
   gap: var(--ds-space-16);
   min-inline-size: 0;
+}
+
+/* The server's list: without panels beside them the sections run down one column after the other, as many as fit, and
+   the browser keeps the columns level. */
+.tg-groups[data-layout="list"] {
+  columns: 280px;
+  column-gap: var(--ds-space-16);
+  margin-block-end: calc(var(--ds-space-16) * -1);
+}
+
+.tg-groups[data-layout="list"] > .tg-group {
+  break-inside: avoid;
+  margin-block-end: var(--ds-space-16);
 }
 
 .tg-group,
@@ -837,7 +842,7 @@
 
 .tg-group__tools {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--ds-space-4) var(--ds-space-8);
   margin: 0;
   padding: var(--ds-space-8) var(--ds-space-16) var(--ds-space-16);
@@ -934,7 +939,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Information column */
+/* Information panels */
 .tg-panel {
   padding: var(--ds-space-16);
 }
@@ -1013,6 +1018,12 @@
   list-style: none;
 }
 
+.tg-panel__links--plugins {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-block-start: 0;
+}
+
 .tg-panel__links a {
   display: inline-flex;
   align-items: center;
@@ -1025,7 +1036,7 @@
 
 .tg-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--ds-space-16);
   margin: 0;
   padding: 0;
@@ -1392,10 +1403,6 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
 
   .tg-group__tools {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 196px), 1fr));
-  }
-
-  .tg-groups__column {
-    gap: var(--ds-space-8);
   }
 
   .tg-stat {

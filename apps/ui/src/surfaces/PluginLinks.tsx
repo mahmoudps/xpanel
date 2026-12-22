@@ -9,11 +9,11 @@ export interface PluginLink {
   readonly uri: string
 }
 
-/** The links an administrator's plugins add to this account, in the server's order. */
-export function usePluginLinks(): readonly PluginLink[] {
+/** The links an administrator's plugins add to this account, in the server's order; null until they are read. */
+export function usePluginLinks(): readonly PluginLink[] | null {
   const { data } = useLiveResource(signal =>
     apiGet<{ items: PluginLink[] }>('/api/account/plugins', { signal }).catch(() => ({ items: [] as PluginLink[] })))
-  return data?.items ?? []
+  return data?.items ?? null
 }
 
 /** One plugin link with its icon; an address outside the panel opens in its own tab. */

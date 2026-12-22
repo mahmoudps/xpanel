@@ -3,7 +3,9 @@ import { Bdi } from '../../components/Bdi.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 
-// The webmail home's right-hand column: the signed-in mailbox and its account tools.
+// One panel at the head of the webmail home's last column: the signed-in mailbox and its account tools.
+export const MAILBOX_INFO_HEIGHT = 174
+
 export function MailboxInfo() {
   const { t } = useI18n()
   const { mailbox, principal } = useAuth()

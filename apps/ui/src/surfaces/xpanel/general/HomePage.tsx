@@ -83,7 +83,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     apiGet<AccountHomePayload>('/api/account/home', { signal }),
   )
   const data = stale ? null : snapshot
-  const plugins = usePluginLinks()
+  const plugins = usePluginLinks() ?? []
   const canCreateDomain = !!data && domainsVisible && !me?.disabledFeatures?.includes('create-domain')
   const error = stale ? { message: t('states.stale'), unknownOutcome: false }
     : loadError ? extractErrorMessage(loadError, locale) : null

@@ -74,8 +74,8 @@ server, so the screens before sign-in wear the default theme, `tools-grid`.
 
 | Surface | Home (route) | Navigation | Tool pages |
 |---|---|---|---|
-| xPanel `:2083` | `/home`: title, tool search (`/` focuses it), nine collapsible groups (open state remembered per browser), right column with Notices, General information and Statistics | Left icon rail: Tools, then one entry per group (opens and focuses the group on the home) | The existing page, under a ruled page-header band |
-| xWHM `:2087` | `/whm`: title, tool search, every menu section as a card listing its tools, packed into columns (below) | Left searchable menu tree, sections in the order below; the section of the current tool stays open | The existing page |
+| xPanel `:2083` | `/home`: title, tool search (`/` focuses it), nine collapsible groups (open state remembered per browser), last column with Notices, General information, Statistics and Plugins | Left icon rail: Tools, then one entry per group (opens and focuses the group on the home) | The existing page, under a ruled page-header band |
+| xWHM `:2087` | `/whm`: title, tool search, every menu section as a card listing its tools, in columns (below) | Left searchable menu tree, sections in the order below; the section of the current tool stays open | The existing page |
 | xMail `:2096` | `/` and `/mail`: webmail tools home with the mailbox in the right column | Left icon rail: Tools, then the four groups | The existing page (inbox keeps its three panes) |
 
 All three share the header: product mark and name, Search tools (Ctrl+K palette), live-update status, language, light
@@ -112,13 +112,20 @@ marked read (`GET /api/admin/notifications`, at most 100, read marks per adminis
 dashboard (`surfaces/xwhm/AdminHome.tsx`). The links of installed plugins appear on the xPanel home, grouped with the
 account information, when the plan allows their feature.
 
-**Section packing on the xWHM home.** Sections differ a lot in length, so a plain grid leaves holes under short
-cards. The home packs them instead (`packColumns` in `tools.ts`): as many columns of at least 280 px as fit, then each
-section, in menu order, goes into the column that is currently shortest (a tie goes to the inline-start column). The
-first row therefore holds the first sections, every column runs without holes (16 px between cards), and no card is
-stretched to fill space. Heights are measured before paint and re-measured when a section collapses, a search filters
-the list or the width changes; a section that moves keeps keyboard focus on its heading. Screen-reader and tab order
-follow the columns, as they read on screen.
+**Columns of the homes.** Sections differ in length, so a plain grid leaves holes under the short ones.
+
+- *Tiles (xPanel and xMail).* One column on a phone, two from 960 px and three from 1360 px, below which some English
+  names would take three lines. `shareColumns` in `tools.ts` compares every way to share the sections out and takes the
+  one whose columns end closest together; between splits that look equally level, the one closer to the catalog order.
+  The first section stays first and each column keeps the catalog order. The information panels head the last column,
+  and on a wide page they keep it to themselves while it ends within 120 px of the tools beside it. Heights follow from
+  the number of tools, notices and plugins (`sectionHeight`, `panelsHeight`), so nothing is measured in the browser. The
+  panels' height of the last visit is reserved while the account is read: the sections take their place once.
+- *List (xWHM).* The sections run down CSS columns of at least 280 px in menu order; the browser keeps them level and
+  never breaks a section.
+
+A section that moves to another column when one is closed keeps keyboard focus on its heading. Screen-reader and tab
+order follow the columns, as they read on screen.
 
 **Motion and detail.** Hover, focus and selection change colour and depth only, as interruptible transitions on the
 token durations (`--dur-menu`, `--dur-press`, `--dur-overlay`); buttons and tool icons scale to 0.96 while pressed.
