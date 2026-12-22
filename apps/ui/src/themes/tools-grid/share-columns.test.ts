@@ -61,6 +61,20 @@ describe('shareColumns', () => {
     }
   })
 
+  it('levels a directory of any length at once', () => {
+    // The server's tools home: comparing every split of its 26 sections would never end.
+    const server = [10, 1, 2, 11, 1, 3, 10, 2, 4, 1, 4, 4, 2, 3, 1, 2, 3, 9, 1, 11, 11, 11, 2, 2, 2, 3]
+    for (const heights of [server.map(count => sectionHeight(count, true, 'list')), server.map(count => sectionHeight(count, false, 'list'))]) {
+      for (const columns of [2, 3, 4, 5]) {
+        const split = shareColumns(heights, columns, 0)
+        expect(apart(heights, split, 0), `${columns} columns`).toBeLessThanOrEqual(140)
+        expect(split[0]?.[0]).toBe(0)
+        for (const column of split) expect(column).toEqual([...column].sort((a, b) => a - b))
+        expect(split.flat().sort((a, b) => a - b)).toEqual(heights.map((_height, index) => index))
+      }
+    }
+  })
+
   it('prefers the catalog order between splits that look equally level', () => {
     // [0, 1] and [2, 3] end together; so do [0, 2] and [1, 3].
     expect(shareColumns([100, 100, 100, 100], 2, 0)).toEqual([[0, 1], [2, 3]])
