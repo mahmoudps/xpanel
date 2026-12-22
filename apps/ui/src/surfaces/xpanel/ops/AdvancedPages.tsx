@@ -24,7 +24,6 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder, describeCronExpression } from '../../../components/CronBuilder.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -1122,7 +1121,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
           description={translate(locale, 'xpanelOps.advanced.addDomainBeforeConfiguringDirectory')}
         />
       ) : (
-        <Columns peers>
+        <div className="space-y-6">
           <Card>
             <CardHeader title={translate(locale, 'xpanelOps.common.targetDomain')} />
             <CardBody>
@@ -1182,7 +1181,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
-        </Columns>
+        </div>
       )}
     </OpsPageShell>
   )

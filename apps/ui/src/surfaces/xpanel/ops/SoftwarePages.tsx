@@ -1897,7 +1897,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                     </p>
                   )}
                   <div className="grid grid-cols-1 items-end gap-4 @min-[50rem]/page:grid-cols-4">
-                    <Field label={translate(locale, 'xpanelOps.software.compressionMode')}>
+                    <Field label={translate(locale, 'xpanelOps.software.compressionMode')} className="@min-[50rem]/page:col-span-2">
                       {({ id }) => (
                         <Select
                           id={id}
