@@ -169,6 +169,8 @@ try {
   await button('Details ' + names[4]).click()
   await review.click()
   await apply.click()
+  // The confirmation closes once the saved zones were read again.
+  await expect(drawer).toHaveCount(1)
   await expect(drawer).toContainText('DNS records saved')
   await expect(drawer).toContainText('Check this domain')
   assert.deepEqual(changes, [{ domains: [names[4]] }])
