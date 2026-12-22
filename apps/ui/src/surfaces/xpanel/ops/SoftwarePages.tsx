@@ -1105,6 +1105,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'name',
       header: translate(locale, 'xpanelOps.software.container'),
+      className: 'sm:min-w-32',
       cell: r => (
         <div>
           <div className="font-medium text-text"><TechnicalCode>{r.name}</TechnicalCode></div>

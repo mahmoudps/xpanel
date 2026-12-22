@@ -593,8 +593,8 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
               getRowLabel={r => r.name}
               searchable={false}
               columns={[
-                { id: 'name', header: translate(locale, 'xwhmMail.dnsCluster.peerName'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
-                { id: 'address', header: translate(locale, 'xwhmMail.dnsCluster.ipAddress'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
+                { id: 'name', header: translate(locale, 'xwhmMail.dnsCluster.peerName'), className: 'sm:min-w-36', cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
+                { id: 'address', header: translate(locale, 'xwhmMail.dnsCluster.ipAddress'), className: 'sm:min-w-40', cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
                 { id: 'transfer', header: translate(locale, 'xwhmMail.dnsCluster.zoneTransfer'), cell: r => axfrAnswer(locale, r.transferAllowed) },
                 { id: 'notify', header: translate(locale, 'xwhmMail.dnsCluster.changeNotices'), cell: r => axfrAnswer(locale, r.notified) },
               ]}
