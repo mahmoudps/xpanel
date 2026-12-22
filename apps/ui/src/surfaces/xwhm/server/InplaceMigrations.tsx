@@ -267,7 +267,7 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
       cell: run => <StatusBadge tone={runTone(run.state)} label={stateLabel(locale, run.state)} />,
       mobileRole: 'metric',
     },
-    { id: 'checks', header: translate(locale, 'xwhmServer.inplaceMigrations.checks'), cell: run => checksSummary(locale, run.checks) },
+    { id: 'checks', header: translate(locale, 'xwhmServer.inplaceMigrations.checks'), className: 'sm:min-w-32', cell: run => checksSummary(locale, run.checks) },
   ]
 
   const rowActions: readonly RowAction<InplaceRunSummary>[] = [
@@ -402,8 +402,8 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
       sortValue: ({ check }) => check.state,
       mobileRole: 'secondary',
     },
-    { id: 'before', header: translate(locale, 'xwhmServer.inplaceMigrations.before'), className: 'sm:min-w-28', cell: ({ check }) => value(check.before) },
-    { id: 'after', header: translate(locale, 'xwhmServer.inplaceMigrations.after'), className: 'sm:min-w-28', cell: ({ check }) => value(check.after) },
+    { id: 'before', header: translate(locale, 'xwhmServer.inplaceMigrations.before'), className: 'sm:min-w-32', cell: ({ check }) => value(check.before) },
+    { id: 'after', header: translate(locale, 'xwhmServer.inplaceMigrations.after'), className: 'sm:min-w-32', cell: ({ check }) => value(check.after) },
     { id: 'detail', header: translate(locale, 'xwhmServer.inplaceMigrations.detail'), className: 'sm:min-w-40', cell: ({ check }) => check.detail ?? '—' },
   ]
   return (
