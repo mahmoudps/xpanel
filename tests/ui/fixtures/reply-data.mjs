@@ -41,7 +41,7 @@ function valuesOf(name, call) {
   if (labels && typeof labels === 'object') return Object.keys(labels)
   // The rules of the alert catalog are known by their own names.
   if (area === 'alerting' && name === 'id' && /rules$/.test(call)) return Object.keys(labelsOfShell.alerting.rule)
-  return SHARED[name]
+  return SHARED[name.replace(/\[\]$/, '')]
 }
 
 const LISTS = { long: 40, short: 2, empty: 0 }

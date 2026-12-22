@@ -361,6 +361,10 @@ const RECORDS = [
   ['GET', /^\/api\/account\/web-stats$/, webStats],
   ['GET', /^\/api\/mail\/quarantine$/, quarantine],
   ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/panel\/whmcs$/, (reply, { mode }) => ({
+    token: reply.token && { ...reply.token, hint: 'xpw_Qm7T…v2Kd' },
+    settings: { ...reply.settings, whmcsUrl: 'https://billing.example.com', allowedAddresses: some(mode, i => `203.0.113.${i + 20}`).slice(0, 3) },
+  })],
   ['GET', /^\/api\/server\/assistant$/, reply => ({
     history: reply.history.map((item, i) => ({ ...item, run: { ...item.run, status: pick(['done', 'failed', 'stopped'], i) } })),
   })],

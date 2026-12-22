@@ -347,8 +347,8 @@ function measureSpace() {
       const space = round(Math.max(...ends.slice(1).map((value, i) => Math.abs(value - ends[i]))))
       // The space beside the last content of the page is the end of the page, not a gap in it.
       const last = Math.max(...ends) >= pageEnd - 1
-      // The summary beside a wizard's step is as tall as its content, however long the step.
-      if (space > 8 && !(last && wizard(el))) outer.push({ space, last, at: name(el) })
+      // The summary beside a wizard's step is as tall as its content, and follows the reader down a long step.
+      if (space > 8 && !wizard(el)) outer.push({ space, last, at: name(el) })
     }
     // Cards that stand side by side: peers are equal, and other neighbours are not equal by a few pixels less. A step
     // beside its summary and a form beside its code preview are not cards of one kind.
@@ -529,7 +529,7 @@ async function checkMeasurement(browser) {
     const space = await page.evaluate(measureSpace)
     const found = JSON.stringify([...gaps(space), space.crowded.length, space.edges.map(edge => edge.column), space.jumping.map(item => item.action)])
     if (found !== '[[300],[[300,false],[30,false],[300,true]],[30],12,["Hits"],["Logs"]]') throw new Error(`The measurement is wrong: ${found}`)
-    // A form beside its code preview, and at the end of the page a wizard's step beside its summary. In the tables an
+    // A form beside its code preview, and two wizards' steps beside their summaries, the second at the end of the page. In the tables an
     // action that one row does not have and a switch with a hidden label; only the header of the second actions is off.
     const actions = (head, start) => `<table style="inline-size:900px"><thead><tr><th style="text-align:end">${head} on</th><th style="text-align:start;padding-inline-start:${start}px">${head}</th></tr></thead><tbody>
       ${['visible', 'hidden'].map(first => `<tr><td style="text-align:end"><span class="sr-only" style="position:absolute;inline-size:1px;overflow:hidden;white-space:nowrap">Use this rule for every account</span><button style="inline-size:44px"></button></td>
@@ -537,7 +537,7 @@ async function checkMeasurement(browser) {
     await page.setContent(`<style>* { margin: 0; box-sizing: border-box } .ds-card { padding: 24px } td, th { padding: 0 }</style><div><main>
       ${actions('Right', 0)}${actions('Wrong', 40)}
       ${band('start', card('Form', 130), card('Preview', 100).replace('class', 'data-code-block class'))}
-      <div data-ds-wizard>${band('start', card('Step', 400), card('Summary', 100))}</div></main></div>`)
+      ${`<div data-ds-wizard>${band('start', card('Step', 400), card('Summary', 100))}</div>`.repeat(2)}</main></div>`)
     const forms = await page.evaluate(measureSpace)
     const approved = JSON.stringify([...gaps(forms), forms.edges.map(edge => edge.column)])
     if (approved !== '[[],[[30,false]],[],["Wrong"]]') throw new Error(`An approved form is reported: ${approved}`)
