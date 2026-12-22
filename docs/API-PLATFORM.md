@@ -121,10 +121,14 @@ removed, a signed-in owner can still revoke a known token with `POST /api/auth/a
   - The body lists the fields the interface sends to that operation, known values as `examples`, and under
     `x-xpanel-always-sent` the fields it never leaves out. An operation the interface does not call with a typed body
     is a plain object: send it once and read the problem, which names the fields it accepts.
-  - The `200` reply lists the fields of the type the interface reads it as, with `required` for the ones every caller
-    relies on. A reply may carry more fields than it names. Every successful reply the API tests receive is checked
-    against its schema (`xpanel_contract::reply::mismatch`), so a schema that claims a field the server does not send
-    fails the tests. An operation the interface does not read with a typed reply has an empty schema. Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
+  - The `200` reply lists the fields of the type the interface reads it as, with `required` for the ones any caller
+    relies on, in nested objects too; two callers that read one field as different types stop the generation. A reply
+    may carry more fields than it names. An operation the interface does not read with a typed reply has an empty
+    schema. Every successful reply the API tests receive is checked against what the interface declares for that path
+    (`xpanel_contract::reply`), also for a route with a view in its path, which has one reply for each view, and for
+    the routes a token cannot call; and one test makes every read of the interface that its fixture can answer
+    (`every_read_of_the_interface_fits_its_declared_reply`). So a field the server does not send fails the tests.
+  - Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
   `x-xpanel-effect`, `x-xpanel-idempotent`, `x-xpanel-reseller-acl`, `x-xpanel-root-only`, `x-xpanel-features`.
 - After a route change: `XPANEL_WRITE_OPENAPI=1 cargo test -p xpanel-contract`, then
   `pnpm --filter @xpanel/sdk generate`. After a change to what the interface sends or reads: the `api-bodies` command

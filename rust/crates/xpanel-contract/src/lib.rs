@@ -258,15 +258,10 @@ impl Operation {
     }
 
     /// JSON Schema of the reply: the fields of the type the interface declares for it, and under
-    /// `required` those every caller relies on. The reply may carry more fields. An empty schema
+    /// `required` those any caller relies on. The reply may carry more fields. An empty schema
     /// when the interface does not read this operation with a typed reply.
     pub fn reply(&self) -> Value {
-        static REPLIES: OnceLock<Map<String, Value>> = OnceLock::new();
-        let replies = REPLIES.get_or_init(|| {
-            serde_json::from_str(include_str!("reply_bodies.json"))
-                .expect("the embedded replies are valid JSON")
-        });
-        replies
+        reply::declared_replies()
             .get(&self.interface_key())
             .cloned()
             .unwrap_or_else(|| json!({}))

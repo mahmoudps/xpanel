@@ -3,7 +3,37 @@
 //! `examples` lists values the interface knows and constrains nothing; fields the schema does not
 //! name are allowed.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::sync::OnceLock;
+
+/// The reply of every call the interface makes, by `METHOD /path` with `{param}` for each value it
+/// fills in. A route with a view in its path has one reply for each view the interface names.
+pub fn declared_replies() -> &'static Map<String, Value> {
+    static REPLIES: OnceLock<Map<String, Value>> = OnceLock::new();
+    REPLIES.get_or_init(|| {
+        serde_json::from_str(include_str!("reply_bodies.json"))
+            .expect("the embedded replies are valid JSON")
+    })
+}
+
+/// The reply the interface declares for one request: the key that names the most of its path.
+pub fn declared(method: &str, path: &str) -> Option<&'static Value> {
+    let path = path.split('?').next().unwrap_or_default();
+    declared_replies()
+        .iter()
+        .filter(|(key, _)| {
+            key.split_once(' ').is_some_and(|(m, pattern)| {
+                m == method
+                    && pattern.split('/').count() == path.split('/').count()
+                    && pattern
+                        .split('/')
+                        .zip(path.split('/'))
+                        .all(|(named, given)| named == "{param}" || named == given)
+            })
+        })
+        .min_by_key(|(key, _)| key.matches("{param}").count())
+        .map(|(_, reply)| reply)
+}
 
 fn type_name(value: &Value) -> &'static str {
     match value {
@@ -72,8 +102,16 @@ fn at(schema: &Value, value: &Value, path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::mismatch;
+    use super::{declared, mismatch};
     use serde_json::json;
+
+    #[test]
+    fn a_request_is_checked_against_the_view_it_names() {
+        let view = declared("GET", "/api/server/services/dns?page=1").unwrap();
+        assert!(view["properties"]["zones"].is_object());
+        assert!(declared("GET", "/api/accounts/0123/ssl").is_some());
+        assert!(declared("GET", "/api/not-a-route").is_none());
+    }
 
     #[test]
     fn a_reply_fits_when_its_named_fields_have_the_stated_types() {

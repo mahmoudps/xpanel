@@ -1082,7 +1082,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"summary":{"observedAt":"2026-12-16T00:00:00.000Z","release":"0.1.221","os":{"id":"debian","versionId":"13","family":"debian","prettyName":"Debian GNU/Linux 13"},"uptimeSeconds":300,"services":{"state":"read","items":[{"id":"nginx","label":"nginx","unit":"nginx.service","state":"active"}]},"generation":{"state":"read","id":2,"status":"active","createdAt":"2026-12-16T00:00:00.000Z","activatedAt":"2026-12-16T00:00:00.000Z","checksum":"c"},"drift":{"state":"read","count":0,"byReason":{}},"failedJobs":{"state":"read","items":[]}},"manifest":{"id":"0123456789abcdef","sections":[{"id":"release","text":"Installed panel release, operating system and uptime"}],"excluded":[{"id":"secrets","text":"Tokens, private keys, password hashes"}]}}"#
                     } else {
                         // Any other request: a reply this fake does not model, so its shape is
-                        // not checked against the published one (`check_reply`).
+                        // not checked against the declared one (`reply_mismatch`).
                         r#"{"ok":true,"unmodelled":true}"#
                     };
                     let resp = format!(
@@ -1724,26 +1724,70 @@ fn sign_in(
     (StatusCode::OK, Some(cookie), Some(csrf), Value::Null)
 }
 
-/// Every successful reply a test receives must fit the published reply schema of its operation,
-/// unless the fake agent answered with a reply it does not model.
-fn check_reply(ep: EntryPoint, method: &Method, path: &str, reply: &Value) {
-    if reply.get("unmodelled").is_some() {
-        return;
+/// Why a successful reply does not fit the reply the interface declares for it: every reply a test
+/// receives is checked, unless the fake agent answered part of it with something it does not model.
+fn reply_mismatch(method: &Method, path: &str, reply: &Value) -> Option<String> {
+    let schema = xpanel_contract::reply::declared(method.as_str(), path)?;
+    let why = xpanel_contract::reply::mismatch(schema, reply)?;
+    (!reply.to_string().contains("\"unmodelled\":"))
+        .then(|| format!("{method} {path} does not fit the reply the interface declares: {why}"))
+}
+
+/// A saved item of the fixture for the parameter that ends `prefix`, where a read names one.
+fn sample_item(fix: &TestFixture, prefix: &str) -> Option<String> {
+    let store = &fix.base_state.store;
+    let alice = store.get_account("alice").unwrap().unwrap();
+    match prefix {
+        "/api/accounts/" => Some(alice.id),
+        "/api/domains/" | "/api/account/domains/" => {
+            Some(store.list_domains(Some(&alice.id)).unwrap()[0].id.clone())
+        }
+        "/api/dns/zones/" => Some("alice.example.test".into()),
+        _ => None,
     }
-    let surface = match ep {
-        EntryPoint::Xpanel => xpanel_contract::Surface::Account,
-        EntryPoint::Xwhm => xpanel_contract::Surface::Server,
-        EntryPoint::Xmail => xpanel_contract::Surface::Mailbox,
-    };
-    let Some(op) = xpanel_contract::route(surface, method.as_str(), path) else {
-        return;
-    };
-    if let Some(why) = xpanel_contract::reply::mismatch(&op.reply(), reply) {
-        panic!(
-            "{method} {path} ({}) does not fit its published reply: {why}\n{reply}",
-            op.id
-        );
+}
+
+/// Every read the interface makes answers what the page that makes it declares, so a renamed
+/// field fails here and not on the page. A read this host cannot serve answers a problem, which
+/// has no reply to check; a read of an item the fixture does not hold has its own test.
+#[tokio::test]
+async fn every_read_of_the_interface_fits_its_declared_reply() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let mut checked = std::collections::BTreeSet::new();
+    let mut wrong = std::collections::BTreeSet::new();
+    for (ep, user) in [
+        (EntryPoint::Xwhm, "root"),
+        (EntryPoint::Xwhm, "resellera"),
+        (EntryPoint::Xpanel, "alice"),
+    ] {
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, user);
+        let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+        for key in xpanel_contract::reply::declared_replies().keys() {
+            let Some(read) = key.strip_prefix("GET ") else {
+                continue;
+            };
+            let path = match read.split_once("{param}") {
+                None => read.to_owned(),
+                Some((prefix, tail)) => match sample_item(&fix, prefix) {
+                    Some(item) if !tail.contains('{') => format!("{prefix}{item}{tail}"),
+                    _ => continue,
+                },
+            };
+            let (status, reply) =
+                unchecked_request(&router, ep, Method::GET, &path, &cookie, Some(&csrf), None)
+                    .await;
+            if status.is_success() {
+                checked.insert(read);
+                wrong.extend(reply_mismatch(&Method::GET, &path, &reply));
+            }
+        }
     }
+    let list = wrong.iter().cloned().collect::<Vec<_>>().join("\n");
+    assert!(wrong.is_empty(), "{} replies:\n{list}", wrong.len());
+    // The read a page crash came from, and a floor so the sweep cannot quietly shrink.
+    assert!(checked.contains("/api/server/dns/nameserver-report"));
+    assert!(checked.len() >= 200, "{} reads checked", checked.len());
 }
 
 async fn authed_request(
@@ -1755,7 +1799,26 @@ async fn authed_request(
     csrf: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let checked = method.clone();
+    let (status, reply) =
+        unchecked_request(router, ep, method.clone(), path, cookie, csrf, body).await;
+    if status.is_success()
+        && !reply.is_null()
+        && let Some(why) = reply_mismatch(&method, path, &reply)
+    {
+        panic!("{why}\n{reply}");
+    }
+    (status, reply)
+}
+
+async fn unchecked_request(
+    router: &Router,
+    ep: EntryPoint,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    csrf: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let origin = origin_for(ep);
     let host = origin.strip_prefix("https://").unwrap();
     let mut builder = Request::builder()
@@ -1784,9 +1847,6 @@ async fn authed_request(
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if status.is_success() && !parsed.is_null() {
-        check_reply(ep, &checked, path, &parsed);
-    }
     (status, parsed)
 }
 
@@ -14501,66 +14561,6 @@ async fn dns_tools_change_ttls_by_revision_and_read_the_host_for_root_only() {
 }
 
 #[tokio::test]
-async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
-    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
-    let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
-    seed_zone(&fix, "example.test", None, json!([]));
-    seed_zone(
-        &fix,
-        "alice.example.test",
-        Some(&alice_id),
-        json!([
-            { "id": "44444444-4444-4444-8444-444444444444", "zone": "alice.example.test", "name": "@", "type": "TXT", "ttl": 300, "content": "v=spf1 +a +mx ~all" }
-        ]),
-    );
-    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
-    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-
-    let (st, out) = authed_request(
-        &router,
-        EntryPoint::Xwhm,
-        Method::POST,
-        "/api/server/dns-ops/hostname-a-record",
-        &cookie,
-        Some(&csrf),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{out}");
-    let out = data(out);
-    assert_eq!(out["zone"], "example.test");
-    assert_eq!(out["ip"], "203.0.113.10");
-    assert_eq!(out["created"], false);
-    assert_eq!(out["verified"], true);
-    let saved = saved_json(&fix, &paths::zone(Scope::Server, "example.test"));
-    assert!(
-        saved["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["name"] == "panel" && r["type"] == "A" && r["content"] == "203.0.113.10"),
-        "{saved}"
-    );
-    assert!(agent_log(&fix).contains("GET /host/dns-ops/lookup?name=panel.example.test "));
-
-    let (st, cleaned) = authed_request(
-        &router,
-        EntryPoint::Xwhm,
-        Method::POST,
-        "/api/server/dns-ops/cleanup",
-        &cookie,
-        Some(&csrf),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{cleaned}");
-    assert!(agent_log(&fix).contains("POST /host/dns-ops/cleanup "));
-
-    let (st, spf) = authed_request(
-        &router,
-#[tokio::test]
 async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let store = test_store(&fix);
@@ -14625,6 +14625,66 @@ async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() 
     assert_eq!(second["state"], "aligned");
 }
 
+#[tokio::test]
+async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_server_settings(&fix);
+    let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
+    seed_zone(&fix, "example.test", None, json!([]));
+    seed_zone(
+        &fix,
+        "alice.example.test",
+        Some(&alice_id),
+        json!([
+            { "id": "44444444-4444-4444-8444-444444444444", "zone": "alice.example.test", "name": "@", "type": "TXT", "ttl": 300, "content": "v=spf1 +a +mx ~all" }
+        ]),
+    );
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+
+    let (st, out) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/dns-ops/hostname-a-record",
+        &cookie,
+        Some(&csrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let out = data(out);
+    assert_eq!(out["zone"], "example.test");
+    assert_eq!(out["ip"], "203.0.113.10");
+    assert_eq!(out["created"], false);
+    assert_eq!(out["verified"], true);
+    let saved = saved_json(&fix, &paths::zone(Scope::Server, "example.test"));
+    assert!(
+        saved["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "panel" && r["type"] == "A" && r["content"] == "203.0.113.10"),
+        "{saved}"
+    );
+    assert!(agent_log(&fix).contains("GET /host/dns-ops/lookup?name=panel.example.test "));
+
+    let (st, cleaned) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/dns-ops/cleanup",
+        &cookie,
+        Some(&csrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{cleaned}");
+    assert!(agent_log(&fix).contains("POST /host/dns-ops/cleanup "));
+
+    let (st, spf) = authed_request(
+        &router,
         EntryPoint::Xwhm,
         Method::POST,
         "/api/server/dns-ops/mail-auth",
@@ -25119,6 +25179,23 @@ async fn server_announcements_keep_ids_check_revisions_and_reach_only_their_audi
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "{again}");
 
+    // Delete needs the read revision too, and leaves nothing behind.
+    let (st, res) = root(
+        Method::DELETE,
+        item.clone(),
+        Some(json!({ "expectedRevision": put["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{res}");
+    let revision = json!({ "expectedRevision": gone["revision"] });
+    let (st, left) = root(Method::DELETE, item.clone(), Some(revision)).await;
+    assert_eq!(st, StatusCode::OK, "{left}");
+    assert_eq!(left["changed"], json!(id));
+    assert_eq!(left["announcements"], json!([]));
+    let revision = json!({ "expectedRevision": left["revision"] });
+    let (st, res) = root(Method::DELETE, item, Some(revision)).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+
     // A reseller cannot manage server announcements.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
@@ -25247,23 +25324,6 @@ async fn account_proxy_rules_change_only_path_rules_of_owned_domains() {
 
     let (st, view) = owner_mailx(&s, Method::GET, root, None).await;
     assert_eq!(st, StatusCode::OK, "{view}");
-    // Delete needs the read revision too, and leaves nothing behind.
-    let (st, res) = root(
-        Method::DELETE,
-        item.clone(),
-        Some(json!({ "expectedRevision": put["revision"] })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{res}");
-    let revision = json!({ "expectedRevision": gone["revision"] });
-    let (st, left) = root(Method::DELETE, item.clone(), Some(revision)).await;
-    assert_eq!(st, StatusCode::OK, "{left}");
-    assert_eq!(left["changed"], json!(id));
-    assert_eq!(left["announcements"], json!([]));
-    let revision = json!({ "expectedRevision": left["revision"] });
-    let (st, res) = root(Method::DELETE, item, Some(revision)).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
-
     assert_eq!(view["state"], json!("default"));
     assert_eq!(view["limit"], json!(64));
     assert_eq!(view["runtimePorts"], json!([4000, 4100]));

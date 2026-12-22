@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { API, SymbolFlags, TypeFlags } from 'typescript/unstable/sync'
-import { isCallExpression, isIdentifier, isNoSubstitutionTemplateLiteral, isStringLiteral, isTemplateExpression } from 'typescript/unstable/ast/is'
+import { isCallExpression, isConditionalExpression, isIdentifier, isNoSubstitutionTemplateLiteral, isStringLiteral, isTemplateExpression, isVariableDeclaration } from 'typescript/unstable/ast/is'
 
 const UI = resolve(fileURLToPath(import.meta.url), '../..')
 const ROOT = resolve(UI, '../..')
@@ -19,8 +19,9 @@ const { program, checker } = project
 
 const union = type => (type.flags & TypeFlags.Union ? type.getTypes() : [type])
 
-/** The JSON Schema of a type as far as the interface states it; `{}` where it does not. */
-function schema(type, depth = 0) {
+/** The JSON Schema of a type as far as the interface states it; `{}` where it does not. A `reply` names
+ *  the fields every nested object must have too, since the interface reads them without a check. */
+function schema(type, depth = 0, reply = false) {
   const parts = union(type).filter(t => !(t.flags & (TypeFlags.Undefined | TypeFlags.Void)))
   const values = parts.filter(t => !(t.flags & TypeFlags.Null))
   const nullable = values.length < parts.length
@@ -37,15 +38,15 @@ function schema(type, depth = 0) {
   const [only] = values
   if (checker.isArrayType(only) || checker.isTupleType(only)) {
     const item = checker.isArrayType(only) ? checker.getTypeArguments(only)[0] : undefined
-    return typed('array', item && depth < DEPTH ? { items: schema(item, depth + 1) } : {})
+    return typed('array', item && depth < DEPTH ? { items: schema(item, depth + 1, reply) } : {})
   }
   if (!(only.flags & TypeFlags.Object)) return {}
-  return typed('object', depth < DEPTH ? (fields([only], depth + 1) ?? {}) : {})
+  return typed('object', depth < DEPTH ? (fields([only], depth + 1, reply) ?? {}) : {})
 }
 
 /** The fields of every body sent to one operation, and the ones each of them has; null when a body
  *  is built under names the checker cannot see. */
-function fields(types, depth = 0) {
+function fields(types, depth = 0, reply = false) {
   if (!types.length || types.some(type => checker.getIndexInfosOfType(type).length)) return null
   const seen = new Map()
   for (const type of types) {
@@ -53,18 +54,19 @@ function fields(types, depth = 0) {
       const of = checker.getTypeOfSymbol(property)
       const entry = seen.get(property.name) ?? { in: 0, schemas: new Map() }
       if (!(property.flags & SymbolFlags.Optional) && !union(of).some(t => t.flags & TypeFlags.Undefined)) entry.in++
-      const described = schema(of, depth)
+      const described = schema(of, depth, reply)
       entry.schemas.set(JSON.stringify(described), described)
       seen.set(property.name, entry)
     }
   }
   const names = [...seen.keys()].sort()
+  const always = names.filter(name => seen.get(name).in === types.length)
   return {
     properties: Object.fromEntries(names.map(name => {
       const all = [...seen.get(name).schemas.values()]
       return [name, all.length === 1 ? all[0] : { anyOf: all }]
     })),
-    ...(!depth && { always: names.filter(name => seen.get(name).in === types.length) }),
+    ...(depth ? reply && always.length && { required: always } : { always }),
   }
 }
 
@@ -80,10 +82,16 @@ function candidatePaths(node) {
     const all = type ? union(type) : []
     return all.length && all.every(t => t.flags & TypeFlags.StringLiteral) ? all.map(t => t.value) : ['{param}']
   }
-  if (!isTemplateExpression(node)) return texts(checker.getTypeAtLocation(node))
+  if (isConditionalExpression(node)) return [node.whenTrue, node.whenFalse].flatMap(candidatePaths)
+  if (!isTemplateExpression(node)) {
+    const known = texts(checker.getTypeAtLocation(node))
+    // A path kept under a name is as good as one written in the call.
+    const kept = isIdentifier(node) && known[0] === '{param}' ? checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve(project) : undefined
+    return kept && isVariableDeclaration(kept) && kept.initializer ? candidatePaths(kept.initializer) : known
+  }
   return node.templateSpans.reduce(
     (paths, span) => {
-      const values = texts(checker.getTypeAtLocation(span.expression))
+      const values = candidatePaths(span.expression)
       return paths.flatMap(path => values.map(value => path + value + span.literal.text))
     },
     [node.head.text],
@@ -106,23 +114,41 @@ function replyOf(call) {
   return known.length ? reply : undefined
 }
 
-/** One schema for every reply type the interface declares for an operation; `required` holds the
- *  fields each of them relies on. */
-function replySchema(types) {
-  const objects = types.filter(t => union(t).every(part => part.flags & (TypeFlags.Object | TypeFlags.Null)))
-  if (objects.length === types.length) {
-    const nullable = types.some(t => union(t).some(part => part.flags & TypeFlags.Null))
-    const parts = types.flatMap(t => union(t).filter(part => part.flags & TypeFlags.Object))
-    if (parts.every(part => !checker.isArrayType(part) && !checker.isTupleType(part))) {
-      const known = fields(parts)
-      if (!known) return null
-      const { always, ...rest } = known
-      return { type: nullable ? ['object', 'null'] : 'object', ...rest, ...(always.length && { required: always }) }
-    }
+/** The schema of one declared reply; `{}` when it states no fields. */
+function replyShape(type) {
+  const parts = union(type)
+  if (parts.every(part => part.flags & (TypeFlags.Object | TypeFlags.Null) && !checker.isArrayType(part) && !checker.isTupleType(part))) {
+    const objects = parts.filter(part => part.flags & TypeFlags.Object)
+    const known = fields(objects, 0, true)
+    if (!known) return {}
+    const { always, ...rest } = known
+    return { type: objects.length < parts.length ? ['object', 'null'] : 'object', ...rest, ...(always.length && { required: always }) }
   }
-  const all = new Map(types.map(t => [JSON.stringify(schema(t)), schema(t)]))
-  const [only, ...more] = [...all.values()]
-  return more.length || !Object.keys(only).length ? null : only
+  return schema(type, 0, true)
+}
+
+/** What all the readers of one reply rely on: every field that any of them requires, as each of them declares it. */
+function together(a, b) {
+  if (!Object.keys(a).length || JSON.stringify(a) === JSON.stringify(b)) return b
+  if (!Object.keys(b).length) return a
+  const [left, right] = [a, b].map(described => [described.type ?? []].flat())
+  const type = left.filter(name => right.includes(name))
+  if (!type.length) throw new Error(`two pages read one field as different types: ${JSON.stringify([a, b])}`)
+  const names = [...new Set([a, b].flatMap(described => Object.keys(described.properties ?? {})))].sort()
+  const [required, examples] = ['required', 'examples'].map(key => [...new Set([a, b].flatMap(described => described[key] ?? []))].sort())
+  return {
+    type: type.length === 1 ? type[0] : type,
+    ...(names.length && { properties: Object.fromEntries(names.map(name => [name, together(a.properties?.[name] ?? {}, b.properties?.[name] ?? {})])) }),
+    ...((a.items ?? b.items) && { items: together(a.items ?? {}, b.items ?? {}) }),
+    ...(required.length && { required }),
+    ...(examples.length && { examples }),
+  }
+}
+
+/** One schema for every reply type the interface declares for an operation. */
+function replySchema(types) {
+  const all = types.map(replyShape).reduce(together)
+  return Object.keys(all).length ? all : null
 }
 
 const sent = new Map()
@@ -137,9 +163,9 @@ for (const file of program.getSourceFileNames()) {
       const reply = replyOf(node)
       for (const path of body || reply ? pathsOf(node.arguments[0]) : []) {
         const key = `${method} ${path.split('?')[0]}`
-        if (!published.has(key)) continue
-        if (body) add(sent, key, union(body).filter(t => t.flags & TypeFlags.Object))
-        if (reply) add(replies, key, [reply])
+        if (body && published.has(key)) add(sent, key, union(body).filter(t => t.flags & TypeFlags.Object))
+        // A route with a view in its path answers each view with its own fields, so the path stays as the call names it.
+        if (reply && path.startsWith('/api/')) add(replies, key, [reply])
       }
     }
     node.forEachChild(visit)
@@ -148,7 +174,13 @@ for (const file of program.getSourceFileNames()) {
 }
 const table = (map, describe) => [...map]
   .sort(([a], [b]) => (a < b ? -1 : 1))
-  .map(([key, types]) => [key, describe(types)])
+  .map(([key, types]) => {
+    try {
+      return [key, describe(types)]
+    } catch (cause) {
+      throw new Error(key, { cause })
+    }
+  })
   .filter(([, described]) => described)
 const outputs = [
   ['request_bodies.json', table(sent, fields)],
@@ -167,4 +199,4 @@ for (const [name, rows] of outputs) {
 }
 if (stale) process.exit(1)
 const [[, requests], [, answers]] = outputs
-console.log(`${requests.length} of ${[...published].filter(key => !key.startsWith('GET ')).length} changing operations with their fields, ${answers.length} of ${published.size} operations with their reply`)
+console.log(`${requests.length} of ${[...published].filter(key => !key.startsWith('GET ')).length} changing operations with their fields, ${answers.length} replies the interface reads`)
