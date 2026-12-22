@@ -19,6 +19,7 @@ import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { isDomain, isNetwork } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -31,7 +32,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import { RECORD_TYPES, VALUE_EXAMPLE, type DnsRecordType } from '../../xpanel/domains/types.ts'
+import { RECORD_TYPES, TTL_MAX, VALUE_EXAMPLE, type DnsRecordType } from '../../xpanel/domains/types.ts'
 import './messages.ts'
 
 interface DnsRecordRow {
@@ -152,6 +153,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const selectedZoneName =
     selectedZoneChoice && zones.some(z => z.name === selectedZoneChoice) ? selectedZoneChoice : zones[0]?.name ?? ''
   const [savingZone, setSavingZone] = useState(false)
+  const [lastSaved, setLastSaved] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<DnsZoneItem | null>(null)
 
   // Add/Edit record dialog
@@ -247,10 +249,6 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const handleCreateZone = async () => {
     if (creatingZone) return
     const name = newZoneName.trim().toLowerCase()
-    if (!name) {
-      setCreateZoneError(translate(locale, 'xwhmMail.dnsZones.zoneDomainNameRequired'))
-      return
-    }
     setCreatingZone(true)
     setCreateZoneError(null)
     try {
@@ -293,12 +291,17 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     if (!selectedZone || savingZone) return
     setSavingZone(true)
     try {
-      await apiPut(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}`, {
+      const { zone, revision } = await apiPut<{ zone: Omit<DnsZoneItem, 'revision'>; revision: string }>(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}`, {
         records: draftRecords,
         accountId: selectedZone.accountId,
         expectedZoneRevision: zoneForm.values.revision,
       })
       zoneForm.markSaved()
+      zonesResource.apply(current => ({
+        ...current,
+        zones: current.zones.map(item => (item.name === zone.name ? { ...item, ...zone, revision } : item)),
+      }))
+      setLastSaved(zone.name)
       pushToast({
         title: translate(locale, 'xwhmMail.dnsZones.dnsZoneSaved'),
         description: selectedZone.name,
@@ -347,15 +350,22 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     setRecordDialogOpen(true)
   }
 
+  const addressProblem = () => {
+    if (recType !== 'A' && recType !== 'AAAA') return null
+    const content = recContent.trim()
+    const fits = isNetwork(content) && !content.includes('/') && content.includes(':') === (recType === 'AAAA')
+    return fits ? null : t('forms.address', { example: VALUE_EXAMPLE[recType] })
+  }
+
   const commitRecordDraft = () => {
     if (!selectedZone) return
-    const ttlNum = Math.max(60, Number.parseInt(recTtl, 10) || 3600)
+    const ttlNum = Number(recTtl)
     const needsPriority = recType === 'MX' || recType === 'SRV'
-    const prioNum = needsPriority ? Math.max(0, Number.parseInt(recPriority, 10) || 0) : null
+    const prioNum = needsPriority ? Number(recPriority) : null
     const nextRow: DnsRecordRow = {
       id: editingRecordId ?? crypto.randomUUID(),
       zone: selectedZone.name,
-      name: recName.trim() || '@',
+      name: recName.trim(),
       type: recType,
       ttl: ttlNum,
       content: recContent.trim(),
@@ -664,6 +674,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const editorTab = (
     <div className="space-y-4">
       <LiveFormNotice form={zoneForm} />
+      {/* Stays after the toast is gone: records are a draft until the zone is saved. */}
+      <p role="status" className="text-[13px] leading-(--ds-lh-13) text-text-2 empty:hidden">
+        {selectedZone && (zoneForm.dirty
+          ? translate(locale, 'xwhmMail.dnsZones.recordChangesNotSaved')
+          : lastSaved === selectedZone.name ? translate(locale, 'xwhmMail.dnsZones.zoneSavedSerial', {
+              serial: String(selectedZone.serial), records: formatNumber(selectedZone.records.length, locale),
+            }) : null)}
+      </p>
       <DataTable
         rows={draftRecords}
         columns={recordColumns}
@@ -812,8 +830,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                     aria-describedby={describedBy}
                     aria-invalid={invalid || undefined}
                     type="number"
-                    min={60}
-                    max={86400}
+                    min={1}
+                    max={TTL_MAX}
                     technicalLtr
                     value={bulkTtlValue}
                     onChange={e => setBulkTtlValue(e.target.value)}
@@ -995,7 +1013,11 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         }
       >
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmMail.dnsZones.zoneDomainName')} required>
+          <Field
+            label={translate(locale, 'xwhmMail.dnsZones.zoneDomainName')}
+            required
+            problem={isDomain(newZoneName.trim()) ? null : t('forms.domain')}
+          >
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -1055,7 +1077,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             <Button variant="secondary" onClick={() => setRecordDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="primary" onClick={commitRecordDraft} disabled={!recContent.trim()}>
+            <Button variant="primary" onClick={commitRecordDraft}>
               {editingRecordId ? t('common.save') : t('common.add')}
             </Button>
           </>
@@ -1084,18 +1106,18 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="TTL" required>
               {({ id, describedBy, invalid }) => (
-                <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={60} max={86400} technicalLtr value={recTtl} onChange={e => setRecTtl(e.target.value)} />
+                <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={0} max={TTL_MAX} step={1} technicalLtr value={recTtl} onChange={e => setRecTtl(e.target.value)} />
               )}
             </Field>
             {(recType === 'MX' || recType === 'SRV') && (
-              <Field label={translate(locale, 'xwhmMail.common.priority')}>
+              <Field label={translate(locale, 'xwhmMail.common.priority')} required>
                 {({ id, describedBy, invalid }) => (
-                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={0} max={65535} technicalLtr value={recPriority} onChange={e => setRecPriority(e.target.value)} />
+                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={0} max={65535} step={1} technicalLtr value={recPriority} onChange={e => setRecPriority(e.target.value)} />
                 )}
               </Field>
             )}
           </div>
-          <Field label={translate(locale, 'xwhmMail.dnsZones.contentTarget')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsZones.contentTarget')} required problem={addressProblem()}>
             {({ id, describedBy, invalid }) => (
               <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} technicalLtr value={recContent} onChange={e => setRecContent(e.target.value)} placeholder={VALUE_EXAMPLE[recType]} />
             )}

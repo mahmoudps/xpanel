@@ -311,6 +311,9 @@ export type DnsRecordType =
   | 'SSHFP'
   | 'NAPTR'
 
+/** The longest TTL the server takes: one week. */
+export const TTL_MAX = 604_800
+
 export const RECORD_TYPES: readonly DnsRecordType[] = [
   'A',
   'AAAA',

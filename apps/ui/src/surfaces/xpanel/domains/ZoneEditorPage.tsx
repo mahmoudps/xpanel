@@ -31,14 +31,13 @@ import type {
   DomainWorkspaceResponse,
   WorkspacePageProps,
 } from './types.ts'
-import { RECORD_TYPES, VALUE_EXAMPLE } from './types.ts'
+import { RECORD_TYPES, TTL_MAX, VALUE_EXAMPLE } from './types.ts'
 import './messages.ts'
 
 const RECORD_NAME_RE = /^(@|\*|(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*)$/
 const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
 const IPV6_RE = /^[0-9a-fA-F:]+$/
 const HOST_RE = /^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?)*\.?$/
-const TTL_MAX = 2_147_483_647
 const PRIORITY_MAX = 65_535
 const DEFAULT_TTL = 14400
 

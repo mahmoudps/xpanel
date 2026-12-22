@@ -807,7 +807,6 @@
   },
   "dnsZones": {
     "dnsToolsUnavailable": "DNS tools unavailable",
-    "zoneDomainNameRequired": "Zone domain name is required.",
     "dnsZoneCreated": "DNS zone created",
     "dnsZoneSaved": "DNS zone saved",
     "failedSaveZone": "Failed to save zone",
@@ -889,7 +888,9 @@
     "changesDetectedDifferencescount": "Changes detected: {differencesCount}",
     "deleteDnsZone": "Delete DNS zone",
     "allDnsRecordsZoneDeleted": "All DNS records of this zone are deleted, and its site and mail stop being found.",
-    "zoneNoLongerSignedRegistrar": "The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again."
+    "zoneNoLongerSignedRegistrar": "The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again.",
+    "recordChangesNotSaved": "The record changes are not saved yet. Choose Save zone to publish them.",
+    "zoneSavedSerial": "Zone saved: serial {serial}, {records} records."
   },
   "mailBcc": {
     "failedSaveBccPolicy": "Failed to save BCC policy",

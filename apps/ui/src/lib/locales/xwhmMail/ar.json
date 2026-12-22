@@ -807,7 +807,6 @@
   },
   "dnsZones": {
     "dnsToolsUnavailable": "تعذر تحميل أدوات DNS",
-    "zoneDomainNameRequired": "اسم النطاق مطلوب.",
     "dnsZoneCreated": "تم إنشاء منطقة DNS",
     "dnsZoneSaved": "تم حفظ منطقة DNS",
     "failedSaveZone": "فشل حفظ المنطقة",
@@ -889,7 +888,9 @@
     "changesDetectedDifferencescount": "التغييرات المكتشفة: {differencesCount}",
     "deleteDnsZone": "حذف منطقة DNS",
     "allDnsRecordsZoneDeleted": "تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها.",
-    "zoneNoLongerSignedRegistrar": "لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد."
+    "zoneNoLongerSignedRegistrar": "لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد.",
+    "recordChangesNotSaved": "تعديلات السجلات لم تُحفظ بعد. اختر حفظ المنطقة لنشرها.",
+    "zoneSavedSerial": "حُفظت المنطقة: الرقم التسلسلي {serial}، وعدد السجلات {records}."
   },
   "mailBcc": {
     "failedSaveBccPolicy": "تعذر حفظ سياسة النسخة المخفية",
