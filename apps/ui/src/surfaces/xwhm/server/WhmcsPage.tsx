@@ -121,6 +121,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
   const setAutoCreate = (value: boolean) => settingsForm.set('autoCreate', value)
   const setPlanMapText = (value: string) => settingsForm.set('planMapText', value)
 
+  const [tab, setTab] = useState('configuration')
   const [saving, setSaving] = useState(false)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
   const [revealedToken, setRevealedToken] = useState<string | null>(null)
@@ -244,12 +245,12 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={{
+        primaryAction={tab === 'configuration' ? {
           label: translate(locale, 'xwhmServer.whmcs.saveWhmcsSettings'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSave(),
           disabled: loading || saving || !data,
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'rotate-token',
@@ -308,7 +309,8 @@ export default function WhmcsPage(props: WorkspacePageProps) {
           />
 
           <Tabs
-            defaultValue="configuration"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'configuration',

@@ -185,6 +185,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
   const scheduleForm = useLiveForm(savedSchedule, { ...DEFAULT_SCHEDULE, revision: '' })
   const draft = scheduleForm.values
   const setDraft = scheduleForm.setValues
+  const [tab, setTab] = useState('schedule')
   const [accountQuery, setAccountQuery] = useState('')
   const [saving, setSaving] = useState(false)
   const [startingRun, setStartingRun] = useState(false)
@@ -424,14 +425,14 @@ export default function BackupsPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={{
+        primaryAction={tab === 'schedule' ? {
           label: translate(locale, 'xwhmServer.backups.saveSchedule'),
           icon: <Save className="size-4" />,
           disabled: saving || loading || !workspace,
           onClick: () => {
             void handleSave()
           },
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'run-now',
@@ -465,7 +466,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
           <StatStrip items={stats} />
 
           <Tabs
-            defaultValue="schedule"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'schedule',

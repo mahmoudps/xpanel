@@ -99,6 +99,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const setRemoteSmtp = (value: string) => remoteForm.set('remoteSmtp', value)
   const setRemoteNs = (value: string) => remoteForm.set('remoteNs', value)
 
+  const [tab, setTab] = useState('interfaces')
   const [forwardDrawer, setForwardDrawer] = useState(false)
   const [removingForward, setRemovingForward] = useState<DomainForwardRow | null>(null)
   const [fwdDomain, setFwdDomain] = useState('')
@@ -277,14 +278,14 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={{
+        primaryAction={tab === 'remote' ? {
           label: translate(locale, 'xwhmServer.networking.saveRemoteIps'),
           icon: <Save className="size-4" />,
           disabled: loading || submitting,
           onClick: () => {
             void handleSaveRemoteIps()
           },
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'add-forward',
@@ -313,7 +314,8 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       ) : (
         <>
           <Tabs
-            defaultValue="interfaces"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'interfaces',

@@ -159,6 +159,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
   const setTweakValues = (update: (prev: Record<string, unknown>) => Record<string, unknown>) =>
     tweakForm.setValues((current) => ({ ...current, tweakValues: update(current.tweakValues) }))
 
+  const [tab, setTab] = useState('general')
   const [savingPanel, setSavingPanel] = useState(false)
   const [savingTls, setSavingTls] = useState(false)
   const [savingTweaks, setSavingTweaks] = useState(false)
@@ -274,12 +275,12 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={{
+        primaryAction={tab === 'general' ? {
           label: translate(locale, 'xwhmServer.panelSettings.savePanelSettings'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePanel(),
           disabled: loading || savingPanel || !panelData,
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'refresh',
@@ -300,7 +301,8 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
         />
       ) : (
         <Tabs
-          defaultValue="general"
+          value={tab}
+          onValueChange={setTab}
           items={[
             {
               value: 'general',

@@ -208,6 +208,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const { targetVersion } = targetForm.values
   const setTargetVersion = (value: string) => targetForm.set('targetVersion', value)
 
+  const [tab, setTab] = useState('channel')
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [runningPreflight, setRunningPreflight] = useState(false)
   const [preflightOutput, setPreflightOutput] = useState<string | ParsedErrorInfo | null>(null)
@@ -444,12 +445,12 @@ export default function UpgradePage(props: WorkspacePageProps) {
             )}
           </span>
         )}
-        primaryAction={{
+        primaryAction={tab === 'channel' ? {
           label: translate(locale, 'xwhmServer.upgrade.saveUpdatePreferences'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePrefs(),
           disabled: loading || savingPrefs || !prefs,
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'reconcile',
@@ -533,7 +534,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
           />
 
           <Tabs
-            defaultValue="channel"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'channel',
