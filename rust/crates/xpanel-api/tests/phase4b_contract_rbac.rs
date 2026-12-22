@@ -3469,6 +3469,8 @@ async fn reseller_quota_caps_enforced_on_create_upgrade_and_limits() {
                 username: "resellerq".into(),
                 acl: vec![
                     "create-account".into(),
+                    "edit-account".into(),
+                    "change-plan".into(),
                     "manage-plans".into(),
                     "manage-feature-lists".into(),
                 ],
@@ -14804,7 +14806,11 @@ async fn config_as_code_exports_without_secrets_and_applies_previewed_changes() 
         files.keys().any(|k| k == "accounts/alice.json"),
         "{files:?}"
     );
-    let text = export.to_string().to_ascii_lowercase();
+    // The name of a reseller privilege is no secret.
+    let text = export
+        .to_string()
+        .to_ascii_lowercase()
+        .replace("change-password", "");
     assert!(
         !text.contains("password") && !text.contains("hash"),
         "no secret is exported"
@@ -26069,7 +26075,7 @@ async fn a_registered_application_shows_only_to_administrators_with_its_privileg
     };
     for (name, acls) in [
         ("billing", json!(["create-account"])),
-        ("mover", json!(["transfer"])),
+        ("mover", json!(["change-plan"])),
         ("stock", json!([])),
     ] {
         let (st, body) = register(name, acls).await;
@@ -33583,7 +33589,31 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     assert_eq!(st, StatusCode::OK, "{access}");
     assert_eq!(data(access)["role"], "reseller");
 
-    // This reseller can create accounts but has no list-accounts grant.
+    // Without the list-accounts grant neither its token nor its session lists accounts.
+    let store = test_store(&fix);
+    let held = store
+        .get_reseller_by_username("resellera")
+        .unwrap()
+        .unwrap();
+    let patch = xpanel_state::ResellerPatch {
+        acl: Some(vec!["create-account".into()]),
+        ..Default::default()
+    };
+    store
+        .update_reseller(&held.id, &patch, &MutationOptions::default())
+        .unwrap();
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
+    let (st, _) = authed_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts",
+        &cookie.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = token_request(
         &whm,
         EntryPoint::Xwhm,
