@@ -979,6 +979,10 @@ pub async fn components(
             let mut restored = Vec::new();
             job_progress::phase("databases");
             for (index, name) in wanted.iter().enumerate() {
+                // A stop is taken between databases; each one loads whole or not at all.
+                if job_progress::cancel_requested() {
+                    break;
+                }
                 job_progress::units(index as u64, Some(wanted.len() as u64), "databases");
                 job_progress::item(Some(name));
                 let Some((engine, _, _)) = archived.iter().find(|(_, n, _)| n == name) else {
@@ -1009,9 +1013,16 @@ pub async fn components(
                 }
                 restored.push(name.clone());
             }
-            job_progress::units(wanted.len() as u64, Some(wanted.len() as u64), "databases");
+            job_progress::units(
+                restored.len() as u64,
+                Some(wanted.len() as u64),
+                "databases",
+            );
             job_progress::item(None);
-            Ok(json!({ "file": file, "restored": { "databases": restored } }))
+            let skipped: Vec<&String> = wanted.iter().filter(|n| !restored.contains(n)).collect();
+            Ok(
+                json!({ "file": file, "restored": { "databases": restored }, "skipped": { "databases": skipped } }),
+            )
         }
         "zones" => {
             expect_archive(body, &path)?;

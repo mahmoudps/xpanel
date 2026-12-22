@@ -2291,7 +2291,7 @@ async fn server_services_sub_post(
             .forward_agent_json(Some(&caller), Method::POST, &path, Some(body))
             .await?
     };
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn generations_list(
@@ -2560,7 +2560,7 @@ async fn jobs_cancel(
             Some(json!({})),
         )
         .await?;
-    Ok(json_response(res))
+    super::job_reply(&state, &caller, &headers, res).await
 }
 
 async fn account_trash(
@@ -2942,12 +2942,7 @@ async fn accounts_repair_run(
         )
         .await?;
     // A queued ownership job is accepted, not done; a re-render alone has finished.
-    let status = if res["job"].is_null() {
-        StatusCode::OK
-    } else {
-        StatusCode::ACCEPTED
-    };
-    Ok(json_status(res, status))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn accounts_admin_get(
@@ -3814,7 +3809,7 @@ async fn accounts_rearrange(
     };
     let target = format!("account:{}", target.username);
     let res = host_change_of(&state, &caller, method, &path, body, action, &target).await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn accounts_enhancements_set(
@@ -6603,7 +6598,7 @@ async fn server_mail_maintenance_jobs_post(
             None,
         )
         .await;
-    Ok(json_status(res, StatusCode::CREATED))
+    agent_reply(&state, &caller, &headers, res, StatusCode::CREATED).await
 }
 
 async fn server_mail_maintenance_repair(
@@ -9883,7 +9878,7 @@ async fn server_upgrade_packages_retry(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_upgrade_preflight(
@@ -9937,7 +9932,7 @@ async fn server_upgrade_start(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_updates_action_get(
@@ -10014,7 +10009,7 @@ async fn server_updates_action(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn panel_compat_get(
@@ -11564,7 +11559,7 @@ async fn server_sec_post(
         &security_tools_action(&rest),
     )
     .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_sec_put(
@@ -11805,7 +11800,7 @@ async fn server_php_post(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_php_put(
@@ -12159,7 +12154,7 @@ async fn server_databases_write(
             None,
         )
         .await;
-    Ok(json_response(res?))
+    agent_reply(&state, &caller, &headers, res?, StatusCode::OK).await
 }
 
 async fn server_databases_post(
@@ -12307,7 +12302,7 @@ async fn server_software_post(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_software_center_get(
@@ -12390,7 +12385,7 @@ async fn server_software_center_sub_post(
         )
         .await?;
     translate_texts(&mut res, &["message"], reader_locale(&headers));
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_host_tools_get(
@@ -12568,7 +12563,7 @@ async fn server_host_tools_write(
             )
             .await;
     }
-    Ok(json_response(res?))
+    agent_reply(&state, &caller, &headers, res?, StatusCode::OK).await
 }
 
 async fn server_host_tools_post(
@@ -12674,7 +12669,7 @@ async fn server_monitoring_post(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 /// The agent's background schedulers: last run, next run, outcome and last error of each.
@@ -13689,7 +13684,7 @@ async fn server_security_tools_post(
         &security_tools_action(&rest),
     )
     .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_security_tools_put(
@@ -13939,7 +13934,7 @@ async fn server_service_manager_action(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_web_stack_get(
@@ -14016,7 +14011,7 @@ async fn server_web_stack_action(
             )
             .await;
     }
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_composer_get(
@@ -14075,7 +14070,7 @@ async fn server_composer_job_action(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_db_profiles_list(
@@ -14480,7 +14475,7 @@ async fn server_repair_post(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_search_index_rebuild(

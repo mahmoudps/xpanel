@@ -903,8 +903,13 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
             if pathname == "/api/account/jobs" {
                 return method == "GET";
             }
-            if let Some(id) = pathname.strip_prefix("/api/account/jobs/") {
-                return is_uuid(id) && method == "GET";
+            if let Some(rest) = pathname.strip_prefix("/api/account/jobs/") {
+                return match rest.split_once('/') {
+                    None => is_uuid(rest) && method == "GET",
+                    Some((id, "log")) => is_uuid(id) && method == "GET",
+                    Some((id, "cancel")) => is_uuid(id) && method == "POST",
+                    Some(_) => false,
+                };
             }
             if pathname.starts_with("/api/account/backups/") {
                 if pathname.ends_with("/preview") || pathname.ends_with("/restore") {
@@ -1506,7 +1511,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         ));
     }
     if pathname == "/api/account/jobs" || pathname.starts_with("/api/account/jobs/") {
-        return Ok(p("jobs", Some(ScopeAccess::Read), None, false, &[]));
+        // Stopping a job is a change; reading a job or its log is not.
+        let access = (!pathname.ends_with("/cancel")).then_some(ScopeAccess::Read);
+        return Ok(p("jobs", access, None, false, &[]));
     }
     // The agent takes each caller's scope from the caller; root alone saves rules.
     if pathname.starts_with("/api/alerting/") {

@@ -321,6 +321,25 @@ fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
             })
         });
 
+        // The job shows as running from here, so a reader never takes the upgrade for unstarted.
+        let _ = db.transaction(|tx| {
+            tx.execute(
+                "UPDATE jobs SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status = ?4",
+                rusqlite::params![
+                    JobStatus::Running.as_str(),
+                    now_iso_utc(),
+                    binding.job_id,
+                    JobStatus::Queued.as_str()
+                ],
+            )
+            .map_err(|e| {
+                xpanel_core::XpanelError::new(
+                    xpanel_core::ErrorCode::PreconditionFailed,
+                    format!("update job failed: {e}"),
+                )
+            })?;
+            Ok(())
+        });
         // A failed migration can atomically replace control.db during recovery.
         drop(db);
         let outcome = upgrade(
