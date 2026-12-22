@@ -683,7 +683,7 @@ async function stageAutonomous() {
     }
     // Keep the installed audit policy. The first tick must respect every operator override.
     for (const [id, mode] of saved) {
-      const change = await call(api + '/policy', { action: id, mode, revision: 1, confirm: id })
+      const change = await call(api + '/policy', { action: id, mode, revision: 1 })
       assert.equal(change.status, 200)
       assert.equal(change.data.revision, 2)
     }
@@ -727,13 +727,13 @@ async function stageCycle() {
       assert.equal((await call(api + '/preview', selection, 'https://foreign.invalid')).status, 403)
       const review = await call(api + '/preview', selection)
       assert.equal(review.status, 200)
-      const approval = { preview: review.data.preview, confirm: selection.action }
+      const approval = { preview: review.data.preview }
       const responses = await Promise.all([call(api + '/execute', approval), call(api + '/execute', approval)])
       assert.deepEqual(responses.map(r => r.status).sort(), [200, 409])
       console.log('Foreign origin refused, concurrent approvals returned 200 and 409')
       step = 'observe automatic evaluation'
       const action = 'audit-changes'
-      const change = await call(api + '/policy', { action, mode: 'automatic', revision: 0, confirm: action })
+      const change = await call(api + '/policy', { action, mode: 'automatic', revision: 0 })
       assert.equal(change.status, 200)
       step = 'check startup defaults and first-tick policy overrides in an independent fixture'
       await stageAutonomous()
@@ -756,11 +756,11 @@ async function stageCycle() {
       assert.equal(initial.revision, 0)
       assert.equal(initial.proposalsScheduled, false)
       const policy = (revision, scheduleProposals, action = mail) => ({
-        action, mode: 'approval', revision, scheduleProposals, confirm: action,
+        action, mode: 'approval', revision, scheduleProposals,
       })
       const save = body => call(api + '/policy', body)
       assert.equal((await save(policy(0, true, 'restore-missing-config'))).status, 403)
-      assert.equal((await save({ ...policy(0, true), confirm: mail + '-other' })).status, 403)
+      assert.equal((await save({ ...policy(0, true), confirm: mail })).status, 400)
       assert.equal((await save(policy(0, true, 'rebuild-index'))).status, 400)
       for (const invalid of [null, 'true', 1]) assert.equal((await save(policy(0, invalid))).status, 400)
       step = 'verify explicit opt-in and refuse stale or identical policy submissions'

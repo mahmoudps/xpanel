@@ -5447,22 +5447,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirm": {
-                    "anyOf": [
-                      {
-                        "properties": {
-                          "count": {
-                            "type": "number"
-                          },
-                          "folder": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      {}
-                    ]
-                  },
                   "criteria": {
                     "properties": {
                       "largerThanMb": {
@@ -5745,22 +5729,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirm": {
-                    "anyOf": [
-                      {
-                        "properties": {
-                          "count": {
-                            "type": "number"
-                          },
-                          "folder": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      {}
-                    ]
-                  },
                   "criteria": {
                     "properties": {
                       "largerThanMb": {
@@ -7879,16 +7847,8 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirm": {
-                    "properties": {
-                      "folder": {
-                        "type": "string"
-                      },
-                      "messages": {
-                        "type": "number"
-                      }
-                    },
-                    "type": "object"
+                  "expectedMessages": {
+                    "type": "number"
                   },
                   "folder": {
                     "type": "string"

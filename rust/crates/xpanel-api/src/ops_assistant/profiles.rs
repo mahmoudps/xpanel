@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     mode: Mode,
-    confirm: String,
     revisions: BTreeMap<String, u64>,
 }
 
@@ -55,7 +54,7 @@ impl Selection {
         book: &mut Ledger,
     ) -> Result<Value, ApiError> {
         let grants = &state.config.ops_actions;
-        if self.confirm != "all" || grants.is_empty() {
+        if grants.is_empty() {
             return Err(denied());
         }
         // Check the whole snapshot before writing even the first audit event.
@@ -75,7 +74,6 @@ impl Selection {
             let (mode, proposals) = target(self.mode, action);
             let change = Change {
                 action: action.clone(),
-                confirm: action.clone(),
                 mode,
                 revision: rule.revision,
                 schedule_proposals: proposals.then_some(true),

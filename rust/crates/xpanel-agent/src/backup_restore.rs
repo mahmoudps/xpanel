@@ -1974,23 +1974,21 @@ fn is_revision(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Restores the home files of one archive after the owner reviewed them: the typed account name
-/// and the reviewed revision are required, a separate recovery archive of the current home is
-/// kept first, mail is never touched, and every restored file is read back at its archived size.
+/// Restores the home files of one archive after the owner reviewed them: the reviewed revision
+/// is required, a separate recovery archive of the current home is kept first, mail is never touched, and every restored file is read back at its archived size.
 pub async fn restore_home(
     executor: &LinuxHostExecutor,
     root: &Path,
     account: &AccountRecord,
     file: &str,
     expected_revision: &str,
-    confirmation: &str,
     os_family: xpanel_core::OsFamily,
 ) -> Result<Value> {
     let unchanged = [("stateChanged", json!(false))];
-    if confirmation != account.account.username || !is_revision(expected_revision) {
+    if !is_revision(expected_revision) {
         return Err(xpanel_err_detail(
             ErrorCode::Validation,
-            "the exact account confirmation and reviewed backup revision are required",
+            "the reviewed backup revision is required",
             &unchanged,
         ));
     }
@@ -2658,29 +2656,22 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
     }
 
     #[tokio::test]
-    async fn home_restore_requires_the_typed_name_and_a_reviewed_revision() {
+    async fn home_restore_requires_a_reviewed_revision() {
         let acc = crate::staging::tests::account();
         let exec = LinuxHostExecutor::default();
         let root = std::env::temp_dir();
-        let rev = "a".repeat(64);
-        for (confirmation, revision) in [
-            ("bob", rev.as_str()),
-            ("", rev.as_str()),
-            ("alice", "nothex"),
-            ("alice", ""),
-        ] {
+        for revision in ["nothex", "", &"A".repeat(64)] {
             let err = restore_home(
                 &exec,
                 &root,
                 &acc,
                 "xpanel-backup-alice-20261216T020000Z.tar.gz",
                 revision,
-                confirmation,
                 xpanel_core::OsFamily::Debian,
             )
             .await
             .unwrap_err();
-            assert_eq!(err.code, ErrorCode::Validation, "{confirmation} {revision}");
+            assert_eq!(err.code, ErrorCode::Validation, "{revision}");
             assert_eq!(err.detail.get("stateChanged"), Some(&json!(false)));
         }
     }

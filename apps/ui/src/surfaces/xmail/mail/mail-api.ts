@@ -118,17 +118,18 @@ export async function reportSpamOrHam(
   })
 }
 
+/** Moves a message to Trash; one in Trash, or with `permanent`, is removed for good. */
 export async function deleteMessage(
   uid: number,
   folder: string,
   uidValidity: number,
-  confirmPermanent = false,
+  permanent = false,
 ): Promise<{ ok: boolean; permanent?: boolean }> {
   const search = new URLSearchParams({
     folder,
     uidValidity: String(uidValidity),
   })
-  if (confirmPermanent) search.set('confirm', 'delete')
+  if (permanent) search.set('permanent', 'true')
   return apiDelete<{ ok: boolean; permanent?: boolean }>(
     `/api/webmail/inbox/${uid}?${search.toString()}`,
     { uidValidity },
@@ -208,13 +209,14 @@ export async function renameImapFolder(folder: string, name: string): Promise<Ma
   return apiPost<MailFolderMutationResponse>('/api/webmail/folders/rename', { folder, name })
 }
 
+/** Deletes a folder; `expectedMessages` is the count the page showed, so a folder that gained mail since is refused. */
 export async function deleteImapFolder(
   folder: string,
-  confirm?: { readonly folder: string; readonly messages: number },
+  expectedMessages?: number,
 ): Promise<MailFolderMutationResponse> {
   return apiPost<MailFolderMutationResponse>('/api/webmail/folders/delete', {
     folder,
-    ...(confirm ? { confirm } : {}),
+    ...(expectedMessages === undefined ? {} : { expectedMessages }),
   })
 }
 

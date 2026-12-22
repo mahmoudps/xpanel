@@ -781,12 +781,12 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     setActionBusy(true)
     try {
       if (confirmPermanentDelete.kind === 'single') {
-        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity, true)
+        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity)
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
         pushToast({ title: mailText(locale, 'trashBulkSuccess', { count: '1' }), tone: 'ok' })
       } else if (confirmPermanentDelete.kind === 'bulk') {
         for (const item of confirmPermanentDelete.targets) {
-          await deleteMessage(item.uid, 'Trash', item.uidValidity, true)
+          await deleteMessage(item.uid, 'Trash', item.uidValidity)
         }
         setSelectedUids(new Set())
         await Promise.all([loadMeta(), loadFolder(activeFolder)])

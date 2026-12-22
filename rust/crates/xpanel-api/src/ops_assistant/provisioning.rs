@@ -40,7 +40,6 @@ pub(super) async fn apply(state: &AppState, book: &mut Ledger) -> Result<(), Api
             action: action.clone(),
             mode: Mode::Automatic,
             revision: 0,
-            confirm: action.clone(),
             schedule_proposals: None,
         };
         record_policy(state, &actor, book, change).await?;

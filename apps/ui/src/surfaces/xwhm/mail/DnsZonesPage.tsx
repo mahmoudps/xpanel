@@ -1191,7 +1191,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         confirmLabel={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
         onConfirm={async () => {
           if (!selectedZone) return
-          await handleDnssecAction({ op: 'disable', confirm: selectedZone.name })
+          await handleDnssecAction({ op: 'disable' })
         }}
       />
     </div>

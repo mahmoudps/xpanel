@@ -2388,17 +2388,6 @@ async fn handle_disk_usage(
                 "uids must list 1 to 5000 distinct messages from the preview",
             )
         })?;
-    if purge {
-        let confirm = src.get("confirm");
-        if confirm.and_then(|c| c["folder"].as_str()) != Some(folder.as_str())
-            || confirm.and_then(|c| c["count"].as_u64()) != Some(uids.len() as u64)
-        {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "permanent deletion requires a confirmation naming the folder and the message count",
-            ));
-        }
-    }
     cleanup_apply(&dovecot, &folder, validity, &uids, &query, purge).await
 }
 

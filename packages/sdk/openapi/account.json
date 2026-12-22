@@ -2433,16 +2433,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedRevision"
                 ]
               }
@@ -3831,16 +3827,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedRevision"
                 ]
               }
@@ -3994,16 +3986,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedRevision"
                 ]
               }
@@ -7163,7 +7151,7 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmCurrentDomain": {
+                  "currentDomain": {
                     "type": "string"
                   },
                   "keepOldAsAlias": {
@@ -7175,7 +7163,7 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmCurrentDomain",
+                  "currentDomain",
                   "keepOldAsAlias",
                   "newDomain"
                 ]
@@ -33434,16 +33422,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmName": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmName",
                   "expectedRevision"
                 ]
               }

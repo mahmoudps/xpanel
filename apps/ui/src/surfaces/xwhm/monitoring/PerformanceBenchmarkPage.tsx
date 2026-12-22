@@ -65,7 +65,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<{ readonly job: { readonly id: string; readonly kind: string; readonly status: string } }>(
         '/api/server/monitoring/benchmark/jobs',
-        { confirm: 'RUN' },
+        {},
       )
       setActiveJobId(res.job.id)
       pushToast({

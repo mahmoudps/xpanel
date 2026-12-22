@@ -270,7 +270,6 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       try {
         await apiPost(`/api/account/cron/${encodeURIComponent(job.id)}/run`, {
           expectedRevision: data.revision,
-          confirmation: job.command,
         })
         pushToast({
           tone: 'ok',
@@ -296,7 +295,6 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await apiDelete(`/api/account/cron/${encodeURIComponent(confirmDelete.id)}`, {
         expectedRevision: data.revision,
-        confirmation: confirmDelete.command,
       })
       setConfirmDelete(null)
       pushToast({

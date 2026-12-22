@@ -35,8 +35,6 @@ use crate::validate::{
 };
 use crate::{MutationOptions, WriterLease};
 
-pub const ROLLBACK_CONFIRMATION_PREFIX: &str = "ROLLBACK GENERATION ";
-
 pub(crate) fn encode_uri_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
@@ -624,15 +622,10 @@ pub fn parse_generation_rollback_request(
     }
     let expected_target_checksum =
         assert_sha256_hex(&req.expected_target_checksum, "expectedTargetChecksum")?;
-    let confirmation = req.confirmation.trim().to_owned();
-    if confirmation.is_empty() {
-        return Err(validation("confirmation is required"));
-    }
     Ok(GenerationRollbackRequest {
         expected_current_generation_id: req.expected_current_generation_id,
         expected_current_state_revision: req.expected_current_state_revision,
         expected_target_checksum,
-        confirmation,
     })
 }
 
@@ -701,12 +694,6 @@ pub fn assert_generation_rollback_preconditions(
         return Err(conflict(format!(
             "target generation {} checksum mismatch",
             target.id
-        )));
-    }
-    let expected_confirmation = format!("{ROLLBACK_CONFIRMATION_PREFIX}{}", target.id);
-    if request.confirmation != expected_confirmation {
-        return Err(validation(format!(
-            "confirmation must equal \"{expected_confirmation}\""
         )));
     }
     Ok(())
