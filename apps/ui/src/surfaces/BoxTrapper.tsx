@@ -301,9 +301,9 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
       mobileRole: 'primary',
       sortValue: row => row.subject,
       cell: row => (
-        <div className="min-w-0">
-          <div className="truncate font-medium text-text" dir="auto">{row.subject || t('boxTrapper.noSubject')}</div>
-          <Bdi className="block truncate text-[13px] text-muted">{row.from || t('boxTrapper.emptySender')}</Bdi>
+        <div>
+          <div className="wrap-anywhere font-medium text-text"><bdi>{row.subject || t('boxTrapper.noSubject')}</bdi></div>
+          <div className="wrap-anywhere text-[13px] text-muted"><Bdi>{row.from || t('boxTrapper.emptySender')}</Bdi></div>
         </div>
       ),
     },
