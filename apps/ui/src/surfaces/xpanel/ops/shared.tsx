@@ -40,10 +40,6 @@ export interface DomainsWorkspaceResponse {
   readonly phpVersions?: readonly PhpVersionChoice[]
 }
 
-export function tr(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
-
 export function useOpsPageMeta(surface: Surface, section: RouteSectionDef, page: RoutePageDef) {
   const { locale, t, tPage, tSection } = useI18n()
   const pageTitle = tPage(surface, page.id, page.name)

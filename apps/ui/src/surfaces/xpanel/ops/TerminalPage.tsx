@@ -10,15 +10,9 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
-import {
-  FormattedTime,
-  OpsPageShell,
-  TechnicalCode,
-  formatApiError,
-  tr,
-  useOpsPageMeta,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { FormattedTime, OpsPageShell, TechnicalCode, formatApiError, useOpsPageMeta, type WorkspacePageProps } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface TerminalWorkspaceResponse {
   readonly account: {
@@ -126,7 +120,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
   const handedOff = workspaceError instanceof ApiError && workspaceError.reason === 'impersonated_session'
   // A session opened from xWHM is refused by design: that is a policy, not a failed load.
   const loadError = workspaceError && !handedOff
-    ? formatApiError(workspaceError, tr(locale, 'Could not load terminal workspace', 'تعذر تحميل مساحة الطرفية'))
+    ? formatApiError(workspaceError, translate(locale, 'xpanelOps.terminal.couldNotLoadTerminalWorkspace'))
     : null
 
   const [phase, setPhase] = useState<SessionPhase>('idle')
@@ -195,7 +189,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
       const host = containerRef.current
       if (!host) {
         setPhase('error')
-        setEndNote(tr(locale, 'Terminal container is not ready.', 'حاوية الطرفية غير جاهزة.'))
+        setEndNote(translate(locale, 'xpanelOps.terminal.terminalContainerNotReady'))
         return
       }
 
@@ -298,7 +292,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
           setPhase('ended')
           const codePart =
             typeof frame.code === 'number'
-              ? ` (${tr(locale, 'exit code', 'رمز الخروج')} ${frame.code})`
+              ? ` (${translate(locale, 'xpanelOps.terminal.exitCode')} ${frame.code})`
               : ''
           setEndNote(`${frame.reason}${codePart}`)
           try {
@@ -314,7 +308,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
         connected = false
         if (!mountedRef.current) return
         setPhase('error')
-        setEndNote(tr(locale, 'WebSocket connection failed.', 'فشل اتصال WebSocket.'))
+        setEndNote(translate(locale, 'xpanelOps.terminal.websocketConnectionFailed'))
       })
 
       ws.addEventListener('close', () => {
@@ -325,12 +319,12 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       cleanupTransport(false)
       if (!mountedRef.current) return
-      const formatted = formatApiError(err, tr(locale, 'Could not start terminal session', 'تعذر بدء جلسة الطرفية'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.terminal.couldNotStartTerminalSession'))
       setPhase('error')
       setEndNote(formatted.message)
       pushToast({
         tone: 'bad',
-        title: tr(locale, 'Terminal error', 'خطأ في الطرفية'),
+        title: translate(locale, 'xpanelOps.terminal.terminalError'),
         description: formatted.message,
       })
     }
@@ -339,15 +333,15 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
   const stopSession = useCallback(async () => {
     cleanupTransport(true)
     setPhase('ended')
-    setEndNote(tr(locale, 'Session closed by operator.', 'تم إغلاق الجلسة بواسطة المشغّل.'))
+    setEndNote(translate(locale, 'xpanelOps.terminal.sessionClosedOperator'))
     try {
       await apiDelete<{ closed: boolean }>('/api/account/terminal')
       await loadWorkspace()
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Failed to close terminal session', 'تعذر إغلاق جلسة الطرفية'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.terminal.failedCloseTerminalSession'))
       pushToast({
         tone: 'warn',
-        title: tr(locale, 'Close notice', 'تنبيه الإغلاق'),
+        title: translate(locale, 'xpanelOps.terminal.closeNotice'),
         description: formatted.message,
       })
     }
@@ -357,28 +351,28 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
   const capability = info ? (executionAvailable ? 'verified' : 'host-gated') : undefined
 
   const phaseBadge = useMemo(() => {
-    if (phase === 'connected') return <StatusBadge tone="ok" label={tr(locale, 'Connected', 'متصل')} />
-    if (phase === 'connecting') return <StatusBadge tone="info" label={tr(locale, 'Connecting…', 'جارٍ الاتصال…')} />
-    if (phase === 'error') return <StatusBadge tone="bad" label={tr(locale, 'Error', 'خطأ')} />
-    if (phase === 'ended') return <StatusBadge tone="neutral" label={tr(locale, 'Ended', 'منتهية')} />
-    return <StatusBadge tone="neutral" label={tr(locale, 'Idle', 'خاملة')} />
+    if (phase === 'connected') return <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.terminal.connected')} />
+    if (phase === 'connecting') return <StatusBadge tone="info" label={translate(locale, 'xpanelOps.terminal.connecting')} />
+    if (phase === 'error') return <StatusBadge tone="bad" label={translate(locale, 'xpanelOps.terminal.error')} />
+    if (phase === 'ended') return <StatusBadge tone="neutral" label={translate(locale, 'xpanelOps.terminal.ended')} />
+    return <StatusBadge tone="neutral" label={translate(locale, 'xpanelOps.terminal.idle')} />
   }, [phase, locale])
 
   const statItems: readonly StatItem[] = info
     ? [
         {
           id: 'account',
-          label: tr(locale, 'Account', 'الحساب'),
+          label: translate(locale, 'xpanelOps.terminal.account'),
           value: <TechnicalCode>{info.account.username}</TechnicalCode>,
           helper: <TechnicalCode>{info.account.home}</TechnicalCode>,
         },
         {
           id: 'shell',
-          label: tr(locale, 'Shell mode', 'وضع الصدفة'),
+          label: translate(locale, 'xpanelOps.terminal.shellMode'),
           value:
             info.shell === 'jailed'
-              ? tr(locale, 'Jailed', 'معزولة')
-              : tr(locale, 'Disabled', 'معطلة'),
+              ? translate(locale, 'xpanelOps.common.jailed')
+              : translate(locale, 'xpanelOps.terminal.disabled'),
           badge: {
             tone: info.shell === 'jailed' ? 'ok' : 'warn',
             label: stateLabel(locale, info.shell),
@@ -386,17 +380,17 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
         },
         {
           id: 'execution',
-          label: tr(locale, 'Execution gate', 'حالة التنفيذ'),
+          label: translate(locale, 'xpanelOps.terminal.executionGate'),
           value: stateLabel(locale, info.execution.state),
           badge: {
             tone: executionAvailable ? 'ok' : 'warn',
-            label: executionAvailable ? tr(locale, 'Ready', 'جاهز') : tr(locale, 'Gated', 'مقيد'),
+            label: executionAvailable ? translate(locale, 'xpanelOps.terminal.ready') : translate(locale, 'xpanelOps.terminal.gated'),
           },
           helper: reasonLabel(locale, info.execution.reason),
         },
         {
           id: 'session',
-          label: tr(locale, 'Session state', 'حالة الجلسة'),
+          label: translate(locale, 'xpanelOps.terminal.sessionState'),
           value: phaseBadge,
           helper: sessionMeta ? (
             <FormattedTime value={sessionMeta.startedAt} locale={locale} />
@@ -419,15 +413,15 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
       primaryAction={
         phase === 'connected'
           ? {
-              label: tr(locale, 'Disconnect', 'قطع الاتصال'),
+              label: translate(locale, 'xpanelOps.terminal.disconnect'),
               icon: <Power className="size-4" />,
               onClick: () => void stopSession(),
             }
           : {
               label:
                 phase === 'connecting'
-                  ? tr(locale, 'Connecting…', 'جارٍ الاتصال…')
-                  : tr(locale, 'Start session', 'بدء الجلسة'),
+                  ? translate(locale, 'xpanelOps.terminal.connecting')
+                  : translate(locale, 'xpanelOps.terminal.startSession'),
               icon: <TerminalIcon className="size-4" />,
               onClick: () => void startSession(),
               disabled: handedOff || !executionAvailable || phase === 'connecting',
@@ -436,7 +430,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh-terminal',
-          label: tr(locale, 'Refresh status', 'تحديث الحالة'),
+          label: translate(locale, 'xpanelOps.terminal.refreshStatus'),
           icon: <RefreshCw className="size-4" />,
           onSelect: () => void loadWorkspace(),
         },
@@ -447,12 +441,8 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
           <CardBody>
             <EmptyState
               icon={<TerminalIcon className="size-6" />}
-              title={tr(locale, 'Only the account owner can open the terminal', 'يفتح الطرفية صاحب الحساب فقط')}
-              description={tr(
-                locale,
-                'This session was opened from xWHM. Sign in to xPanel as the account owner to use the terminal.',
-                'فُتحت هذه الجلسة من xWHM. سجّل الدخول إلى xPanel باسم صاحب الحساب لاستخدام الطرفية.',
-              )}
+              title={translate(locale, 'xpanelOps.terminal.onlyAccountOwnerOpenTerminal')}
+              description={translate(locale, 'xpanelOps.terminal.sessionOpenedXwhmSignXpanel')}
             />
           </CardBody>
         </Card>
@@ -464,26 +454,18 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={tr(locale, 'Interactive shell', 'الصدفة التفاعلية')}
+              title={translate(locale, 'xpanelOps.terminal.interactiveShell')}
               subtitle={
                 sessionMeta
-                  ? tr(
-                      locale,
-                      `Session ${sessionMeta.id} · Idle timeout ${Math.round(sessionMeta.idleTimeoutSeconds / 60)}m`,
-                      `الجلسة ${sessionMeta.id} · مهلة الخمول ${Math.round(sessionMeta.idleTimeoutSeconds / 60)} د`,
-                    )
-                  : tr(
-                      locale,
-                      'Single-use ticket WebSocket PTY scoped to your Linux account.',
-                      'جلسة طرفية عبر WebSocket بتذكرة أحادية الاستخدام ومحصورة في حساب لينكس الخاص بك.',
-                    )
+                  ? translate(locale, 'xpanelOps.terminal.sessionIdIdleTimeoutIdletimeoutseconds', { id: sessionMeta.id, idleTimeoutSeconds: Math.round(sessionMeta.idleTimeoutSeconds / 60) })
+                  : translate(locale, 'xpanelOps.terminal.singleuseTicketWebsocketPtyScoped')
               }
               actions={
                 <div className="flex items-center gap-2">
                   {phaseBadge}
                   {phase === 'connected' ? (
                     <Button size="sm" variant="danger" onClick={() => void stopSession()}>
-                      {tr(locale, 'Disconnect', 'قطع الاتصال')}
+                      {translate(locale, 'xpanelOps.terminal.disconnect')}
                     </Button>
                   ) : (
                     <Button
@@ -493,8 +475,8 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
                       onClick={() => void startSession()}
                     >
                       {phase === 'idle'
-                        ? tr(locale, 'Connect', 'اتصال')
-                        : tr(locale, 'Reconnect', 'إعادة الاتصال')}
+                        ? translate(locale, 'xpanelOps.terminal.connect')
+                        : translate(locale, 'xpanelOps.terminal.reconnect')}
                     </Button>
                   )}
                 </div>
@@ -504,14 +486,10 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
               {!executionAvailable && phase === 'idle' ? (
                 <EmptyState
                   icon={<TerminalIcon className="size-6" />}
-                  title={tr(locale, 'Terminal execution is unavailable', 'تنفيذ الطرفية غير متاح')}
+                  title={translate(locale, 'xpanelOps.terminal.terminalExecutionUnavailable')}
                   description={
                     reasonLabel(locale, info.execution.reason) ??
-                    tr(
-                      locale,
-                      'Interactive shell access is currently disabled or host-gated for this account.',
-                      'الوصول التفاعلي للطرفية معطّل حالياً أو مقيد على المضيف لهذا الحساب.',
-                    )
+                    translate(locale, 'xpanelOps.terminal.interactiveShellAccessCurrentlyDisabled')
                   }
                 />
               ) : (
@@ -520,7 +498,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
                     ref={containerRef}
                     role="region"
                     dir="ltr"
-                    aria-label={tr(locale, 'Terminal viewport', 'منفذ الطرفية')}
+                    aria-label={translate(locale, 'xpanelOps.terminal.terminalViewport')}
                     className="min-h-[360px] h-[55vh] w-full rounded-control border border-line bg-code p-3 text-code-text overflow-hidden"
                   />
                   {endNote && (

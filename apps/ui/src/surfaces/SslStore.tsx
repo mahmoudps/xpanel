@@ -13,9 +13,11 @@ import { Tabs } from '../components/Tabs.tsx'
 import { useToast } from '../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost } from '../lib/api-client.ts'
 import { formatDateTime, formatNumber, toAsciiDigits } from '../lib/formatters.ts'
-import { useI18n } from '../lib/i18n.tsx'
+import { loadNamespace, translate, useI18n } from '../lib/i18n.tsx'
 import { useLiveResource } from '../lib/live-resource.ts'
-import { formatApiError, FormattedTime, TechnicalCode, tr } from './xpanel/ops/shared.tsx'
+import { formatApiError, FormattedTime, TechnicalCode } from './xpanel/ops/shared.tsx'
+
+await loadNamespace('sslStore')
 
 interface SslKeyItem {
   readonly id: string
@@ -111,7 +113,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
   const keyCols = useMemo<DataTableColumn<SslKeyItem>[]>(() => [
     {
       id: 'id',
-      header: tr(locale, 'Key ID / Label', 'معرّف المفتاح / التسمية'),
+      header: translate(locale, 'sslStore.keyIdLabel'),
       cell: r => (
         <div>
           <div className="font-medium text-text">{r.label ?? r.id}</div>
@@ -123,7 +125,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
     },
     {
       id: 'type',
-      header: tr(locale, 'Algorithm', 'الخوارزمية'),
+      header: translate(locale, 'sslStore.algorithm'),
       cell: r => (
         <Bdi>{toAsciiDigits(`${r.keyType?.toUpperCase() ?? '—'} ${r.bits ? `${r.bits}b` : r.curve ?? ''}`.trim())}</Bdi>
       ),
@@ -131,7 +133,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
     },
     {
       id: 'modified',
-      header: tr(locale, 'Modified', 'التعديل'),
+      header: translate(locale, 'sslStore.modified'),
       cell: r => <FormattedTime value={r.modifiedAt} locale={locale} />,
       sortValue: r => r.modifiedAt,
       mobileRole: 'secondary',
@@ -144,7 +146,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       cell: r => (
         <div className="inline-flex gap-2">
           <Button variant="secondary" size="sm" onClick={() => { void viewPem('keys', r.id) }}>
-            {tr(locale, 'View PEM', 'عرض PEM')}
+            {translate(locale, 'sslStore.viewPem')}
           </Button>
           <Button
             variant="danger"
@@ -163,7 +165,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
   const csrCols = useMemo<DataTableColumn<SslCsrItem>[]>(() => [
     {
       id: 'cn',
-      header: tr(locale, 'Common name / Domains', 'الاسم الشائع / النطاقات'),
+      header: translate(locale, 'sslStore.commonNameDomains'),
       cell: r => (
         <div>
           <div className="font-medium text-text"><Bdi>{r.label ?? r.commonName ?? r.id}</Bdi></div>
@@ -175,7 +177,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
     },
     {
       id: 'modified',
-      header: tr(locale, 'Modified', 'التعديل'),
+      header: translate(locale, 'sslStore.modified'),
       cell: r => <FormattedTime value={r.modifiedAt} locale={locale} />,
       sortValue: r => r.modifiedAt,
       mobileRole: 'secondary',
@@ -188,7 +190,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       cell: r => (
         <div className="inline-flex gap-2">
           <Button variant="secondary" size="sm" onClick={() => { void viewPem('csrs', r.id) }}>
-            {tr(locale, 'View PEM', 'عرض PEM')}
+            {translate(locale, 'sslStore.viewPem')}
           </Button>
           <Button
             variant="danger"
@@ -207,7 +209,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
   const certCols = useMemo<DataTableColumn<SslCertificateItem>[]>(() => [
     {
       id: 'cn',
-      header: tr(locale, 'Certificate', 'الشهادة'),
+      header: translate(locale, 'sslStore.certificate'),
       cell: r => (
         <div>
           <div className="font-medium text-text"><Bdi>{r.label ?? r.commonName ?? r.id}</Bdi></div>
@@ -219,13 +221,13 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
     },
     {
       id: 'issuer',
-      header: tr(locale, 'Issuer', 'الجهة المُصدرة'),
+      header: translate(locale, 'sslStore.issuer'),
       cell: r => <Bdi>{r.issuer ?? '—'}</Bdi>,
       mobileRole: 'secondary',
     },
     {
       id: 'expires',
-      header: tr(locale, 'Expires', 'تنتهي'),
+      header: translate(locale, 'sslStore.expires'),
       cell: r => r.notAfter ? <StatusBadge tone={certExpiryTone(r.notAfter)} label={formatDateTime(r.notAfter, locale)} /> : <span>—</span>,
       mobileRole: 'metric',
     },
@@ -238,7 +240,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
         <div className="inline-flex gap-2">
           {certificateAction?.(r)}
           <Button variant="secondary" size="sm" onClick={() => { void viewPem('certificates', r.id) }}>
-            {tr(locale, 'View PEM', 'عرض PEM')}
+            {translate(locale, 'sslStore.viewPem')}
           </Button>
           <Button
             variant="danger"
@@ -256,10 +258,10 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
 
   const createAction = {
     label: tab === 'keys'
-      ? tr(locale, 'Generate key', 'إنشاء مفتاح')
+      ? translate(locale, 'sslStore.generateKey')
       : tab === 'csrs'
-        ? tr(locale, 'Generate CSR', 'إنشاء CSR')
-        : tr(locale, 'Generate self-signed', 'إنشاء شهادة ذاتية'),
+        ? translate(locale, 'sslStore.generateCsr')
+        : translate(locale, 'sslStore.generateSelfsigned'),
     icon: <Plus className="size-4" />,
     onClick: () => setCreateOpen(true),
   }
@@ -273,17 +275,17 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
           items={[
             {
               value: 'keys',
-              label: `${tr(locale, 'Private keys', 'المفاتيح الخاصة')} (${formatNumber(data.keys.length, locale)})`,
+              label: `${translate(locale, 'sslStore.privateKeys')} (${formatNumber(data.keys.length, locale)})`,
               content: <DataTable rows={data.keys} columns={keyCols} getRowId={r => r.id} getRowLabel={r => r.label ?? r.id} />,
             },
             {
               value: 'csrs',
-              label: `${tr(locale, 'CSRs', 'طلبات التوقيع')} (${formatNumber(data.csrs.length, locale)})`,
+              label: `${translate(locale, 'sslStore.csrs')} (${formatNumber(data.csrs.length, locale)})`,
               content: <DataTable rows={data.csrs} columns={csrCols} getRowId={r => r.id} getRowLabel={r => r.commonName ?? r.id} />,
             },
             {
               value: 'certificates',
-              label: `${tr(locale, 'Certificates', 'الشهادات')} (${formatNumber(data.certificates.length, locale)})`,
+              label: `${translate(locale, 'sslStore.certificates')} (${formatNumber(data.certificates.length, locale)})`,
               content: <DataTable rows={data.certificates} columns={certCols} getRowId={r => r.id} getRowLabel={r => r.commonName ?? r.id} />,
             },
           ]}
@@ -294,10 +296,10 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
         open={createOpen}
         onOpenChange={setCreateOpen}
         title={tab === 'keys'
-          ? tr(locale, 'Generate private key', 'إنشاء مفتاح خاص')
+          ? translate(locale, 'sslStore.generatePrivateKey')
           : tab === 'csrs'
-            ? tr(locale, 'Generate CSR', 'إنشاء طلب توقيع شهادة')
-            : tr(locale, 'Generate self-signed certificate', 'إنشاء شهادة موقعة ذاتيًا')}
+            ? translate(locale, 'sslStore.generateCsrTitle')
+            : translate(locale, 'sslStore.generateSelfsignedCertificate')}
       >
         <form
           className="ds-form"
@@ -313,7 +315,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
                   ? { keyType, names, ...(labelInput.trim() ? { label: labelInput.trim() } : {}) }
                   : { keyType, names, days: 365, ...(labelInput.trim() ? { label: labelInput.trim() } : {}) }
               await apiPost(`${base}/${tab}`, body)
-              pushToast({ title: tr(locale, 'Created in SSL storage', 'تم الإنشاء في مخزن SSL'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'sslStore.createdSslStorage'), tone: 'ok' })
               setCreateOpen(false)
               setLabelInput('')
               setNamesInput('')
@@ -325,7 +327,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
             }
           }}
         >
-          <Field label={tr(locale, 'Key type', 'نوع المفتاح')} required>
+          <Field label={translate(locale, 'sslStore.keyType')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -336,7 +338,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
             )}
           </Field>
           {tab !== 'keys' && (
-            <Field label={tr(locale, 'Domain names (comma-separated)', 'النطاقات (مفصولة بفاصلة)')} required>
+            <Field label={translate(locale, 'sslStore.domainNamesCommaseparated')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -349,13 +351,13 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
               )}
             </Field>
           )}
-          <Field label={tr(locale, 'Friendly label', 'التسمية')}>
+          <Field label={translate(locale, 'sslStore.friendlyLabel')}>
             {({ id }) => (
               <Input
                 id={id}
                 value={labelInput}
                 onChange={(e) => setLabelInput(e.target.value)}
-                placeholder={tr(locale, 'Optional description', 'وصف اختياري')}
+                placeholder={translate(locale, 'sslStore.optionalDescription')}
               />
             )}
           </Field>
@@ -369,7 +371,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       <Dialog
         open={pemView !== null}
         onOpenChange={(open) => { if (!open) setPemView(null) }}
-        title={pemView ? `${tr(locale, 'PEM content', 'محتوى PEM')}: ${pemView.id}` : ''}
+        title={pemView ? `${translate(locale, 'sslStore.pemContent')}: ${pemView.id}` : ''}
       >
         {pemView && (
           <div className="space-y-4">
@@ -383,10 +385,10 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
                 leadingIcon={<Copy className="size-3.5" />}
                 onClick={() => {
                   void navigator.clipboard?.writeText(pemView.pem)
-                  pushToast({ title: tr(locale, 'Copied to clipboard', 'تم النسخ للحافظة'), tone: 'ok' })
+                  pushToast({ title: translate(locale, 'sslStore.copiedClipboard'), tone: 'ok' })
                 }}
               >
-                {tr(locale, 'Copy PEM', 'نسخ PEM')}
+                {translate(locale, 'sslStore.copyPem')}
               </Button>
               <Button variant="primary" size="sm" onClick={() => setPemView(null)}>{t('common.close')}</Button>
             </div>
@@ -398,14 +400,14 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={t('common.delete')}
-        description={tr(locale, 'This SSL file is deleted from the store. This cannot be undone.', 'يُحذف ملف SSL هذا من المخزن، ولا يمكن التراجع.')}
+        description={translate(locale, 'sslStore.sslFileDeletedStoreCannot')}
         targetLabel={deleteTarget?.id}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
           if (!deleteTarget || !base) return
           await apiDelete(`${base}/${deleteTarget.segment}/${deleteTarget.id}`, { modifiedAt: deleteTarget.modifiedAt })
-          pushToast({ title: tr(locale, 'Deleted', 'تم الحذف'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'sslStore.deleted'), tone: 'ok' })
           await load()
         }}
       />
