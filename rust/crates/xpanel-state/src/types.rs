@@ -1525,7 +1525,6 @@ pub struct GenerationRollbackRequest {
     pub expected_current_generation_id: u64,
     pub expected_current_state_revision: u64,
     pub expected_target_checksum: String,
-    pub confirmation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

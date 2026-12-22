@@ -257,7 +257,6 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       ? drawerWorkspace
       : await apiGet<DomainWorkspaceResponse>(`/api/domains?workspace=1&accountId=${encodeURIComponent(deleteTarget.accountId)}`)
     await apiDelete(`/api/domains/${encodeURIComponent(deleteTarget.id)}`, {
-      confirmName: deleteTarget.name,
       expectedRevision: ws.revision,
     })
     pushToast({
@@ -326,9 +325,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     action: 'stop' | 'start' | 'backup' | 'delete',
     selectedRows: readonly WhmDomain[],
   ) => {
-    const targets = selectedRows.slice(0, 25).map(row => (
-      action === 'delete' ? { id: row.id, confirmName: row.name } : { id: row.id }
-    ))
+    const targets = selectedRows.slice(0, 25).map(row => ({ id: row.id }))
     try {
       const res = await apiPost<{
         summary: { applied: number; refused: number; reviewRequired: number; notAttempted: number }

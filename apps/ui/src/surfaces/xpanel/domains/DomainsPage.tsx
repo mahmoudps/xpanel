@@ -462,7 +462,6 @@ export function DomainsPage(props: WorkspacePageProps) {
   const handleDeleteDomain = async () => {
     if (!deleteTarget || !workspace) return
     await apiDelete<DomainWorkspaceResponse>(`/api/domains/${deleteTarget.id}`, {
-      confirmName: deleteTarget.name,
       expectedRevision: workspace.revision,
     })
     await loadWorkspace()
@@ -476,7 +475,7 @@ export function DomainsPage(props: WorkspacePageProps) {
     try {
       await apiPost('/api/account/domains/rename-primary', {
         newDomain: renameNewDomain.trim().toLowerCase(),
-        confirmCurrentDomain: primaryDomain.name,
+        currentDomain: primaryDomain.name,
         keepOldAsAlias: renameKeepAlias,
       })
       await loadWorkspace()

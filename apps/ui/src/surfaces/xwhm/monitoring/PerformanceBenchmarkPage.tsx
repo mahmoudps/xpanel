@@ -39,7 +39,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const handleRunBenchmark = useCallback(async () => {
     setStarting(true)
     try {
-      const reply = await apiPost<{ readonly job: { readonly id: string } }>('/api/server/monitoring/benchmark/jobs', { confirm: 'RUN' })
+      const reply = await apiPost<{ readonly job: { readonly id: string } }>('/api/server/monitoring/benchmark/jobs', {})
       // The meter shows the run and how it ended; the history reads its result after.
       void run.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void benchResource.reload())
     } catch (err) {

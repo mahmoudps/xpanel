@@ -648,14 +648,14 @@ The following POST operations are relative to that path.
 
 | Operation | Operator contract |
 |---|---|
-| `policy` | For one action, send the action, mode, current revision and exact action ID in `confirm`. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping a saved mode requires an explicit change to that flag. |
+| `policy` | For one action, send the action, mode and current revision. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping a saved mode requires an explicit change to that flag. |
 | `preview`, `reject` | Queue by action or reject a preview ID. A new review replaces that session's earlier review of the same action. At most 64 reviews can wait. |
-| `execute` | Submit a preview ID and send the action ID in `confirm`. xWHM fills it in. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
+| `execute` | Submit the preview ID; the reviewed request names its action. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
 | `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
 | `rollback` | Request a reviewed inverse using the history ID. Both the original and inverse actions must permit execution. Run the inverse through `execute` even in automatic mode. |
 | `acknowledge` | Submit the history ID of an unconfirmed outcome to allow another attempt. It runs nothing, asserts no success and confirms no firewall change; the audit log records it. |
 
-For a global `POST /policy` change, send `mode`, `confirm: "all"` and a
+For a global `POST /policy` change, send `mode` and a
 `revisions` object mapping **every granted action ID** to its revision in the
 latest report. Use a selectable profile from the [autonomy table](#choose-the-level-of-autonomy).
 The response's `updated` count covers changed policies. Refresh the report and

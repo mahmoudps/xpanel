@@ -268,7 +268,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
         destructive
         onConfirm={async () => {
           if (!removing) return
-          await apiDelete(pathOf(removing), { expectedRevision: data.revision, confirm: nameOf(removing) })
+          await apiDelete(pathOf(removing), { expectedRevision: data.revision })
           await reload()
         }}
       />

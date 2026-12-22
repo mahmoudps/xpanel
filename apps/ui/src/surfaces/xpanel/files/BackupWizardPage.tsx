@@ -435,7 +435,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     // A refusal before the restore starts stays in the dialog; the restore itself runs as a job.
     const started = apiPost<JobStarted>(`/api/account/backups/${encodeURIComponent(fullRestoreTarget.file)}/restore`, {
       expectedRevision: fullRestoreTarget.revision,
-      confirmation: username,
     })
     await started
     setDiffDrawerArchive(null)

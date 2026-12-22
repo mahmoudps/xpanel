@@ -232,9 +232,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const handleRebuildSearchIndex = async () => {
     setRebuildingIndex(true)
     try {
-      const res = await apiPost<{ ok: boolean; counts?: Record<string, number> }>('/api/server/search-index/rebuild', {
-        confirm: true,
-      })
+      const res = await apiPost<{ ok: boolean; counts?: Record<string, number> }>('/api/server/search-index/rebuild')
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Search index rebuilt', 'تمت إعادة بناء فهرس البحث'),

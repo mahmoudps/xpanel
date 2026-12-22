@@ -544,27 +544,22 @@ pub(crate) fn dnssec_view(view: Value, rollovers: &[Value]) -> Value {
     json!({ "view": view, "rollovers": rollovers })
 }
 
-/// The browser body as the agent request: turning DNSSEC off needs the zone typed back, and
-/// finishing a KSK rollover needs the registrar's new DS confirmed. Also checks the rollover
-/// record. Returns the agent request.
+/// The browser body as the agent request: finishing a KSK rollover needs the registrar's new DS
+/// confirmed. Also checks the rollover record. Returns the agent request, whose fields the agent
+/// checks exactly.
 pub(crate) fn dnssec_request(store: &StateStore, zone: &str, body: &Value) -> Result<Value> {
     let mut req = body
         .as_object()
         .cloned()
         .ok_or_else(|| invalid("unsupported DNSSEC change"))?;
-    let confirm = req.remove("confirm");
     let ds_updated = req.remove("dsUpdated");
     let op = req.get("op").and_then(Value::as_str).unwrap_or("");
     if op == "read" {
         return Err(invalid("unsupported DNSSEC change"));
     }
-    if op == "disable" && confirm.as_ref().and_then(Value::as_str) != Some(zone) {
-        return Err(invalid("type the zone name to turn DNSSEC off"));
-    }
-    if (op != "disable" && confirm.is_some())
-        || ds_updated
-            .as_ref()
-            .is_some_and(|d| op != "rollover-finish" || !d.is_boolean())
+    if ds_updated
+        .as_ref()
+        .is_some_and(|d| op != "rollover-finish" || !d.is_boolean())
     {
         return Err(invalid("unsupported DNSSEC change"));
     }

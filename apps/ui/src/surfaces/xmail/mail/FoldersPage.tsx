@@ -184,11 +184,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return
     if (stale || uncertain) throw new Error(t('states.stale'))
-    const confirmPayload =
-      deleteTarget.messages !== null && deleteTarget.messages > 0
-        ? { folder: deleteTarget.folder, messages: deleteTarget.messages }
-        : undefined
-    const res = await deleteImapFolder(deleteTarget.folder, confirmPayload)
+    const res = await deleteImapFolder(deleteTarget.folder, deleteTarget.messages ?? undefined)
     await loadFolders()
     if (res.outcome === 'unknown' || res.verificationRequired) {
       setUncertain(true)

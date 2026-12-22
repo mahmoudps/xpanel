@@ -692,8 +692,8 @@ async fn webmail_inbox_delete(
     let uid = parse_positive_uid(&uid_raw)?;
     let mut query = ensure_allowed_single_query(
         uri.query(),
-        &["folder", "uidValidity", "confirm"],
-        "inbox delete accepts only folder, uidValidity, and confirm",
+        &["folder", "uidValidity", "permanent"],
+        "inbox delete accepts only folder, uidValidity and permanent",
     )?;
     if let Some(folder) = query.get("folder") {
         validate_safe_folder_name(folder)?;
@@ -704,7 +704,7 @@ async fn webmail_inbox_delete(
         let m = parse_json_object(&body)?;
         reject_unknown_keys(
             &m,
-            &["folder", "uidValidity", "confirm"],
+            &["folder", "uidValidity", "permanent"],
             "webmail inbox delete",
         )?;
         m
@@ -743,10 +743,10 @@ async fn webmail_inbox_delete(
     query
         .entry("uidValidity".to_owned())
         .or_insert(uid_validity_str);
-    if !query.contains_key("confirm")
-        && let Some(confirm) = body_map.get("confirm").and_then(Value::as_str)
+    if !query.contains_key("permanent")
+        && let Some(permanent) = body_map.get("permanent").and_then(Value::as_bool)
     {
-        query.insert("confirm".to_owned(), confirm.to_owned());
+        query.insert("permanent".to_owned(), permanent.to_string());
     }
     let result = state
         .mailbox_op(
@@ -1617,7 +1617,11 @@ async fn webmail_folders_delete(
     .await?;
     ensure_no_query(uri.query(), "folder delete accepts no query parameters")?;
     let map = parse_json_object(&body)?;
-    reject_unknown_keys(&map, &["folder", "confirm"], "webmail folder delete")?;
+    reject_unknown_keys(
+        &map,
+        &["folder", "expectedMessages"],
+        "webmail folder delete",
+    )?;
     let folder = map
         .get("folder")
         .and_then(Value::as_str)
@@ -1807,7 +1811,13 @@ async fn webmail_disk_usage_cleanup(
         uri.query(),
         "disk-usage cleanup accepts no query parameters",
     )?;
-    let parsed = parse_json_value(&body)?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["folder", "uidValidity", "criteria", "uids"],
+        "disk-usage cleanup",
+    )?;
+    let parsed = Value::Object(parsed);
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -1849,7 +1859,13 @@ async fn webmail_disk_usage_purge(
     )
     .await?;
     ensure_no_query(uri.query(), "disk-usage purge accepts no query parameters")?;
-    let parsed = parse_json_value(&body)?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["folder", "uidValidity", "criteria", "uids"],
+        "disk-usage purge",
+    )?;
+    let parsed = Value::Object(parsed);
     let result = state
         .mailbox_op(
             Some(&caller),

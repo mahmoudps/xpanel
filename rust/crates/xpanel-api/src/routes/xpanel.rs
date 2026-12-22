@@ -2691,6 +2691,7 @@ async fn domains_delete(
         )?;
     }
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(&parsed, &["expectedRevision"], "domain delete")?;
     let res = state
         .store_mutate(
             &caller,
