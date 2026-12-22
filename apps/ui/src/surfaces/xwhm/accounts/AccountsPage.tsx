@@ -30,7 +30,8 @@ import { isEmail, PASSWORD_MIN } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { AccountTrashDrawer, trashPath } from './AccountTrashDrawer.tsx'
-import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
+import { changeSuspension } from './bulk-suspension.ts'
+import { BulkChangeDialog, type BulkChange, type BulkResult } from './BulkChangeDialog.tsx'
 import { HomeMoveDialog } from './HomeMoveDialog.tsx'
 import {
   buildBreadcrumbs,
@@ -62,15 +63,6 @@ interface AccountsResponse {
   readonly revision: number
   readonly accounts: readonly AccountRecord[]
   readonly accountUsage?: Readonly<Record<string, AccountUsageEntry>>
-}
-
-interface BulkResultResponse {
-  readonly summary: {
-    readonly applied: number
-    readonly refused: number
-    readonly reviewRequired: number
-    readonly notAttempted: number
-  }
 }
 
 export default function AccountsPage({ surface, section, page }: WorkspacePageProps) {
@@ -303,16 +295,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           tone: 'ok',
         })
       } else {
-        const res = await apiPost<BulkResultResponse>('/api/accounts/bulk-actions/suspend', {
-          operationId: crypto.randomUUID(),
-          accounts: suspendTarget.map(a => ({ id: a.id })),
-          ...(reason ? { reason } : {}),
-        })
-        pushToast({
-          title: translate(locale, 'xwhmAccounts.accounts.bulkSuspensionFinished'),
-          description: translate(locale, 'xwhmAccounts.accounts.appliedAppliedRefusedNotApplied', { applied: formatNumber(res.summary.applied, locale), refused: formatNumber(res.summary.refused + res.summary.reviewRequired, locale) }),
-          tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
-        })
+        pushToast(await changeSuspension(
+          suspendTarget,
+          targets => apiPost<BulkResult>('/api/accounts/bulk-actions/suspend', { ...targets, ...(reason ? { reason } : {}) }),
+          { finished: translate(locale, 'xwhmAccounts.accounts.bulkSuspensionFinished'), failed: translate(locale, 'xwhmAccounts.accounts.suspensionFailed') },
+          locale,
+        ))
       }
       setSuspendTarget(null)
       setSuspendReason('')
@@ -340,15 +328,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           tone: 'ok',
         })
       } else {
-        const res = await apiPost<BulkResultResponse>('/api/accounts/bulk-actions/unsuspend', {
-          operationId: crypto.randomUUID(),
-          accounts: accounts.map(a => ({ id: a.id })),
-        })
-        pushToast({
-          title: translate(locale, 'xwhmAccounts.accounts.bulkUnsuspensionFinished'),
-          description: translate(locale, 'xwhmAccounts.accounts.appliedAppliedRefusedNotApplied', { applied: formatNumber(res.summary.applied, locale), refused: formatNumber(res.summary.refused + res.summary.reviewRequired, locale) }),
-          tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
-        })
+        pushToast(await changeSuspension(
+          accounts,
+          targets => apiPost<BulkResult>('/api/accounts/bulk-actions/unsuspend', targets),
+          { finished: translate(locale, 'xwhmAccounts.accounts.bulkUnsuspensionFinished'), failed: translate(locale, 'xwhmAccounts.common.couldNotUnsuspend') },
+          locale,
+        ))
       }
     } catch (err) {
       const info = extractErrorMessage(err, locale)
