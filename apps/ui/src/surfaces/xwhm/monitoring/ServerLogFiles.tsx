@@ -37,7 +37,7 @@ interface RawLogs {
 
 /** The log files the web servers write, as they are on the disk. */
 export function RawLogFiles() {
-  const { locale, t } = useI18n()
+  const { locale } = useI18n()
   const [server, setServer] = useState('nginx')
   const path = `/api/server/logs/raw/${server}`
   const { data, error, reload } = useLiveResource(
@@ -67,18 +67,18 @@ export function RawLogFiles() {
         { id: 'name', header: translate(locale, 'xwhmMonitoring.serverLogFiles.file'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono text-text">{row.name}</Bdi> },
         { id: 'size', header: translate(locale, 'xwhmMonitoring.common.size'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => formatBytes(row.sizeBytes, locale) },
         { id: 'mtime', header: translate(locale, 'xwhmMonitoring.serverLogFiles.lastWritten'), mobileRole: 'secondary', sortValue: (row) => row.mtime ?? '', cell: (row) => <Bdi>{row.mtime ? formatDateTime(row.mtime, locale) : '—'}</Bdi> },
-        {
-          id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-          cell: (row) => row.downloadable
-            ? (
-                <a className="ds-btn ds-btn-secondary ds-btn-sm" href={`${path}/${encodeURIComponent(row.name)}`} download={row.name}>
-                  <Download className="size-4 me-1.5" />
-                  {translate(locale, 'xwhmMonitoring.serverLogFiles.download')}
-                </a>
-              )
-            : <span className="text-[12px] text-muted">{row.sizeBytes === 0 ? translate(locale, 'xwhmMonitoring.serverLogFiles.empty') : translate(locale, 'xwhmMonitoring.serverLogFiles.tooLargeDownload')}</span>,
-        },
       ]}
+      rowActions={[{
+        id: 'download',
+        action: (row) => row.downloadable
+          ? (
+              <a className="ds-btn ds-btn--secondary ds-btn--sm" href={`${path}/${encodeURIComponent(row.name)}`} download={row.name}>
+                <Download className="size-4" aria-hidden="true" />
+                {translate(locale, 'xwhmMonitoring.serverLogFiles.download')}
+              </a>
+            )
+          : <span className="text-[12px] text-muted">{row.sizeBytes === 0 ? translate(locale, 'xwhmMonitoring.serverLogFiles.empty') : translate(locale, 'xwhmMonitoring.serverLogFiles.tooLargeDownload')}</span>,
+      }]}
     />
   )
 }

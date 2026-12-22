@@ -21,6 +21,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -321,23 +322,26 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         </span>
       ),
     },
+  ], [locale, t, acctTemplates])
+
+  const templateActions = useMemo<RowAction<AccountTemplateRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" leadingIcon={<Pencil className="size-3.5" />} onClick={() => openEditTemplate(r)}>
-            {t('common.edit')}
-          </Button>
-          <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-3.5 text-bad" />} onClick={() => setDeleteTplTarget(r)}>
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'edit',
+      action: r => (
+        <Button variant="secondary" size="sm" leadingIcon={<Pencil className="size-3.5" />} onClick={() => openEditTemplate(r)}>
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t, acctTemplates, openEditTemplate])
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-3.5 text-bad" />} onClick={() => setDeleteTplTarget(r)}>
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ], [t, openEditTemplate])
 
   const skeletonColumns = useMemo<DataTableColumn<SkeletonFileEntry>[]>(() => [
     {
@@ -355,18 +359,18 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       mobileRole: 'metric',
       cell: r => <span className="tabular-nums"><Bdi>{formatBytes(r.bytes, locale)}</Bdi></span>,
     },
+  ], [locale])
+
+  const skeletonActions = useMemo<RowAction<SkeletonFileEntry>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-3.5 text-bad" />} onClick={() => setDeleteSkelTarget(r)}>
           {t('common.delete')}
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [t])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -415,6 +419,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                     <DataTable
                       rows={acctTemplates?.templates ?? []}
                       columns={templateColumns}
+                      rowActions={templateActions}
                       getRowId={r => r.id}
                       getRowLabel={r => r.name}
                       searchable
@@ -536,6 +541,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                   <DataTable
                     rows={skeleton?.files ?? []}
                     columns={skeletonColumns}
+                    rowActions={skeletonActions}
                     getRowId={r => r.path}
                     getRowLabel={r => r.path}
                     searchable={false}
