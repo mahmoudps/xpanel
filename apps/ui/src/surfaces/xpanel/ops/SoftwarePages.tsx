@@ -805,7 +805,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       {
         id: 'memory',
         label: translate(locale, 'xpanelOps.software.memoryCap'),
-        value: data?.plan.memoryMb ? `${formatNumber(data.plan.memoryMb, locale)} MiB` : '—',
+        value: data?.plan.memoryMb ? formatBytes(data.plan.memoryMb * 1024 ** 2, locale) : '—',
       },
     ]
   }, [data, locale, t])

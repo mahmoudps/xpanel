@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatDuration, toAsciiDigits } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useToast } from '../../../components/Toast.tsx'
@@ -442,7 +442,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         {
           id: 'runtime',
           label: translate(locale, 'xpanelOps.advanced.maxRuntime'),
-          value: `${data.capacity.maxRuntimeSec}s`,
+          value: formatDuration(data.capacity.maxRuntimeSec, locale),
         },
         {
           id: 'mailto',
@@ -645,7 +645,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             </Field>
             <Field
               label={translate(locale, 'xpanelOps.advanced.maxRuntimeSeconds')}
-              hint={data ? `${translate(locale, 'xpanelOps.advanced.up')} ${data.capacity.maxRuntimeSec}s` : undefined}
+              hint={data ? `${translate(locale, 'xpanelOps.advanced.up')} ${formatDuration(data.capacity.maxRuntimeSec, locale)}` : undefined}
             >
               {fieldProps => (
                 <Input
@@ -893,7 +893,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                   {
                     id: 'rtt',
                     label: translate(locale, 'xpanelOps.advanced.averageRtt'),
-                    value: response.result.rtt ? `${response.result.rtt.avgMs} ms` : '—',
+                    value: response.result.rtt ? <Bdi>{`${response.result.rtt.avgMs} ms`}</Bdi> : '—',
                   },
                 ]}
               />
@@ -943,7 +943,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                   {
                     id: 'elapsed',
                     label: translate(locale, 'xpanelOps.advanced.elapsedTime'),
-                    value: typeof response.result.elapsedMs === 'number' ? `${response.result.elapsedMs} ms` : '—',
+                    value: typeof response.result.elapsedMs === 'number' ? <Bdi>{`${response.result.elapsedMs} ms`}</Bdi> : '—',
                   },
                 ]}
               />

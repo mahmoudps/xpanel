@@ -10,7 +10,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { isCertificatePem, PASSWORD_MIN, privateKeyMessage } from '../../../lib/form-rules.ts'
-import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatBytes, formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -968,7 +968,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'body',
       label: translate(locale, 'xpanelOps.security.maxRequestBody'),
-      value: data?.server ? `${formatNumber(data.server.maxBodyMb, locale)} MiB` : '—',
+      value: data?.server ? formatBytes(data.server.maxBodyMb * 1024 ** 2, locale) : '—',
     },
   ], [data, locale, t])
 
