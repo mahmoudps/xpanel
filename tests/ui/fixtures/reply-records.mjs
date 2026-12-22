@@ -350,6 +350,7 @@ const RECORDS = [
   ['GET', /^\/api\/server\/server-observation\/network$/, network],
   ['GET', /^\/api\/server\/server-observation\/timers$/, timers],
   ['GET', /^\/api\/server\/host-tools\/watchdog$/, watchdog],
+  ['GET', /^\/api\/server\/host-tools\/swap$/, reply => ({ ...reply, areas: [{ path: '/var/swapfile', managed: true, usedMb: 256, sizeMb: 2048 }, { path: '/dev/sda2', managed: false, usedMb: 0, sizeMb: 2048 }] })],
   ['GET', /^\/api\/server\/host-tools\/daemons$/, daemons],
   ['GET', /^\/api\/server\/services\/certificates$/, certificateWarnings],
   ['GET', /^\/api\/server\/themes$/, themes],

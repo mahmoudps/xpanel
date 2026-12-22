@@ -631,7 +631,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
 
           {selectedRepo && (
             <div className="space-y-6">
-              <Columns>
+              <Columns peers>
                 {/* Repository Branch, Pull & Remote Controls */}
                 <Card>
                   <CardHeader
