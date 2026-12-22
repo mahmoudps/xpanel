@@ -187,6 +187,7 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
                 value={shownAccount}
                 onChange={setAccount}
                 ariaLabel={`${t('xwhmSoftware.phpAssign.filterAccount')}: ${shownAccount || t('xwhmSoftware.phpAssign.allAccounts')}`}
+                placeholder={t('xwhmSoftware.phpAssign.allAccounts')}
                 searchPlaceholder={t('xwhmSoftware.phpAssign.searchAccount')}
                 options={[
                   { value: '', label: t('xwhmSoftware.phpAssign.allAccounts') },
