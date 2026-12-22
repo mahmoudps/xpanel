@@ -168,7 +168,7 @@
     "noPresentDbs": "No active databases on the server",
     "hostEntries": "Host entries",
     "partialWarning": "Partial server read: some values could not be queried and are shown as unavailable.",
-    "omittedWarning": "{count} saved databases or users exceeded inspection bounds and were omitted.",
+    "omittedWarning": "{count, plural, one {# saved database or user exceeded inspection bounds and was omitted.} other {# saved databases or users exceeded inspection bounds and were omitted.}}",
     "tableDiagHighFree": "Reclaimable free space",
     "tableDiagIndexHeavy": "Index exceeds data",
     "tableDiagHealthy": "Balanced",
@@ -196,7 +196,7 @@
     "removeTitle": "Remove remote access host?",
     "removeDesc": "Revokes remote MariaDB grants and closes TCP/3306 firewall access for {host}. Applications on it lose the connection. Localhost access stays. You can add the host again.",
     "capabilityBlocked": "Native firewall or grant verification is unavailable ({reason}). Policy is read-only until host verification succeeds.",
-    "scopeSummary": "{users} database users · {databases} active databases · {count} / {limit} hosts",
+    "scopeSummary": "{users, plural, one {# database user} other {# database users}} · {databases, plural, one {# active database} other {# active databases}} · {count} / {limit} hosts",
     "noHostsTitle": "No remote hosts configured",
     "noHostsDesc": "Localhost access is always active. Add a trusted IP or subnet to allow external database connections."
   },

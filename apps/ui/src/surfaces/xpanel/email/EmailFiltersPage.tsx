@@ -372,7 +372,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           <div className="text-[12px] text-muted">
             {row.matchAll ? t('xpanelEmail.emailFilters.matchAll') : t('xpanelEmail.emailFilters.matchAny')}
             {' · '}
-            {formatNumber(row.conditions.length, locale)} {t('xpanelEmail.emailFilters.conditions')}
+            {t('xpanelEmail.emailFilters.conditions', { count: formatNumber(row.conditions.length, locale) })}
             <ArrowRight className="mx-1 inline size-3 rtl:-scale-x-100" aria-hidden="true" />
             {row.actions.map(a => (a.target ? `${a.type}: ${a.target}` : a.type)).join(', ')}
           </div>

@@ -937,7 +937,7 @@
       "acknowledgedBy": "استلمه {by} في {at}",
       "resolvedBy": "حلّه {by} في {at}",
       "auto": "الفحص عند نجاحه مجددًا",
-      "reopened": "نشط مجددًا {count} مرات بعد زواله",
+      "reopened": "نشط مجددًا {count, plural, zero {# مرة} one {مرة واحدة} two {مرتين} few {# مرات} many {# مرة} other {# مرة}} بعد زواله",
       "id": "معرّف التنبيه"
     },
     "rules": {
@@ -948,7 +948,7 @@
       "colEnabled": "التشغيل",
       "above": "فوق",
       "below": "تحت",
-      "window": "خلال {minutes} دقيقة",
+      "window": "خلال {minutes, plural, zero {# دقيقة} one {دقيقة واحدة} two {دقيقتين} few {# دقائق} many {# دقيقة} other {# دقيقة}}",
       "thresholdRange": "أدخل رقمًا من {min} إلى {max}.",
       "thresholdFor": "حد {rule} بوحدة {unit}",
       "severityFor": "خطورة {rule}",

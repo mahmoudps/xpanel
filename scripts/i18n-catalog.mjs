@@ -4,13 +4,15 @@
 // apps/ui/src/lib/locales/<namespace>/{en,ar}.json, whose keys read `<namespace>.<key>`.
 //
 //   node scripts/i18n-catalog.mjs check   verify EN/AR key parity, non-empty strings, ASCII 0-9 digits and
-//                                         placeholder parity of every catalog; that every key the UI names
+//                                         placeholder parity of every catalog; that a counted noun has the plural
+//                                         forms of its language; that every key the UI names
 //                                         exists; that a module naming a namespace's key loads that namespace;
 //                                         that the shell loads no namespace at boot; and that no UI code holds
 //                                         Arabic text outside the catalogs.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { replacePlurals } from '../apps/ui/src/lib/plural-messages.ts'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 export const UI_LOCALES_DIR = join(ROOT, 'apps/ui/src/lib/locales')
@@ -20,6 +22,8 @@ export const UI_SOURCE_DIR = join(ROOT, 'apps/ui/src')
 const OTHER_CATALOG_DIRS = ['scripts/install-command']
 const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g
+// A count before an English plural, `{count} plans` or `{count} plan(s)`: one of them reads "1 plans".
+const COUNTED_PLURAL_RE = /\{(?:n|count|\w*Count)\}(?: [a-z]+)*? [a-z]+(?:s|\(s\))(?![a-z])/i
 const ARABIC_RUN_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g
 // The only Arabic UI code may hold: the locale registry's endonym, and the letters tool search folds together.
 const ARABIC_IN_CODE_ALLOWED = {
@@ -142,8 +146,27 @@ function collectUiSourceFiles(dir) {
   return files.sort()
 }
 
+/** A message with each plural as its value's placeholder and what the `other` form says beside the number. */
+function withoutPlurals(text) {
+  return replacePlurals(String(text), (name, forms) => `{${name}}${forms.get('other')}`)
+}
+
 function extractPlaceholders(text) {
-  return [...String(text).matchAll(PLACEHOLDER_RE)].map(m => m[1]).sort()
+  return [...withoutPlurals(text).matchAll(PLACEHOLDER_RE)].map(m => m[1]).sort()
+}
+
+/** What is wrong with the plurals of one message. */
+function pluralErrors(locale, text) {
+  const errors = []
+  const needed = new Intl.PluralRules(locale).resolvedOptions().pluralCategories.toSorted().join(', ')
+  replacePlurals(text, (name, forms) => {
+    if ([...forms.keys()].sort().join(', ') !== needed) errors.push(`the plural of {${name}} needs the forms ${needed}`)
+    return ''
+  })
+  const plain = withoutPlurals(text)
+  if (/\{\w+\s*,/.test(plain)) errors.push('a plural that cannot be read')
+  if (locale === 'en' && COUNTED_PLURAL_RE.test(plain)) errors.push('a counted noun without its singular')
+  return errors
 }
 
 /** EN/AR key parity, non-empty strings, ASCII 0-9 digits and placeholder parity of one catalog pair. */
@@ -172,6 +195,7 @@ export function checkCatalogPair(enFlat, arFlat) {
       if (NON_ASCII_DIGIT_RE.test(value)) {
         errors.push(`${locale} contains non-ASCII digits (must use ASCII 0-9): ${key}`)
       }
+      errors.push(...pluralErrors(locale, value).map(error => `${locale} ${key}: ${error}`))
     }
   }
 

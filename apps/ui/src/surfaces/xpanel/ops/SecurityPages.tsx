@@ -1454,7 +1454,7 @@ export function LeechProtectionSection() {
         <div className="flex min-w-0 flex-col gap-0.5">
           <TechnicalCode>{r.path}</TechnicalCode>
           <span className="text-[12px] text-muted">
-            {translate(locale, 'xpanelOps.security.upCountSigninAddresses2').replace('{count}', toAsciiDigits(formatNumber(r.maxLogins, locale)))}
+            {translate(locale, 'xpanelOps.security.upCountSigninAddresses2', { count: formatNumber(r.maxLogins, locale) })}
           </span>
         </div>
       ),

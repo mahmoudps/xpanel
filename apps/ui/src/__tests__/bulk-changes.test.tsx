@@ -84,14 +84,14 @@ describe('the check of many domains', () => {
     const run = await checkDomains(names(120, 'mail'), 50, reply => seen.push(reply))
     expect(seen).toHaveLength(3)
     expect(run.done).toBe(120)
-    expect(checksToast(run, false, 'en')).toMatchObject({ description: 'Checked 120 domain(s).', tone: 'ok' })
+    expect(checksToast(run, false, 'en')).toMatchObject({ description: 'Checked 120 domains.', tone: 'ok' })
     expect(checksToast(run, true, 'en').tone).toBe('warn')
   })
 
   it('names the domains that were not checked', async () => {
     post.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('Time is up.'))
     const few = checksToast(await checkDomains(names(52, 'mail'), 50, () => {}), false, 'en')
-    expect(few.description).toBe('Checked 50 domain(s). Not checked: mail50.example.com, mail51.example.com. Time is up.')
+    expect(few.description).toBe('Checked 50 domains. Not checked: mail50.example.com, mail51.example.com. Time is up.')
     post.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('Time is up.'))
     const many = checksToast(await checkDomains(names(75, 'mail'), 50, () => {}), false, 'en')
     expect(many.description).toContain('mail59.example.com and 15 more')

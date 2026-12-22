@@ -178,7 +178,7 @@
     "promotedSuccess": "Staging changes promoted to live",
     "discardedSuccess": "Staging copy moved to trash",
     "copyUnfinished": "The copy did not finish; check it before you use it",
-    "promoteUnfinished": "The promotion did not finish: {applied} of {total} files reached the live site. Check the live site, then compare again.",
+    "promoteUnfinished": "The promotion did not finish: {applied} of {total, plural, one {# file} other {# files}} reached the live site. Check the live site, then compare again.",
     "discardUnfinished": "The staging copy may not be fully removed; check its folder"
   },
   "redirects": {

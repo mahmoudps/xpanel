@@ -973,7 +973,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                       <LtrCode>{folder.name}</LtrCode>
                     </div>
                     <div className="flex items-center gap-4 tabular-nums text-text-2">
-                      <span>{formatNumber(folder.messages, locale)} {t('xpanelEmail.emailAccounts.msgs')}</span>
+                      <span>{t('xpanelEmail.emailAccounts.messagesCount', { count: formatNumber(folder.messages, locale) })}</span>
                       <span className="font-medium text-text"><Bdi>{formatBytes(folder.bytes, locale)}</Bdi></span>
                     </div>
                   </div>

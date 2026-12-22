@@ -257,7 +257,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               tone={problemCount > 0 ? 'bad' : 'ok'}
               label={
                 problemCount > 0
-                  ? translate(locale, 'xwhmMonitoring.repairCenter.countIssuesDetected').replace('{count}', formatNumber(problemCount, locale))
+                  ? translate(locale, 'xwhmMonitoring.repairCenter.countIssuesDetected', { count: formatNumber(problemCount, locale) })
                   : translate(locale, 'xwhmMonitoring.repairCenter.systemClean')
               }
             />
@@ -327,9 +327,10 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                         title={translate(locale, 'xwhmMonitoring.repairCenter.generationConfigTests')}
                         subtitle={
                           configResource.data.generation
-                            ? translate(locale, 'xwhmMonitoring.repairCenter.generationIdFilesManagedFiles')
-                                .replace('{id}', String(configResource.data.generation.id))
-                                .replace('{files}', formatNumber(configResource.data.managedFiles ?? 0, locale))
+                            ? translate(locale, 'xwhmMonitoring.repairCenter.generationIdFilesManagedFiles', {
+                                id: configResource.data.generation.id,
+                                files: formatNumber(configResource.data.managedFiles ?? 0, locale),
+                              })
                             : undefined
                         }
                         actions={

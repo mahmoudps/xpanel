@@ -68,7 +68,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
         id: 'rx',
         label: translate(locale, 'xwhmMonitoring.trafficMonitor.inboundThroughput'),
         value: totalRx !== null ? formatRate(totalRx, locale) : '—',
-        helper: report ? translate(locale, 'xwhmMonitoring.trafficMonitor.nInterfaces').replace('{n}', formatNumber(report.interfaces.items.length, locale)) : undefined,
+        helper: report ? translate(locale, 'xwhmMonitoring.trafficMonitor.nInterfaces', { n: formatNumber(report.interfaces.items.length, locale) }) : undefined,
         sparkline: rxSeries,
       },
       {
@@ -82,7 +82,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.trafficMonitor.httpRequestsMonth'),
         value: httpRead ? formatNumber(totalRequests, locale) : '—',
         helper: report && httpRead
-          ? translate(locale, 'xwhmMonitoring.trafficMonitor.nSitesRead').replace('{n}', formatNumber(report.http.readSites, locale))
+          ? translate(locale, 'xwhmMonitoring.trafficMonitor.nSitesRead', { n: formatNumber(report.http.readSites, locale) })
           : report ? stateLabel(locale, report.http.state) : undefined,
       },
       {

@@ -513,7 +513,7 @@
     "outsideWebsiteFolders": "Outside the website folders",
     "conflictingHtaccessRules": "Conflicting .htaccess rules",
     "folder": "Folder",
-    "upCountSigninAddresses2": "Up to {count} sign-in addresses in 2 hours",
+    "upCountSigninAddresses2": "Up to {count, plural, one {# sign-in address} other {# sign-in addresses}} in 2 hours",
     "usersOverLimit": "Users over the limit",
     "editPath": "Edit {path}",
     "removeProtectionPath": "Remove protection from {path}",
