@@ -170,7 +170,7 @@ export function RulesTab({ base, view, onChanged }: {
       id: 'enabled',
       header: t('alerting.rules.colEnabled'),
       align: 'end',
-      mobileRole: 'actions',
+      mobileRole: 'metric',
       cell: ({ spec, rule }) => {
         if (spec.switch === 'ssh-login-alarm') {
           return (

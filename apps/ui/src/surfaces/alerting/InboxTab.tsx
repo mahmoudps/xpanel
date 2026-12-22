@@ -1,8 +1,8 @@
 import { Check, CheckCheck } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Bdi, DateCell } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
-import { DataTable, type DataTableColumn } from '../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../components/DataTable.tsx'
 import { Drawer } from '../../components/Drawer.tsx'
 import { Select } from '../../components/Select.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
@@ -47,22 +47,28 @@ export function InboxTab({ base, view, onChanged }: {
     }
   }
 
-  const actions = (a: AlertItem) => a.state === 'resolved' ? null : (
-    <div className="flex flex-wrap justify-end gap-2">
-      {a.state === 'firing' ? (
+  const rowActions: readonly RowAction<AlertItem>[] = [
+    {
+      id: 'acknowledge',
+      action: a => a.state === 'firing' && (
         <Button size="sm" variant="secondary" leadingIcon={<Check className="size-4" aria-hidden="true" />}
           loading={busy === `${a.id}:acknowledge`} disabled={busy !== null}
           onClick={() => void act(a, 'acknowledge')}>
           {t('alerting.inbox.acknowledge')}
         </Button>
-      ) : null}
-      <Button size="sm" variant="ghost" leadingIcon={<CheckCheck className="size-4" aria-hidden="true" />}
-        loading={busy === `${a.id}:resolve`} disabled={busy !== null}
-        onClick={() => void act(a, 'resolve')}>
-        {t('alerting.inbox.resolve')}
-      </Button>
-    </div>
-  )
+      ),
+    },
+    {
+      id: 'resolve',
+      action: a => a.state !== 'resolved' && (
+        <Button size="sm" variant="ghost" leadingIcon={<CheckCheck className="size-4" aria-hidden="true" />}
+          loading={busy === `${a.id}:resolve`} disabled={busy !== null}
+          onClick={() => void act(a, 'resolve')}>
+          {t('alerting.inbox.resolve')}
+        </Button>
+      ),
+    },
+  ]
 
   const columns: DataTableColumn<AlertItem>[] = [
     {
@@ -112,13 +118,6 @@ export function InboxTab({ base, view, onChanged }: {
       sortValue: a => a.lastSeenAt,
       cell: a => <DateCell>{formatDateTime(a.lastSeenAt, locale)}</DateCell>,
     },
-    {
-      id: 'actions',
-      header: t('alerting.inbox.colActions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: actions,
-    },
   ]
 
   const filters = [
@@ -132,6 +131,7 @@ export function InboxTab({ base, view, onChanged }: {
       <DataTable
         rows={rows}
         columns={columns}
+        rowActions={rowActions}
         getRowId={a => a.id}
         getRowLabel={a => ruleTitle(t, a.rule)}
         searchable
@@ -151,7 +151,7 @@ export function InboxTab({ base, view, onChanged }: {
         onOpenChange={open => { if (!open) setSelectedId(null) }}
         title={selected ? ruleTitle(t, selected.rule) : ''}
         description={selected ? t(`alerting.category.${selected.category}`) : undefined}
-        footer={selected ? actions(selected) : undefined}
+        footer={selected && selected.state !== 'resolved' ? rowActions.map(({ id, action }) => <Fragment key={id}>{action(selected)}</Fragment>) : undefined}
       >
         {selected ? <AlertDetail alert={selected} /> : null}
       </Drawer>

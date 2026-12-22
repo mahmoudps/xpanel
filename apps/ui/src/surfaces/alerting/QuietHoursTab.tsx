@@ -77,11 +77,7 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
         <Card>
           <CardHeader title={t('alerting.quiet.title')} subtitle={t('alerting.quiet.subtitle')} />
           <CardBody className="flex flex-col gap-4">
-            <div className="flex flex-wrap gap-x-8 gap-y-2">
-              <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
-              <Switch checked={allowCritical} disabled={!quietOn} onCheckedChange={setAllowCritical}
-                label={t('alerting.quiet.allowCritical')} description={t('alerting.quiet.allowCriticalHelp')} />
-            </div>
+            <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
                 {({ id, describedBy, invalid }) => (
@@ -96,6 +92,8 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
                 )}
               </Field>
             </div>
+            <Switch checked={allowCritical} disabled={!quietOn} onCheckedChange={setAllowCritical}
+              label={t('alerting.quiet.allowCritical')} description={t('alerting.quiet.allowCriticalHelp')} />
           </CardBody>
         </Card>
         <Card>
