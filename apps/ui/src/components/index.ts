@@ -1,6 +1,6 @@
 export { ActionMenu, type ActionMenuItem, type ActionMenuProps } from './ActionMenu.tsx'
 export { AppShell, type AppShellProps } from './AppShell.tsx'
-export { Bdi, IsolatedText, type BdiProps, type IsolatedTextProps } from './Bdi.tsx'
+export { Bdi, DateCell, IsolatedText, type BdiProps, type IsolatedTextProps } from './Bdi.tsx'
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button.tsx'
 export { Card, CardBody, CardFooter, CardHeader, type CardHeaderProps, type CardProps } from './Card.tsx'
 export { CodeBlock, type CodeBlockProps } from './CodeBlock.tsx'

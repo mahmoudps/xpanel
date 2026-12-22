@@ -81,10 +81,10 @@ Both Light and Dark themes derive from the exact same semantic variable names (d
 - **Reduced Motion:** `@media (prefers-reduced-motion: reduce)` sets motion duration tokens to `0ms` and disables smooth scrolling without using `!important`.
 - **Layout & Chrome:**
   - `12`-column CSS grid with `24px` gutter (`16px` mobile).
-  - Main content container capped at `1280px` max width.
+  - Main content container capped at `1680px` max width, arranged as in `docs/DESIGN-SYSTEM.md` 4.3.
   - Desktop sidebar `264px` expanded, collapsible to `72px` (`[data-sidebar-collapsed="true"]`) with user preference persisted in UI settings.
   - Desktop sticky topbar `64px`; desktop first-screen density guarantees primary table headers appear at `y <= 290px` (first row `<= 340px`) and dashboard/wizard primary workspace starts at `y <= 260px` (`1440x900`).
-  - **Single Scroll Container:** Page scrolls vertically on the document only (`html { scroll-behavior: smooth; scroll-padding-block-start: 80px; }`); nested horizontal scrolling is confined solely to wide table wrappers when strictly needed on desktop/tablet, never clipped text.
+  - **Single Scroll Container:** Page scrolls vertically on the document (`html { scroll-behavior: smooth; scroll-padding-block-start: 80px; }`); on desktop only a long table or list scrolls inside its own card; nested horizontal scrolling is confined solely to wide table wrappers when strictly needed on desktop/tablet, never clipped text.
   - **Fixed Page Order:**
     1. Sticky Page Header: Concise title (`h1`, matching sidebar item and breadcrumb leaf identically) + single-line description + status badge + **1 primary CTA** + secondary actions collapsed into an `ActionMenu` (NO raw URL route string displayed inside the header).
     2. Summary Stat Strip: `3` to `4` concise KPI cards/metrics.
