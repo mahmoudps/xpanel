@@ -147,7 +147,7 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
     for (const [k, v] of Object.entries(item.reason.params)) {
       vars[k] = typeof v === 'number' ? formatNumber(v, locale) : v === null ? t('xwhmServer.tuning.unknown') : String(v)
     }
-    return t(item.reason.key, vars)
+    return t(reasonMessageKey(item.reason.key), vars)
   }, [locale, t])
 
   const review = useCallback(async () => {
@@ -429,6 +429,11 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
       </div>
     </div>
   )
+}
+
+/** The API names a reason by its key in the tuning page's catalog (`tuning.reason.<code>`). */
+export function reasonMessageKey(apiKey: string): string {
+  return `xwhmServer.${apiKey}`
 }
 
 export function PlanRow({ item, checked, onToggle, value, reason, t }: {
