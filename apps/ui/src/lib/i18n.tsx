@@ -185,8 +185,9 @@ const I18nContext = createContext<I18nContextValue | null>(null)
 
 export function I18nProvider({ children }: { readonly children: ReactNode }) {
   const [locale, setLocaleState] = useState<LocaleCode>(() => resolveInitialLocale())
-  // The catalogs loaded so far; a new one gives every label a fresh lookup.
-  const [loaded, setLoaded] = useState(() => ({ ...catalogs }))
+  // Labels read the catalogs as they stand: a page's namespace arrives with its chunk, after this
+  // provider rendered. A new locale's catalog bumps this, so every label looks its key up again.
+  const [catalogVersion, setCatalogVersion] = useState(0)
   const requested = useRef(locale)
   // Set while rendering, before any child's effect sends its first request.
   setReaderLocale(locale)
@@ -208,7 +209,7 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
     requested.current = next
     const show = () => {
       if (requested.current !== next) return
-      setLoaded({ ...catalogs })
+      setCatalogVersion(version => version + 1)
       setLocaleState(next)
       if (persistStorage && typeof window !== 'undefined') {
         try {
@@ -224,20 +225,21 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
 
   const ensureCatalog = useCallback((wanted: LocaleCode) => {
     if (readyParts.has(`${wanted}/`)) return
-    loadPart(wanted, '').then(() => setLoaded({ ...catalogs }), () => undefined)
+    loadPart(wanted, '').then(() => setCatalogVersion(version => version + 1), () => undefined)
   }, [])
 
+  // catalogVersion is a dependency only so that the functions change when a catalog arrives.
   const t = useCallback((key: string, vars?: MessageValues): string => {
-    return messageIn(loaded[locale], key, vars) ?? key
-  }, [loaded, locale])
+    return messageIn(catalogs[locale], key, vars) ?? key
+  }, [catalogVersion, locale])
 
   const tSection = useCallback((surface: Surface, sectionId: string, fallback: string): string => {
-    return lookupPath(loaded[locale], `nav.sections.${surface}.${sectionId}`) ?? fallback
-  }, [loaded, locale])
+    return lookupPath(catalogs[locale], `nav.sections.${surface}.${sectionId}`) ?? fallback
+  }, [catalogVersion, locale])
 
   const tPage = useCallback((surface: Surface, pageId: string, fallback: string): string => {
-    return lookupPath(loaded[locale], `nav.pages.${surface}.${pageId}`) ?? fallback
-  }, [loaded, locale])
+    return lookupPath(catalogs[locale], `nav.pages.${surface}.${pageId}`) ?? fallback
+  }, [catalogVersion, locale])
 
   const value = useMemo<I18nContextValue>(() => ({
     locale,
