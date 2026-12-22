@@ -18,7 +18,9 @@ const CATALOG_LOADERS: Record<LocaleCode, () => Promise<{ readonly default: unkn
 
 // A namespace's catalogs, one lazy chunk per locale: `locales/<namespace>/<locale>.json` holds the
 // keys under `<namespace>.`. A route chunk loads its namespace, so a page brings only its own text.
-const NAMESPACE_LOADERS = import.meta.glob<{ readonly default: unknown }>('./locales/*/*.json')
+// No type argument on the call: Vitest keeps a module out of its disk cache only when its text holds
+// `import.meta.glob(`, and a cached copy would miss a namespace added later.
+const NAMESPACE_LOADERS = import.meta.glob('./locales/*/*.json') as Record<string, () => Promise<{ readonly default: unknown }>>
 
 // Each locale's messages: the shell catalog with every loaded namespace beside its keys.
 const catalogs: Partial<Record<LocaleCode, MessageTree>> = {}
