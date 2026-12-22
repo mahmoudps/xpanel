@@ -18,11 +18,14 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Column,
+  Columns,
   ConfirmDialog,
   ErrorState,
   Field,
   Input,
   PageHeader,
+  ScrollRegion,
   Select,
   Skeleton,
   StatusBadge,
@@ -47,6 +50,7 @@ import type {
   ComposeAttachmentPayload,
   DraftIdentity,
   MailIdentityRecord,
+  MailRuleSummary,
   WebmailContextPayload,
   WorkspacePageProps,
 } from './types.ts'
@@ -54,6 +58,11 @@ import './messages.ts'
 
 const EMAIL_RE = /^(?!-)[a-z0-9._+-]{1,64}@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i
 const MAILBOX_OPTION_VALUE = '__mailbox__'
+
+/** The first condition of a filter in the words the server keeps. */
+function ruleSummary({ conditions: [first] }: MailRuleSummary): string {
+  return first ? [first.headerName || first.field, first.comparator, first.value].join(' ') : ''
+}
 
 interface RecipientChip {
   readonly id: string
@@ -299,6 +308,9 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   const [contextData, setContextData] = useState<WebmailContextPayload | null>(null)
   const [identities, setIdentities] = useState<readonly (MailIdentityRecord & { computedRevision: string })[]>([])
   const [selectedIdentityId, setSelectedIdentityId] = useState<string>(MAILBOX_OPTION_VALUE)
+  const [ruleQuery, setRuleQuery] = useState('')
+  const shownRules = (contextData?.sieveRules ?? []).filter(rule =>
+    `${rule.name ?? ''} ${ruleSummary(rule)}`.toLowerCase().includes(ruleQuery.trim().toLowerCase()))
 
   const [toChips, setToChips] = useState<RecipientChip[]>(() => (queryTo ? splitRecipientString(queryTo) : []))
   const [ccChips, setCcChips] = useState<RecipientChip[]>([])
@@ -657,21 +669,23 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       />
 
       {initError ? <ErrorState message={initError} onRetry={loadComposeContext} /> : loadingInit ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6" aria-busy="true">
-          <div className="lg:col-span-8 ds-card space-y-4">
-            <Skeleton heightClass="h-10" />
-            <Skeleton heightClass="h-10" />
-            <Skeleton heightClass="h-64" />
-          </div>
-          <div className="lg:col-span-4 ds-card space-y-4">
-            <Skeleton heightClass="h-6" widthClass="w-1/2" />
-            <Skeleton heightClass="h-32" />
-          </div>
+        <div aria-busy="true">
+          <Columns split="8:4">
+            <Card className="space-y-4">
+              <Skeleton heightClass="h-10" />
+              <Skeleton heightClass="h-10" />
+              <Skeleton heightClass="h-64" />
+            </Card>
+            <Card className="space-y-4">
+              <Skeleton heightClass="h-6" widthClass="w-1/2" />
+              <Skeleton heightClass="h-32" />
+            </Card>
+          </Columns>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <Columns split="8:4">
           {/* Primary Composer Card */}
-          <Card className="lg:col-span-8">
+          <Card>
             <CardHeader
               title={
                 replyMode === 'reply'
@@ -703,7 +717,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 }}
               >
                 {(validationError || sendUncertain) && (
-                  <div ref={validationRef} tabIndex={-1} className="scroll-mt-20 rounded-card">
+                  <div ref={validationRef} tabIndex={-1} className="rounded-card">
                     <ErrorState
                       unknownOutcome={sendUncertain}
                       message={validationError ?? translate(locale, 'xmailMail.sendUncertainWarning')}
@@ -804,7 +818,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       aria-describedby={describedBy}
                       aria-invalid={invalid || undefined}
                       aria-required="true"
-                      dir="auto"
+                      dir={subject ? 'auto' : undefined}
                       value={subject}
                       onChange={(e) => setSubject(e.target.value)}
                       placeholder={translate(locale, 'xmailMail.subjectPlaceholder')}
@@ -821,13 +835,13 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       aria-required="true"
                       id={id}
                       aria-describedby={describedBy}
-                      rows={8}
-                      dir="auto"
+                      rows={10}
+                      dir={bodyText ? 'auto' : undefined}
                       value={bodyText}
                       onChange={(e) => setBodyText(e.target.value)}
                       placeholder={translate(locale, 'xmailMail.bodyPlaceholder')}
                       disabled={busy}
-                      className="ds-input resize-y min-h-44 sm:min-h-60 py-3"
+                      className="ds-input resize-y py-3"
                     />
                   )}
                 </Field>
@@ -954,7 +968,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
           </Card>
 
           {/* Right Context Rail */}
-          <div className="lg:col-span-4 min-w-0 space-y-6">
+          <Column>
             <Card>
               <CardHeader
                 title={translate(locale, 'xmailMail.composeAttachments')}
@@ -965,16 +979,6 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 })}
               />
               <CardBody className="space-y-3">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  leadingIcon={<Paperclip className="size-4" />}
-                  loading={readingFiles}
-                  disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {translate(locale, 'xmailMail.attachFiles')}
-                </Button>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -986,6 +990,16 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                     e.target.value = ''
                   }}
                 />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={<Paperclip className="size-4" />}
+                  loading={readingFiles}
+                  disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {translate(locale, 'xmailMail.attachFiles')}
+                </Button>
                 {attachmentNotice && <ErrorState message={attachmentNotice} />}
 
                 {attachments.length > 0 && (
@@ -1023,32 +1037,39 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
 
-            <aside aria-label={translate(locale, 'xmailMail.composeIdentityCard')} className="min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
+            <aside aria-label={translate(locale, 'xmailMail.composeIdentityCard')} className="grid items-start gap-6 @min-[36rem]/page:grid-cols-2 @min-[50rem]/page:grid-cols-1">
               <Card>
-                <CardHeader title={translate(locale, 'xmailMail.composeIdentityCard')} />
+                <CardHeader
+                  title={translate(locale, 'xmailMail.composeIdentityCard')}
+                  actions={
+                    <Button variant="secondary" size="sm" onClick={() => void navigate('/mail/settings/identities')}>
+                      {translate(locale, 'xmailMail.manageIdentities')}
+                    </Button>
+                  }
+                />
                 <CardBody>
-                  <dl className="space-y-3 text-[13px] leading-[20px]">
-                    <div className="space-y-1">
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-[13px] leading-(--ds-lh-13) wrap-anywhere">
+                    <div className="col-span-2 space-y-1">
                       <dt className="text-muted">{translate(locale, 'xmailMail.composeFrom')}</dt>
-                      <dd className="font-mono text-text break-all">
+                      <dd className="font-mono text-text">
                         <Bdi>{selectedIdentity?.email || activeMailbox || '—'}</Bdi>
                       </dd>
                     </div>
-                    <div className="space-y-1">
+                    <div className="col-span-2 space-y-1">
                       <dt className="text-muted">{translate(locale, 'xmailMail.reply')}</dt>
-                      <dd className="font-mono text-text-2 break-all">
+                      <dd className="font-mono text-text-2">
                         <Bdi>{selectedIdentity?.replyTo || activeMailbox || '—'}</Bdi>
                       </dd>
                     </div>
                     <div className="space-y-1">
                       <dt className="text-muted">{translate(locale, 'xmailMail.dkimLabel')}</dt>
-                      <dd className="text-text-2 break-words">
+                      <dd className="text-text-2">
                         {contextData?.identityDkim == null ? t('common.unavailable') : translate(locale, contextData.identityDkim ? 'xmailMail.dkimSigned' : 'xmailMail.dkimUnsigned')}
                       </dd>
                     </div>
                     <div className="space-y-1">
                       <dt className="text-muted">{translate(locale, 'xmailMail.spfDmarcLabel')}</dt>
-                      <dd className="text-text-2 break-words">
+                      <dd className="text-text-2">
                         {contextData?.identitySpf == null ? t('common.unavailable') : translate(locale, contextData.identitySpf ? 'xmailMail.dnsPublished' : 'xmailMail.dnsMissing')}
                       </dd>
                     </div>
@@ -1059,15 +1080,6 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       </dd>
                     </div>
                   </dl>
-                  <div className="mt-4 pt-3 border-t border-line flex flex-wrap gap-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void navigate('/mail/settings/identities')}
-                    >
-                      {translate(locale, 'xmailMail.manageIdentities')}
-                    </Button>
-                  </div>
                 </CardBody>
               </Card>
 
@@ -1075,38 +1087,50 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 <CardHeader
                   title={translate(locale, 'xmailMail.sieveRulesLabel')}
                   actions={
-                    <StatusBadge
-                      tone={contextData?.vacationEnabled ? 'warn' : 'neutral'}
-                      label={
-                        contextData?.vacationEnabled === true
-                          ? `${translate(locale, 'xmailMail.autoresponderLabel')}: ${t('common.enabled')}`
-                          : contextData?.vacationEnabled === false
-                            ? `${translate(locale, 'xmailMail.autoresponderLabel')}: ${t('common.disabled')}`
-                            : t('common.unavailable')
-                      }
-                    />
+                    <>
+                      <StatusBadge
+                        tone={contextData?.vacationEnabled ? 'warn' : 'neutral'}
+                        label={
+                          contextData?.vacationEnabled === true
+                            ? `${translate(locale, 'xmailMail.autoresponderLabel')}: ${t('common.enabled')}`
+                            : contextData?.vacationEnabled === false
+                              ? `${translate(locale, 'xmailMail.autoresponderLabel')}: ${t('common.disabled')}`
+                              : t('common.unavailable')
+                        }
+                      />
+                      <Button variant="secondary" size="sm" onClick={() => void navigate('/mail/settings/filters')}>
+                        {translate(locale, 'xmailMail.manageFilters')}
+                      </Button>
+                    </>
                   }
                 />
                 <CardBody>
                   {contextData?.sieveRules && contextData.sieveRules.length > 0 ? (
-                    <ul className="p-0 list-none space-y-2 text-[13px] leading-[20px]">
-                      {contextData.sieveRules.slice(0, 5).map(rule => (
-                        <li key={rule.id} className="rounded-control border border-line bg-subtle p-2.5 space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-text truncate">{rule.name ?? '—'}</span>
-                            <StatusBadge
-                              tone={rule.enabled ? 'ok' : 'neutral'}
-                              label={rule.enabled ? t('common.enabled') : t('common.disabled')}
-                            />
-                          </div>
-                          {rule.conditions[0] ? (
-                            <p className="text-[12px] text-muted truncate">
-                              <Bdi>{[rule.conditions[0].headerName || rule.conditions[0].field, rule.conditions[0].comparator, rule.conditions[0].value].join(' ')}</Bdi>
-                            </p>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
+                    <ScrollRegion
+                      label={translate(locale, 'xmailMail.sieveRulesLabel')}
+                      count={shownRules.length}
+                      query={ruleQuery}
+                      onQuery={setRuleQuery}
+                    >
+                      <ul className="p-0 list-none space-y-2 text-[13px] leading-[20px]">
+                        {shownRules.map(rule => (
+                          <li key={rule.id} className="rounded-control border border-line bg-subtle p-2.5 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-text truncate">{rule.name ?? '—'}</span>
+                              <StatusBadge
+                                tone={rule.enabled ? 'ok' : 'neutral'}
+                                label={rule.enabled ? t('common.enabled') : t('common.disabled')}
+                              />
+                            </div>
+                            {rule.conditions.length > 0 && (
+                              <p className="text-[12px] text-muted truncate">
+                                <Bdi>{ruleSummary(rule)}</Bdi>
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </ScrollRegion>
                   ) : (
                     <p className="text-[13px] leading-[20px] text-muted">
                       {contextData?.sieveRules == null
@@ -1114,20 +1138,11 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                         : t('states.emptyDefaultTitle')}
                     </p>
                   )}
-                  <div className="mt-4 pt-3 border-t border-line">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void navigate('/mail/settings/filters')}
-                    >
-                      {translate(locale, 'xmailMail.manageFilters')}
-                    </Button>
-                  </div>
                 </CardBody>
               </Card>
             </aside>
-          </div>
-        </div>
+          </Column>
+        </Columns>
       )}
 
       <ConfirmDialog

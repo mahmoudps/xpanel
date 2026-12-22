@@ -67,8 +67,8 @@ describe('host figures', () => {
   })
 
   it('writes identifiers without grouping', () => {
-    const pages = import.meta.glob<string>(['../surfaces/**/*.tsx', '!../surfaces/xwhm/server/UpgradePage.tsx'], { query: '?raw', import: 'default', eager: true })
-    const grouped = /format(?:Number|Num|Count)\((?:[\w!?[\]]+\.)*(?:uid|gid|pid|\w*[pP]ort|serial|\w*[gG]enerationId|generation\.id|row\.id|signatureVersion)!?(?:, locale)?\)/
+    const pages = import.meta.glob<string>('../surfaces/**/*.tsx', { query: '?raw', import: 'default', eager: true })
+    const grouped = /format(?:Number|Num|Count)\((?:[\w!?[\]]+\.)*(?:uid|gid|pid|\w*[pP]ort|serial|\w*[gG]enerationId|generation\.id|row\.id|seq|number|signatureVersion)!?(?:, locale)?\)/
     expect(Object.keys(pages).length).toBeGreaterThan(100)
     expect(Object.entries(pages).filter(([, source]) => grouped.test(source)).map(([file]) => file)).toEqual([])
   })

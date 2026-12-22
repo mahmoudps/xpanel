@@ -282,6 +282,8 @@
     "destination": "الوجهة",
     "action": "الإجراء",
     "existing": "موجود",
+    "mailKept": "البريد باقٍ كما هو",
+    "trashNotRestored": "سلة المهملات لا تُستعاد",
     "existingFilesReplacedCopiesArchive": "تحل النسخ الموجودة في الأرشيف محل الملفات الحالية، ولا يمكن التراجع.",
     "restoredRestoredCountsSkippedFailed": "تمت استعادة {restored} · تخطي {counts} · فشل {failed}",
     "continueRemainingFiles": "متابعة الملفات المتبقية",

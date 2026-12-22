@@ -4,7 +4,7 @@ import { Bdi } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
 import { Form } from '../components/Form.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../components/DataTable.tsx'
 import { Dialog } from '../components/Dialog.tsx'
 import { Field } from '../components/Field.tsx'
 import { Input } from '../components/Input.tsx'
@@ -139,29 +139,32 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       sortValue: r => r.modifiedAt,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const keyActions: readonly RowAction<SslKeyItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => { void viewPem('keys', r.id) }}>
-            {translate(locale, 'sslStore.viewPem')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget({ segment: 'keys', id: r.id, modifiedAt: r.modifiedAt })}
-          >
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'view',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => { void viewPem('keys', r.id) }}>
+          {translate(locale, 'sslStore.viewPem')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="danger"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget({ segment: 'keys', id: r.id, modifiedAt: r.modifiedAt })}
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const csrCols = useMemo<DataTableColumn<SslCsrItem>[]>(() => [
     {
@@ -183,29 +186,32 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       sortValue: r => r.modifiedAt,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const csrActions: readonly RowAction<SslCsrItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => { void viewPem('csrs', r.id) }}>
-            {translate(locale, 'sslStore.viewPem')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget({ segment: 'csrs', id: r.id, modifiedAt: r.modifiedAt })}
-          >
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'view',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => { void viewPem('csrs', r.id) }}>
+          {translate(locale, 'sslStore.viewPem')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="danger"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget({ segment: 'csrs', id: r.id, modifiedAt: r.modifiedAt })}
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const certCols = useMemo<DataTableColumn<SslCertificateItem>[]>(() => [
     {
@@ -232,30 +238,36 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       cell: r => r.notAfter ? <StatusBadge tone={certExpiryTone(r.notAfter)} label={formatDateTime(r.notAfter, locale)} /> : <span>—</span>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const certActions: readonly RowAction<SslCertificateItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex gap-2">
-          {certificateAction?.(r)}
-          <Button variant="secondary" size="sm" onClick={() => { void viewPem('certificates', r.id) }}>
-            {translate(locale, 'sslStore.viewPem')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget({ segment: 'certificates', id: r.id, modifiedAt: r.modifiedAt })}
-          >
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'use',
+      action: r => certificateAction?.(r),
+    },
+    {
+      id: 'view',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => { void viewPem('certificates', r.id) }}>
+          {translate(locale, 'sslStore.viewPem')}
+        </Button>
       ),
     },
-  ], [locale, t, certificateAction])
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="danger"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget({ segment: 'certificates', id: r.id, modifiedAt: r.modifiedAt })}
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const createAction = {
     label: tab === 'keys'
@@ -277,17 +289,17 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
             {
               value: 'keys',
               label: `${translate(locale, 'sslStore.privateKeys')} (${formatNumber(data.keys.length, locale)})`,
-              content: <DataTable rows={data.keys} columns={keyCols} getRowId={r => r.id} getRowLabel={r => r.label ?? r.id} />,
+              content: <DataTable rows={data.keys} columns={keyCols} rowActions={keyActions} getRowId={r => r.id} getRowLabel={r => r.label ?? r.id} />,
             },
             {
               value: 'csrs',
               label: `${translate(locale, 'sslStore.csrs')} (${formatNumber(data.csrs.length, locale)})`,
-              content: <DataTable rows={data.csrs} columns={csrCols} getRowId={r => r.id} getRowLabel={r => r.commonName ?? r.id} />,
+              content: <DataTable rows={data.csrs} columns={csrCols} rowActions={csrActions} getRowId={r => r.id} getRowLabel={r => r.commonName ?? r.id} />,
             },
             {
               value: 'certificates',
               label: `${translate(locale, 'sslStore.certificates')} (${formatNumber(data.certificates.length, locale)})`,
-              content: <DataTable rows={data.certificates} columns={certCols} getRowId={r => r.id} getRowLabel={r => r.commonName ?? r.id} />,
+              content: <DataTable rows={data.certificates} columns={certCols} rowActions={certActions} getRowId={r => r.id} getRowLabel={r => r.commonName ?? r.id} />,
             },
           ]}
         />

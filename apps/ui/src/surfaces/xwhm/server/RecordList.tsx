@@ -5,7 +5,9 @@ import {
   Bdi,
   Button,
   ConfirmDialog,
+  CutNotice,
   DataTable,
+  DateCell,
   Dialog,
   Drawer,
   ErrorState,
@@ -211,16 +213,8 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
     <div className="space-y-4">
       <DataTable
         rows={data.rows}
-        columns={[
-          ...props.columns(data),
-          {
-            id: 'actions',
-            header: t('common.actions'),
-            align: 'end',
-            mobileRole: 'actions',
-            cell: (row) => <ActionMenu items={itemsOf(row)} label={`${t('common.actions')}: ${nameOf(row)}`} />,
-          },
-        ]}
+        columns={props.columns(data)}
+        rowActions={[{ id: 'menu', action: (row) => <ActionMenu items={itemsOf(row)} label={`${t('common.actions')}: ${nameOf(row)}`} /> }]}
         getRowId={(row) => row.id}
         getRowLabel={nameOf}
         searchable
@@ -333,7 +327,24 @@ export function RecordInput({ field, value, onChange }: {
   )
 }
 
-/** The log a server program writes, with its last runs and calls when it has them. */
+/** Every run or call the server kept, the newest five first. */
+function LogEntries({ entries }: { readonly entries: readonly { readonly at: string; readonly result: ReactNode }[] }) {
+  const { locale } = useI18n()
+  return (
+    <DataTable
+      rows={entries.map((entry, index) => ({ ...entry, id: `${entry.at}-${index}` }))}
+      columns={[
+        { id: 'result', header: translate(locale, 'xwhmServer.common.result'), mobileRole: 'primary', cell: (row) => row.result },
+        { id: 'at', header: translate(locale, 'xwhmServer.common.time'), mobileRole: 'metric', cell: (row) => <DateCell>{formatTimestamp(row.at, locale)}</DateCell> },
+      ]}
+      getRowId={(row) => row.id}
+      searchable={false}
+      pageSize={5}
+    />
+  )
+}
+
+/** The log a server program writes, with its runs and calls when it has them. */
 export function RecordLog({ path, title, clearable, onClose }: {
   readonly path: string
   readonly title: string
@@ -377,25 +388,12 @@ export function RecordLog({ path, title, clearable, onClose }: {
         {error && <ErrorState message={extractErrorInfo(error, locale).message} onRetry={() => void reload()} />}
         {!data && !error && <Skeleton heightClass="h-40" />}
         {data?.runs && data.runs.length > 0 && (
-          <ul className="grid gap-2 text-[13px] text-text-2">
-            {data.runs.slice(0, 5).map((run, index) => (
-              <li key={`${run.at}-${index}`} className="flex flex-wrap justify-between gap-2">
-                <span>{runLabel(run, locale)}</span>
-                <Bdi>{formatTimestamp(run.at, locale)}</Bdi>
-              </li>
-            ))}
-          </ul>
+          <LogEntries entries={data.runs.map(run => ({ at: run.at, result: runLabel(run, locale) }))} />
         )}
         {data?.calls && data.calls.length > 0 && (
-          <ul className="grid gap-2 text-[13px] text-text-2">
-            {data.calls.slice(0, 10).map((call, index) => (
-              <li key={`${call.at}-${index}`} className="flex flex-wrap justify-between gap-2">
-                <span>{outcomes[call.outcome] ?? call.outcome} <Bdi>{call.ip ?? ''}</Bdi></span>
-                <Bdi>{formatTimestamp(call.at, locale)}</Bdi>
-              </li>
-            ))}
-          </ul>
+          <LogEntries entries={data.calls.map(call => ({ at: call.at, result: <>{outcomes[call.outcome] ?? call.outcome} <Bdi>{call.ip ?? ''}</Bdi></> }))} />
         )}
+        {data?.truncated && <div><CutNotice /></div>}
         {data && (
           <pre dir="ltr" tabIndex={0} className="rounded-control bg-code text-code-text max-h-80 overflow-auto p-4 font-mono text-[12px] whitespace-pre-wrap wrap-anywhere">
             {data.log || translate(locale, 'xwhmServer.recordList.noRecordedOutputYet')}

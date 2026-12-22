@@ -99,6 +99,7 @@ node tests/ui/tools-grid-skip-link.mjs
 node tests/ui/sign-in-interface.mjs
 node tests/ui/transfer-source-selection.mjs
 node tests/ui/folder-path.mjs
+node tests/ui/partial-restore.mjs
 node tests/ui/form-feedback.mjs
 node tests/ui/xwhm-security-forms.mjs
 node apps/ui/scripts/test-table-navigation.mjs
@@ -117,6 +118,8 @@ node apps/ui/scripts/test-table-navigation.mjs
   edit outlives a change of the tab, and a firewall prefix list is never replaced unseen. English and Arabic at 1440 and
   390 px, on generated replies.
 - Folder paths: copies and moves a file through the file manager dialogs with typed, picked and missing folders.
+- Partial restore: opens an archive of 30 files, chooses one after the first table page and reads the whole plan. English
+  and Arabic at 1280 and 390 px.
 - [Transfers](planning/SERVER-MIGRATION.md) uses two isolated source responses with a shared username to check
   selection resets, port validation and duplicate submission prevention without an SSH connection.
 - [Tables](operations/table-navigation.md) builds the shared component in memory, checks mobile column

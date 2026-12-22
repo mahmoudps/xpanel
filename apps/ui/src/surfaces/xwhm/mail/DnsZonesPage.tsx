@@ -3,8 +3,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
+import { Column, Columns } from '../../../components/Columns.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -23,6 +25,7 @@ import { isDomain, isNetwork } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { BulkTtlCard } from './BulkTtlCard.tsx'
 import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
   buildBreadcrumbs,
@@ -206,11 +209,10 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const toolsData = toolsResource.data ?? null
   const [toolsActing, setToolsLoading] = useState(false)
   const toolsLoading = toolsActing || (toolsRequested && toolsResource.loading)
-  const [bulkTtlValue, setBulkTtlValue] = useState('3600')
-  const bulkTtlZones = useMemo(() => (toolsData?.zones ?? []).slice(0, 10).map(z => z.zone), [toolsData])
-  const [bulkTtlPreview, setBulkTtlPreview] = useState<readonly { zone: string; state: string; changes: number; revision: string | null }[] | null>(null)
   const [compareRows, setCompareRows] = useState<readonly { zone: string; drift: readonly string[]; saved: { stateSerial: number | null }; live: { state: string; serial: number | null } }[]>([])
   const [nsRows, setNsRows] = useState<readonly { zone: string; soa: string; nameservers: readonly { host: string; result: string }[] }[]>([])
+  // The server reads one page of the zones for each of the two reports and names how many there are.
+  const [zoneTotal, setZoneTotal] = useState(0)
   const [cleanupPreview, setCleanupPreview] = useState<{ removedZones: readonly string[]; keptZones: readonly string[] } | null>(null)
 
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a.username])), [accounts])
@@ -443,49 +445,12 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     }
   }
 
-  const runBulkTtlPreview = async () => {
-    const ttl = Number.parseInt(bulkTtlValue, 10)
-    if (!Number.isSafeInteger(ttl) || ttl < 1 || bulkTtlZones.length === 0) return
-    setToolsLoading(true)
-    try {
-      const res = await apiPost<{ zones: readonly { zone: string; state: string; changes: number; revision: string | null }[] }>(
-        '/api/server/dns-tools/ttl/preview',
-        { ttl, zones: bulkTtlZones.slice(0, 32) },
-      )
-      setBulkTtlPreview(res.zones)
-    } catch (err) {
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlPreviewFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
-    } finally {
-      setToolsLoading(false)
-    }
-  }
-
-  const runBulkTtlApply = async () => {
-    if (!bulkTtlPreview) return
-    const ttl = Number.parseInt(bulkTtlValue, 10)
-    const ready = bulkTtlPreview.filter(z => z.state === 'ready' && z.revision)
-    if (ready.length === 0) return
-    setToolsLoading(true)
-    try {
-      await apiPost('/api/server/dns-tools/ttl/apply', {
-        ttl,
-        zones: ready.map(z => ({ zone: z.zone, expectedZoneRevision: z.revision })),
-      })
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlUpdated'), tone: 'ok' })
-      setBulkTtlPreview(null)
-      await Promise.all([loadTools(), loadZones()])
-    } catch (err) {
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlUpdateFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
-    } finally {
-      setToolsLoading(false)
-    }
-  }
-
   const runZoneCompare = async () => {
     setToolsLoading(true)
     try {
-      const res = await apiGet<{ zones: typeof compareRows }>('/api/server/dns-tools/compare?page=1')
+      const res = await apiGet<{ zones: typeof compareRows; total?: number }>('/api/server/dns-tools/compare?page=1')
       setCompareRows(res.zones ?? [])
+      setZoneTotal(res.total ?? 0)
     } catch (err) {
       pushToast({ title: translate(locale, 'xwhmMail.dnsZones.comparisonFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -496,8 +461,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const runNameserverAudit = async () => {
     setToolsLoading(true)
     try {
-      const res = await apiGet<{ zones: typeof nsRows }>('/api/server/dns-tools/nameservers?page=1')
+      const res = await apiGet<{ zones: typeof nsRows; total?: number }>('/api/server/dns-tools/nameservers?page=1')
       setNsRows(res.zones ?? [])
+      setZoneTotal(res.total ?? 0)
     } catch (err) {
       pushToast({ title: translate(locale, 'xwhmMail.dnsZones.nameserverAuditFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -556,36 +522,39 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       cell: row => <Bdi className="font-mono text-[13px]">{String(row.serial)}</Bdi>,
       sortValue: row => row.serial,
     },
+  ], [locale, accountMap])
+
+  const zoneActions: readonly RowAction<DnsZoneItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setSelectedZoneName(row.name)
-              setActiveTab('editor')
-            }}
-          >
-            {translate(locale, 'xwhmMail.dnsZones.editRecords')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={translate(locale, 'xwhmMail.dnsZones.deleteName', { name: row.name })}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setSelectedZoneName(row.name)
+            setActiveTab('editor')
+          }}
+        >
+          {translate(locale, 'xwhmMail.dnsZones.editRecords')}
+        </Button>
       ),
     },
-  ], [locale, t, accountMap])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={translate(locale, 'xwhmMail.dnsZones.deleteName', { name: row.name })}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const recordColumns = useMemo<DataTableColumn<DnsRecordRow>[]>(() => [
     {
@@ -613,9 +582,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       id: 'content',
       header: translate(locale, 'xwhmMail.dnsZones.contentTarget'),
       cell: row => (
-        <div className="max-w-[320px] truncate font-mono text-[13px] text-text-2">
-          <Bdi>{row.content}</Bdi>
-        </div>
+        <Bdi className="font-mono text-[13px] text-text-2 wrap-anywhere">{row.content}</Bdi>
       ),
       sortValue: row => row.content,
     },
@@ -627,27 +594,30 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       sortValue: row => row.priority ?? -1,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const recordActions: readonly RowAction<DnsRecordRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => openEditRecord(row)}>
-            {t('common.edit')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setDraftRecords(prev => prev.filter(r => r.id !== row.id))}
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => openEditRecord(row)}>
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setDraftRecords(prev => prev.filter(r => r.id !== row.id))}
+        >
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const zonesTab = loading ? (
     <TableSkeleton rows={6} columns={5} />
@@ -657,6 +627,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     <DataTable
       rows={zones}
       columns={zoneColumns}
+      rowActions={zoneActions}
       getRowId={r => r.name}
       getRowLabel={r => r.name}
       searchable
@@ -685,6 +656,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       <DataTable
         rows={draftRecords}
         columns={recordColumns}
+        rowActions={recordActions}
         getRowId={r => r.id}
         getRowLabel={r => `${r.name} ${r.type}`}
         searchable
@@ -753,7 +725,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               <div className="flex flex-wrap items-center gap-3">
                 <StatusBadge
                   tone={dnssecData.view.signing === 'signed' ? 'ok' : dnssecData.view.signing === 'pending' ? 'warn' : 'neutral'}
-                  label={dnssecData.view.signing}
+                  label={stateLabel(locale, dnssecData.view.signing)}
                 />
                 <span className="text-[13px] text-muted">
                   {translate(locale, 'xwhmMail.dnsZones.observed')}{' '}
@@ -792,11 +764,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                     {
                       id: 'ds',
                       header: 'DS',
-                      cell: k => (
-                        <div className="font-mono text-[12px] max-w-[260px] truncate">
-                          <Bdi>{k.ds[0]?.digest ?? '—'}</Bdi>
-                        </div>
-                      ),
+                      cell: k => <Bdi className="font-mono text-[12px] wrap-anywhere">{k.ds.map(ds => ds.digest).join(', ') || '—'}</Bdi>,
                     },
                   ]}
                 />
@@ -808,100 +776,76 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     </div>
   )
 
+  // From eight zones on their list weighs as much as the three short cards; it then stands beside all of them.
+  const longZoneList = zones.length > 7
+  const ttlCard = (
+    <BulkTtlCard
+      zones={toolsData?.zones.map(item => item.zone) ?? zones.map(item => item.name)}
+      beside={longZoneList}
+      loading={toolsLoading}
+      onRefresh={() => void loadTools()}
+      onApplied={() => Promise.all([loadTools(), loadZones()])}
+    />
+  )
+  const orphanCard = (
+    <Card>
+      <CardHeader
+        title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
+        subtitle={translate(locale, 'xwhmMail.dnsZones.findRemoveDnsZonesWithout')}
+      />
+      <CardBody>
+        {cleanupPreview ? (
+          <div className="space-y-2 text-[13px]">
+            <p className="font-medium text-text">
+              {translate(locale, 'xwhmMail.dnsZones.orphanedZonesFoundRemovedzonescount', { removedZonesCount: formatNumber(cleanupPreview.removedZones.length, locale) })}
+            </p>
+            {cleanupPreview.removedZones.length > 0 && (
+              <p className="font-mono text-text-2">
+                <Bdi>{cleanupPreview.removedZones.join(', ')}</Bdi>
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="text-[13px] text-muted">
+            {translate(locale, 'xwhmMail.dnsZones.runDryrunScanBeforeDeleting')}
+          </p>
+        )}
+      </CardBody>
+      <CardFooter>
+        <Button variant="secondary" onClick={() => void runCleanup(true)}>
+          {translate(locale, 'xwhmMail.dnsZones.scanDryRun')}
+        </Button>
+        {cleanupPreview && cleanupPreview.removedZones.length > 0 && (
+          <Button variant="danger" onClick={() => void runCleanup(false)}>
+            {translate(locale, 'xwhmMail.dnsZones.deleteOrphanedZones')}
+          </Button>
+        )}
+      </CardFooter>
+    </Card>
+  )
   const toolsTab = (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader
-            title={translate(locale, 'xwhmMail.dnsZones.bulkTtlUpdate')}
-            subtitle={translate(locale, 'xwhmMail.dnsZones.previewApplyUniformTtlAcross')}
-            actions={
-              <Button variant="secondary" size="sm" onClick={() => void loadTools()} loading={toolsLoading}>
-                {t('common.refresh')}
-              </Button>
-            }
-          />
-          <CardBody>
-            <div className="ds-form">
-              <Field label={translate(locale, 'xwhmMail.dnsZones.targetTtlSeconds')}>
-                {({ id, describedBy, invalid }) => (
-                  <Input
-                    id={id}
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid || undefined}
-                    type="number"
-                    min={1}
-                    max={TTL_MAX}
-                    technicalLtr
-                    value={bulkTtlValue}
-                    onChange={e => setBulkTtlValue(e.target.value)}
-                  />
-                )}
-              </Field>
-              <p className="text-[13px] text-muted">
-                {translate(locale, 'xwhmMail.dnsZones.selectedZonesBulkttlzonescountBulkttlzonesBulkttlzonescount2', { bulkTtlZonesCount: formatNumber(bulkTtlZones.length, locale), bulkTtlZones: bulkTtlZones.slice(0, 5).join(translate(locale, 'common.listSeparator')), bulkTtlZonesCount2: bulkTtlZones.length > 5 ? '…' : '' })}
-              </p>
-              {bulkTtlPreview && (
-                <ul className="ps-5 space-y-1 text-[13px] text-text-2">
-                  {bulkTtlPreview.map(row => (
-                    <li key={row.zone}>
-                      <Bdi className="font-mono">{row.zone}</Bdi> — {stateLabel(locale, row.state)} ({formatNumber(row.changes, locale)})
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </CardBody>
-          <CardFooter>
-            <Button variant="secondary" onClick={() => void runBulkTtlPreview()} disabled={toolsLoading || bulkTtlZones.length === 0}>
-              {translate(locale, 'xwhmMail.dnsZones.previewTtlChanges')}
-            </Button>
-            {bulkTtlPreview && (
-              <Button variant="primary" onClick={() => void runBulkTtlApply()} disabled={toolsLoading}>
-                {t('common.apply')}
-              </Button>
-            )}
-          </CardFooter>
-        </Card>
-
-        <Card>
-          <CardHeader
-            title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
-            subtitle={translate(locale, 'xwhmMail.dnsZones.findRemoveDnsZonesWithout')}
-          />
-          <CardBody>
-            {cleanupPreview ? (
-              <div className="space-y-2 text-[13px]">
-                <p className="font-medium text-text">
-                  {translate(locale, 'xwhmMail.dnsZones.orphanedZonesFoundRemovedzonescount', { removedZonesCount: formatNumber(cleanupPreview.removedZones.length, locale) })}
-                </p>
-                {cleanupPreview.removedZones.length > 0 && (
-                  <p className="font-mono text-text-2">
-                    <Bdi>{cleanupPreview.removedZones.join(', ')}</Bdi>
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="text-[13px] text-muted">
-                {translate(locale, 'xwhmMail.dnsZones.runDryrunScanBeforeDeleting')}
-              </p>
-            )}
-          </CardBody>
-          <CardFooter>
-            <Button variant="secondary" onClick={() => void runCleanup(true)}>
-              {translate(locale, 'xwhmMail.dnsZones.scanDryRun')}
-            </Button>
-            {cleanupPreview && cleanupPreview.removedZones.length > 0 && (
-              <Button variant="danger" onClick={() => void runCleanup(false)}>
-                {translate(locale, 'xwhmMail.dnsZones.deleteOrphanedZones')}
-              </Button>
-            )}
-          </CardFooter>
-        </Card>
-
-        <HostnameRecordCard onSaved={loadZones} />
-        <ZoneCatalogCard />
-      </div>
+      {longZoneList ? (
+        <Columns>
+          {ttlCard}
+          <Column>
+            {orphanCard}
+            <HostnameRecordCard onSaved={loadZones} />
+            <ZoneCatalogCard />
+          </Column>
+        </Columns>
+      ) : (
+        <Columns>
+          <Column>
+            {ttlCard}
+            {orphanCard}
+          </Column>
+          <Column>
+            <HostnameRecordCard onSaved={loadZones} />
+            <ZoneCatalogCard />
+          </Column>
+        </Columns>
+      )}
 
       <Card>
         <CardHeader
@@ -918,37 +862,39 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             </div>
           }
         />
-        <CardBody>
-          {compareRows.length > 0 && (
-            <DataTable
-              rows={compareRows}
-              getRowId={r => r.zone}
-              getRowLabel={r => r.zone}
-              searchable={false}
-              columns={[
-                { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
-                { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
-                { id: 'live', header: translate(locale, 'xwhmMail.dnsZones.liveSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
-                { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.join(', ')} />, mobileRole: 'metric' },
-              ]}
-            />
-          )}
-          {nsRows.length > 0 && (
-            <div className="mt-4">
+        {(compareRows.length > 0 || nsRows.length > 0) && (
+          <CardBody className="space-y-4">
+            {compareRows.length > 0 && (
+              <DataTable
+                rows={compareRows}
+                getRowId={r => r.zone}
+                getRowLabel={r => r.zone}
+                searchable={false}
+                toolbarExtra={zoneTotal > compareRows.length && <CutNotice shown={compareRows.length} />}
+                columns={[
+                  { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
+                  { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
+                  { id: 'live', header: translate(locale, 'xwhmMail.dnsZones.liveSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
+                  { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.map(code => stateLabel(locale, code)).join(', ')} />, mobileRole: 'metric' },
+                ]}
+              />
+            )}
+            {nsRows.length > 0 && (
               <DataTable
                 rows={nsRows}
                 getRowId={r => r.zone}
                 getRowLabel={r => r.zone}
                 searchable={false}
+                toolbarExtra={zoneTotal > nsRows.length && <CutNotice shown={nsRows.length} />}
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },
-                  { id: 'ns', header: translate(locale, 'xwhmMail.dnsZones.nameservers'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${n.result})`).join(', ')}</Bdi>, mobileRole: 'metric' },
+                  { id: 'ns', header: translate(locale, 'xwhmMail.dnsZones.nameservers'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${stateLabel(locale, n.result)})`).join(', ')}</Bdi>, mobileRole: 'metric' },
                 ]}
               />
-            </div>
-          )}
-        </CardBody>
+            )}
+          </CardBody>
+        )}
       </Card>
     </div>
   )

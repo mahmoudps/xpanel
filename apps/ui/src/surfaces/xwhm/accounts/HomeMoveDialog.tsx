@@ -115,7 +115,7 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
                       value: item.path,
                       label: toAsciiDigits(item.availableKb === null
                         ? item.path
-                        : `${item.path} (${formatBytes(item.availableKb * 1024, locale)} ${translate(locale, 'xwhmAccounts.homeMoveDialog.free')})`),
+                        : `\u2068${item.path}\u2069 (\u2068${formatBytes(item.availableKb * 1024, locale)}\u2069 ${translate(locale, 'xwhmAccounts.homeMoveDialog.free')})`),
                     })),
                   ]}
                 />

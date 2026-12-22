@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -225,7 +225,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
       sortValue: row => row.sourceAddress,
       mobileRole: 'primary',
       cell: row => (
-        <span className="font-medium text-text break-all">
+        <span className="font-medium text-text wrap-anywhere">
           <LtrCode>{row.sourceAddress}</LtrCode>
         </span>
       ),
@@ -238,14 +238,14 @@ export function ForwardersPage(props: WorkspacePageProps) {
         row.action === 'reject' ? (
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge tone="bad" label={t('xpanelEmail.forwarders.reject')} />
-            <span className="text-[13px] text-text-2 break-all">
+            <span className="text-[13px] text-text-2 wrap-anywhere">
               <LtrCode>{row.rejectMessage ?? ''}</LtrCode>
             </span>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
             <ArrowRight className="size-3.5 text-muted shrink-0 rtl:-scale-x-100" aria-hidden="true" />
-            <span className="text-[13px] text-text break-all">
+            <span className="text-[13px] text-text wrap-anywhere">
               <LtrCode>{row.destinations.join(', ')}</LtrCode>
             </span>
           </div>
@@ -267,12 +267,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <ApplicationBadge state={row.application?.state ?? 'pending'} />,
     },
+  ], [t, locale])
+
+  const fwdActions: readonly RowAction<ForwarderRecord>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'delete',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -283,7 +283,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [t, locale])
+  ]
 
   const domFwdColumns = useMemo<DataTableColumn<DomainForwarderRecord>[]>(() => [
     {
@@ -315,12 +315,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <ApplicationBadge state={row.application?.state ?? 'pending'} />,
     },
+  ], [t])
+
+  const domFwdActions: readonly RowAction<DomainForwarderRecord>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'delete',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -331,7 +331,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [t])
+  ]
 
   const defaultColumns = useMemo<DataTableColumn<DefaultAddressRecord>[]>(() => [
     {
@@ -363,12 +363,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => <ApplicationBadge state={row.application?.state ?? 'applied'} />,
     },
+  ], [t])
+
+  const defaultActions: readonly RowAction<DefaultAddressRecord>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'edit',
+      action: row => (
         <Button
           variant="secondary"
           size="sm"
@@ -384,7 +384,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [t])
+  ]
 
   const primaryAction =
     activeTab === 'domain'
@@ -444,6 +444,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={forwarders}
                   columns={fwdColumns}
+                  rowActions={fwdActions}
                   getRowId={r => r.id}
                   getRowLabel={r => r.sourceAddress}
                   selectable
@@ -466,6 +467,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={domainForwarders}
                   columns={domFwdColumns}
+                  rowActions={domFwdActions}
                   getRowId={r => r.id}
                   getRowLabel={r => r.sourceDomain}
                   searchable
@@ -485,6 +487,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={defaultAddresses}
                   columns={defaultColumns}
+                  rowActions={defaultActions}
                   getRowId={r => r.domain}
                   getRowLabel={r => r.domain}
                   searchable

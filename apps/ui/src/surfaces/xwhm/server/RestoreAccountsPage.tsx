@@ -1,13 +1,15 @@
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Bdi,
   Button,
   Combobox,
+  CutNotice,
   ErrorState,
   Field,
   LiveReadState,
   PageHeader,
+  ScrollRegion,
   Select,
   Skeleton,
   StatusBadge,
@@ -32,7 +34,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { translate } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
 interface AccountRef {
@@ -65,6 +67,35 @@ interface InventoryResponse {
       readonly zones: readonly { readonly name: string; readonly bytes: number; readonly current: string }[]
     }
   }
+}
+
+interface ChoicesProps<T> {
+  readonly title: string
+  readonly notice?: ReactNode
+  readonly items: readonly T[]
+  readonly nameOf: (item: T) => string
+  readonly children: (item: T) => ReactNode
+}
+
+/** One kind of component with its switches. A long list has its own search and scrolls, so the next kind stays in sight. */
+function Choices<T>({ title, notice, items, nameOf, children }: ChoicesProps<T>) {
+  const { locale } = useI18n()
+  const [query, setQuery] = useState('')
+  const wanted = query.trim().toLowerCase()
+  const found = items.filter(item => nameOf(item).toLowerCase().includes(wanted))
+  return (
+    <section className="space-y-4 border-t border-line pt-4 first:border-t-0 first:pt-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[15px] font-semibold text-text">{title} ({formatCount(items.length, locale)})</h3>
+        {notice}
+      </div>
+      <ScrollRegion label={title} count={found.length} query={query} onQuery={setQuery}>
+        <div className="grid grid-cols-1 gap-x-8 gap-y-2 @min-[32rem]/wizard:grid-cols-2 @min-[84rem]/wizard:grid-cols-3">
+          {found.map(children)}
+        </div>
+      </ScrollRegion>
+    </section>
+  )
 }
 
 export default function RestoreAccountsPage(props: WorkspacePageProps) {
@@ -233,35 +264,36 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
         : translate(locale, 'xwhmServer.restoreAccounts.inspectArchiveBeforeContinuing'),
       content: (
         <div className="ds-form">
-          <Field label={t('auth.usernameLabel')} required>
-            {({ id }) => (
-              <Combobox
-                id={id}
-                value={selectedUser}
-                onChange={setSelectedUser}
-                disabled={submitting}
-                options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
-                placeholder={translate(locale, 'xwhmServer.restoreAccounts.selectAccount')}
-              />
-            )}
-          </Field>
+          <div className="grid grid-cols-1 items-start gap-4 @min-[32rem]/wizard:grid-cols-2">
+            <Field label={t('auth.usernameLabel')} required>
+              {({ id }) => (
+                <Combobox
+                  id={id}
+                  value={selectedUser}
+                  onChange={setSelectedUser}
+                  disabled={submitting}
+                  options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
+                  placeholder={translate(locale, 'xwhmServer.restoreAccounts.selectAccount')}
+                />
+              )}
+            </Field>
 
-          <Field label={translate(locale, 'xwhmServer.common.backupArchive')} required>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={selectedArchive}
-                onValueChange={setSelectedArchive}
-                disabled={submitting || archives.length === 0}
-                placeholder={translate(locale, 'xwhmServer.restoreAccounts.noArchivesFoundAccount')}
-                options={archives.map(a => ({
-                  value: a.file,
-                  label: `${a.file} (${formatBytes(a.bytes, locale)})`,
-                }))}
-              />
-            )}
-          </Field>
-
+            <Field label={translate(locale, 'xwhmServer.common.backupArchive')} required>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={selectedArchive}
+                  onValueChange={setSelectedArchive}
+                  disabled={submitting || archives.length === 0}
+                  placeholder={translate(locale, 'xwhmServer.restoreAccounts.noArchivesFoundAccount')}
+                  options={archives.map(a => ({
+                    value: a.file,
+                    label: `${a.file} (${formatBytes(a.bytes, locale)})`,
+                  }))}
+                />
+              )}
+            </Field>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="secondary"
@@ -293,12 +325,14 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           onRetry={loadInventory}
         />
       ) : (
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <h3 className="text-[15px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.common.mailboxes')} ({formatCount(inventory.components.mail.mailboxes.length, locale)})
-            </h3>
-            {inventory.components.mail.mailboxes.map(box => (
+        <div className="space-y-6">
+          <Choices
+            title={translate(locale, 'xwhmServer.common.mailboxes')}
+            notice={inventory.components.mail.truncated && <CutNotice shown={inventory.components.mail.mailboxes.length} />}
+            items={inventory.components.mail.mailboxes}
+            nameOf={box => box.address}
+          >
+            {box => (
               <Switch
                 key={box.address}
                 disabled={box.current !== 'exists'}
@@ -311,14 +345,15 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                 label={box.address}
                 description={`${formatCount(box.messages, locale)} · ${formatBytes(box.bytes, locale)} (${box.current === 'exists' ? translate(locale, 'xwhmServer.restoreAccounts.present') : translate(locale, 'xwhmServer.restoreAccounts.createMailboxFirst')})`}
               />
-            ))}
-          </div>
+            )}
+          </Choices>
 
-          <div className="space-y-2 border-t border-line pt-4">
-            <h3 className="text-[15px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.common.databases')} ({formatCount(inventory.components.databases.databases.length, locale)})
-            </h3>
-            {inventory.components.databases.databases.map(db => (
+          <Choices
+            title={translate(locale, 'xwhmServer.common.databases')}
+            items={inventory.components.databases.databases}
+            nameOf={db => db.name}
+          >
+            {db => (
               <Switch
                 key={db.name}
                 checked={selectedDbs.includes(db.name)}
@@ -329,19 +364,20 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                 label={db.name}
                 description={db.current === 'present' ? formatBytes(db.bytes, locale) : translate(locale, 'xwhmServer.restoreAccounts.createDatabaseFirst')}
               />
-            ))}
-          </div>
+            )}
+          </Choices>
 
-          <div className="space-y-2 border-t border-line pt-4">
-            <h3 className="text-[15px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.common.dnsZones')} ({formatCount(inventory.components.dns.zones.length, locale)})
-            </h3>
-            {inventory.components.dns.state === 'unavailable' && (
-              <p className="text-[13px] text-muted">
+          <Choices
+            title={translate(locale, 'xwhmServer.common.dnsZones')}
+            notice={inventory.components.dns.state === 'unavailable' && (
+              <p className="basis-full text-[13px] text-muted">
                 {translate(locale, 'xwhmServer.restoreAccounts.zonesArchiveReferenceCopyZones')}
               </p>
             )}
-            {inventory.components.dns.zones.map(zone => (
+            items={inventory.components.dns.zones}
+            nameOf={zone => zone.name}
+          >
+            {zone => (
               <Switch
                 key={zone.name}
                 checked={selectedZones.includes(zone.name)}
@@ -352,8 +388,8 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                 label={zone.name}
                 description={zone.current === 'exists' ? formatBytes(zone.bytes, locale) : translate(locale, 'xwhmServer.restoreAccounts.createZoneFirst')}
               />
-            ))}
-          </div>
+            )}
+          </Choices>
         </div>
       ),
     },
@@ -381,7 +417,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           ].map(group => group.names.length > 0 && (
             <div key={group.title}>
               <h3 className="text-[14px] font-semibold text-text">{group.title}</h3>
-              <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <ul className="mt-2 grid grid-cols-1 gap-2 @min-[32rem]/wizard:grid-cols-2">
                 {group.names.map(name => <li key={name}><Bdi>{name}</Bdi></li>)}
               </ul>
             </div>
@@ -444,7 +480,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           summaryItems={[
             { label: t('auth.usernameLabel'), value: selectedUser ? <Bdi>{selectedUser}</Bdi> : '—' },
             { label: translate(locale, 'xwhmServer.common.archive'), value: selectedArchive ? <Bdi>{selectedArchive}</Bdi> : '—' },
-            { label: 'SHA-256', value: inventory ? <Bdi>{inventory.archive.sha256.slice(0, 16)}</Bdi> : '—' },
+            { label: 'SHA-256', value: inventory ? <Bdi>{inventory.archive.sha256.slice(0, 16)}…</Bdi> : '—' },
           ]}
           submitting={submitting}
           submitLabel={translate(locale, 'xwhmServer.restoreAccounts.restoreAccountComponents')}

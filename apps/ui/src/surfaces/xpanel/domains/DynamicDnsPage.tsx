@@ -6,6 +6,7 @@ import {
   Button,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   Drawer,
   ErrorState,
@@ -18,6 +19,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
@@ -169,17 +171,17 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.dynamicDns.lastChanged'),
       sortValue: r => r.lastChangedAt ?? r.updatedAt,
       cell: r => (
-        <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={r.lastChangedAt ? 'true' : undefined}>
-          {r.lastChangedAt ? <Bdi>{formatDateTime(r.lastChangedAt, locale)}</Bdi> : '—'}
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {r.lastChangedAt ? <DateCell>{formatDateTime(r.lastChangedAt, locale)}</DateCell> : '—'}
         </span>
       ),
     },
+  ], [t, locale])
+
+  const rowActions = useMemo<readonly RowAction<DynamicDnsEntry>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'menu',
+      action: r => (
         <ActionMenu
           items={[
             {
@@ -205,7 +207,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [t, locale])
+  ], [t])
 
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const previewUpdateUrl = previewInfo
@@ -254,6 +256,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         <DataTable
           rows={view?.entries ?? []}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.hostname}
           searchable

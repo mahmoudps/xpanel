@@ -6,7 +6,7 @@ import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -94,12 +94,12 @@ export function PerlModules() {
       ),
     },
     { id: 'version', header: translate(locale, 'xpanelOps.common.version'), mobileRole: 'metric', cell: row => <Bdi>{row.version ?? '—'}</Bdi> },
+  ]
+
+  const foundActions: readonly RowAction<CpanModule>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => installed.has(row.name)
+      id: 'install',
+      action: row => installed.has(row.name)
         ? <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.perlModules.installed')} />
         : <Button size="sm" variant="primary" disabled={locked} loading={busy === row.name} leadingIcon={<Download className="size-4" />} onClick={() => void start(row.name, () => run('install', row.name))}>{translate(locale, 'xpanelOps.common.install')}</Button>,
     },
@@ -107,18 +107,20 @@ export function PerlModules() {
   const installedColumns: readonly DataTableColumn<PerlView['modules'][number]>[] = [
     { id: 'name', header: translate(locale, 'xpanelOps.perlModules.module'), mobileRole: 'primary', sortValue: row => row.name, cell: row => <TechnicalCode>{row.name}</TechnicalCode> },
     { id: 'version', header: translate(locale, 'xpanelOps.common.version'), mobileRole: 'metric', cell: row => <Bdi>{toAsciiDigits(row.version || '—')}</Bdi> },
+  ]
+
+  const installedActions: readonly RowAction<PerlView['modules'][number]>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="secondary" disabled={locked} loading={busy === row.name} onClick={() => void start(row.name, () => run('install', row.name))}>{translate(locale, 'xpanelOps.common.update')}</Button>
-          <Button size="sm" variant="secondary" iconOnly disabled={locked} aria-label={`${translate(locale, 'xpanelOps.perlModules.reinstall')} ${row.name}`} onClick={() => void start(row.name, () => run('reinstall', row.name))}><RefreshCw className="size-4" aria-hidden="true" /></Button>
-          <Button size="sm" variant="danger" iconOnly disabled={locked} aria-label={`${t('common.delete')} ${row.name}`} onClick={() => setRemoving(row.name)}><Trash2 className="size-4" aria-hidden="true" /></Button>
-        </div>
-      ),
+      id: 'update',
+      action: row => <Button size="sm" variant="secondary" disabled={locked} loading={busy === row.name} onClick={() => void start(row.name, () => run('install', row.name))}>{translate(locale, 'xpanelOps.common.update')}</Button>,
+    },
+    {
+      id: 'reinstall',
+      action: row => <Button size="sm" variant="secondary" iconOnly disabled={locked} aria-label={`${translate(locale, 'xpanelOps.perlModules.reinstall')} ${row.name}`} onClick={() => void start(row.name, () => run('reinstall', row.name))}><RefreshCw className="size-4" aria-hidden="true" /></Button>,
+    },
+    {
+      id: 'delete',
+      action: row => <Button size="sm" variant="danger" iconOnly disabled={locked} aria-label={`${t('common.delete')} ${row.name}`} onClick={() => setRemoving(row.name)}><Trash2 className="size-4" aria-hidden="true" /></Button>,
     },
   ]
 
@@ -138,7 +140,7 @@ export function PerlModules() {
             </div>
           }
         />
-        <CardBody className="space-y-4">
+        <CardBody className="grid grid-cols-1 items-start gap-x-6 gap-y-4 @min-[50rem]/page:grid-cols-2">
           <CodeBlock title={translate(locale, 'xpanelOps.perlModules.addScripts')} language="Perl" code={data.useLine} />
           <Form
             className="flex flex-wrap items-end gap-4"
@@ -160,6 +162,7 @@ export function PerlModules() {
         <DataTable
           rows={found}
           columns={foundColumns}
+          rowActions={foundActions}
           getRowId={row => row.name}
           getRowLabel={row => row.name}
           emptyTitle={translate(locale, 'xpanelOps.perlModules.noModulesMatchSearch')}
@@ -169,6 +172,7 @@ export function PerlModules() {
       <DataTable
         rows={data.modules}
         columns={installedColumns}
+        rowActions={installedActions}
         getRowId={row => row.name}
         getRowLabel={row => row.name}
         emptyTitle={translate(locale, 'xpanelOps.perlModules.noPerlModulesInstalled')}

@@ -114,7 +114,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.cpuBytesPerSecond ? formatRate(row.cpuBytesPerSecond, locale) : '—'}
+          {row.cpuBytesPerSecond ? <Bdi>{formatRate(row.cpuBytesPerSecond, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.cpuBytesPerSecond ?? -1,
@@ -126,7 +126,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.diskWriteBytesPerSecond ? formatRate(row.diskWriteBytesPerSecond, locale) : '—'}
+          {row.diskWriteBytesPerSecond ? <Bdi>{formatRate(row.diskWriteBytesPerSecond, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.diskWriteBytesPerSecond ?? -1,
@@ -137,7 +137,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.diskReadBytesPerSecond ? formatRate(row.diskReadBytesPerSecond, locale) : '—'}
+          {row.diskReadBytesPerSecond ? <Bdi>{formatRate(row.diskReadBytesPerSecond, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.diskReadBytesPerSecond ?? -1,

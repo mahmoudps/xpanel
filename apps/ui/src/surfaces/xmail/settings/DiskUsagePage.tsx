@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -307,12 +307,12 @@ export function DiskUsagePage(props: WorkspacePageProps) {
           />
         ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<MailboxUsageFolder>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'clean',
+      action: row => (
         <Button
           variant="secondary"
           size="sm"
@@ -323,7 +323,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t, view?.trash])
+  ], [locale, view?.trash])
 
   return (
     <div className="space-y-6">
@@ -358,6 +358,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
           <DataTable
             rows={view.folders}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.folder}
             getRowLabel={row => row.name}
             searchable

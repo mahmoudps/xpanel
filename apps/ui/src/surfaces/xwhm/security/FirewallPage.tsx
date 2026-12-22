@@ -496,7 +496,7 @@ export function FirewallPage(props: WorkspacePageProps) {
           )}
         >
           <p data-ds-ts="true">
-            {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+            {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline, locale)}</Bdi>
           </p>
           {pending.kind === 'rules' && (
             <p>{canConfirm ? t('xwhmSecurity.firewall.checkConnectivityConfirmManuallySame') : notice}</p>

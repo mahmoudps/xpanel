@@ -5,7 +5,6 @@ import {
   Button,
   Card,
   CardBody,
-  CardFooter,
   CardHeader,
   ConfirmDialog,
   DataTable,
@@ -22,6 +21,7 @@ import {
   Switch,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -230,7 +230,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
         sortValue: (row) => row.tag,
         cell: (row) => (
           <div>
-            <div className="font-medium text-text-1">
+            <div className="font-medium text-text">
               {row.nativeName} <span className="font-mono text-[12px] text-text-2">(<Bdi>{row.tag}</Bdi>)</span>
             </div>
             <div className="text-[12px] text-text-2">{row.name} · {row.dir.toUpperCase()}</div>
@@ -273,56 +273,61 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               setOffered((prev) => (checked ? [...new Set([...prev, row.tag])] : prev.filter((tItem) => tItem !== row.tag)))
             }}
             label={row.tag}
+            labelHidden
           />
         ),
       },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex items-center justify-end gap-1">
-            <a
-              href={`/api/server/panel/languages/${encodeURIComponent(row.tag)}/catalog`}
-              download={`${row.tag}.po`}
-              className="ds-btn ds-btn-ghost ds-btn-sm"
-              aria-label={translate(locale, 'xwhmServer.languages.downloadPoCatalog')}
-            >
-              <Download className="size-4" />
-            </a>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setUploadTag(row.tag)
-                catalogInputRef.current?.click()
-              }}
-            >
-              <Upload className="size-4 me-1" />
-              {translate(locale, 'xwhmServer.languages.uploadPo')}
-            </Button>
-            {row.override ? (
-              <Button size="sm" variant="ghost" onClick={() => void handleClearOverride(row.tag)}>
-                {translate(locale, 'xwhmServer.languages.revert')}
-              </Button>
-            ) : null}
-            {row.source === 'copy' ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t('common.delete')}
-                onClick={() => setDeleteCopyTag(row.tag)}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            ) : null}
-          </div>
-        ),
-      },
     ],
-    [defaultLocale, locale, offered, t],
+    [defaultLocale, locale, offered],
   )
+
+  const rowActions: readonly RowAction<LocaleRow>[] = [
+    {
+      id: 'upload',
+      action: row => (
+        <Button
+          size="sm"
+          variant="ghost"
+          leadingIcon={<Upload className="size-4" />}
+          onClick={() => {
+            setUploadTag(row.tag)
+            catalogInputRef.current?.click()
+          }}
+        >
+          {translate(locale, 'xwhmServer.languages.uploadPo')}
+        </Button>
+      ),
+    },
+    {
+      id: 'revert',
+      action: row => row.override && (
+        <Button size="sm" variant="ghost" onClick={() => void handleClearOverride(row.tag)}>
+          {translate(locale, 'xwhmServer.languages.revert')}
+        </Button>
+      ),
+    },
+    {
+      id: 'download',
+      action: row => (
+        <a
+          href={`/api/server/panel/languages/${encodeURIComponent(row.tag)}/catalog`}
+          download={`${row.tag}.po`}
+          className="ds-btn ds-btn--ghost ds-btn--sm"
+          aria-label={translate(locale, 'xwhmServer.languages.downloadPoCatalog')}
+        >
+          <Download className="size-4" />
+        </a>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => row.source === 'copy' && (
+        <Button size="sm" variant="ghost" aria-label={t('common.delete')} onClick={() => setDeleteCopyTag(row.tag)}>
+          <Trash2 className="size-4" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-6">
@@ -380,6 +385,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
           <DataTable
             rows={[...(data?.locales ?? [])]}
             columns={columns}
+            rowActions={rowActions}
             getRowId={(r) => r.tag}
             getRowLabel={(r) => `${r.nativeName} (${r.tag})`}
             searchable
@@ -392,9 +398,9 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               title={translate(locale, 'xwhmServer.languages.defaultPanelLocale')}
               actions={<Globe className="size-4 text-text-2" />}
             />
-            <CardBody className="ds-form">
-              <LiveFormNotice form={policyForm} />
-              <Field label={translate(locale, 'xwhmServer.languages.defaultLanguageNewSessions')}>
+            <CardBody className="flex flex-wrap items-end gap-4">
+              <LiveFormNotice form={policyForm} className="w-full" />
+              <Field className="max-w-md grow basis-64" label={translate(locale, 'xwhmServer.languages.defaultLanguageNewSessions')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -406,8 +412,6 @@ export default function LanguagesPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-            </CardBody>
-            <CardFooter>
               <Button
                 variant="primary"
                 leadingIcon={<Save className="size-4" />}
@@ -416,7 +420,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               >
                 {translate(locale, 'xwhmServer.languages.saveLanguagePolicy')}
               </Button>
-            </CardFooter>
+            </CardBody>
           </Card>
         </div>
       )}

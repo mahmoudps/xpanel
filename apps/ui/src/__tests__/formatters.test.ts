@@ -15,9 +15,19 @@ const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 describe('formatters', () => {
   it('keeps approval deadlines precise to the second and identifies the UTC zone', () => {
     const time = '2026-12-19T13:02:09+01:00'
-    expect(formatDeadline(time)).toBe('2026-12-19 12:02:09 UTC')
-    expect(formatDeadline(new Date(time))).toBe(formatDeadline(time))
-    expect(formatDeadline('unavailable')).toBe('—')
+    expect(formatDeadline(time, 'en')).toBe('2026-12-19 12:02:09 UTC')
+    expect(formatDeadline(new Date(time), 'en')).toBe(formatDeadline(time, 'en'))
+    expect(formatDeadline('unavailable', 'ar')).toBe('—')
+  })
+
+  it('isolates a value with a Latin unit once in Arabic and never in English', () => {
+    const time = '2026-12-22T03:00:09Z'
+    const values = (locale: 'en' | 'ar') =>
+      [formatBytes(18_432, locale), formatBytes(0, locale), formatRate(18_432, locale), formatDateTime(time, locale), formatDeadline(time, locale)]
+    const plain = ['18.0 KiB', '0 B', '18.0 KiB/s', '2026-12-22 03:00 UTC', '2026-12-22 03:00:09 UTC']
+    expect(values('en')).toEqual(plain)
+    // The text inside is whole, so a search for "18.0 KiB" still finds it.
+    expect(values('ar')).toEqual(plain.map(value => `\u2066${value}\u2069`))
   })
 
   it('normalizes Arabic-Indic and Extended Arabic-Indic numerals to strict ASCII 0-9', () => {
@@ -78,7 +88,7 @@ describe('formatters', () => {
     expect(formatRate(2000, 'en', 'si')).toBe('2.0 KB/s')
 
     const arRate = formatRate(2048, 'ar')
-    expect(arRate.endsWith('/s')).toBe(true)
+    expect(arRate).toBe('\u20662.0 KiB/s\u2069')
     expect(arRate).not.toMatch(NON_ASCII_DIGIT_RE)
   })
 
@@ -106,11 +116,11 @@ describe('formatters', () => {
 
     const iso = '2026-12-14T15:30:00.000Z'
     expect(formatDateTime(iso, 'en')).toBe('2026-12-14 15:30 UTC')
-    expect(formatDateTime(iso, 'ar')).toBe('2026-12-14 15:30 UTC')
+    expect(formatDateTime(iso, 'ar')).toBe('\u20662026-12-14 15:30 UTC\u2069')
     expect(formatDateTime(iso, 'en', 'UTC')).toBe('2026-12-14 15:30 UTC')
-    expect(formatDateTime(iso, 'ar', 'Asia/Amman')).toBe('2026-12-14 18:30 Asia/Amman')
+    expect(formatDateTime(iso, 'ar', 'Asia/Amman')).toBe('\u20662026-12-14 18:30 Asia/Amman\u2069')
     expect(formatDateTime('2026-12-14T00:05:00.000Z', 'en')).toBe('2026-12-14 00:05 UTC')
-    expect(formatDateTime(iso, 'ar', 'Invalid/Zone_Name')).toBe('2026-12-14 15:30 UTC')
+    expect(formatDateTime(iso, 'ar', 'Invalid/Zone_Name')).toBe('\u20662026-12-14 15:30 UTC\u2069')
     expect(formatDateTime(iso, 'ar', 'local')).not.toMatch(NON_ASCII_DIGIT_RE)
   })
 })

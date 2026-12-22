@@ -1,5 +1,5 @@
 import { Play, RotateCw, Square } from 'lucide-react'
-import { Bdi, StatusBadge } from '../../../components/index.ts'
+import { Bdi, DateCell, StatusBadge } from '../../../components/index.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { PolicyCard } from './PolicyCard.tsx'
 import { RecordList, type RecordsView } from './RecordList.tsx'
@@ -77,7 +77,7 @@ export function DaemonList() {
           },
           { id: 'user', header: translate(locale, 'xwhmServer.daemonList.runs'), mobileRole: 'secondary', sortValue: (row) => row.user, cell: (row) => <Bdi className="font-mono">{row.user}</Bdi> },
           { id: 'state', header: translate(locale, 'common.status'), mobileRole: 'metric', cell: (row) => <UnitStatus unit={row.observed} /> },
-          { id: 'started', header: translate(locale, 'xwhmServer.daemonList.started'), cell: (row) => <Bdi>{formatTimestamp(row.observed.startedAt, locale)}</Bdi> },
+          { id: 'started', header: translate(locale, 'xwhmServer.daemonList.started'), cell: (row) => <DateCell>{formatTimestamp(row.observed.startedAt, locale)}</DateCell> },
           { id: 'restarts', header: translate(locale, 'xwhmServer.daemonList.restarts'), numeric: true, cell: (row) => formatCount(row.observed.restarts, locale) },
         ]}
         actions={[

@@ -498,7 +498,7 @@ export function EventDrawer({
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
                 maxLength={4000}
-                className="ds-input min-h-[88px] py-2 resize-y"
+                className="ds-input resize-y"
               />
             )}
           </Field>

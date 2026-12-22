@@ -224,11 +224,11 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 <div className="grid grid-cols-2 gap-2 text-[12px] leading-[18px]">
                   <div>
                     <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.planLimit')}: </span>
-                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.limit)}</span>
+                    <span className="text-text tabular-nums"><Bdi>{formatLimitValue(row.id, row.limit)}</Bdi></span>
                   </div>
                   <div>
                     <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.usage')}: </span>
-                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.usage)}</span>
+                    <span className="text-text tabular-nums"><Bdi>{formatLimitValue(row.id, row.usage)}</Bdi></span>
                   </div>
                 </div>
                 {row.percent !== null && (
@@ -237,7 +237,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 {row.enforcement === 'drift' && (
                   <div className="text-[12px] leading-[18px]">
                     <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.appliedServer')}: </span>
-                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.enforced)}</span>
+                    <span className="text-text tabular-nums"><Bdi>{formatLimitValue(row.id, row.enforced)}</Bdi></span>
                   </div>
                 )}
               </div>

@@ -6,6 +6,8 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Column,
+  Columns,
   ConfirmDialog,
   ErrorState,
   Field,
@@ -272,19 +274,17 @@ export default function BrandingPage(props: WorkspacePageProps) {
         ]}
       />
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      <Columns split="7:5">
         {loading ? (
-          <Skeleton heightClass="h-60" className="xl:col-span-7" />
+          <Skeleton heightClass="h-60" />
         ) : error ? (
-          <div className="min-w-0 xl:col-span-7">
-            <ErrorState
-              message={error.message}
-              unknownOutcome={error.unknownOutcome}
-              onRetry={() => void loadBranding()}
-            />
-          </div>
+          <ErrorState
+            message={error.message}
+            unknownOutcome={error.unknownOutcome}
+            onRetry={() => void loadBranding()}
+          />
         ) : (
-          <Card className="xl:col-span-7">
+          <Card>
             <CardHeader
               title={translate(locale, 'xwhmServer.branding.identityColorPalette')}
               subtitle={translate(locale, 'xwhmServer.common.lastUpdatedUpdatedat', { updatedAt: formatTimestamp(data?.updatedAt, locale) })}
@@ -406,7 +406,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
           </Card>
         )}
 
-        <div className="xl:col-span-5 space-y-6">
+        <Column>
           {!loading && !error && (
             <>
               <Card>
@@ -420,12 +420,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
                     />
                   }
                 />
-                <CardBody className="space-y-4">
+                <CardBody className="flex min-h-20 flex-wrap items-center gap-4">
                   {data?.branding.logo ? (
                     <img
                       src={assetUrl('logo', data.branding.logo)}
                       alt={translate(locale, 'xwhmServer.branding.uploadedCompanyLogo')}
-                      className="max-h-16 w-auto rounded border border-border-1 p-2"
+                      className="max-h-16 w-auto rounded border border-line p-2"
                     />
                   ) : null}
                   <input
@@ -439,26 +439,26 @@ export default function BrandingPage(props: WorkspacePageProps) {
                       void handleUploadAsset('logo', f)
                     }}
                   />
-                </CardBody>
-                <CardFooter className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    leadingIcon={<Upload className="size-4" />}
-                    loading={uploadingAsset === 'logo'}
-                    onClick={() => logoInputRef.current?.click()}
-                  >
-                    {translate(locale, 'xwhmServer.branding.uploadLogo')}
-                  </Button>
-                  {data?.branding.logo ? (
+                  <div className="ms-auto flex flex-wrap justify-end gap-2">
                     <Button
-                      variant="ghost"
-                      leadingIcon={<Trash2 className="size-4" />}
-                      onClick={() => void handleRemoveAsset('logo')}
+                      variant="secondary"
+                      leadingIcon={<Upload className="size-4" />}
+                      loading={uploadingAsset === 'logo'}
+                      onClick={() => logoInputRef.current?.click()}
                     >
-                      {translate(locale, 'xwhmServer.common.remove')}
+                      {translate(locale, 'xwhmServer.branding.uploadLogo')}
                     </Button>
-                  ) : null}
-                </CardFooter>
+                    {data?.branding.logo ? (
+                      <Button
+                        variant="ghost"
+                        leadingIcon={<Trash2 className="size-4" />}
+                        onClick={() => void handleRemoveAsset('logo')}
+                      >
+                        {translate(locale, 'xwhmServer.common.remove')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </CardBody>
               </Card>
 
               <Card>
@@ -472,12 +472,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
                     />
                   }
                 />
-                <CardBody className="space-y-4">
+                <CardBody className="flex min-h-20 flex-wrap items-center gap-4">
                   {data?.branding.favicon ? (
                     <img
                       src={assetUrl('favicon', data.branding.favicon)}
                       alt={translate(locale, 'xwhmServer.branding.uploadedFavicon')}
-                      className="size-10 rounded border border-border-1 p-1"
+                      className="size-10 rounded border border-line p-1"
                     />
                   ) : null}
                   <input
@@ -491,32 +491,32 @@ export default function BrandingPage(props: WorkspacePageProps) {
                       void handleUploadAsset('favicon', f)
                     }}
                   />
-                </CardBody>
-                <CardFooter className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    leadingIcon={<Upload className="size-4" />}
-                    loading={uploadingAsset === 'favicon'}
-                    onClick={() => faviconInputRef.current?.click()}
-                  >
-                    {translate(locale, 'xwhmServer.branding.uploadFavicon')}
-                  </Button>
-                  {data?.branding.favicon ? (
+                  <div className="ms-auto flex flex-wrap justify-end gap-2">
                     <Button
-                      variant="ghost"
-                      leadingIcon={<Trash2 className="size-4" />}
-                      onClick={() => void handleRemoveAsset('favicon')}
+                      variant="secondary"
+                      leadingIcon={<Upload className="size-4" />}
+                      loading={uploadingAsset === 'favicon'}
+                      onClick={() => faviconInputRef.current?.click()}
                     >
-                      {translate(locale, 'xwhmServer.common.remove')}
+                      {translate(locale, 'xwhmServer.branding.uploadFavicon')}
                     </Button>
-                  ) : null}
-                </CardFooter>
+                    {data?.branding.favicon ? (
+                      <Button
+                        variant="ghost"
+                        leadingIcon={<Trash2 className="size-4" />}
+                        onClick={() => void handleRemoveAsset('favicon')}
+                      >
+                        {translate(locale, 'xwhmServer.common.remove')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </CardBody>
               </Card>
             </>
           )}
           <ThemePackagesCard locale={locale} />
-        </div>
-      </div>
+        </Column>
+      </Columns>
 
       <ConfirmDialog
         targetLabel={data?.branding.productName || data?.branding.companyName || ''}

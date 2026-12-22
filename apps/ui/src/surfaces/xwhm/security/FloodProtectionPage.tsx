@@ -251,7 +251,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
           )}
         >
           <p data-ds-ts="true">
-            {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+            {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline, locale)}</Bdi>
           </p>
         </ConfirmationBand>
       )}

@@ -1,4 +1,4 @@
-import { Bdi, Card, CardBody, CardHeader, DataTable, ErrorState, Skeleton, StatusBadge, type StatusTone } from '../../../components/index.ts'
+import { Bdi, Card, CardBody, CardHeader, DataTable, ErrorState, ScrollRegion, Skeleton, StatusBadge, type StatusTone } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -20,20 +20,22 @@ export function ChangeLog({ installed }: { readonly installed: string | undefine
   if (!data) return <Skeleton heightClass="h-60" />
   return (
     <Card>
-      <CardBody className="space-y-6">
-        {data.entries.map(entry => (
-          <section key={entry.version} className="grid gap-2">
-            <h3 className="flex flex-wrap items-center gap-2 font-semibold text-text">
-              <Bdi className="font-mono">{entry.version}</Bdi>
-              {entry.version === installed && <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.releaseReview.installed')} />}
-            </h3>
-            {/* Release notes are published in English. */}
-            <ul dir="ltr" lang="en" className="list-disc ps-5 text-[14px] text-text-2 grid gap-2">
-              {entry.notes.map(note => <li key={note}>{note}</li>)}
-            </ul>
-          </section>
-        ))}
-      </CardBody>
+      <ScrollRegion label={translate(locale, 'xwhmServer.upgrade.changeLog')}>
+        <div className="space-y-6">
+          {data.entries.map(entry => (
+            <section key={entry.version} className="grid gap-2">
+              <h3 className="flex flex-wrap items-center gap-2 font-semibold text-text">
+                <Bdi className="font-mono">{entry.version}</Bdi>
+                {entry.version === installed && <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.releaseReview.installed')} />}
+              </h3>
+              {/* Release notes are published in English. */}
+              <ul dir="ltr" lang="en" className="list-disc ps-5 text-[14px] text-text-2 grid gap-2">
+                {entry.notes.map(note => <li key={note}>{note}</li>)}
+              </ul>
+            </section>
+          ))}
+        </div>
+      </ScrollRegion>
     </Card>
   )
 }
@@ -98,7 +100,7 @@ export function InstalledFiles() {
           subtitle={translate(locale, 'xwhmServer.releaseReview.serverComparesThemSignedManifest')}
         />
         <CardBody className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 text-[14px] text-text-2">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[14px] text-text-2">
             <StatusBadge {...states[check.state]} />
             {check.checked !== undefined && check.state !== 'unavailable' && <span>{translate(locale, 'xwhmServer.releaseReview.filesChecked')} {formatCount(check.checked, locale)}</span>}
             {check.at && <Bdi>{formatTimestamp(check.at, locale)}</Bdi>}

@@ -10,6 +10,7 @@ import {
   CodeBlock,
   ConfirmDialog,
   DataTable,
+  DateCell,
   ErrorState,
   Field,
   LiveFormNotice,
@@ -20,6 +21,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
@@ -273,45 +275,43 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         header: translate(locale, 'xwhmServer.common.created'),
         mobileRole: 'secondary',
         sortValue: (row) => row.createdAt,
-        cell: (row) => <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>,
-      },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex items-center justify-end gap-1">
-            <a
-              href={`/api/server/panel-backups/${encodeURIComponent(row.file)}`}
-              download={row.file}
-              className="ds-btn ds-btn-ghost ds-btn-sm"
-              aria-label={translate(locale, 'xwhmServer.panelData.downloadSnapshot')}
-            >
-              <Download className="size-4" />
-            </a>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setRestoreTarget(row)}
-            >
-              <RotateCcw className="size-4 me-1" />
-              {translate(locale, 'xwhmServer.common.restore')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={t('common.delete')}
-              onClick={() => setDeleteTarget(row)}
-            >
-              <Trash2 className="size-4" />
-            </Button>
-          </div>
-        ),
+        cell: (row) => <DateCell>{formatTimestamp(row.createdAt, locale)}</DateCell>,
       },
     ],
-    [locale, t],
+    [locale],
   )
+
+  const rowActions: readonly RowAction<PanelBackupRow>[] = [
+    {
+      id: 'restore',
+      action: row => (
+        <Button size="sm" variant="ghost" leadingIcon={<RotateCcw className="size-4" />} onClick={() => setRestoreTarget(row)}>
+          {translate(locale, 'xwhmServer.common.restore')}
+        </Button>
+      ),
+    },
+    {
+      id: 'download',
+      action: row => (
+        <a
+          href={`/api/server/panel-backups/${encodeURIComponent(row.file)}`}
+          download={row.file}
+          className="ds-btn ds-btn--ghost ds-btn--sm"
+          aria-label={translate(locale, 'xwhmServer.panelData.downloadSnapshot')}
+        >
+          <Download className="size-4" />
+        </a>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button size="sm" variant="ghost" aria-label={t('common.delete')} onClick={() => setDeleteTarget(row)}>
+          <Trash2 className="size-4" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-6">
@@ -364,6 +364,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={[...(backupsData?.backups ?? [])]}
                     columns={columns}
+                    rowActions={rowActions}
                     getRowId={(r) => r.file}
                     getRowLabel={(r) => r.file}
                     searchable

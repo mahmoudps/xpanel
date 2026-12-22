@@ -48,7 +48,7 @@ function Access({ form, snapshot }: Pick<SettingsProps, 'form' | 'snapshot'>) {
       <CardBody className="space-y-6">
         <fieldset className="space-y-2">
           <legend className="font-medium">{t('xwhmServer.serverAssistant.scopes')} <Bdi>({draft.scopes.length})</Bdi></legend>
-          <div className="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3 max-h-56 overflow-y-auto">
+          <div className="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
             {snapshot.scopes.map(scope => (
               <label key={scope} className="flex items-center gap-2 min-h-[44px] cursor-pointer">
                 <input type="checkbox" className="size-4 shrink-0" checked={draft.scopes.includes(scope)}

@@ -202,14 +202,8 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
               content: (
                 <div className="space-y-4">
                   <FactGrid
-                    columns={3}
+                    columns={2}
                     items={[
-                      {
-                        id: 'installed',
-                        label: translate(locale, 'xwhmSoftware.dbEngine.installedPackage'),
-                        value: data?.installed ? `${data.installed.name} ${data.installed.version}` : '—',
-                        technical: Boolean(data?.installed),
-                      },
                       {
                         id: 'unit',
                         label: translate(locale, 'xwhmSoftware.dbEngine.serviceUnit'),
@@ -252,12 +246,6 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
                   <FactGrid
                     columns={2}
                     items={[
-                      {
-                        id: 'dir',
-                        label: translate(locale, 'xwhmSoftware.dbEngine.backupDirectory'),
-                        value: data?.backupDirectory ?? '/var/backups/xpanel/mariadb-upgrade',
-                        technical: true,
-                      },
                       {
                         id: 'family',
                         label: translate(locale, 'xwhmSoftware.dbEngine.packageManager'),

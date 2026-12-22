@@ -771,6 +771,54 @@ body {
   padding-inline: 0;
 }
 
+/* A number card: label and badge, the number, its note. The cards of a row share these lines. */
+.ds-stats {
+  container: stats / inline-size;
+}
+
+.ds-stat {
+  display: grid;
+  grid-row: span 3;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-rows: subgrid;
+  gap: var(--ds-space-4) 0;
+  min-inline-size: 0;
+}
+
+.ds-stat > * {
+  grid-column: 1 / -1;
+}
+
+.ds-stat > dt:has(+ .ds-stat__badge) {
+  grid-column: 1;
+}
+
+.ds-stat > .ds-stat__badge {
+  grid-column: 2;
+  align-self: center;
+  margin-inline-start: var(--ds-space-8);
+}
+
+.ds-stat__note {
+  margin-block-start: var(--ds-space-4);
+}
+
+/* Two cards on a phone, or four and more beside each other on a small page: the badge has a line under the number. */
+@container stats (width < 28rem) or (44rem <= width < 60rem) {
+  .ds-stat {
+    grid-row: span 4;
+  }
+
+  .ds-stat > dt:has(+ .ds-stat__badge) {
+    grid-column: 1 / -1;
+  }
+
+  .ds-stat > .ds-stat__badge {
+    grid-area: 3 / 1 / auto / -1;
+    margin-inline-start: 0;
+  }
+}
+
 /* One line: the title, what it holds, its action. */
 .ds-card--row {
   display: flex;

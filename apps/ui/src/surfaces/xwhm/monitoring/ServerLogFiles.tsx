@@ -65,7 +65,7 @@ export function RawLogFiles() {
         : translate(locale, 'xwhmMonitoring.serverLogFiles.webServerHasNoLog')}
       columns={[
         { id: 'name', header: translate(locale, 'xwhmMonitoring.serverLogFiles.file'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono text-text">{row.name}</Bdi> },
-        { id: 'size', header: translate(locale, 'xwhmMonitoring.common.size'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => formatBytes(row.sizeBytes, locale) },
+        { id: 'size', header: translate(locale, 'xwhmMonitoring.common.size'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => <Bdi>{formatBytes(row.sizeBytes, locale)}</Bdi> },
         { id: 'mtime', header: translate(locale, 'xwhmMonitoring.serverLogFiles.lastWritten'), mobileRole: 'secondary', sortValue: (row) => row.mtime ?? '', cell: (row) => <Bdi>{row.mtime ? formatDateTime(row.mtime, locale) : '—'}</Bdi> },
       ]}
       rowActions={[{
@@ -199,7 +199,7 @@ export function LogCleanup() {
     setChosen([])
     pushToast({
       tone: answer.failed > 0 ? 'warn' : 'ok',
-      title: translate(locale, 'xwhmMonitoring.serverLogFiles.freedFreedbytes', { freedBytes: formatBytes(answer.freedBytes, locale) }),
+      title: translate(locale, 'xwhmMonitoring.serverLogFiles.freedFreedbytes', { freedBytes: `\u2068${formatBytes(answer.freedBytes, locale)}\u2069` }),
       description: answer.failed > 0
         ? translate(locale, 'xwhmMonitoring.serverLogFiles.notCleanedFailed', { failed: formatNumber(answer.failed, locale) })
         : undefined,
@@ -230,7 +230,7 @@ export function LogCleanup() {
               <span className="grid gap-1 min-w-0">
                 <span className="text-text">{label(row.id)}</span>
                 <span className="text-[13px] text-text-2 tabular-nums">
-                  {row.bytes === null ? translate(locale, 'xwhmMonitoring.serverLogFiles.sizeNotKnown') : formatBytes(row.bytes, locale)}
+                  {row.bytes === null ? translate(locale, 'xwhmMonitoring.serverLogFiles.sizeNotKnown') : <Bdi>{formatBytes(row.bytes, locale)}</Bdi>}
                   {row.files !== null && ` · ${translate(locale, 'xwhmMonitoring.serverLogFiles.filesFiles', { files: row.files })}`}
                 </span>
               </span>

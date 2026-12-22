@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Button, Card, CardBody, CardFooter, CardHeader, ErrorState, LiveFormNotice, Skeleton, useToast } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -17,12 +17,15 @@ interface PolicyCardProps<View extends PolicyView> {
   readonly title: string
   readonly subtitle?: string
   readonly fields: (view: View) => readonly RecordField[]
-  /** What the server reports now, above the form. */
+  /** What the server reports now, beside the first field: the switch that decides it. */
   readonly observed?: (view: View) => ReactNode
   readonly actions?: (view: View, reload: () => Promise<void>) => ReactNode
 }
 
 const NO_VALUES: RecordValues = {}
+// In a wide card three values share a row, or two lists; in half a page the fields stand in pairs.
+const HALF = '@min-[48rem]:col-span-3'
+const SPANS: Partial<Record<RecordField['kind'], string>> = { switch: HALF, lines: HALF }
 
 /** The form edits a list as one entry per line. */
 export function policyForm(policy: PolicyView['policy'], fields: readonly RecordField[]): RecordValues {
@@ -82,14 +85,18 @@ export function PolicyCard<View extends PolicyView = PolicyView>(props: PolicyCa
     <Card>
       <CardHeader title={props.title} subtitle={props.subtitle} actions={props.actions?.(data, reload)} />
       <CardBody className="space-y-6">
-        {props.observed?.(data)}
         <LiveFormNotice form={form} />
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 items-start">
-          {fields.map(field => (
-            <div key={field.id} className={field.kind === 'switch' || field.kind === 'lines' ? 'sm:col-span-2 lg:col-span-3' : undefined}>
-              <RecordInput field={field} value={form.values[field.id] ?? field.initial} onChange={(value) => form.set(field.id, value)} />
-            </div>
-          ))}
+        <div className="@container">
+          <div className="grid items-start gap-4 @min-[28rem]:grid-cols-2 @min-[48rem]:grid-cols-6">
+            {fields.map((field, index) => (
+              <Fragment key={field.id}>
+                <div className={SPANS[field.kind] ?? '@min-[48rem]:col-span-2'}>
+                  <RecordInput field={field} value={form.values[field.id] ?? field.initial} onChange={(value) => form.set(field.id, value)} />
+                </div>
+                {index === 0 && props.observed && <div className={`flex min-h-11 items-center ${HALF}`}>{props.observed(data)}</div>}
+              </Fragment>
+            ))}
+          </div>
         </div>
       </CardBody>
       <CardFooter>

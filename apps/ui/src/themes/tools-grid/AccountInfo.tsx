@@ -54,10 +54,10 @@ function buildStats(data: AccountHomePayload | null, t: (key: string) => string,
   ]
 }
 
-// The heights of the panels, from what they hold: two facts and two statistics to a row, three plugins, and the lines a
+// The heights of the panels, from what they hold: two facts, two statistics and two plugins to a row, and the lines a
 // notice needs at about 80 letters each. tools-grid.css draws exactly this; an Arabic line is 2px higher.
 const NOTICE_LETTERS = 80
-const PLUGINS_IN_ROW = 3
+const PLUGINS_IN_ROW = 2
 const PANEL = 70
 const rows = (count: number, height: number, gap: number) => count * height + Math.max(0, count - 1) * gap
 
@@ -73,7 +73,7 @@ export function panelsHeight({ notices, plugins }: PanelContent, locale: string)
   const panels = [
     ...(notices.length ? [PANEL + notice + (notices.length - 1) * 12] : []),
     PANEL + rows(3, line(18) + 8 + line(22), 16) + 56,
-    ...(plugins ? [PANEL + rows(Math.ceil(plugins / PLUGINS_IN_ROW), 40, 8)] : []),
+    ...(plugins ? [PANEL + rows(Math.ceil(plugins / PLUGINS_IN_ROW), 44, 4)] : []),
     PANEL + rows(5, line(20) + 8 + line(20) + 8 + 8, 16),
   ]
   return panels.reduce((sum, height) => sum + height, 0) + (panels.length - 1) * 16
@@ -283,8 +283,8 @@ function AccountInfo({ data, plugins, error, onRetry }: {
       {data && plugins.length > 0 && (
         <section className="tg-panel" aria-labelledby="tg-info-plugins">
           <h2 id="tg-info-plugins" className="tg-panel__title">{t('toolsGrid.info.plugins')}</h2>
-          <ul className="tg-panel__links tg-panel__links--plugins">
-            {plugins.map(link => <li key={`${link.plugin}/${link.id}`}><PluginAnchor link={link} className="gap-2" /></li>)}
+          <ul className="tg-panel__plugins">
+            {plugins.map(link => <li key={`${link.plugin}/${link.id}`}><PluginAnchor link={link} className="tg-tool" iconClassName="tg-tool__icon" /></li>)}
           </ul>
         </section>
       )}

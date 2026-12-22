@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -11,6 +12,7 @@ import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
@@ -126,6 +128,9 @@ function buildAppleWebDavProfile(domain: string, port: number, login: string): s
     '</plist>',
   ].join('\n') + '\n'
 }
+
+/** So many addresses stand in full beside the client scripts; a longer list scrolls inside its card. */
+const ADDRESSES_IN_VIEW = 5
 
 export function WebDiskPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
@@ -280,6 +285,17 @@ export function WebDiskPage(props: WorkspacePageProps) {
   }
 
   const primaryAddress = view?.addresses[0] ?? null
+  const [addressQuery, setAddressQuery] = useState('')
+  const addressWords = addressQuery.trim().toLowerCase()
+  const shownAddresses = (view?.addresses ?? []).filter(({ domain, url }) => `${domain} ${url}`.toLowerCase().includes(addressWords))
+  const addressRow = ({ domain, url }: WebDiskAddress) => (
+    <FactRow
+      key={domain}
+      label={domain}
+      value={<Bdi className="font-mono text-[13px]">{url}</Bdi>}
+      actions={<CopyValueButton value={url} locale={locale} />}
+    />
+  )
 
   const columns = useMemo<DataTableColumn<WebDiskLogin>[]>(() => [
     {
@@ -424,8 +440,8 @@ export function WebDiskPage(props: WorkspacePageProps) {
           />
 
           {view && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <Card className="lg:col-span-7">
+            <Columns split="7:5">
+              <Card>
                 <CardHeader
                   title={translate(locale, 'xpanelFiles.webDisk.webdavEndpointsTlsConnection')}
                   subtitle={translate(locale, 'xpanelFiles.webDisk.connectOperatingSystemFileBrowser')}
@@ -449,15 +465,19 @@ export function WebDiskPage(props: WorkspacePageProps) {
                         </span>
                       }
                     />
+                  ) : view.addresses.length > ADDRESSES_IN_VIEW ? (
+                    <div className="border-b border-line pt-2">
+                      <ScrollRegion
+                        label={translate(locale, 'xpanelFiles.webDisk.servedWebdavEndpoints')}
+                        count={shownAddresses.length}
+                        query={addressQuery}
+                        onQuery={setAddressQuery}
+                      >
+                        <div className="space-y-1">{shownAddresses.map(addressRow)}</div>
+                      </ScrollRegion>
+                    </div>
                   ) : (
-                    view.addresses.map(addr => (
-                      <FactRow
-                        key={addr.domain}
-                        label={addr.domain}
-                        value={<Bdi className="font-mono text-[13px]">{addr.url}</Bdi>}
-                        actions={<CopyValueButton value={addr.url} locale={locale} />}
-                      />
-                    ))
+                    view.addresses.map(addressRow)
                   )}
                   {view.unsecuredDomains.length > 0 && (
                     <FactRow
@@ -468,7 +488,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                 </CardBody>
               </Card>
 
-              <Card className="lg:col-span-5">
+              <Card>
                 <CardHeader
                   title={translate(locale, 'xpanelFiles.webDisk.quickClientScriptsProfiles')}
                   subtitle={translate(locale, 'xpanelFiles.webDisk.downloadOsConnectionHelpersPrimary')}
@@ -531,7 +551,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                   </div>
                 </CardBody>
               </Card>
-            </div>
+            </Columns>
           )}
         </>
       )}

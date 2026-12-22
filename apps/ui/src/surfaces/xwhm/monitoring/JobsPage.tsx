@@ -304,7 +304,7 @@ export default function JobsPage(props: WorkspacePageProps) {
               </div>
               <div>
                 <div className="text-muted">{translate(locale, 'xwhmMonitoring.jobs.logSize')}</div>
-                <div className="mt-1 text-text tabular-nums">{formatBytes(activeJob.logBytes, locale)}</div>
+                <div className="mt-1 text-text tabular-nums"><Bdi>{formatBytes(activeJob.logBytes, locale)}</Bdi></div>
               </div>
             </div>
 

@@ -1,11 +1,11 @@
 import { Play, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -322,6 +322,9 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   }
 
   const nowMs = Date.now()
+  const expiries = (workspace?.certificates ?? []).map(cert => Date.parse(cert.notAfter))
+  const expired = expiries.filter(at => at <= nowMs).length
+  const expiring = expiries.filter(at => at > nowMs && at <= nowMs + SOON_MS).length
   const filteredCerts = useMemo(() => {
     const certs = workspace?.certificates ?? []
     return certs.filter((cert) => {
@@ -384,41 +387,45 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       sortValue: row => Date.parse(row.notAfter) || 0,
       mobileRole: 'metric',
     },
+  ], [locale, t, nowMs])
+
+  const rowActions: readonly RowAction<CertWorkspaceCert>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setDetailCert(row)}>
-            {t('common.details')}
-          </Button>
-          {row.source === 'acme' && row.username && row.assignedDomains[0] && workspace?.capabilities.renew && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={issuing}
-              onClick={() => void handleIssueOrRenew(row.username!, row.assignedDomains[0]!, row.id)}
-            >
-              {translate(locale, 'xwhmMail.sslCertificates.renew')}
-            </Button>
-          )}
-          {workspace?.capabilities.remove && (
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              aria-label={t('common.delete')}
-              onClick={() => setDeleteCert(row)}
-            >
-              <Trash2 className="size-4 text-bad" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+      id: 'details',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => setDetailCert(row)}>
+          {t('common.details')}
+        </Button>
       ),
     },
-  ], [locale, t, nowMs, workspace, issuing])
+    {
+      id: 'renew',
+      action: row => row.source === 'acme' && row.username && row.assignedDomains[0] && workspace?.capabilities.renew && (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={issuing}
+          onClick={() => void handleIssueOrRenew(row.username!, row.assignedDomains[0]!, row.id)}
+        >
+          {translate(locale, 'xwhmMail.sslCertificates.renew')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => workspace?.capabilities.remove && (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteCert(row)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const certsTab = loading ? (
     <TableSkeleton rows={6} columns={5} />
@@ -429,6 +436,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       <DataTable
         rows={filteredCerts}
         columns={columns}
+        rowActions={rowActions}
         getRowId={r => r.id}
         getRowLabel={r => r.names[0] ?? r.id}
         searchable
@@ -480,14 +488,14 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
             {
               id: 'expiring',
               label: translate(locale, 'xwhmMail.sslCertificates.expiringWithin30d'),
-              value: formatNumber(workspace.certificates.filter(c => Date.parse(c.notAfter) > nowMs && Date.parse(c.notAfter) <= nowMs + SOON_MS).length, locale),
-              badge: { tone: 'warn', label: translate(locale, 'xwhmMail.sslCertificates.due') },
+              value: formatNumber(expiring, locale),
+              badge: expiring > 0 ? { tone: 'warn', label: translate(locale, 'xwhmMail.sslCertificates.due') } : undefined,
             },
             {
               id: 'expired',
               label: translate(locale, 'xwhmMail.sslCertificates.expiredLabel'),
-              value: formatNumber(workspace.certificates.filter(c => Date.parse(c.notAfter) <= nowMs).length, locale),
-              badge: { tone: 'bad', label: translate(locale, 'xwhmMail.sslCertificates.actionNeeded') },
+              value: formatNumber(expired, locale),
+              badge: expired > 0 ? { tone: 'bad', label: translate(locale, 'xwhmMail.sslCertificates.actionNeeded') } : undefined,
             },
             {
               id: 'scheduler',
@@ -526,16 +534,20 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           ) : (
             <div className="ds-form">
               <LiveFormNotice form={autoSslForm} />
-              <Switch
-                checked={autoEnabled}
-                onCheckedChange={setAutoEnabled}
-                label={translate(locale, 'xwhmMail.sslCertificates.enableAutomaticSslIssuanceRenewal')}
-              />
-              <Switch
-                checked={autoReplaceInvalid}
-                onCheckedChange={setAutoReplaceInvalid}
-                label={translate(locale, 'xwhmMail.sslCertificates.replaceExpiringUploadedCertificates')}
-              />
+              <div className="flex flex-wrap gap-x-8 gap-y-2">
+                <Switch
+                  className="max-sm:w-full"
+                  checked={autoEnabled}
+                  onCheckedChange={setAutoEnabled}
+                  label={translate(locale, 'xwhmMail.sslCertificates.enableAutomaticSslIssuanceRenewal')}
+                />
+                <Switch
+                  className="max-sm:w-full"
+                  checked={autoReplaceInvalid}
+                  onCheckedChange={setAutoReplaceInvalid}
+                  label={translate(locale, 'xwhmMail.sslCertificates.replaceExpiringUploadedCertificates')}
+                />
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <Field label={translate(locale, 'xwhmMail.sslCertificates.renewBeforeExpiryDays')}>
                   {({ id, describedBy, invalid }) => (
@@ -611,7 +623,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               getRowLabel={r => r.domain}
               searchable
               columns={[
-                { id: 'at', header: translate(locale, 'xwhmMail.common.time'), cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>, mobileRole: 'secondary' },
+                { id: 'at', header: translate(locale, 'xwhmMail.common.time'), cell: r => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>, mobileRole: 'secondary' },
                 { id: 'domain', header: translate(locale, 'xwhmMail.common.domain'), cell: r => <Bdi className="font-mono">{r.domain}</Bdi>, mobileRole: 'primary' },
                 { id: 'result', header: t('common.status'), cell: r => <StatusBadge tone={r.result === 'issued' || r.result === 'renewed' ? 'ok' : r.result === 'failed' ? 'bad' : 'warn'} label={stateLabel(locale, r.result)} />, mobileRole: 'metric' },
                 { id: 'message', header: t('common.details'), cell: r => <span className="text-[13px] text-text-2">{r.message}</span> },
@@ -731,7 +743,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           if (!open) setDetailCert(null)
         }}
         title={detailCert?.names[0] ?? ''}
-        description={detailCert ? `${detailCert.source} · ${detailCert.username ?? translate(locale, 'xwhmMail.common.server')}` : undefined}
+        description={detailCert ? `${stateLabel(locale, detailCert.source)} · ${detailCert.username ?? translate(locale, 'xwhmMail.common.server')}` : undefined}
         footer={
           detailCert && (
             <>

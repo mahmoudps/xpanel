@@ -4,7 +4,7 @@ import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -333,7 +333,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
       mobileRole: 'primary',
       cell: row => (
         <div className="space-y-0.5">
-          <div className="font-medium text-text break-all"><LtrCode>{row.address}</LtrCode></div>
+          <div className="font-medium text-text wrap-anywhere"><LtrCode>{row.address}</LtrCode></div>
           <div className="text-[12px] text-muted">{row.name}</div>
         </div>
       ),
@@ -373,56 +373,59 @@ export function MailingListsPage(props: WorkspacePageProps) {
         return <ApplicationBadge state={delivery?.state ?? 'pending'} />
       },
     },
+  ], [t, locale, deliveryMap, deliveryError])
+
+  const rowActions: readonly RowAction<MailingListRecord>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Users className="size-3.5" />}
-            onClick={() => {
-              void openModeration(row)
-            }}
-          >
-            {t('xpanelEmail.mailingLists.manage')}
-          </Button>
-          <ActionMenu
-            items={[
-              {
-                id: 'moderation',
-                label: t('xpanelEmail.mailingLists.subscribersModeration'),
-                icon: <Shield className="size-4" />,
-                onSelect: () => {
-                  void openModeration(row)
-                },
-              },
-              {
-                id: 'password',
-                label: t('xpanelEmail.mailingLists.setAdminPassword'),
-                icon: <KeyRound className="size-4" />,
-                onSelect: () => {
-                  setPwTarget(row)
-                  setPwValue('')
-                  setPwError(null)
-                },
-              },
-              {
-                id: 'delete',
-                label: t('common.delete'),
-                icon: <Trash2 className="size-4" />,
-                destructive: true,
-                onSelect: () => setDeleteTarget(row),
-              },
-            ]}
-          />
-        </div>
+      id: 'manage',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Users className="size-3.5" />}
+          onClick={() => {
+            void openModeration(row)
+          }}
+        >
+          {t('xpanelEmail.mailingLists.manage')}
+        </Button>
       ),
     },
-  ], [t, locale, deliveryMap, deliveryError])
+    {
+      id: 'menu',
+      action: row => (
+        <ActionMenu
+          items={[
+            {
+              id: 'moderation',
+              label: t('xpanelEmail.mailingLists.subscribersModeration'),
+              icon: <Shield className="size-4" />,
+              onSelect: () => {
+                void openModeration(row)
+              },
+            },
+            {
+              id: 'password',
+              label: t('xpanelEmail.mailingLists.setAdminPassword'),
+              icon: <KeyRound className="size-4" />,
+              onSelect: () => {
+                setPwTarget(row)
+                setPwValue('')
+                setPwError(null)
+              },
+            },
+            {
+              id: 'delete',
+              label: t('common.delete'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              onSelect: () => setDeleteTarget(row),
+            },
+          ]}
+        />
+      ),
+    },
+  ]
 
   return (
     <EmailPageShell
@@ -477,6 +480,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
           <DataTable
             rows={lists}
             columns={columns}
+            rowActions={rowActions}
             getRowId={r => r.id}
             getRowLabel={r => r.address}
             searchable
