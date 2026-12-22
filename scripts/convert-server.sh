@@ -1588,8 +1588,9 @@ forget() {
   # Deleting a folder deletes what is mounted inside it too.
   read_mounts
   for dest in "${folders[@]}"; do
-    name="$(mounted_at "$dest" | head -n 1)"
-    [[ -z "$name" ]] || die "$name is mounted below $dest, which this step deletes with everything in it: unmount it first"
+    # All of them, then the first: `| head -n 1` would break the pipe of a long list and end the script unsaid.
+    name="$(mounted_at "$dest")"
+    [[ -z "$name" ]] || die "${name%%$'\n'*} is mounted below $dest, which this step deletes with everything in it: unmount it first"
   done
   if [[ -n "$retiring" ]]; then
     [[ "$installed" == "done" ]] \

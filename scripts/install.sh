@@ -1510,9 +1510,13 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
   RELEASE_TRUST_FILE=/etc/xpanel/release-trust.json
 fi
 
+# Whether the server holds an address. grep reads all of ip's output: piped, grep -q stops at the first match and
+# pipefail would take ip's broken pipe for a refusal.
+assigned_address() { grep -qF " $1/" <<< "$(ip -o addr show)"; }
+
 if [[ "$WITH_DNS" -eq 1 ]]; then
   [[ -n "$DNS_ADDRESS" ]] || die "Fresh authoritative DNS requires --dns-address with an assigned host address."
-  ip -o addr show | grep -qF " $DNS_ADDRESS/" || die "DNS address must be an actual assigned non-loopback host address."
+  assigned_address "$DNS_ADDRESS" || die "DNS address must be an actual assigned non-loopback host address."
   for existing_dns in /etc/powerdns/pdns.conf /etc/pdns/pdns.conf /etc/powerdns/named.conf.xpanel-zones; do
     if [[ -e "$existing_dns" || -L "$existing_dns" ]]; then
       die "An existing DNS configuration requires a reviewed backend migration; it was preserved."

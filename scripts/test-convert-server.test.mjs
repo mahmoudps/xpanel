@@ -733,6 +733,10 @@ test('forget keeps the only copy of an unfinished conversion, and refuses with a
   put(root, 'proc/mounts', `backup:/x ${other}/data/srv/site/media nfs rw 0 0\n`)
   assert.match(run('forget', '--yes').stderr, /\/data\/srv\/site\/media is mounted below .*\.xpanel-conversion, which this step deletes with everything in it: unmount it first/)
   assert.ok(existsSync(join(work, 'data/home/alice')) && existsSync(other))
+  // Many mounts below it, as cPanel's jails make: the first is named, whatever follows it.
+  const many = Array.from({ length: 4000 }, (_, i) => `backup:/x ${other}/data/srv/site/media/${i} nfs rw 0 0\n`).join('')
+  put(root, 'proc/mounts', `backup:/x ${other}/data/srv/site/media nfs rw 0 0\n${many}`)
+  assert.match(run('forget', '--yes').stderr, /\/data\/srv\/site\/media is mounted below .*\.xpanel-conversion, which this step deletes/)
   put(root, 'proc/mounts', '')
   assert.equal(run('forget', '--yes').status, 0)
   assert.ok(!existsSync(work) && !existsSync(other) && existsSync(join(root, 'mnt/disk')))

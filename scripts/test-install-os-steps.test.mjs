@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 const source = readFileSync(fileURLToPath(new URL('./install.sh', import.meta.url)), 'utf8')
 const step = source.match(/^os_systemd_step\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
 const held = source.match(/^package_held_daemons\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+const assigned = source.match(/^assigned_address\(\) \{.*\}\n/m)?.[0]
 
 /** Runs the installer's systemd step against a systemctl that logs its calls and says whether `failed.service` failed. */
 function run(verb, unit, failed) {
@@ -90,4 +91,15 @@ test('a package command waits for the lock of another one, says so, and ends wit
     assert.equal(ended.status, 100, ended.said)
     assert.match(ended.said, /ERROR: another package job still holds its lock after .* Run this again once it ended\./)
   }))
+})
+
+test('the DNS address check accepts an address the server holds, however much ip prints after it', { skip: process.platform !== 'linux' }, () => {
+  assert.ok(assigned, 'assigned_address is missing from install.sh')
+  // ip prints the held address first, then more than a pipe holds once grep has already found it.
+  const ip = `ip() { printf '1: lo    inet 127.0.0.1/8 scope host lo\\n2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\\n'; sleep 0.3; for i in $(seq 4000); do printf '3: eth0    inet6 2001:db8::%x/64 scope global\\n' "$i"; done; }`
+  const check = (address) => spawnSync('bash', ['-c', `set -euo pipefail\n${ip}\n${assigned}\nassigned_address ${address}`]).status
+  assert.equal(check('192.0.2.10'), 0)
+  assert.equal(check('2001:db8::fa0'), 0)
+  assert.equal(check('192.0.2.1'), 1)
+  assert.equal(check('192.0.2.100'), 1)
 })
