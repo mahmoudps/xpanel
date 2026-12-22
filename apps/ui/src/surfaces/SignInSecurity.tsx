@@ -22,6 +22,7 @@ import {
   StatusBadge,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api-client.ts'
 import { formatDateTime, toAsciiDigits } from '../lib/formatters.ts'
@@ -282,26 +283,26 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
         mobileRole: 'metric',
         cell: row => <DateCell>{formatDateTime(row.createdAt, locale)}</DateCell>,
       },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: row => (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            aria-label={t('signInSecurity.removeAddress', { address: row.address })}
-            onClick={() => void changeAddress('remove', row.address)}
-          >
-            <Trash2 className="size-4" aria-hidden="true" />
-          </Button>
-        ),
-      },
     ],
-    [busy, changeAddress, locale, t],
+    [locale, t],
   )
+
+  const rowActions: readonly RowAction<VerifiedAddress>[] = [
+    {
+      id: 'remove',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          aria-label={t('signInSecurity.removeAddress', { address: row.address })}
+          onClick={() => void changeAddress('remove', row.address)}
+        >
+          <Trash2 className="size-4" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   if (loading && !data) return <Skeleton heightClass="h-56" />
   if (!data) {
@@ -453,6 +454,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
         <DataTable
           rows={data.addresses}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.address}
           searchable={false}
           scrollRegionLabel={t('signInSecurity.verifiedAddresses')}

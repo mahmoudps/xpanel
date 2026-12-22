@@ -24,6 +24,7 @@ import {
   useToast,
   type DataTableColumn,
   type PageHeaderProps,
+  type RowAction,
 } from '../components/index.ts'
 import { ApiError, apiGet, apiPost } from '../lib/api-client.ts'
 import { isNetwork } from '../lib/form-rules.ts'
@@ -208,22 +209,21 @@ export function ApiAccessPanel({
         header: t('apiAccess.column.expires'),
         cell: (row) => <DateCell>{row.expiresAt ? formatDateTime(row.expiresAt, locale) : '—'}</DateCell>,
       },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        // A revoked or expired token has nothing left to do.
-        cell: (row) => row.state === 'active' && canManage && (
-          <Button size="sm" variant="ghost" onClick={() => setRevoking(row)}>
-            <ShieldOff className="size-4 me-1" />
-            {t('apiAccess.revoke')}
-          </Button>
-        ),
-      },
     ],
-    [canManage, locale, roleLabel, t],
+    [locale, roleLabel, t],
   )
+
+  const rowActions: readonly RowAction<TokenRow>[] = [
+    {
+      id: 'revoke',
+      action: row => row.state === 'active' && canManage && (
+        <Button size="sm" variant="ghost" onClick={() => setRevoking(row)}>
+          <ShieldOff className="size-4 me-1" />
+          {t('apiAccess.revoke')}
+        </Button>
+      ),
+    },
+  ]
 
   const snippets = {
     curl: {
@@ -288,6 +288,7 @@ export function ApiAccessPanel({
         <DataTable
           rows={data.tokens}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(r) => r.id}
           getRowLabel={(r) => r.name}
           searchable={data.tokens.length > 1}

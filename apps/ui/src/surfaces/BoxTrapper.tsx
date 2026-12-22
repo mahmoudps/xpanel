@@ -7,7 +7,7 @@ import { Form } from '../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../components/Card.tsx'
 import { CodeBlock } from '../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../components/DataTable.tsx'
 import { Drawer } from '../components/Drawer.tsx'
 import { ErrorState } from '../components/ErrorState.tsx'
 import { Field } from '../components/Field.tsx'
@@ -309,12 +309,12 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
     },
     { id: 'at', header: t('boxTrapper.received'), mobileRole: 'secondary', sortValue: row => row.at, cell: row => <DateCell>{formatDateTime(row.at, locale)}</DateCell> },
     { id: 'size', header: t('boxTrapper.size'), align: 'end', numeric: true, mobileRole: 'metric', sortValue: row => row.size, cell: row => <Bdi>{formatBytes(row.size, locale)}</Bdi> },
+  ]
+
+  const rowActions: readonly RowAction<HeldMessage>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           label={`${t('common.actions')} ${row.from}`}
           items={[
@@ -450,6 +450,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
                 <DataTable
                   rows={queue.data?.rows ?? []}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={row => row.id}
                   getRowLabel={row => row.subject || row.from}
                   selectable
