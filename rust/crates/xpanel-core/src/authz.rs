@@ -2094,16 +2094,14 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         return Ok(p("server", None, None, true, &[]));
     }
     if pathname == "/api/feature-lists" || pathname.starts_with("/api/feature-lists/") {
-        return Ok(p(
-            "feature-lists",
-            None,
-            Some(ResellerAcl::ManageFeatureLists),
-            false,
-            &[],
-        ));
+        // Reading them needs no privilege: a plan is made from one.
+        let acl = (!read).then_some(ResellerAcl::ManageFeatureLists);
+        return Ok(p("feature-lists", None, acl, false, &[]));
     }
     if pathname == "/api/plans" || pathname.starts_with("/api/plans/") {
-        return Ok(p("plans", None, Some(ResellerAcl::ManagePlans), false, &[]));
+        // Reading them needs no privilege: an account is created on one.
+        let acl = (!read).then_some(ResellerAcl::ManagePlans);
+        return Ok(p("plans", None, acl, false, &[]));
     }
     if pathname == "/api/resellers/web-stats" {
         return Ok(p(
@@ -2212,6 +2210,8 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             ResellerAcl::ListAccounts
         } else if pathname.ends_with("/suspend") || pathname.ends_with("/unsuspend") {
             ResellerAcl::SuspendAccount
+        } else if pathname.ends_with("/password") {
+            ResellerAcl::ChangePassword
         } else if method == "DELETE" {
             ResellerAcl::TerminateAccount
         } else if pathname == "/api/accounts" && method == "POST" {

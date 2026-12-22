@@ -67,10 +67,12 @@ xMail admits mailbox identities only. A verified `user@domain` login creates a m
 A reseller signs in to xWHM with a login of its own, or root gives an existing hosting account reseller access
 (`POST /api/resellers` with `accountId`): the reseller record then carries the id of the account's login. That account
 keeps one login, password and second factor. On xPanel it is the account, on xWHM the reseller, with only its accounts and
-the privileges root granted. Every xWHM request reads the record again, so suspending or removing the access ends it
-at once, and all of the login's open sessions end with it. A suspended or trashed account does not open xWHM, and
-neither does one that another reseller owns, because that owner could set its password. An API token acts only in the
-role that issued it. The agent applies the same rule to the `x-xpanel-entry-point` the API names.
+the privileges root granted. Each route names the privilege it needs (`policy_for_request`), and a session is held to
+it as a token is; reading plans, feature lists and the reseller's own jobs needs none. Every xWHM request reads the
+record again, so suspending or removing the access ends it at once, and all of the login's open sessions end with it.
+A suspended or trashed account does not open xWHM, and neither does one that another reseller owns, because that owner
+could set its password. An API token acts only in the role that issued it. The agent applies the same rule to the
+`x-xpanel-entry-point` the API names.
 
 Each listener serves its own HTML shell (`index.html`, `xwhm.html`, `xmail.html`, one page with that panel's title and
 colours). A path with a dot names a file, so a missing file answers 404; `/robots.txt` refuses indexing.

@@ -199,7 +199,7 @@ use terminal_ws::{
     handle_terminal_ws_upgrade_from_routes,
 };
 use ws::{LiveEventHub, handle_ws_upgrade_from_routes};
-use xpanel_core::authz::entry_point_allows_api_route;
+use xpanel_core::authz::{entry_point_allows_api_route, policy_for_request};
 
 tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
@@ -810,6 +810,15 @@ impl AppState {
         }
         if let Some(reads) = demo_mode::request_reads(method, uri.path()) {
             self.assert_demo_mode_admits(&caller, uri.path(), reads)?;
+        }
+        // A token's privileges were checked with its scopes.
+        if caller.is_reseller() && caller.api_token_id.is_none() {
+            let policy =
+                policy_for_request(uri.path(), method.as_str()).map_err(ApiError::from_xpanel)?;
+            if policy.acl.is_some() {
+                self.assert_reseller_privilege(&caller.principal, policy.acl)
+                    .await?;
+            }
         }
         Ok(caller)
     }

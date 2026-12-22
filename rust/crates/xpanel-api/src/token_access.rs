@@ -6,6 +6,7 @@ use sha2::Sha256;
 use xpanel_contract::Role;
 use xpanel_core::{
     Account, AccountStatus, EntryPoint, ErrorCode, Principal, TeamPrincipal, TeamRole, authz,
+    authz::ResellerAcl,
 };
 use xpanel_db::repos::{
     api_tokens::{ApiTokenRecord, TokenDomain, TokenSubject},
@@ -222,6 +223,32 @@ impl AppState {
         self.mailbox_binding(caller, &user)
     }
 
+    /// Refuses a reseller what root did not grant it: its saved record must be active and hold the
+    /// privilege `acl` the route needs. Every other caller passes.
+    pub(crate) async fn assert_reseller_privilege(
+        &self,
+        principal: &Principal,
+        acl: Option<ResellerAcl>,
+    ) -> AppResult<()> {
+        let Principal::Reseller { id, username, .. } = principal else {
+            return Ok(());
+        };
+        let (store, id) = (self.store.clone(), id.clone());
+        let reseller = tokio::task::spawn_blocking(move || store.get_reseller(&id))
+            .await
+            .map_err(unavailable)?
+            .map_err(ApiError::from_xpanel)?
+            .filter(|r| r.username == *username && !r.suspended.unwrap_or(false))
+            .ok_or_else(denied)?;
+        if acl.is_some_and(|acl| !reseller.acl.iter().any(|a| a == acl.as_str())) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "your reseller privileges do not include this action",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn authorize_token_subject(
         &self,
         caller: &mut CallerContext,
@@ -253,21 +280,8 @@ impl AppState {
             }
             Some(policy)
         };
-        if let Principal::Reseller { id, username, .. } = &caller.principal {
-            let store = self.store.clone();
-            let id = id.clone();
-            let reseller = tokio::task::spawn_blocking(move || store.get_reseller(&id))
-                .await
-                .map_err(unavailable)?
-                .map_err(ApiError::from_xpanel)?
-                .filter(|r| r.username == *username && !r.suspended.unwrap_or(false))
-                .ok_or_else(denied)?;
-            if let Some(acl) = policy.as_ref().and_then(|p| p.acl.as_ref())
-                && !reseller.acl.iter().any(|a| a == acl.as_str())
-            {
-                return Err(denied());
-            }
-        }
+        self.assert_reseller_privilege(&caller.principal, policy.as_ref().and_then(|p| p.acl))
+            .await?;
         let mut tools = vec!["api-tokens"];
         if let Some(policy) = &policy {
             tools.extend(policy.tool_ids.iter().map(String::as_str));

@@ -1501,11 +1501,22 @@ async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
                 &NewReseller {
                     id: Some(rid.clone()),
                     username: uname.into(),
-                    acl: vec![
-                        "create-account".into(),
-                        "manage-plans".into(),
-                        "manage-feature-lists".into(),
-                    ],
+                    // Every privilege but the ones tests withhold: plan changes, unlimited plans, oversell.
+                    acl: [
+                        "create-account",
+                        "edit-account",
+                        "suspend-account",
+                        "terminate-account",
+                        "manage-plans",
+                        "manage-feature-lists",
+                        "manage-dns",
+                        "manage-ssl",
+                        "change-password",
+                        "list-accounts",
+                        "transfer",
+                    ]
+                    .map(str::to_owned)
+                    .into(),
                     max_accounts: Limit::Bounded(20),
                     total_disk_mb: Limit::Bounded(20_480),
                     total_bandwidth_mb: Limit::Bounded(102_400),
@@ -5048,6 +5059,32 @@ async fn an_account_with_reseller_access_opens_xwhm_with_its_own_login() {
     for (method, path, body) in [
         (
             Method::POST,
+            "/api/accounts".to_owned(),
+            Some(json!({
+                "username": "carol", "primaryDomain": "carol.example.test",
+                "planId": fix.global_plan_id, "contactEmail": "carol@example.test",
+                "password": TEST_PASSWORD,
+            })),
+        ),
+        (Method::DELETE, format!("/api/accounts/{bob}"), None),
+        (
+            Method::PATCH,
+            format!("/api/accounts/{bob}"),
+            Some(json!({ "contactEmail": "taken@example.test" })),
+        ),
+        (
+            Method::POST,
+            format!("/api/accounts/{bob}/password"),
+            Some(json!({ "password": TEST_PASSWORD })),
+        ),
+        (Method::GET, "/api/dns/zones".to_owned(), None),
+        (
+            Method::DELETE,
+            format!("/api/plans/{}", fix.global_plan_id),
+            None,
+        ),
+        (
+            Method::POST,
             "/api/resellers".to_owned(),
             Some(reseller_access(&bob, &[])),
         ),
@@ -5058,6 +5095,11 @@ async fn an_account_with_reseller_access_opens_xwhm_with_its_own_login() {
             authed_request(&whm, ep, method.clone(), &path, &cookie, Some(&csrf), body).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "{method} {path}: {res}");
     }
+
+    // Reading the plans an account can be created on needs no privilege.
+    let (st, plans) = get(&whm, ep, "/api/plans", &cookie).await;
+    assert_eq!(st, StatusCode::OK, "{plans}");
+    assert!(store.get_account("carol").unwrap().is_none());
 
     // The same login stays the account's on xPanel.
     let xp = EntryPoint::Xpanel;

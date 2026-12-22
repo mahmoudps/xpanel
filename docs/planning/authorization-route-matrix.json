@@ -5106,7 +5106,7 @@
       "surface": "api",
       "resource": "feature-lists",
       "requiredScope": "feature-lists:read",
-      "resellerAcl": "manage-feature-lists",
+      "resellerAcl": null,
       "featureEntitlement": [],
       "ownershipSource": "store.featureLists.ownerId",
       "allowedPrincipals": [
@@ -5166,7 +5166,7 @@
       "surface": "api",
       "resource": "plans",
       "requiredScope": "plans:read",
-      "resellerAcl": "manage-plans",
+      "resellerAcl": null,
       "featureEntitlement": [],
       "ownershipSource": "store.plans.ownerId | account.planId",
       "allowedPrincipals": [
