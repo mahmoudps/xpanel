@@ -1,0 +1,27 @@
+{
+  "healthChecks": {
+    "load": "CPU load average",
+    "memory": "Available memory",
+    "swap": "Swap usage",
+    "diskSpace": "Disk space",
+    "diskInodes": "Disk inodes",
+    "services": "System services",
+    "drift": "Configuration drift",
+    "certificates": "TLS certificates",
+    "reboot": "Reboot requirement",
+    "bandwidth": "Account bandwidth"
+  },
+  "healthStates": {
+    "ok": "Healthy",
+    "warning": "Warning",
+    "problem": "Problem",
+    "unavailable": "Unavailable"
+  },
+  "jobStatuses": {
+    "queued": "Queued",
+    "running": "Running",
+    "succeeded": "Succeeded",
+    "failed": "Failed",
+    "cancelled": "Cancelled"
+  }
+}

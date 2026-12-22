@@ -12,11 +12,11 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { PerformanceHistory, PerformanceMetric, PerformancePoint, PerformanceWindow, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 export default function PerformanceHistoryPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -55,34 +55,34 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     const lastLoad = latestOf('load1')
     const lastProcs = latestOf('processes')
     const measured = (at?: string) => at && at !== history?.observedAt
-      ? <>{pick(locale, 'Measured', 'وقت القياس')} <Bdi>{formatDateTime(at, locale)}</Bdi></>
+      ? <>{translate(locale, 'xwhmMonitoring.common.measured')} <Bdi>{formatDateTime(at, locale)}</Bdi></>
       : undefined
 
     return [
       {
         id: 'cpu',
-        label: pick(locale, 'CPU utilization', 'استخدام المعالج'),
+        label: translate(locale, 'xwhmMonitoring.performanceHistory.cpuUtilization'),
         value: lastCpu ? formatPercent(lastCpu.avg, locale, 1) : '—',
         helper: measured(lastCpu?.observedAt),
         sparkline: cpu,
       },
       {
         id: 'memory',
-        label: pick(locale, 'Memory used (MiB)', 'الذاكرة المستخدمة (MiB)'),
+        label: translate(locale, 'xwhmMonitoring.performanceHistory.memoryUsedMib'),
         value: lastMem ? formatNumber(lastMem.avg, locale, { maximumFractionDigits: 0 }) : '—',
         helper: measured(lastMem?.observedAt),
         sparkline: mem,
       },
       {
         id: 'load',
-        label: pick(locale, 'Load average (1m)', 'متوسط الحمل (1 د)'),
+        label: translate(locale, 'xwhmMonitoring.common.loadAverage1m'),
         value: lastLoad ? formatNumber(lastLoad.avg, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—',
         helper: measured(lastLoad?.observedAt),
         sparkline: load,
       },
       {
         id: 'processes',
-        label: pick(locale, 'Processes', 'العمليات'),
+        label: translate(locale, 'xwhmMonitoring.common.processes'),
         value: lastProcs ? formatNumber(lastProcs.avg, locale, { maximumFractionDigits: 0 }) : '—',
         helper: measured(lastProcs?.observedAt),
         sparkline: procs,
@@ -94,7 +94,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<PerformancePoint>[]>(() => [
     {
       id: 'at',
-      header: pick(locale, 'Bucket start', 'بداية الفترة'),
+      header: translate(locale, 'xwhmMonitoring.performanceHistory.bucketStart'),
       cell: (row) => (
         <span className="text-[13px] text-text-2 tabular-nums whitespace-nowrap" data-ds-ts="true">
           <Bdi>{formatDateTime(row.at, locale)}</Bdi>
@@ -105,7 +105,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     },
     {
       id: 'samples',
-      header: pick(locale, 'Samples', 'العينات'),
+      header: translate(locale, 'xwhmMonitoring.performanceHistory.samples'),
       numeric: true,
       cell: (row) => <span className="tabular-nums text-text">{formatNumber(row.samples, locale)}</span>,
       sortValue: (row) => row.samples,
@@ -113,7 +113,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     },
     {
       id: 'cpu',
-      header: pick(locale, 'CPU avg / max', 'المعالج (متوسط / أقصى)'),
+      header: translate(locale, 'xwhmMonitoring.performanceHistory.cpuAvgMax'),
       numeric: true,
       cell: (row) => {
         const v = row.values.cpuPercent
@@ -125,7 +125,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     },
     {
       id: 'memory',
-      header: pick(locale, 'Memory (MiB)', 'الذاكرة (MiB)'),
+      header: translate(locale, 'xwhmMonitoring.performanceHistory.memoryMib'),
       numeric: true,
       cell: (row) => {
         const v = row.values.memoryMb
@@ -136,7 +136,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     },
     {
       id: 'load1',
-      header: pick(locale, 'Load 1m', 'الحمل 1 د'),
+      header: translate(locale, 'xwhmMonitoring.performanceHistory.load1m'),
       numeric: true,
       cell: (row) => {
         const v = row.values.load1
@@ -147,7 +147,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     },
     {
       id: 'disk',
-      header: pick(locale, 'Disk used (MiB)', 'القرص المستخدم (MiB)'),
+      header: translate(locale, 'xwhmMonitoring.performanceHistory.diskUsedMib'),
       numeric: true,
       cell: (row) => {
         const v = row.values.diskMb
@@ -174,9 +174,9 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
               tone={history.truncated ? 'warn' : history.state === 'read' && history.samples ? 'ok' : 'neutral'}
               label={
                 history.truncated
-                  ? pick(locale, 'Partial history', 'السجل غير مكتمل')
+                  ? translate(locale, 'xwhmMonitoring.performanceHistory.partialHistory')
                   : history.state === 'read'
-                    ? pick(locale, '{count} samples', '{count} عينة').replace('{count}', formatNumber(history.samples, locale))
+                    ? translate(locale, 'xwhmMonitoring.performanceHistory.countSamples').replace('{count}', formatNumber(history.samples, locale))
                     : t('states.unavailable')
               }
             />
@@ -217,20 +217,20 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
           {history && history.points.length > 0 && (
             <Card>
               <CardHeader
-                title={pick(locale, 'Trend overview', 'نظرة عامة على الاتجاه')}
+                title={translate(locale, 'xwhmMonitoring.performanceHistory.trendOverview')}
                 subtitle={<>
-                  {pick(locale, 'Interval', 'مدة الفترة')} <Bdi>{formatDuration(history.bucketSeconds, locale)}</Bdi>
-                  {history.observedAt && <> · {pick(locale, 'Last measurement', 'آخر قياس')} <Bdi>{formatDateTime(history.observedAt, locale)}</Bdi></>}
+                  {translate(locale, 'xwhmMonitoring.performanceHistory.interval')} <Bdi>{formatDuration(history.bucketSeconds, locale)}</Bdi>
+                  {history.observedAt && <> · {translate(locale, 'xwhmMonitoring.common.lastMeasurement')} <Bdi>{formatDateTime(history.observedAt, locale)}</Bdi></>}
                 </>}
               />
               <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">
-                  <div className="text-[13px] font-medium text-text-2">{pick(locale, 'CPU % series', 'سلسلة المعالج %')}</div>
-                  <Sparkline values={seriesOf('cpuPercent')} label={pick(locale, 'CPU % trend', 'اتجاه المعالج %')} width={480} height={64} className="w-full h-16" />
+                  <div className="text-[13px] font-medium text-text-2">{translate(locale, 'xwhmMonitoring.performanceHistory.cpuSeries')}</div>
+                  <Sparkline values={seriesOf('cpuPercent')} label={translate(locale, 'xwhmMonitoring.performanceHistory.cpuTrend')} width={480} height={64} className="w-full h-16" />
                 </div>
                 <div className="space-y-2">
-                  <div className="text-[13px] font-medium text-text-2">{pick(locale, 'Memory MiB series', 'سلسلة الذاكرة MiB')}</div>
-                  <Sparkline values={seriesOf('memoryMb')} label={pick(locale, 'Memory trend', 'اتجاه الذاكرة')} width={480} height={64} tone="ok" className="w-full h-16" />
+                  <div className="text-[13px] font-medium text-text-2">{translate(locale, 'xwhmMonitoring.performanceHistory.memoryMibSeries')}</div>
+                  <Sparkline values={seriesOf('memoryMb')} label={translate(locale, 'xwhmMonitoring.performanceHistory.memoryTrend')} width={480} height={64} tone="ok" className="w-full h-16" />
                 </div>
               </CardBody>
             </Card>
@@ -244,18 +244,18 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
             searchable={false}
             toolbarExtra={
               <Select
-                ariaLabel={pick(locale, 'Time window', 'النطاق الزمني')}
+                ariaLabel={translate(locale, 'xwhmMonitoring.performanceHistory.timeWindow')}
                 value={windowRange}
                 onValueChange={(val) => setWindowRange(val as PerformanceWindow)}
                 options={[
-                  { value: '1h', label: pick(locale, 'Last 1 hour', 'آخر ساعة') },
-                  { value: '24h', label: pick(locale, 'Last 24 hours', 'آخر 24 ساعة') },
-                  { value: '7d', label: pick(locale, 'Last 7 days', 'آخر 7 أيام') },
+                  { value: '1h', label: translate(locale, 'xwhmMonitoring.performanceHistory.last1Hour') },
+                  { value: '24h', label: translate(locale, 'xwhmMonitoring.performanceHistory.last24Hours') },
+                  { value: '7d', label: translate(locale, 'xwhmMonitoring.performanceHistory.last7Days') },
                 ]}
               />
             }
-            emptyTitle={pick(locale, 'No performance samples in this window', 'لا توجد عينات أداء في هذا النطاق')}
-            emptyDescription={pick(locale, 'Metrics samples accumulate as the host sampler records periodic snapshots.', 'تتراكم عينات القياس أثناء تسجيل اللقطات الدورية للخادم.')}
+            emptyTitle={translate(locale, 'xwhmMonitoring.performanceHistory.noPerformanceSamplesWindow')}
+            emptyDescription={translate(locale, 'xwhmMonitoring.performanceHistory.metricsSamplesAccumulateHostSampler')}
             pageSize={25}
           />
         </>

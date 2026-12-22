@@ -11,14 +11,14 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatRate } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { BenchmarkResult, BenchmarkView, WorkspacePageProps } from './types.ts'
 import type { JobView } from '../../../lib/jobs.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
+import './messages.ts'
 
 export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -69,13 +69,13 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       )
       setActiveJobId(res.job.id)
       pushToast({
-        title: pick(locale, 'Benchmark job queued', 'تمت جدولة قياس الأداء'),
+        title: translate(locale, 'xwhmMonitoring.performanceBenchmark.benchmarkJobQueued'),
         description: res.job.id,
         tone: 'info',
       })
     } catch (err) {
       pushToast({
-        title: pick(locale, 'Could not start the benchmark', 'تعذّر بدء القياس'),
+        title: translate(locale, 'xwhmMonitoring.performanceBenchmark.couldNotStartBenchmark'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
@@ -90,7 +90,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'cpu',
-      label: pick(locale, 'CPU (SHA-256)', 'سرعة المعالج (SHA-256)'),
+      label: translate(locale, 'xwhmMonitoring.performanceBenchmark.cpuSha256'),
       value: latest?.cpuBytesPerSecond ? formatRate(latest.cpuBytesPerSecond, locale) : '—',
       helper: latest ? (
         <span data-ds-ts="true">
@@ -100,26 +100,26 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     },
     {
       id: 'disk-write',
-      label: pick(locale, 'Disk write (64 MiB)', 'كتابة القرص (64 MiB)'),
+      label: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskWrite64Mib'),
       value: latest?.diskWriteBytesPerSecond ? formatRate(latest.diskWriteBytesPerSecond, locale) : '—',
     },
     {
       id: 'disk-read',
-      label: pick(locale, 'Disk read (64 MiB)', 'قراءة القرص (64 MiB)'),
+      label: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskRead64Mib'),
       value: latest?.diskReadBytesPerSecond ? formatRate(latest.diskReadBytesPerSecond, locale) : '—',
     },
     {
       id: 'network',
-      label: pick(locale, 'Network speed', 'سرعة الشبكة'),
-      value: pick(locale, 'Not measured', 'غير مقاس'),
-      badge: { tone: 'neutral', label: pick(locale, 'Offline test', 'اختبار محلي') },
+      label: translate(locale, 'xwhmMonitoring.performanceBenchmark.networkSpeed'),
+      value: translate(locale, 'xwhmMonitoring.performanceBenchmark.notMeasured'),
+      badge: { tone: 'neutral', label: translate(locale, 'xwhmMonitoring.performanceBenchmark.offlineTest') },
     },
   ], [latest, locale])
 
   const columns = useMemo<DataTableColumn<BenchmarkResult>[]>(() => [
     {
       id: 'startedAt',
-      header: pick(locale, 'Run time', 'وقت التشغيل'),
+      header: translate(locale, 'xwhmMonitoring.performanceBenchmark.runTime'),
       cell: (row) => (
         <span className="text-[13px] text-text-2 tabular-nums" data-ds-ts="true">
           <Bdi>{formatDateTime(row.startedAt, locale)}</Bdi>
@@ -141,7 +141,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     },
     {
       id: 'cpu',
-      header: pick(locale, 'CPU', 'المعالج'),
+      header: translate(locale, 'xwhmMonitoring.common.cpu'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
@@ -153,7 +153,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     },
     {
       id: 'write',
-      header: pick(locale, 'Disk write', 'كتابة القرص'),
+      header: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskWrite'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
@@ -164,7 +164,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     },
     {
       id: 'read',
-      header: pick(locale, 'Disk read', 'قراءة القرص'),
+      header: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskRead'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
@@ -175,7 +175,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     },
     {
       id: 'cleanup',
-      header: pick(locale, 'Cleanup', 'التنظيف'),
+      header: translate(locale, 'xwhmMonitoring.common.cleanup'),
       cell: (row) => (
         <StatusBadge
           tone={row.cleanup === 'verified' ? 'ok' : 'warn'}
@@ -199,7 +199,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: pick(locale, 'Run benchmark', 'تشغيل قياس الأداء'),
+          label: translate(locale, 'xwhmMonitoring.common.runBenchmark'),
           icon: <Gauge className="size-4" />,
           disabled: !view?.jobsAvailable || activeJobId !== null || starting,
           onClick: () => { void handleRunBenchmark() },
@@ -239,7 +239,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
           {activeJob && (
             <Card>
               <CardHeader
-                title={pick(locale, 'Active benchmark job', 'مهمة قياس الأداء الجارية')}
+                title={translate(locale, 'xwhmMonitoring.performanceBenchmark.activeBenchmarkJob')}
                 subtitle={<span className="font-mono"><Bdi>{activeJob.referenceCode ?? activeJob.id}</Bdi></span>}
               />
               <CardBody>
@@ -253,8 +253,8 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
             columns={columns}
             getRowId={(r) => r.startedAt}
             getRowLabel={(r) => formatDateTime(r.startedAt, locale)}
-            emptyTitle={pick(locale, 'No benchmark runs recorded', 'لا توجد قياسات أداء مسجلة')}
-            emptyDescription={pick(locale, 'Run a bounded CPU and disk benchmark to record baseline throughput.', 'شغّل قياس أداء محدود للمعالج والقرص لتسجيل خط الأساس.')}
+            emptyTitle={translate(locale, 'xwhmMonitoring.performanceBenchmark.noBenchmarkRunsRecorded')}
+            emptyDescription={translate(locale, 'xwhmMonitoring.performanceBenchmark.runBoundedCpuDiskBenchmark')}
             pageSize={25}
           />
         </>

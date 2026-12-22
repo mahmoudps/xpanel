@@ -14,14 +14,14 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import { LogCleanup, LogRetention, RawLogFiles } from './ServerLogFiles.tsx'
 import { WebStatisticsSection } from './WebStatisticsSection.tsx'
 import type { DatabaseLogView, LogObservation, LogSecurityReport, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 const JOURNAL_UNITS = [
   'nginx.service',
@@ -47,18 +47,18 @@ function databaseLogNote(locale: LocaleCode, view: DatabaseLogView | null | unde
     case undefined:
     case null:
       return view?.log === 'slow' && view.recording?.slowQueryLog === false
-        ? pick(locale, 'Slow query logging is off on this server. Turn it on in the database settings.', 'تسجيل الاستعلامات البطيئة متوقف على هذا الخادم. فعّله من إعدادات قاعدة البيانات.')
+        ? translate(locale, 'xwhmMonitoring.logs.slowQueryLoggingOffServer')
         : undefined
     case 'not_installed':
-      return pick(locale, 'This database server is not installed.', 'خادم قاعدة البيانات هذا غير مثبّت.')
+      return translate(locale, 'xwhmMonitoring.logs.databaseServerNotInstalled')
     case 'server_unreachable':
-      return pick(locale, 'The database server did not answer, so its slow query log could not be located.', 'لم يستجب خادم قاعدة البيانات، لذلك تعذر تحديد موضع سجل الاستعلامات البطيئة.')
+      return translate(locale, 'xwhmMonitoring.logs.databaseServerDidNotAnswer')
     case 'slow_log_not_in_a_file':
-      return pick(locale, 'The server writes slow queries to a table, not to a file.', 'يكتب الخادم الاستعلامات البطيئة في جدول وليس في ملف.')
+      return translate(locale, 'xwhmMonitoring.logs.serverWritesSlowQueriesTable')
     case 'log_path_not_reviewed':
-      return pick(locale, 'The server writes this log outside the folders the panel may read.', 'يكتب الخادم هذا السجل خارج المجلدات المسموح للوحة بقراءتها.')
+      return translate(locale, 'xwhmMonitoring.logs.serverWritesLogOutsideFolders')
     default:
-      return pick(locale, 'The log could not be read.', 'تعذرت قراءة السجل.')
+      return translate(locale, 'xwhmMonitoring.logs.logCouldNotRead')
   }
 }
 
@@ -147,7 +147,7 @@ export default function LogsPage(props: WorkspacePageProps) {
   const journalColumns = useMemo<DataTableColumn<(typeof journalRows)[number]>[]>(() => [
     {
       id: 'at',
-      header: pick(locale, 'Timestamp', 'الوقت'),
+      header: translate(locale, 'xwhmMonitoring.common.timestamp'),
       cell: ({ entry: row }) => (
         <span className="text-[12px] text-text-2 tabular-nums whitespace-nowrap" data-ds-ts="true">
           <Bdi>{formatDateTime(row.at, locale)}</Bdi>
@@ -158,7 +158,7 @@ export default function LogsPage(props: WorkspacePageProps) {
     },
     {
       id: 'priority',
-      header: pick(locale, 'Level', 'المستوى'),
+      header: translate(locale, 'xwhmMonitoring.logs.level'),
       cell: ({ entry: row }) => (
         <StatusBadge
           tone={priorityTone(row.priority)}
@@ -170,7 +170,7 @@ export default function LogsPage(props: WorkspacePageProps) {
     },
     {
       id: 'message',
-      header: pick(locale, 'Message', 'الرسالة'),
+      header: translate(locale, 'xwhmMonitoring.logs.message'),
       cell: ({ entry: row }) => (
         <div className="font-mono text-[12px] leading-[18px] text-text max-w-2xl truncate">
           <Bdi>{row.message ?? '—'}</Bdi>
@@ -199,7 +199,7 @@ export default function LogsPage(props: WorkspacePageProps) {
   const dbColumns = useMemo<DataTableColumn<(typeof dbRows)[number]>[]>(() => [
     {
       id: 'at',
-      header: pick(locale, 'Timestamp', 'الوقت'),
+      header: translate(locale, 'xwhmMonitoring.common.timestamp'),
       cell: ({ entry: row }) => (
         <span className="text-[12px] text-text-2 tabular-nums whitespace-nowrap" data-ds-ts="true">
           {row.at ? <Bdi>{formatDateTime(row.at, locale)}</Bdi> : '—'}
@@ -209,7 +209,7 @@ export default function LogsPage(props: WorkspacePageProps) {
     },
     {
       id: 'level',
-      header: pick(locale, 'Level / User', 'المستوى / المستخدم'),
+      header: translate(locale, 'xwhmMonitoring.logs.levelUser'),
       cell: ({ entry: row }) => {
         const label = row.level ?? row.user ?? '—'
         const tone = label === 'error' ? 'bad' : label === 'warning' ? 'warn' : 'neutral'
@@ -219,7 +219,7 @@ export default function LogsPage(props: WorkspacePageProps) {
     },
     {
       id: 'content',
-      header: pick(locale, 'Entry', 'المحتوى'),
+      header: translate(locale, 'xwhmMonitoring.logs.entry'),
       cell: ({ entry: row }) => (
         <div className="font-mono text-[12px] leading-[18px] text-text max-w-2xl break-all">
           <Bdi>{row.message || row.sql || '—'}</Bdi>
@@ -229,7 +229,7 @@ export default function LogsPage(props: WorkspacePageProps) {
     },
     ...(dbLogKind === 'slow' ? [{
       id: 'queryTime',
-      header: pick(locale, 'Duration (s)', 'المدة (ث)'),
+      header: translate(locale, 'xwhmMonitoring.logs.durationS'),
       numeric: true,
       cell: ({ entry: row }) => row.queryTime == null ? '—' : formatNumber(row.queryTime, locale),
       sortValue: ({ entry: row }) => row.queryTime ?? -1,
@@ -239,14 +239,14 @@ export default function LogsPage(props: WorkspacePageProps) {
   const findingColumns = useMemo<DataTableColumn<LogSecurityReport['findings'][number]>[]>(() => [
     {
       id: 'type',
-      header: pick(locale, 'Pattern', 'النمط'),
+      header: translate(locale, 'xwhmMonitoring.logs.pattern'),
       cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.type}</Bdi></span>,
       sortValue: (row) => row.type,
       mobileRole: 'primary',
     },
     {
       id: 'count',
-      header: pick(locale, 'Hits', 'التكرار'),
+      header: translate(locale, 'xwhmMonitoring.logs.hits'),
       numeric: true,
       cell: (row) => <StatusBadge tone="warn" label={formatNumber(row.count, locale)} />,
       sortValue: (row) => row.count,
@@ -254,7 +254,7 @@ export default function LogsPage(props: WorkspacePageProps) {
     },
     {
       id: 'clients',
-      header: pick(locale, 'Unique IPs', 'عناوين IP الفريدة'),
+      header: translate(locale, 'xwhmMonitoring.logs.uniqueIps'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatNumber(row.clients, locale)}</span>,
       sortValue: (row) => row.clients,
@@ -293,7 +293,7 @@ export default function LogsPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'journal',
-            label: pick(locale, 'Systemd journal', 'سجل النظام (Journal)'),
+            label: translate(locale, 'xwhmMonitoring.logs.systemdJournal'),
             content: (
               <div className="space-y-4">
                 {journalResource.error && (
@@ -311,17 +311,17 @@ export default function LogsPage(props: WorkspacePageProps) {
                     columns={journalColumns}
                     getRowId={(r) => r.rowId}
                     getRowLabel={(r) => `${r.entry.unit ?? ''} ${r.entry.message ?? ''}`}
-                    searchPlaceholder={pick(locale, 'Search loaded log entries...', 'ابحث في السجلات المحمّلة...')}
+                    searchPlaceholder={translate(locale, 'xwhmMonitoring.logs.searchLoadedLogEntries')}
                     toolbarExtra={
                       <div className="flex flex-wrap items-center gap-2">
                         <Select
-                          ariaLabel={pick(locale, 'Service unit', 'وحدة الخدمة')}
+                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.serviceUnit')}
                           value={unit}
                           onValueChange={setUnit}
                           options={JOURNAL_UNITS.map(u => ({ value: u, label: u, technical: true }))}
                         />
                         <Select
-                          ariaLabel={pick(locale, 'Lines', 'عدد الأسطر')}
+                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.lines')}
                           value={lines}
                           onValueChange={setLines}
                           options={[
@@ -332,25 +332,25 @@ export default function LogsPage(props: WorkspacePageProps) {
                           ]}
                         />
                         <Select
-                          ariaLabel={pick(locale, 'Priority', 'الأولوية')}
+                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.priority')}
                           value={priority}
                           onValueChange={setPriority}
                           options={[
                             { value: 'all', label: t('common.all') },
-                            { value: '3', label: pick(locale, 'Error (<=3)', 'أخطاء (<=3)') },
-                            { value: '4', label: pick(locale, 'Warning (<=4)', 'تحذيرات (<=4)') },
-                            { value: '6', label: pick(locale, 'Info (<=6)', 'معلومات (<=6)') },
+                            { value: '3', label: translate(locale, 'xwhmMonitoring.logs.error3') },
+                            { value: '4', label: translate(locale, 'xwhmMonitoring.logs.warning4') },
+                            { value: '6', label: translate(locale, 'xwhmMonitoring.logs.info6') },
                           ]}
                         />
                         <Switch
                           checked={liveTail}
                           onCheckedChange={setLiveTail}
-                          label={pick(locale, 'Live (5s)', 'مباشر (5 ث)')}
+                          label={translate(locale, 'xwhmMonitoring.logs.live5s')}
                         />
                       </div>
                     }
-                    emptyTitle={pick(locale, 'No journal entries', 'لا توجد مدخلات سجل')}
-                    emptyDescription={journalResource.data?.reason ?? pick(locale, 'Select another unit or adjust the priority filter.', 'اختر وحدة أخرى أو عدّل مرشح الأولوية.')}
+                    emptyTitle={translate(locale, 'xwhmMonitoring.logs.noJournalEntries')}
+                    emptyDescription={journalResource.data?.reason ?? translate(locale, 'xwhmMonitoring.logs.selectAnotherUnitAdjustPriority')}
                     pageSize={25}
                   />
                 )}
@@ -359,7 +359,7 @@ export default function LogsPage(props: WorkspacePageProps) {
           },
           {
             value: 'database',
-            label: pick(locale, 'Database logs', 'سجلات قاعدة البيانات'),
+            label: translate(locale, 'xwhmMonitoring.logs.databaseLogs'),
             content: (
               <div className="space-y-4">
                 {dbLogResource.error && (
@@ -376,7 +376,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                     toolbarExtra={
                       <div className="flex flex-wrap items-center gap-2">
                         <Select
-                          ariaLabel={pick(locale, 'Database server', 'خادم قاعدة البيانات')}
+                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.databaseServer')}
                           value={dbEngine}
                           onValueChange={(v) => setDbEngine(v as DatabaseLogView['engine'])}
                           options={[
@@ -385,12 +385,12 @@ export default function LogsPage(props: WorkspacePageProps) {
                           ]}
                         />
                         <Select
-                          ariaLabel={pick(locale, 'Log type', 'نوع السجل')}
+                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.logType')}
                           value={dbLogKind}
                           onValueChange={(v) => setDbLogKind(v as 'error' | 'slow')}
                           options={[
-                            { value: 'error', label: pick(locale, 'Error log', 'سجل الأخطاء') },
-                            { value: 'slow', label: pick(locale, 'Slow query log', 'سجل الاستعلامات البطيئة') },
+                            { value: 'error', label: translate(locale, 'xwhmMonitoring.logs.errorLog') },
+                            { value: 'slow', label: translate(locale, 'xwhmMonitoring.logs.slowQueryLog') },
                           ]}
                         />
                         {dbLogResource.data?.sizeBytes !== null && dbLogResource.data?.sizeBytes !== undefined && (
@@ -400,7 +400,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                         )}
                       </div>
                     }
-                    emptyTitle={pick(locale, 'No database log entries', 'لا توجد مدخلات في سجل قاعدة البيانات')}
+                    emptyTitle={translate(locale, 'xwhmMonitoring.logs.noDatabaseLogEntries')}
                     emptyDescription={databaseLogNote(locale, dbLogResource.data)}
                     pageSize={25}
                   />
@@ -410,16 +410,16 @@ export default function LogsPage(props: WorkspacePageProps) {
           },
           {
             value: 'security',
-            label: pick(locale, 'Security log analysis', 'تحليل السجل الأمني'),
+            label: translate(locale, 'xwhmMonitoring.logs.securityLogAnalysis'),
             content: (
               <div className="space-y-4">
                 {domains.length > 0 && (
                   <Card>
                     <CardHeader
-                      title={pick(locale, 'Access log scan', 'فحص سجل الوصول')}
+                      title={translate(locale, 'xwhmMonitoring.logs.accessLogScan')}
                       actions={
                         <Select
-                          ariaLabel={pick(locale, 'Select domain', 'اختر النطاق')}
+                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.selectDomain')}
                           value={effectiveDomainId}
                           onValueChange={setSelectedDomainId}
                           options={domains.map(d => ({ value: d.id, label: d.name }))}
@@ -428,9 +428,9 @@ export default function LogsPage(props: WorkspacePageProps) {
                     />
                     {securityAnalysisResource.data && (
                       <CardBody className="flex flex-wrap items-center gap-4 text-[13px] text-text-2 tabular-nums">
-                        <span>{pick(locale, 'Requests scanned', 'الطلبات المفحوصة')}: {formatNumber(securityAnalysisResource.data.scan.requests, locale)}</span>
-                        <span>{pick(locale, 'Flagged', 'المُعلّمة')}: {formatNumber(securityAnalysisResource.data.scan.flagged, locale)}</span>
-                        <span>{pick(locale, 'Size', 'الحجم')}: {formatBytes(securityAnalysisResource.data.scan.scannedBytes, locale)}</span>
+                        <span>{translate(locale, 'xwhmMonitoring.logs.requestsScanned')}: {formatNumber(securityAnalysisResource.data.scan.requests, locale)}</span>
+                        <span>{translate(locale, 'xwhmMonitoring.logs.flagged')}: {formatNumber(securityAnalysisResource.data.scan.flagged, locale)}</span>
+                        <span>{translate(locale, 'xwhmMonitoring.common.size')}: {formatBytes(securityAnalysisResource.data.scan.scannedBytes, locale)}</span>
                       </CardBody>
                     )}
                   </Card>
@@ -445,18 +445,18 @@ export default function LogsPage(props: WorkspacePageProps) {
                   columns={findingColumns}
                   getRowId={(r) => r.type}
                   getRowLabel={(r) => r.type}
-                  emptyTitle={pick(locale, 'No suspicious patterns flagged', 'لم تُرصد أنماط مشبوهة')}
+                  emptyTitle={translate(locale, 'xwhmMonitoring.logs.noSuspiciousPatternsFlagged')}
                   pageSize={25}
                 />
               </div>
             ),
           },
-          { value: 'files', label: pick(locale, 'Log files', 'ملفات السجلات'), content: <RawLogFiles /> },
-          { value: 'retention', label: pick(locale, 'Retention', 'مدة الحفظ'), content: <LogRetention /> },
-          { value: 'cleanup', label: pick(locale, 'Cleanup', 'التنظيف'), content: <LogCleanup /> },
+          { value: 'files', label: translate(locale, 'xwhmMonitoring.logs.logFiles'), content: <RawLogFiles /> },
+          { value: 'retention', label: translate(locale, 'xwhmMonitoring.logs.retention'), content: <LogRetention /> },
+          { value: 'cleanup', label: translate(locale, 'xwhmMonitoring.common.cleanup'), content: <LogCleanup /> },
           {
             value: 'statistics',
-            label: pick(locale, 'Web statistics', 'إحصاءات الويب'),
+            label: translate(locale, 'xwhmMonitoring.logs.webStatistics'),
             content: <WebStatisticsSection />,
           },
         ]}
@@ -483,7 +483,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                 <StatusBadge tone="neutral" label={`PID ${formatNumber(selectedLogEntry.pid, locale)}`} />
               )}
               {selectedLogEntry.messageTruncated && (
-                <StatusBadge tone="warn" label={pick(locale, 'Truncated at 4 KiB', 'مقتطع عند 4 KiB')} />
+                <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.logs.truncated4Kib')} />
               )}
             </div>
             <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">

@@ -14,13 +14,13 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import { ProcessHistory, ProcessKiller } from './ProcessHistory.tsx'
 import type { ProcessObservation, ProcessView, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export default function ProcessesPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -62,8 +62,8 @@ export default function ProcessesPage(props: WorkspacePageProps) {
     )
     pushToast({
       title: res.state === 'confirmed'
-        ? pick(locale, 'Process signal confirmed', 'تم تأكيد إشارة العملية')
-        : pick(locale, 'Signal sent; verification required', 'تم إرسال الإشارة؛ يلزم التحقق'),
+        ? translate(locale, 'xwhmMonitoring.processes.processSignalConfirmed')
+        : translate(locale, 'xwhmMonitoring.processes.signalSentVerificationRequired'),
       description: `PID ${proc.pid} (${proc.comm})`,
       tone: res.state === 'confirmed' ? 'ok' : 'warn',
     })
@@ -77,7 +77,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       { username: killUserTarget, killConfirmed: true },
     )
     pushToast({
-      title: pick(locale, 'Account process sweep complete', 'اكتمل إنهاء عمليات الحساب'),
+      title: translate(locale, 'xwhmMonitoring.processes.accountProcessSweepComplete'),
       description: `${killUserTarget}: ${res.signalled}`,
       tone: res.state === 'confirmed' ? 'ok' : 'warn',
     })
@@ -91,23 +91,23 @@ export default function ProcessesPage(props: WorkspacePageProps) {
     return [
       {
         id: 'total',
-        label: pick(locale, 'Total processes', 'إجمالي العمليات'),
+        label: translate(locale, 'xwhmMonitoring.processes.totalProcesses'),
         value: data ? formatNumber(data.total, locale) : '—',
-        helper: data?.truncated ? pick(locale, 'Capped at 4,000 rows', 'محدود عند 4,000 صف') : undefined,
+        helper: data?.truncated ? translate(locale, 'xwhmMonitoring.processes.capped4000Rows') : undefined,
       },
       {
         id: 'accounts',
-        label: pick(locale, 'Active accounts', 'الحسابات النشطة'),
+        label: translate(locale, 'xwhmMonitoring.common.activeAccounts'),
         value: data ? formatNumber(accounts.length, locale) : '—',
       },
       {
         id: 'top-cpu',
-        label: pick(locale, 'Peak account CPU', 'أعلى استهلاك معالج للحساب'),
+        label: translate(locale, 'xwhmMonitoring.processes.peakAccountCpu'),
         value: data ? formatPercent(topCpu, locale, 1) : '—',
       },
       {
         id: 'rss',
-        label: pick(locale, 'Hosted account RSS', 'ذاكرة الحسابات المستضافة'),
+        label: translate(locale, 'xwhmMonitoring.processes.hostedAccountRss'),
         value: data ? formatBytes(totalAccountRss, locale) : '—',
       },
     ]
@@ -116,7 +116,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
   const procColumns = useMemo<DataTableColumn<ProcessView>[]>(() => [
     {
       id: 'process',
-      header: pick(locale, 'Process', 'العملية'),
+      header: translate(locale, 'xwhmMonitoring.processes.process'),
       cell: (row) => (
         <div className="min-w-0">
           <div className="font-mono font-semibold text-text truncate"><Bdi>{row.comm}</Bdi></div>
@@ -130,7 +130,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
     },
     {
       id: 'owner',
-      header: pick(locale, 'User / Account', 'المستخدم / الحساب'),
+      header: translate(locale, 'xwhmMonitoring.processes.userAccount'),
       cell: (row) => (
         <div className="font-mono text-[13px] text-text"><Bdi>{row.account ?? row.user}</Bdi></div>
       ),
@@ -147,7 +147,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
     },
     {
       id: 'memory',
-      header: pick(locale, 'Memory', 'الذاكرة'),
+      header: translate(locale, 'xwhmMonitoring.common.memory'),
       numeric: true,
       cell: (row) => <span className="tabular-nums text-[13px]">{formatBytes(row.rssBytes, locale)}</span>,
       sortValue: (row) => row.rssBytes,
@@ -188,14 +188,14 @@ export default function ProcessesPage(props: WorkspacePageProps) {
   const accountColumns = useMemo<DataTableColumn<ProcessObservation['accounts'][number]>[]>(() => [
     {
       id: 'username',
-      header: pick(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMonitoring.common.account'),
       cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.username}</Bdi></span>,
       sortValue: (row) => row.username,
       mobileRole: 'primary',
     },
     {
       id: 'processes',
-      header: pick(locale, 'Processes', 'العمليات'),
+      header: translate(locale, 'xwhmMonitoring.common.processes'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatNumber(row.processes, locale)}</span>,
       sortValue: (row) => row.processes,
@@ -228,7 +228,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
           leadingIcon={<Skull className="size-3.5" />}
           onClick={() => setKillUserTarget(row.username)}
         >
-          {pick(locale, 'Kill all', 'إنهاء الكل')}
+          {translate(locale, 'xwhmMonitoring.processes.killAll')}
         </Button>
       ),
     },
@@ -284,22 +284,22 @@ export default function ProcessesPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'processes',
-                label: pick(locale, 'Process list', 'قائمة العمليات'),
+                label: translate(locale, 'xwhmMonitoring.processes.processList'),
                 content: (
                   <DataTable
                     rows={filteredProcesses}
                     columns={procColumns}
                     getRowId={(r) => String(r.pid)}
                     getRowLabel={(r) => `${r.pid} ${r.comm} ${r.account ?? r.user}`}
-                    searchPlaceholder={pick(locale, 'Search by PID, command, or user...', 'ابحث برقم العملية أو الأمر أو المستخدم...')}
+                    searchPlaceholder={translate(locale, 'xwhmMonitoring.processes.searchPidCommandUser')}
                     toolbarExtra={
                       <Select
-                        ariaLabel={pick(locale, 'Account filter', 'تصفية حسب الحساب')}
+                        ariaLabel={translate(locale, 'xwhmMonitoring.processes.accountFilter')}
                         value={accountFilter}
                         onValueChange={setAccountFilter}
                         options={[
                           { value: 'all', label: t('common.all') },
-                          { value: '_unowned', label: pick(locale, 'System / unowned', 'النظام') },
+                          { value: '_unowned', label: translate(locale, 'xwhmMonitoring.processes.systemUnowned') },
                           ...(data?.accounts ?? []).map(a => ({ value: a.username, label: a.username })),
                         ]}
                       />
@@ -310,7 +310,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
               },
               {
                 value: 'accounts',
-                label: pick(locale, 'By account', 'حسب الحساب'),
+                label: translate(locale, 'xwhmMonitoring.common.accountLabel'),
                 content: (
                   <DataTable
                     rows={data?.accounts ?? []}
@@ -321,8 +321,8 @@ export default function ProcessesPage(props: WorkspacePageProps) {
                   />
                 ),
               },
-              { value: 'history', label: pick(locale, 'Daily process log', 'سجل العمليات اليومي'), content: <ProcessHistory /> },
-              { value: 'killer', label: pick(locale, 'Process killer', 'إيقاف العمليات'), content: <ProcessKiller /> },
+              { value: 'history', label: translate(locale, 'xwhmMonitoring.processes.dailyProcessLog'), content: <ProcessHistory /> },
+              { value: 'killer', label: translate(locale, 'xwhmMonitoring.processes.processKiller'), content: <ProcessKiller /> },
             ]}
           />
           <StatStrip items={stats} />
@@ -336,16 +336,12 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         }}
         title={
           signalRequest
-            ? pick(locale, 'Send {sig} to PID {pid}', 'إرسال {sig} إلى العملية {pid}')
+            ? translate(locale, 'xwhmMonitoring.processes.sendSigPidPid')
                 .replace('{sig}', signalRequest.signal)
                 .replace('{pid}', String(signalRequest.proc.pid))
             : ''
         }
-        description={pick(
-          locale,
-          'The program can stop and lose unsaved work, and whoever uses it is disconnected. This cannot be undone.',
-          'قد يتوقف البرنامج ويفقد عملًا غير محفوظ وينقطع من يستخدمه. لا يمكن التراجع.',
-        )}
+        description={translate(locale, 'xwhmMonitoring.processes.programStopLoseUnsavedWork')}
         targetLabel={signalRequest ? `${signalRequest.proc.comm} (${signalRequest.proc.pid})` : undefined}
         confirmLabel={signalRequest ? `SIG${signalRequest.signal}` : t('common.confirm')}
         destructive={signalRequest?.signal === 'KILL'}
@@ -357,14 +353,10 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setKillUserTarget(null)
         }}
-        title={pick(locale, 'Kill all account processes', 'إنهاء جميع عمليات الحساب')}
-        description={pick(
-          locale,
-          'Every program of this account stops at once and may lose unsaved work. Programs of the panel keep running. This cannot be undone.',
-          'تتوقف كل برامج هذا الحساب فورًا وقد تفقد عملًا غير محفوظ، وتستمر برامج اللوحة. لا يمكن التراجع.',
-        )}
+        title={translate(locale, 'xwhmMonitoring.processes.killAllAccountProcesses')}
+        description={translate(locale, 'xwhmMonitoring.processes.everyProgramAccountStopsOnce')}
         targetLabel={killUserTarget ?? undefined}
-        confirmLabel={pick(locale, 'Kill account processes', 'إنهاء عمليات الحساب')}
+        confirmLabel={translate(locale, 'xwhmMonitoring.processes.killAccountProcesses')}
         destructive
         onConfirm={handleKillUser}
       />

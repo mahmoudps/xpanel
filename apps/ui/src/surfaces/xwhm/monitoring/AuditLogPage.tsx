@@ -13,12 +13,12 @@ import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { AuditChainSummary, AuditEntry, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface AuditResponse {
   readonly entries: readonly AuditEntry[]
@@ -67,7 +67,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
         <StatusBadge
           tone="ok"
           icon={<ShieldCheck className="size-3.5 shrink-0" />}
-          label={pick(locale, 'Chain verified ({verified}/{total})', 'السلسلة موثّقة ({verified}/{total})')
+          label={translate(locale, 'xwhmMonitoring.auditLog.chainVerifiedVerifiedTotal')
             .replace('{verified}', formatNumber(chain.entriesVerified, locale))
             .replace('{total}', formatNumber(chain.totalEntries, locale))}
         />
@@ -77,7 +77,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
       return (
         <StatusBadge
           tone="bad"
-          label={pick(locale, 'Chain broken at #{seq}', 'انكسار في السلسلة عند #{seq}')
+          label={translate(locale, 'xwhmMonitoring.auditLog.chainBrokenSeq')
             .replace('{seq}', chain.brokenAtSeq !== null ? formatNumber(chain.brokenAtSeq, locale) : '?')}
         />
       )
@@ -85,7 +85,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     return (
       <StatusBadge
         tone="warn"
-        label={pick(locale, 'Partial chain ({verified}/{total})', 'سلسلة جزئية ({verified}/{total})')
+        label={translate(locale, 'xwhmMonitoring.auditLog.partialChainVerifiedTotal')
           .replace('{verified}', formatNumber(chain.entriesVerified, locale))
           .replace('{total}', formatNumber(chain.totalEntries, locale))}
       />
@@ -95,7 +95,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<AuditEntry>[]>(() => [
     {
       id: 'at',
-      header: pick(locale, 'Timestamp', 'الوقت'),
+      header: translate(locale, 'xwhmMonitoring.common.timestamp'),
       cell: (row) => (
         <span className="text-[13px] leading-[20px] text-text-2 tabular-nums whitespace-nowrap" data-ds-ts="true">
           <Bdi>{formatDateTime(row.at, locale)}</Bdi>
@@ -106,7 +106,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     },
     {
       id: 'action',
-      header: pick(locale, 'Action', 'الإجراء'),
+      header: translate(locale, 'xwhmMonitoring.common.action'),
       cell: (row) => (
         <div className="min-w-0">
           <div className="text-[14px] leading-[20px] font-semibold text-text">{row.label}</div>
@@ -120,7 +120,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     },
     {
       id: 'actor',
-      header: pick(locale, 'Actor', 'المنفّذ'),
+      header: translate(locale, 'xwhmMonitoring.common.actor'),
       cell: (row) => (
         <span className="font-mono text-[13px] leading-[20px] text-text">
           <Bdi>{row.actor}</Bdi>
@@ -130,7 +130,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     },
     {
       id: 'outcome',
-      header: pick(locale, 'Outcome', 'النتيجة'),
+      header: translate(locale, 'xwhmMonitoring.common.outcome'),
       cell: (row) => (
         <StatusBadge
           tone={row.outcome === 'ok' ? 'ok' : row.outcome === 'denied' ? 'warn' : 'bad'}
@@ -142,7 +142,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     },
     {
       id: 'ip',
-      header: pick(locale, 'Source IP', 'عنوان IP'),
+      header: translate(locale, 'xwhmMonitoring.auditLog.sourceIp'),
       cell: (row) => (
         <span className="font-mono text-[12px] leading-[18px] text-muted">
           {row.ip ? <Bdi>{row.ip}</Bdi> : '—'}
@@ -201,11 +201,11 @@ export default function AuditLogPage(props: WorkspacePageProps) {
           columns={columns}
           getRowId={(row) => String(row.id)}
           getRowLabel={(row) => `${row.actor} ${row.action} ${row.target} ${row.outcome}`}
-          searchPlaceholder={pick(locale, 'Filter loaded entries...', 'تصفية السجلات المحمّلة...')}
+          searchPlaceholder={translate(locale, 'xwhmMonitoring.auditLog.filterLoadedEntries')}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               <Select
-                ariaLabel={pick(locale, 'Outcome', 'النتيجة')}
+                ariaLabel={translate(locale, 'xwhmMonitoring.common.outcome')}
                 value={appliedFilters.outcome}
                 onValueChange={(val) => {
                   const next = val as 'all' | 'ok' | 'denied' | 'failed'
@@ -215,8 +215,8 @@ export default function AuditLogPage(props: WorkspacePageProps) {
                 }}
                 options={[
                   { value: 'all', label: t('common.all') },
-                  { value: 'ok', label: pick(locale, 'Succeeded (ok)', 'ناجح (ok)') },
-                  { value: 'denied', label: pick(locale, 'Denied', 'مرفوض (denied)') },
+                  { value: 'ok', label: translate(locale, 'xwhmMonitoring.auditLog.succeededOk') },
+                  { value: 'denied', label: translate(locale, 'xwhmMonitoring.auditLog.denied') },
                   { value: 'failed', label: t('common.failed') },
                 ]}
               />
@@ -234,7 +234,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
                   size="sm"
                   onClick={() => setBeforeCursor(null)}
                 >
-                  {pick(locale, 'Latest', 'الأحدث')}
+                  {translate(locale, 'xwhmMonitoring.auditLog.latest')}
                 </Button>
               )}
               {lastEntryId && entries.length >= 100 && (
@@ -243,21 +243,21 @@ export default function AuditLogPage(props: WorkspacePageProps) {
                   size="sm"
                   onClick={() => setBeforeCursor(lastEntryId)}
                 >
-                  {pick(locale, 'Older entries', 'سجلات أقدم')}
+                  {translate(locale, 'xwhmMonitoring.auditLog.olderEntries')}
                 </Button>
               )}
             </div>
           }
-          emptyTitle={pick(locale, 'No audit entries match', 'لا توجد سجلات تدقيق مطابقة')}
-          emptyDescription={pick(locale, 'Adjust query filters or reset the cursor to view recent activity.', 'عدّل مرشحات الاستعلام أو أعد ضبط المؤشر لعرض النشاط الأخير.')}
+          emptyTitle={translate(locale, 'xwhmMonitoring.auditLog.noAuditEntriesMatch')}
+          emptyDescription={translate(locale, 'xwhmMonitoring.auditLog.adjustQueryFiltersResetCursor')}
         />
       )}
 
       <Drawer
         open={filterDrawerOpen}
         onOpenChange={setFilterDrawerOpen}
-        title={pick(locale, 'Query audit ledger', 'تصفية سجل التدقيق')}
-        description={pick(locale, 'Filter server-side audit history by actor, action name, or target.', 'تصفية سجل التدقيق من الخادم حسب المنفّذ أو الإجراء أو الهدف.')}
+        title={translate(locale, 'xwhmMonitoring.auditLog.queryAuditLedger')}
+        description={translate(locale, 'xwhmMonitoring.auditLog.filterServersideAuditHistoryActor')}
         footer={
           <>
             <Button
@@ -293,7 +293,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={pick(locale, 'Actor', 'المنفّذ')}>
+          <Field label={translate(locale, 'xwhmMonitoring.common.actor')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -304,7 +304,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={pick(locale, 'Action name', 'اسم الإجراء')}>
+          <Field label={translate(locale, 'xwhmMonitoring.auditLog.actionName')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -315,7 +315,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={pick(locale, 'Target', 'الهدف')}>
+          <Field label={translate(locale, 'xwhmMonitoring.auditLog.target')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -346,11 +346,11 @@ export default function AuditLogPage(props: WorkspacePageProps) {
           <div className="space-y-4">
             <div className="rounded-control border border-line bg-subtle p-3 grid grid-cols-2 gap-3 text-[13px] leading-[20px]">
               <div>
-                <div className="text-muted">{pick(locale, 'Entry ID', 'معرّف السجل')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.auditLog.entryId')}</div>
                 <div className="mt-1 font-mono text-text"><Bdi>{String(selectedEntry.id)}</Bdi></div>
               </div>
               <div>
-                <div className="text-muted">{pick(locale, 'Outcome', 'النتيجة')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.common.outcome')}</div>
                 <div className="mt-1">
                   <StatusBadge
                     tone={selectedEntry.outcome === 'ok' ? 'ok' : selectedEntry.outcome === 'denied' ? 'warn' : 'bad'}
@@ -359,20 +359,20 @@ export default function AuditLogPage(props: WorkspacePageProps) {
                 </div>
               </div>
               <div>
-                <div className="text-muted">{pick(locale, 'Timestamp', 'الوقت')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.common.timestamp')}</div>
                 <div className="mt-1 text-text tabular-nums" data-ds-ts="true">
                   <Bdi>{formatDateTime(selectedEntry.at, locale)}</Bdi>
                 </div>
               </div>
               <div>
-                <div className="text-muted">{pick(locale, 'Source IP', 'عنوان IP')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.auditLog.sourceIp')}</div>
                 <div className="mt-1 font-mono text-text">{selectedEntry.ip ? <Bdi>{selectedEntry.ip}</Bdi> : '—'}</div>
               </div>
             </div>
 
             <div className="space-y-2">
               <h3 className="text-[14px] leading-[22px] font-semibold text-text">
-                {pick(locale, 'Structured payload & chain metadata', 'البيانات المهيكلة وبيانات السلسلة')}
+                {translate(locale, 'xwhmMonitoring.auditLog.structuredPayloadChainMetadata')}
               </h3>
               <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
                 <Bdi>{JSON.stringify(selectedEntry.detail, null, 2)}</Bdi>

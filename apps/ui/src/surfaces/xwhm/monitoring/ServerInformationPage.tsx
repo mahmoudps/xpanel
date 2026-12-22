@@ -11,13 +11,13 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { HostInfoPayload, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface ServicesPayload {
   readonly services?: readonly {
@@ -55,28 +55,28 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
     return [
       {
         id: 'hostname',
-        label: pick(locale, 'Hostname', 'اسم المضيف'),
+        label: translate(locale, 'xwhmMonitoring.serverInformation.hostname'),
         value: id?.hostname ? <Bdi>{id.hostname}</Bdi> : '—',
         helper: id?.system ? <Bdi>{id.system}</Bdi> : undefined,
       },
       {
         id: 'uptime',
-        label: pick(locale, 'Kernel & uptime', 'النواة ومدة التشغيل'),
+        label: translate(locale, 'xwhmMonitoring.serverInformation.kernelUptime'),
         value: id?.uptimeSeconds !== undefined ? formatDuration(id.uptimeSeconds, locale) : '—',
         helper: id?.kernel ? <Bdi>{id.kernel}</Bdi> : undefined,
       },
       {
         id: 'cpu',
-        label: pick(locale, 'Processors', 'المعالجات'),
+        label: translate(locale, 'xwhmMonitoring.serverInformation.processors'),
         value: id?.cores !== undefined ? formatNumber(id.cores, locale) : '—',
         helper: id?.model ? <Bdi>{id.model}</Bdi> : undefined,
       },
       {
         id: 'memory',
-        label: pick(locale, 'Memory', 'الذاكرة'),
+        label: translate(locale, 'xwhmMonitoring.common.memory'),
         value: memTotal !== undefined ? formatBytes(memTotal, locale) : '—',
         helper: memPct !== null && memAvail !== undefined
-          ? `${formatPercent(100 - memPct, locale, 1)} ${pick(locale, 'available', 'متاح')} (${formatBytes(memAvail, locale)})`
+          ? `${formatPercent(100 - memPct, locale, 1)} ${translate(locale, 'xwhmMonitoring.serverInformation.available')} (${formatBytes(memAvail, locale)})`
           : undefined,
       },
     ]
@@ -90,7 +90,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
   const diskColumns = useMemo<DataTableColumn<NonNullable<HostInfoPayload['disks']>[number]>[]>(() => [
     {
       id: 'mount',
-      header: pick(locale, 'Mount', 'نقطة التحميل'),
+      header: translate(locale, 'xwhmMonitoring.serverInformation.mount'),
       cell: (row) => (
         <div>
           <div className="font-mono font-semibold text-text"><Bdi>{row.mount}</Bdi></div>
@@ -102,7 +102,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: pick(locale, 'Used / Total', 'المستخدم / الإجمالي'),
+      header: translate(locale, 'xwhmMonitoring.common.usedTotal'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums text-[13px]">
@@ -113,7 +113,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
     },
     {
       id: 'usage',
-      header: pick(locale, 'Usage', 'النسبة'),
+      header: translate(locale, 'xwhmMonitoring.common.usage'),
       numeric: true,
       cell: (row) => {
         const pct = row.totalBytes > 0 ? (row.usedBytes / row.totalBytes) * 100 : 0
@@ -141,7 +141,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: pick(locale, 'Run benchmark', 'تشغيل قياس الأداء'),
+          label: translate(locale, 'xwhmMonitoring.common.runBenchmark'),
           icon: <Gauge className="size-4" />,
           onClick: () => navigate('/whm/monitoring/benchmark'),
         }}
@@ -179,23 +179,23 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card>
-              <CardHeader title={pick(locale, 'Platform & kernel isolation', 'المنصة وعزل النواة')} />
+              <CardHeader title={translate(locale, 'xwhmMonitoring.serverInformation.platformKernelIsolation')} />
               <CardBody className="space-y-3 text-[14px] leading-[22px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{pick(locale, 'Panel version', 'إصدار اللوحة')}</span>
+                  <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelVersion')}</span>
                   <span className="font-mono text-text">{id?.version ? <Bdi>{id.version}</Bdi> : '—'}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{pick(locale, 'Web engine', 'محرك الويب')}</span>
+                  <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.webEngine')}</span>
                   <span className="font-mono text-text">{id?.engine ? <Bdi>{id.engine}</Bdi> : '—'}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{pick(locale, 'Panel domain', 'نطاق اللوحة')}</span>
+                  <span className="text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.panelDomain')}</span>
                   <span className="font-mono text-text">{id?.panelDomain ? <Bdi>{id.panelDomain}</Bdi> : '—'}</span>
                 </div>
                 {id?.enforcedLimits && (
                   <div className="pt-2 border-t border-line flex flex-wrap items-center gap-2">
-                    <span className="text-[13px] text-text-2 me-2">{pick(locale, 'Cgroup v2 controllers', 'متحكمات Cgroup v2')}:</span>
+                    <span className="text-[13px] text-text-2 me-2">{translate(locale, 'xwhmMonitoring.serverInformation.cgroupV2Controllers')}:</span>
                     {(['cpu', 'memory', 'io', 'pids'] as const).map((ctrl) => (
                       <StatusBadge
                         key={ctrl}
@@ -207,7 +207,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                 )}
                 {id?.observedLimits && (
                   <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
-                    <span className="text-[13px] text-text-2">{pick(locale, 'Account limit verification', 'التحقق من حدود الحسابات')}</span>
+                    <span className="text-[13px] text-text-2">{translate(locale, 'xwhmMonitoring.serverInformation.accountLimitVerification')}</span>
                     <StatusBadge
                       tone={id.observedLimits.status === 'verified' ? 'ok' : id.observedLimits.status === 'gaps' ? 'warn' : 'neutral'}
                       label={stateLabel(locale, id.observedLimits.status)}
@@ -218,12 +218,12 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
             </Card>
 
             <Card>
-              <CardHeader title={pick(locale, 'TLS certificates & services', 'شهادات TLS والخدمات')} />
+              <CardHeader title={translate(locale, 'xwhmMonitoring.serverInformation.tlsCertificatesServices')} />
               <CardBody className="space-y-4">
                 {(info?.certificates ?? []).length > 0 && (
                   <div className="space-y-2">
                     <h3 className="text-[13px] font-semibold text-text">
-                      {pick(locale, 'Listener certificates', 'شهادات المنفذ')}
+                      {translate(locale, 'xwhmMonitoring.serverInformation.listenerCertificates')}
                     </h3>
                     {(info?.certificates ?? []).map((cert, idx) => (
                       <div key={idx} className="rounded-control border border-line bg-subtle p-3 flex flex-wrap items-center justify-between gap-2">

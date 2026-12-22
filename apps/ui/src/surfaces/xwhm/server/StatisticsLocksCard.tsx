@@ -3,7 +3,7 @@ import { Button, Card, CardBody, CardHeader, ErrorState, Field, LiveFormNotice, 
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { ENGINE_NAMES, STATISTICS_ENGINES, type StatisticsEngine } from '../monitoring/WebStatisticsSection.tsx'
+import { ENGINE_NAMES, STATISTICS_ENGINES, type StatisticsEngine } from '../monitoring/types.ts'
 import { extractErrorInfo } from './shared.tsx'
 import './messages.ts'
 

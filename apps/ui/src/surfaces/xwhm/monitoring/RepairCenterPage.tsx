@@ -14,10 +14,9 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type {
   ConfigurationHealthView,
   RepairDiagnostic,
@@ -26,6 +25,7 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export default function RepairCenterPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -92,7 +92,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         body,
       )
       pushToast({
-        title: pick(locale, 'Repair job submitted', 'تم إرسال مهمة الإصلاح'),
+        title: translate(locale, 'xwhmMonitoring.repairCenter.repairJobSubmitted'),
         description: res.job?.referenceCode ?? res.job?.id,
         tone: 'ok',
       })
@@ -100,7 +100,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
       scanAll()
     } catch (err) {
       pushToast({
-        title: pick(locale, 'Repair submission failed', 'تعذّر بدء الإصلاح'),
+        title: translate(locale, 'xwhmMonitoring.repairCenter.repairSubmissionFailed'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
@@ -122,14 +122,14 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         confirmation: 'REPAIR CONFIGURATION',
       })
       pushToast({
-        title: pick(locale, 'Configuration file repaired', 'تم إصلاح ملف الإعدادات'),
+        title: translate(locale, 'xwhmMonitoring.repairCenter.configurationFileRepaired'),
         description: target.path,
         tone: 'ok',
       })
       configResource.reload()
     } catch (err) {
       pushToast({
-        title: pick(locale, 'Could not repair the file', 'تعذّر إصلاح الملف'),
+        title: translate(locale, 'xwhmMonitoring.repairCenter.couldNotRepairFile'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
@@ -141,7 +141,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
   const diagColumns = useMemo<DataTableColumn<RepairDiagnostic>[]>(() => [
     {
       id: 'id',
-      header: pick(locale, 'Diagnostic', 'التشخيص'),
+      header: translate(locale, 'xwhmMonitoring.repairCenter.diagnostic'),
       cell: (row) => (
         <div className="min-w-0">
           <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
@@ -159,7 +159,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.state === 'ok' ? 'ok' : row.state === 'problem' ? 'bad' : 'neutral'}
-          label={row.state === 'ok' ? pick(locale, 'Healthy', 'سليم') : row.state === 'problem' ? pick(locale, 'Problem', 'مشكلة') : t('states.unavailable')}
+          label={row.state === 'ok' ? translate(locale, 'xwhmMonitoring.common.healthy') : row.state === 'problem' ? translate(locale, 'xwhmMonitoring.common.problem') : t('states.unavailable')}
         />
       ),
       sortValue: (row) => row.state,
@@ -167,7 +167,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
     },
     {
       id: 'cause',
-      header: pick(locale, 'Finding', 'النتيجة'),
+      header: translate(locale, 'xwhmMonitoring.repairCenter.finding'),
       cell: (row) => <span className="text-[13px] leading-[20px] text-text-2">{row.cause}</span>,
       mobileRole: 'secondary',
     },
@@ -188,7 +188,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               trailingIcon={<ExternalLink className="size-3.5" />}
               onClick={() => navigate(row.repair.href!)}
             >
-              {pick(locale, 'Open workflow', 'فتح المسار')}
+              {translate(locale, 'xwhmMonitoring.repairCenter.openWorkflow')}
             </Button>
           )
         }
@@ -201,7 +201,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               void openRepairPreview(row)
             }}
           >
-            {pick(locale, 'Preview & repair', 'معاينة وإصلاح')}
+            {translate(locale, 'xwhmMonitoring.repairCenter.previewRepair')}
           </Button>
         )
       },
@@ -211,7 +211,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
   const driftColumns = useMemo<DataTableColumn<ConfigurationHealthView['targets'][number]>[]>(() => [
     {
       id: 'path',
-      header: pick(locale, 'Managed file path', 'مسار الملف المدار'),
+      header: translate(locale, 'xwhmMonitoring.repairCenter.managedFilePath'),
       cell: (row) => (
         <span className="font-mono text-[13px] text-text break-all">
           <Bdi>{row.path}</Bdi>
@@ -222,7 +222,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
     },
     {
       id: 'reason',
-      header: pick(locale, 'Drift reason', 'سبب الانحراف'),
+      header: translate(locale, 'xwhmMonitoring.repairCenter.driftReason'),
       cell: (row) => <StatusBadge tone="warn" label={row.reason} />,
       mobileRole: 'metric',
     },
@@ -239,7 +239,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
           disabled={!configResource.data?.canRepair || repairingToken !== null}
           onClick={() => { void handleRepairConfigTarget(row) }}
         >
-          {pick(locale, 'Repair file', 'إصلاح الملف')}
+          {translate(locale, 'xwhmMonitoring.repairCenter.repairFile')}
         </Button>
       ),
     },
@@ -258,14 +258,14 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               tone={problemCount > 0 ? 'bad' : 'ok'}
               label={
                 problemCount > 0
-                  ? pick(locale, '{count} issues detected', 'تم رصد {count} مشكلات').replace('{count}', formatNumber(problemCount, locale))
-                  : pick(locale, 'System clean', 'النظام سليم')
+                  ? translate(locale, 'xwhmMonitoring.repairCenter.countIssuesDetected').replace('{count}', formatNumber(problemCount, locale))
+                  : translate(locale, 'xwhmMonitoring.repairCenter.systemClean')
               }
             />
           ) : undefined
         }
         primaryAction={{
-          label: pick(locale, 'Scan now', 'فحص الآن'),
+          label: translate(locale, 'xwhmMonitoring.repairCenter.scanNow'),
           icon: <RefreshCw className="size-4" />,
           disabled: diagResource.loading || configResource.loading,
           onClick: scanAll,
@@ -276,7 +276,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'system',
-            label: pick(locale, 'Package & service diagnostics', 'تشخيص الحزم والخدمات'),
+            label: translate(locale, 'xwhmMonitoring.repairCenter.packageServiceDiagnostics'),
             content: (
               <div className="space-y-4">
                 {diagResource.error && (
@@ -309,7 +309,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
           },
           {
             value: 'configuration',
-            label: pick(locale, 'Configuration drift', 'انحراف الإعدادات'),
+            label: translate(locale, 'xwhmMonitoring.repairCenter.configurationDrift'),
             content: (
               <div className="space-y-4">
                 {configResource.error && (
@@ -324,10 +324,10 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                   <>
                     <Card>
                       <CardHeader
-                        title={pick(locale, 'Generation & config tests', 'الجيل واختبارات الإعدادات')}
+                        title={translate(locale, 'xwhmMonitoring.repairCenter.generationConfigTests')}
                         subtitle={
                           configResource.data.generation
-                            ? pick(locale, 'Generation #{id} · {files} managed files', 'الجيل #{id} · {files} ملفًا مدارًا')
+                            ? translate(locale, 'xwhmMonitoring.repairCenter.generationIdFilesManagedFiles')
                                 .replace('{id}', formatNumber(configResource.data.generation.id, locale))
                                 .replace('{files}', formatNumber(configResource.data.managedFiles ?? 0, locale))
                             : undefined
@@ -360,8 +360,8 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                       columns={driftColumns}
                       getRowId={(r) => r.token}
                       getRowLabel={(r) => r.path}
-                      emptyTitle={pick(locale, 'No configuration drift', 'لا يوجد انحراف في الإعدادات')}
-                      emptyDescription={pick(locale, 'All managed files match the active generation.', 'جميع الملفات المدارة مطابقة للجيل النشط.')}
+                      emptyTitle={translate(locale, 'xwhmMonitoring.repairCenter.noConfigurationDrift')}
+                      emptyDescription={translate(locale, 'xwhmMonitoring.repairCenter.allManagedFilesMatchActive')}
                       pageSize={25}
                     />
                   </>
@@ -397,7 +397,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                 void handleRunRepair()
               }}
             >
-              {pick(locale, 'Run repair', 'تنفيذ الإصلاح')}
+              {translate(locale, 'xwhmMonitoring.repairCenter.runRepair')}
             </Button>
           </>
         }
@@ -412,10 +412,10 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               <div className="flex flex-wrap gap-2">
                 <StatusBadge
                   tone={previewData.state === 'ready' ? 'ok' : 'warn'}
-                  label={previewData.state === 'ready' ? pick(locale, 'Preview ready', 'المعاينة جاهزة') : (previewData.reason ? stateLabel(locale, previewData.reason) : t('states.unavailable'))}
+                  label={previewData.state === 'ready' ? translate(locale, 'xwhmMonitoring.repairCenter.previewReady') : (previewData.reason ? stateLabel(locale, previewData.reason) : t('states.unavailable'))}
                 />
                 <span className="text-muted">
-                  {pick(locale, 'Install: {i} · Configure: {c} · Remove: {r}', 'تثبيت: {i} · ضبط: {c} · إزالة: {r}')
+                  {translate(locale, 'xwhmMonitoring.repairCenter.installIConfigureCRemove')
                     .replace('{i}', formatNumber(previewData.counts.install, locale))
                     .replace('{c}', formatNumber(previewData.counts.configure, locale))
                     .replace('{r}', formatNumber(previewData.counts.remove, locale))}
@@ -425,7 +425,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               {previewData.remove.length > 0 && (
                 <div className="rounded-control border border-bad-line bg-bad-soft p-3 space-y-2">
                   <div className="font-semibold text-bad">
-                    {pick(locale, 'This repair removes these packages', 'يزيل هذا الإصلاح هذه الحزم')}
+                    {translate(locale, 'xwhmMonitoring.repairCenter.repairRemovesPackages')}
                   </div>
                   <div className="font-mono text-[12px] text-text break-all">
                     <Bdi>{previewData.remove.join(', ')}</Bdi>

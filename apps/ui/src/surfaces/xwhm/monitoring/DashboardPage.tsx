@@ -15,13 +15,13 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import AdminHome from '../AdminHome.tsx'
-import { pick } from './i18n.ts'
 import type { ServerOverviewPayload, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface ResellerAccountsResponse {
   readonly accounts?: readonly {
@@ -65,12 +65,12 @@ export default function DashboardPage(props: WorkspacePageProps) {
       const result = await apiPost<{ status?: string; generationId?: number; verificationRequired?: boolean }>('/api/reconcile', { force: true })
       if (result?.verificationRequired) {
         pushToast({
-          title: pick(locale, 'Reconcile outcome requires verification', 'نتيجة المواءمة تحتاج تحققًا'),
+          title: translate(locale, 'xwhmMonitoring.dashboard.reconcileOutcomeRequiresVerification'),
           tone: 'warn',
         })
       } else {
         pushToast({
-          title: pick(locale, 'Configuration reconciled', 'تمت مواءمة الإعدادات'),
+          title: translate(locale, 'xwhmMonitoring.dashboard.configurationReconciled'),
           description: result?.status ? String(result.status) : undefined,
           tone: 'ok',
         })
@@ -78,7 +78,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
       overview.reload()
     } catch (err) {
       pushToast({
-        title: pick(locale, 'Reconcile failed', 'تعذّرت المواءمة'),
+        title: translate(locale, 'xwhmMonitoring.dashboard.reconcileFailed'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
@@ -93,14 +93,14 @@ export default function DashboardPage(props: WorkspacePageProps) {
     try {
       await apiPost('/api/server/ssl/autossl/run', {})
       pushToast({
-        title: pick(locale, 'AutoSSL run queued', 'تمت جدولة تشغيل AutoSSL'),
+        title: translate(locale, 'xwhmMonitoring.dashboard.autosslRunQueued'),
         tone: 'ok',
       })
       overview.reload()
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
       pushToast({
-        title: pick(locale, 'AutoSSL request failed', 'تعذّر طلب AutoSSL'),
+        title: translate(locale, 'xwhmMonitoring.dashboard.autosslRequestFailed'),
         description: msg,
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
@@ -147,26 +147,26 @@ export default function DashboardPage(props: WorkspacePageProps) {
       return [
         {
           id: 'accounts',
-          label: pick(locale, 'Owned accounts', 'الحسابات المملوكة'),
+          label: translate(locale, 'xwhmMonitoring.dashboard.ownedAccounts'),
           value: formatNumber(accounts.length, locale),
         },
         {
           id: 'active',
-          label: pick(locale, 'Active accounts', 'الحسابات النشطة'),
+          label: translate(locale, 'xwhmMonitoring.common.activeAccounts'),
           value: formatNumber(activeCount, locale),
           badge: { tone: 'ok', label: t('common.active') },
         },
         {
           id: 'suspended',
-          label: pick(locale, 'Suspended accounts', 'الحسابات الموقوفة'),
+          label: translate(locale, 'xwhmMonitoring.dashboard.suspendedAccounts'),
           value: formatNumber(suspendedCount, locale),
-          badge: suspendedCount > 0 ? { tone: 'warn', label: pick(locale, 'Review', 'مراجعة') } : undefined,
+          badge: suspendedCount > 0 ? { tone: 'warn', label: translate(locale, 'xwhmMonitoring.dashboard.review') } : undefined,
         },
         {
           id: 'scope',
-          label: pick(locale, 'Access scope', 'نطاق الصلاحية'),
-          value: pick(locale, 'Reseller', 'موزّع'),
-          badge: { tone: 'info', label: pick(locale, 'Delegated', 'مفوّض') },
+          label: translate(locale, 'xwhmMonitoring.dashboard.accessScope'),
+          value: translate(locale, 'xwhmMonitoring.dashboard.reseller'),
+          badge: { tone: 'info', label: translate(locale, 'xwhmMonitoring.dashboard.delegated') },
         },
       ]
     }
@@ -187,15 +187,15 @@ export default function DashboardPage(props: WorkspacePageProps) {
       driftCount === null
         ? t('states.unavailable')
         : driftCount === 0
-          ? pick(locale, 'Clean', 'متطابق')
-          : pick(locale, '{count} drifted', '{count} منحرف').replace('{count}', formatNumber(driftCount, locale))
+          ? translate(locale, 'xwhmMonitoring.dashboard.clean')
+          : translate(locale, 'xwhmMonitoring.dashboard.countDrifted').replace('{count}', formatNumber(driftCount, locale))
 
     return [
       {
         id: 'cpu-load',
-        label: pick(locale, 'Load average (1m)', 'متوسط الحمل (1 د)'),
+        label: translate(locale, 'xwhmMonitoring.common.loadAverage1m'),
         value: load1 !== undefined ? formatNumber(load1, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—',
-        helper: cores !== undefined ? pick(locale, '{cores} CPU cores', '{cores} نواة معالج').replace('{cores}', formatNumber(cores, locale)) : t('states.unavailable'),
+        helper: cores !== undefined ? translate(locale, 'xwhmMonitoring.dashboard.coresCpuCores').replace('{cores}', formatNumber(cores, locale)) : t('states.unavailable'),
         badge:
           load1 !== undefined && cores
             ? {
@@ -207,7 +207,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
       },
       {
         id: 'memory',
-        label: pick(locale, 'Memory usage', 'استخدام الذاكرة'),
+        label: translate(locale, 'xwhmMonitoring.common.memoryUsage'),
         value: memPct !== null ? formatPercent(memPct, locale, 1) : '—',
         helper:
           memUsed !== undefined && memTotal !== undefined
@@ -218,7 +218,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
       },
       {
         id: 'disk',
-        label: pick(locale, 'Root disk', 'القرص الرئيسي'),
+        label: translate(locale, 'xwhmMonitoring.dashboard.rootDisk'),
         value: diskPct !== null ? formatPercent(diskPct, locale, 1) : '—',
         helper: disk ? (
           <span>
@@ -229,10 +229,10 @@ export default function DashboardPage(props: WorkspacePageProps) {
       },
       {
         id: 'drift',
-        label: pick(locale, 'Config drift', 'انحراف الإعدادات'),
+        label: translate(locale, 'xwhmMonitoring.dashboard.configDrift'),
         value: driftCount !== null ? formatNumber(driftCount, locale) : '—',
         helper: data?.generationId !== null && data?.generationId !== undefined
-          ? pick(locale, 'Generation #{id}', 'الجيل #{id}').replace('{id}', formatNumber(data.generationId, locale))
+          ? translate(locale, 'xwhmMonitoring.common.generationId').replace('{id}', formatNumber(data.generationId, locale))
           : t('states.unavailable'),
         badge: { tone: driftTone, label: driftLabel },
       },
@@ -241,7 +241,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
   const primaryAction = useMemo(
     () => ({
-      label: pick(locale, 'Create account', 'إنشاء حساب'),
+      label: translate(locale, 'xwhmMonitoring.dashboard.createAccount'),
       onClick: () => navigate('/whm/accounts/new'),
     }),
     [locale, navigate],
@@ -263,7 +263,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
     if (isRoot) {
       items.push({
         id: 'reconcile',
-        label: pick(locale, 'Reconcile configuration', 'مواءمة الإعدادات'),
+        label: translate(locale, 'xwhmMonitoring.dashboard.reconcileConfiguration'),
         icon: <Wrench className="size-4" />,
         disabled: reconciling,
         onSelect: () => { void handleReconcile() },
@@ -309,19 +309,19 @@ export default function DashboardPage(props: WorkspacePageProps) {
       {!isRoot ? (
         <Card>
           <CardHeader
-            title={pick(locale, 'Reseller workspace', 'مساحة عمل الموزّع')}
-            subtitle={pick(locale, 'Manage delegated accounts, plans, and DNS zones within your reseller allocation.', 'إدارة الحسابات والخطط ومناطق DNS المفوّضة ضمن حصتك.')}
+            title={translate(locale, 'xwhmMonitoring.dashboard.resellerWorkspace')}
+            subtitle={translate(locale, 'xwhmMonitoring.dashboard.manageDelegatedAccountsPlansDns')}
           />
           <CardBody>
             <div className="flex flex-wrap gap-3">
               <Button variant="primary" onClick={() => navigate('/whm/accounts')}>
-                {pick(locale, 'View accounts', 'عرض الحسابات')}
+                {translate(locale, 'xwhmMonitoring.dashboard.viewAccounts')}
               </Button>
               <Button variant="secondary" onClick={() => navigate('/whm/plans')}>
-                {pick(locale, 'Manage plans', 'إدارة الخطط')}
+                {translate(locale, 'xwhmMonitoring.dashboard.managePlans')}
               </Button>
               <Button variant="secondary" onClick={() => navigate('/whm/support')}>
-                {pick(locale, 'Support summary', 'ملخص الدعم')}
+                {translate(locale, 'xwhmMonitoring.dashboard.supportSummary')}
               </Button>
             </div>
           </CardBody>
@@ -330,7 +330,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card>
             <CardHeader
-              title={pick(locale, 'Services status', 'حالة الخدمات')}
+              title={translate(locale, 'xwhmMonitoring.dashboard.servicesStatus')}
               subtitle={
                 data.hostname || host?.system ? (
                   <span className="inline-flex flex-wrap items-center gap-x-2">
@@ -344,15 +344,15 @@ export default function DashboardPage(props: WorkspacePageProps) {
               }
               actions={
                 <Button variant="ghost" size="sm" onClick={() => navigate('/whm/services')}>
-                  {pick(locale, 'Manage services', 'إدارة الخدمات')}
+                  {translate(locale, 'xwhmMonitoring.dashboard.manageServices')}
                 </Button>
               }
             />
             <CardBody>
               {!data.services || data.services.length === 0 ? (
                 <EmptyState
-                  title={pick(locale, 'No host service probe', 'لا تتوفر قراءة للخدمات')}
-                  description={pick(locale, 'Connect the host agent to inspect live systemd units.', 'اربط وكيل الخادم لفحص وحدات systemd المباشرة.')}
+                  title={translate(locale, 'xwhmMonitoring.dashboard.noHostServiceProbe')}
+                  description={translate(locale, 'xwhmMonitoring.dashboard.connectHostAgentInspectLive')}
                 />
               ) : (
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
@@ -375,10 +375,10 @@ export default function DashboardPage(props: WorkspacePageProps) {
                           !svc.checked
                             ? t('common.unknown')
                             : !svc.installed
-                              ? pick(locale, 'Not installed', 'غير مثبّت')
+                              ? translate(locale, 'xwhmMonitoring.dashboard.notInstalled')
                               : svc.active
                                 ? t('common.active')
-                                : pick(locale, 'Inactive', 'متوقف')
+                                : translate(locale, 'xwhmMonitoring.dashboard.inactive')
                         }
                       />
                     </div>
@@ -390,11 +390,11 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={pick(locale, 'Configuration & drift', 'الإعدادات والانحراف')}
+              title={translate(locale, 'xwhmMonitoring.dashboard.configurationDrift')}
               subtitle={
                 data.driftCheckedAt ? (
                   <span data-ds-ts="true">
-                    {pick(locale, 'Checked', 'آخر فحص')}: <Bdi>{formatDateTime(data.driftCheckedAt, locale)}</Bdi>
+                    {translate(locale, 'xwhmMonitoring.dashboard.checked')}: <Bdi>{formatDateTime(data.driftCheckedAt, locale)}</Bdi>
                   </span>
                 ) : undefined
               }
@@ -406,14 +406,14 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   loading={reconciling}
                   onClick={() => { void handleReconcile() }}
                 >
-                  {pick(locale, 'Reconcile', 'مواءمة')}
+                  {translate(locale, 'xwhmMonitoring.dashboard.reconcile')}
                 </Button>
               }
             />
             <CardBody className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="rounded-control border border-line bg-subtle p-3">
-                  <div className="text-[12px] leading-[18px] text-muted">{pick(locale, 'Active generation', 'الجيل النشط')}</div>
+                  <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.activeGeneration')}</div>
                   <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
                     {data.generationId !== null ? `#${formatNumber(data.generationId, locale)}` : '—'}
                   </div>
@@ -424,7 +424,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   )}
                 </div>
                 <div className="rounded-control border border-line bg-subtle p-3">
-                  <div className="text-[12px] leading-[18px] text-muted">{pick(locale, 'Rollback target', 'نقطة الاسترجاع')}</div>
+                  <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.rollbackTarget')}</div>
                   <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
                     {data.rollbackGenerationId !== null ? `#${formatNumber(data.rollbackGenerationId, locale)}` : '—'}
                   </div>
@@ -432,18 +432,18 @@ export default function DashboardPage(props: WorkspacePageProps) {
                     {data.driftCount === null
                       ? t('states.unavailable')
                       : data.driftCount === 0
-                        ? pick(locale, 'Zero drifted files', 'لا توجد ملفات منحرفة')
-                        : pick(locale, '{count} files differ from generation', '{count} ملفات تختلف عن الجيل').replace('{count}', formatNumber(data.driftCount, locale))}
+                        ? translate(locale, 'xwhmMonitoring.dashboard.zeroDriftedFiles')
+                        : translate(locale, 'xwhmMonitoring.dashboard.countFilesDifferGeneration').replace('{count}', formatNumber(data.driftCount, locale))}
                   </div>
                 </div>
               </div>
 
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => navigate('/whm/monitoring/repair')}>
-                  {pick(locale, 'Open repair center', 'فتح مركز الإصلاح')}
+                  {translate(locale, 'xwhmMonitoring.dashboard.openRepairCenter')}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => navigate('/whm/monitoring/health')}>
-                  {pick(locale, 'Server health', 'صحة الخادم')}
+                  {translate(locale, 'xwhmMonitoring.common.serverHealth')}
                 </Button>
               </div>
             </CardBody>
@@ -451,7 +451,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={pick(locale, 'AutoSSL & account limits', 'شهادات AutoSSL وحدود الحسابات')}
+              title={translate(locale, 'xwhmMonitoring.dashboard.autosslAccountLimits')}
               actions={
                 <Button
                   variant="secondary"
@@ -462,7 +462,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                     void handleRunAutoSsl()
                   }}
                 >
-                  {pick(locale, 'Run AutoSSL', 'تشغيل AutoSSL')}
+                  {translate(locale, 'xwhmMonitoring.dashboard.runAutossl')}
                 </Button>
               }
             />
@@ -470,19 +470,19 @@ export default function DashboardPage(props: WorkspacePageProps) {
               <div className="rounded-control border border-line bg-subtle p-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-[14px] leading-[22px] font-medium text-text">
-                    {pick(locale, 'AutoSSL scheduler', 'مجدول AutoSSL')}
+                    {translate(locale, 'xwhmMonitoring.dashboard.autosslScheduler')}
                   </div>
                   <div className="text-[12px] leading-[18px] text-muted" data-ds-ts="true">
                     {data.autoSsl?.nextRunAt ? (
                       <>
-                        {pick(locale, 'Next run', 'التشغيل القادم')}: <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi>
+                        {translate(locale, 'xwhmMonitoring.dashboard.nextRun')}: <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi>
                       </>
                     ) : data.autoSsl?.lastRunAt ? (
                       <>
-                        {pick(locale, 'Last run', 'آخر تشغيل')}: <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi>
+                        {translate(locale, 'xwhmMonitoring.common.lastRun')}: <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi>
                       </>
                     ) : (
-                      pick(locale, 'No scheduled run recorded', 'لا يوجد تشغيل مجدول مسجل')
+                      translate(locale, 'xwhmMonitoring.dashboard.noScheduledRunRecorded')
                     )}
                   </div>
                 </div>
@@ -500,10 +500,10 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
               {data.certificates !== null && data.certificates > 0 && (
                 <div className="text-[13px] leading-[20px] text-text-2">
-                  {pick(locale, '{count} TLS certificates tracked', 'يتم تتبع {count} شهادة TLS').replace('{count}', formatNumber(data.certificates, locale))}
+                  {translate(locale, 'xwhmMonitoring.dashboard.countTlsCertificatesTracked').replace('{count}', formatNumber(data.certificates, locale))}
                   {' · '}
                   <Button variant="ghost" size="sm" onClick={() => navigate('/whm/ssl')}>
-                    {pick(locale, 'View SSL/TLS', 'عرض SSL/TLS')}
+                    {translate(locale, 'xwhmMonitoring.dashboard.viewSslTls')}
                   </Button>
                 </div>
               )}
@@ -512,18 +512,18 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={pick(locale, 'Recent audit log', 'أحدث سجلات التدقيق')}
+              title={translate(locale, 'xwhmMonitoring.dashboard.recentAuditLog')}
               actions={
                 <Button variant="ghost" size="sm" onClick={() => navigate('/whm/audit')}>
-                  {pick(locale, 'View all', 'عرض الكل')}
+                  {translate(locale, 'xwhmMonitoring.dashboard.viewAll')}
                 </Button>
               }
             />
             <CardBody>
               {data.recentAudit.length === 0 ? (
                 <EmptyState
-                  title={pick(locale, 'No recent audit events', 'لا توجد أحداث تدقيق حديثة')}
-                  description={pick(locale, 'Administrative actions will appear here.', 'ستظهر الإجراءات الإدارية هنا.')}
+                  title={translate(locale, 'xwhmMonitoring.dashboard.noRecentAuditEvents')}
+                  description={translate(locale, 'xwhmMonitoring.dashboard.administrativeActionsAppearHere')}
                 />
               ) : (
                 <div className="space-y-2">
