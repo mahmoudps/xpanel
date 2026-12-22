@@ -92,7 +92,7 @@ export function PanelAddress({ host, onChanged }: { readonly host: PanelBindingV
             </div>
           }
         >
-          {deadline && <p data-ds-ts="true">{t('xwhmSecurity.panelAddress.withoutConfirmationPreviousAddressReturns')} <Bdi>{formatTs(deadline)}</Bdi></p>}
+          {deadline && <p data-ds-ts="true">{t('xwhmSecurity.panelAddress.withoutConfirmationPreviousAddressReturns')} <Bdi className="whitespace-nowrap">{formatTs(deadline)}</Bdi></p>}
           <p>{t('xwhmSecurity.panelAddress.openXwhmNewAddressSign')}</p>
           {applied && <a className="inline-flex min-h-10 items-center font-medium text-accent" href={`${applied.origins.xwhm}/security/panel-access`}><Bdi>{applied.origins.xwhm}</Bdi></a>}
         </ConfirmationBand>
