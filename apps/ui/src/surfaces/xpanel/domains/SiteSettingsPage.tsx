@@ -77,7 +77,7 @@ function quotaHint(quota: SiteSettingsResponse['quota'], saved: LimitValue, loca
   if (quota.state !== 'ready') return translate(locale, 'xpanelDomains.siteSettings.quotaUnavailable')
   if ((quota.limitMb ?? 'unlimited') !== saved) return translate(locale, 'xpanelDomains.siteSettings.quotaNotApplied')
   if (quota.usedBytes == null) return translate(locale, 'xpanelDomains.siteSettings.quotaReady')
-  return `${translate(locale, 'xpanelDomains.siteSettings.quotaUsed')} \u2068${formatBytes(quota.usedBytes, locale)}\u2069`
+  return `${translate(locale, 'xpanelDomains.siteSettings.quotaUsed')} ${formatBytes(quota.usedBytes, locale)}`
 }
 
 /**
@@ -554,20 +554,21 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                     </Field>
                   </div>
 
-                  <Switch
-                    label={t('xpanelDomains.siteSettings.unlimitedQuotaLabel')}
-                    checked={unlimitedQuota}
-                    onCheckedChange={setUnlimitedQuota}
-                    disabled={isAlias || saving || (unlimitedQuota && siteDetail?.quota.state !== 'ready')}
-                  />
-
-                  <Switch
-                    label={t('xpanelDomains.siteSettings.visitorLogLabel')}
-                    description={t('xpanelDomains.siteSettings.visitorLogDesc')}
-                    checked={recordVisitorLog}
-                    onCheckedChange={setRecordVisitorLog}
-                    disabled={isAlias || saving}
-                  />
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <Switch
+                      label={t('xpanelDomains.siteSettings.unlimitedQuotaLabel')}
+                      checked={unlimitedQuota}
+                      onCheckedChange={setUnlimitedQuota}
+                      disabled={isAlias || saving || (unlimitedQuota && siteDetail?.quota.state !== 'ready')}
+                    />
+                    <Switch
+                      label={t('xpanelDomains.siteSettings.visitorLogLabel')}
+                      description={t('xpanelDomains.siteSettings.visitorLogDesc')}
+                      checked={recordVisitorLog}
+                      onCheckedChange={setRecordVisitorLog}
+                      disabled={isAlias || saving}
+                    />
+                  </div>
 
                   <Field label={t('xpanelDomains.siteSettings.stoppedMessageLabel')}>
                     {({ id }) => (
@@ -1079,7 +1080,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
               </div>
               <div className="space-y-1">
                 <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.common.docRoot')}</span>
-                <div className="text-[13px] leading-[20px] font-mono text-text-2 truncate">
+                <div className="text-[13px] leading-[22px] font-mono text-text-2 truncate">
                   <Bdi>{selectedDomain.docRoot}</Bdi>
                 </div>
               </div>

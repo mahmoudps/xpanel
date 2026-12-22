@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -142,12 +142,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Bdi>
       ),
     },
+  ], [locale])
+
+  const rowActions = useMemo<readonly RowAction<DestinationRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'delete',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -160,7 +160,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t, canEdit])
+  ], [t, canEdit])
 
   const stats = useMemo<StatItem[]>(() => {
     if (!view) return []
@@ -227,6 +227,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           <DataTable
             rows={destinations}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.address}
             getRowLabel={row => row.address}
             searchable={destinations.length > 5}

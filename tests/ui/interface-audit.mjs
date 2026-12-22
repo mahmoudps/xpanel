@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 import { completeReply } from './fixtures/reply-data.mjs'
-import { records } from './fixtures/reply-records.mjs'
+import { pluginIcon, records } from './fixtures/reply-records.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json'), 'utf8'))
@@ -112,7 +112,7 @@ async function completeReads(ctx, base, surface, mode) {
       return route.fallback()
     }
     // The generated records have no files on the server: their pictures and icons are one plain picture.
-    if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: PICTURE })
+    if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: pluginIcon(url.pathname) ?? PICTURE })
     const call = url.pathname + url.search
     const key = `${surface} ${call}`
     try {
@@ -476,25 +476,12 @@ const UNCONVERTED = {
   'xpanel/databases': `/databases/phpmyadmin /databases/mariadb /databases/insights /databases/remote-access /databases/postgresql
     /databases/phppgadmin`,
   'xwhm/monitoring': `/whm/monitoring/processes`,
-  'xwhm/mail': `/whm/email/monitor /whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
-    /whm/email/delivery /whm/email/outbound /whm/email/spam /whm/email/quality /whm/email/routing /whm/email/relay
-    /whm/email/server /whm/email/maintenance /whm/email/bcc /whm/email/marketing`,
-  'xwhm/software': `/whm/databases /whm/databases/users /whm/databases/phpmyadmin /whm/databases/tuning /whm/databases/processes
-    /whm/databases/servers /whm/databases/upgrade /whm/databases/redis /whm/databases/mongodb /whm/software/php
-    /whm/software/runtimes /whm/software/catalog /whm/software/site-software /whm/software/modules
-    /whm/software/addon-services /whm/software/containers /whm/software/containers/engine /whm/software/updates
-    /whm/software/deployments /whm/software/application-projects /whm/software/composer`,
   'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
     /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
     /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
     /whm/security/sign-in`,
-  'xwhm/server': `/whm/backups /whm/backups/destinations /whm/backups/restore /whm/backups/files /whm/transfers
-    /whm/transfers/convert-addon /whm/transfers/server /whm/server/terminal /whm/server/file-sharing
-    /whm/server/setup /whm/server/networking /whm/server/ips /whm/server/trusted-proxies /whm/server/cron
-    /whm/server/nodes /whm/server/role /whm/server/tuning /whm/server/assistant /whm/server/upgrade
-    /whm/panel/settings /whm/panel/branding /whm/panel/data /whm/panel/languages /whm/panel/notifications /whm/panel/integrations
-    /whm/panel/whmcs /whm/panel/api-tokens /whm/panel/developer /whm/preferences`,
+  'xwhm/server': `/whm/panel/api-tokens`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview

@@ -202,7 +202,10 @@ export function ToastProvider({ children }: { readonly children: ReactNode }) {
       return
     }
     uncover(act.current.control, region.current)
-    const focused = (event: FocusEvent) => uncover(event.target as Element, region.current)
+    // Only for the keyboard: a page that moves between the press and the release of a pointer loses the click.
+    const focused = ({ target }: FocusEvent) => {
+      if (target instanceof Element && target.matches(':focus-visible')) uncover(target, region.current)
+    }
     document.addEventListener('focusin', focused)
     return () => {
       document.removeEventListener('focusin', focused)

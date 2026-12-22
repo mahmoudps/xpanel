@@ -10,6 +10,7 @@ import {
   CodeBlock,
   ConfirmDialog,
   DataTable,
+  DateCell,
   ErrorState,
   Field,
   Input,
@@ -23,6 +24,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -206,6 +208,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const { targetVersion } = targetForm.values
   const setTargetVersion = (value: string) => targetForm.set('targetVersion', value)
 
+  const [tab, setTab] = useState('channel')
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [runningPreflight, setRunningPreflight] = useState(false)
   const [preflightOutput, setPreflightOutput] = useState<string | ParsedErrorInfo | null>(null)
@@ -378,7 +381,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         sortValue: (row) => row.id,
         cell: (row) => (
           <div className="flex items-center gap-2">
-            <span className="font-mono font-medium"><Bdi>#{formatCount(row.id, locale)}</Bdi></span>
+            <span className="font-mono font-medium"><Bdi>#{row.id}</Bdi></span>
             {activeGenerationId === row.id ? (
               <StatusBadge tone="ok" label={translate(locale, 'common.active')} />
             ) : null}
@@ -401,14 +404,16 @@ export default function UpgradePage(props: WorkspacePageProps) {
         header: translate(locale, 'xwhmServer.common.created'),
         mobileRole: 'secondary',
         sortValue: (row) => row.createdAt,
-        cell: (row) => <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>,
+        cell: (row) => <DateCell>{formatTimestamp(row.createdAt, locale)}</DateCell>,
       },
-      {
-        id: 'actions',
-        header: t('common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => {
+    ],
+    [activeGenerationId, locale],
+  )
+
+  const generationActions: readonly RowAction<GenerationRow>[] = [
+    {
+      id: 'rollback',
+      action: (row) => {
           const eligible = Array.isArray(generations?.rollbackEligibleGenerationIds)
             ? generations.rollbackEligibleGenerationIds.includes(row.id)
             : row.id !== activeGenerationId && (row.status === 'tested' || row.status === 'retired' || row.status === 'succeeded')
@@ -424,10 +429,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
             </Button>
           )
         },
-      },
-    ],
-    [activeGenerationId, generations, locale, t],
-  )
+    },
+  ]
 
   return (
     <div className="space-y-6">
@@ -442,12 +445,12 @@ export default function UpgradePage(props: WorkspacePageProps) {
             )}
           </span>
         )}
-        primaryAction={{
+        primaryAction={tab === 'channel' ? {
           label: translate(locale, 'xwhmServer.upgrade.saveUpdatePreferences'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePrefs(),
           disabled: loading || savingPrefs || !prefs,
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'reconcile',
@@ -493,7 +496,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
               {
                 id: 'current-gen',
                 label: translate(locale, 'xwhmServer.upgrade.activeGeneration'),
-                value: activeGenerationId != null ? `#${formatCount(activeGenerationId, locale)}` : '—',
+                value: activeGenerationId != null ? `#${activeGenerationId}` : '—',
                 helper: upgradePlan?.current?.version,
               },
               {
@@ -531,7 +534,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
           />
 
           <Tabs
-            defaultValue="channel"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'channel',
@@ -544,49 +548,49 @@ export default function UpgradePage(props: WorkspacePageProps) {
                     />
                     <CardBody className="ds-form">
                       <LiveFormNotice form={prefsForm} />
-                      <Field label={translate(locale, 'xwhmServer.upgrade.releasesTakeAutomatically')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={tier}
-                            onValueChange={(v) => setTier(v as UpdateTier)}
-                            options={tierOptions}
-                          />
-                        )}
-                      </Field>
-
-                      <Field label={translate(locale, 'xwhmServer.upgrade.updateDeliveryMode')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={updatesMode}
-                            onValueChange={(v) => setUpdatesMode(v as 'automatic' | 'manual')}
-                            options={[
-                              { value: 'manual', label: translate(locale, 'xwhmServer.upgrade.manualStartEachUpgrade') },
-                              { value: 'automatic', label: translate(locale, 'xwhmServer.upgrade.automaticUpdaterTime') },
-                            ]}
-                          />
-                        )}
-                      </Field>
-
-                      <Field
-                        label={translate(locale, 'xwhmServer.upgrade.majorUpgradeDelayDays')}
-                        required
-                        hint={translate(locale, 'xwhmServer.upgrade.0365DaysBeforeTaking')}
-                      >
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            type="number"
-                            min={0}
-                            max={365}
-                            step={1}
-                            value={majorDelayDays}
-                            onChange={(e) => setMajorDelayDays(e.target.value)}
-                          />
-                        )}
-                      </Field>
+                      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
+                        <Field label={translate(locale, 'xwhmServer.upgrade.releasesTakeAutomatically')}>
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={tier}
+                              onValueChange={(v) => setTier(v as UpdateTier)}
+                              options={tierOptions}
+                            />
+                          )}
+                        </Field>
+                        <Field label={translate(locale, 'xwhmServer.upgrade.updateDeliveryMode')}>
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={updatesMode}
+                              onValueChange={(v) => setUpdatesMode(v as 'automatic' | 'manual')}
+                              options={[
+                                { value: 'manual', label: translate(locale, 'xwhmServer.upgrade.manualStartEachUpgrade') },
+                                { value: 'automatic', label: translate(locale, 'xwhmServer.upgrade.automaticUpdaterTime') },
+                              ]}
+                            />
+                          )}
+                        </Field>
+                        <Field
+                          label={translate(locale, 'xwhmServer.upgrade.majorUpgradeDelayDays')}
+                          required
+                          hint={translate(locale, 'xwhmServer.upgrade.0365DaysBeforeTaking')}
+                        >
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              technicalLtr
+                              type="number"
+                              min={0}
+                              max={365}
+                              step={1}
+                              value={majorDelayDays}
+                              onChange={(e) => setMajorDelayDays(e.target.value)}
+                            />
+                          )}
+                        </Field>
+                      </div>
 
                       {updaterResult ? (
                         <p className="text-[13px] text-text-2">
@@ -677,6 +681,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                   <DataTable
                     rows={[...(generations?.generations ?? [])]}
                     columns={generationColumns}
+                    rowActions={generationActions}
                     getRowId={(r) => String(r.id)}
                     getRowLabel={(r) => `#${r.id}`}
                     emptyTitle={translate(locale, 'xwhmServer.upgrade.noGenerationsRecorded')}

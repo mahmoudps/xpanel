@@ -1,6 +1,7 @@
 import { ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  CutNotice,
   Button,
   Card,
   CardBody,
@@ -18,12 +19,14 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { checkDomains, checksToast, type QualityCheckOutcome, type QualityDomainResult } from './bulk.ts';
 import {
   Textarea,
   buildBreadcrumbs,
@@ -34,29 +37,11 @@ import {
 import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
-type CheckState = 'pass' | 'warn' | 'fail' | 'unknown';
-
-interface QualityCheckOutcome {
-  state: CheckState;
-  cause: string;
-  fix: string;
-  detail: string;
-}
-
 interface QualityDomainRow {
   domain: string;
   account: string;
   mailboxes: number;
   zone: boolean;
-}
-
-interface QualityDomainResult {
-  domain: string;
-  mx: QualityCheckOutcome;
-  spf: QualityCheckOutcome;
-  dkim: QualityCheckOutcome;
-  dmarc: QualityCheckOutcome;
-  ptr: QualityCheckOutcome;
 }
 
 interface MailQualityResponse {
@@ -66,12 +51,6 @@ interface MailQualityResponse {
   domains: QualityDomainRow[];
   truncated: boolean;
   maxCheck: number;
-}
-
-interface MailQualityCheckResponse {
-  checkedAt: string;
-  timedOut: boolean;
-  results: QualityDomainResult[];
 }
 
 type OutboundIpMode = 'server-default' | 'account-ip' | 'domain-ip' | 'custom-map';
@@ -149,34 +128,14 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   const handleRunChecks = async (domainsToCheck: string[]) => {
     if (domainsToCheck.length === 0) return;
     setChecking(true);
-    try {
-      const limit = quality?.maxCheck ?? 50;
-      const slice = domainsToCheck.slice(0, limit);
-      const res = await apiPost<MailQualityCheckResponse>('/api/server/mail-quality/check', {
-        domains: slice,
-      });
+    let timedOut = false;
+    const run = await checkDomains(domainsToCheck, quality?.maxCheck ?? 50, (res) => {
+      timedOut ||= res.timedOut;
       setCheckedAt(res.checkedAt);
-      setCheckResults((prev) => {
-        const next = { ...prev };
-        for (const item of res.results) {
-          next[item.domain] = item;
-        }
-        return next;
-      });
-      pushToast({
-        tone: res.timedOut ? 'warn' : 'ok',
-        title: translate(locale, 'xwhmMail.mailQuality.dnsMailQualityCheckCompleted'),
-        description: translate(locale, 'xwhmMail.mailQuality.checkedResultscountDomainS', { resultsCount: formatNumber(res.results.length, locale) }),
-      });
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailQuality.qualityCheckFailed'),
-        description: extractErrorMessage(err, locale).message,
-      });
-    } finally {
-      setChecking(false);
-    }
+      setCheckResults((prev) => ({ ...prev, ...Object.fromEntries(res.results.map((item) => [item.domain, item])) }));
+    });
+    setChecking(false);
+    pushToast(checksToast(run, timedOut, locale));
   };
 
   const handleProvisionAuth = async (domains?: string[]) => {
@@ -267,7 +226,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.domain}</Bdi>
           <span className="text-muted text-[12px]">{r.account}</span>
         </div>
@@ -303,29 +262,33 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       sortValue: (r) => r.check?.ptr.state ?? 'unknown',
       cell: (r) => stateBadge(r.check?.ptr),
     },
+  ];
+
+  const rowActions: readonly RowAction<CombinedDomainRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
-        <div className="flex flex-wrap items-center gap-2 justify-end">
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={checking}
-            onClick={() => void handleRunChecks([r.domain])}
-          >
-            {translate(locale, 'xwhmMail.mailQuality.check')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            loading={provisioningAuth}
-            onClick={() => void handleProvisionAuth([r.domain])}
-          >
-            {translate(locale, 'xwhmMail.mailQuality.fixDns')}
-          </Button>
-        </div>
+      id: 'check',
+      action: r => (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={checking}
+          onClick={() => void handleRunChecks([r.domain])}
+        >
+          {translate(locale, 'xwhmMail.mailQuality.check')}
+        </Button>
+      ),
+    },
+    {
+      id: 'repair',
+      action: r => (
+        <Button
+          size="sm"
+          variant="ghost"
+          loading={provisioningAuth}
+          onClick={() => void handleProvisionAuth([r.domain])}
+        >
+          {translate(locale, 'xwhmMail.mailQuality.fixDns')}
+        </Button>
       ),
     },
   ];
@@ -392,6 +355,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                 <DataTable
                   rows={rows}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={(r) => r.domain}
                   getRowLabel={(r) => r.domain}
                   selectable
@@ -400,6 +364,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                   searchMatcher={(r, q) =>
                     r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
                   }
+                  toolbarExtra={quality?.truncated && <CutNotice shown={quality.domains.length} />}
                   bulkActions={[
                     {
                       id: 'check-selected',

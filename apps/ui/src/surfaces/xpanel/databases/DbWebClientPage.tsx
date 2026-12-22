@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -193,13 +194,13 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
       )}
 
       {loading ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7"><Skeleton heightClass="h-64" /></div>
-          <div className="lg:col-span-5"><Skeleton heightClass="h-64" /></div>
-        </div>
+        <Columns split="7:5">
+          <Skeleton heightClass="h-64" />
+          <Skeleton heightClass="h-64" />
+        </Columns>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <Card className="lg:col-span-7">
+        <Columns split="7:5">
+          <Card>
             <CardHeader
               title={t('xpanelDatabases.webclient.signonStatus')}
               subtitle={client === 'phpmyadmin' ? t('xpanelDatabases.webclient.pmaSummary') : t('xpanelDatabases.webclient.pgAdminSummary')}
@@ -277,7 +278,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                 </div>
               )}
             </CardBody>
-            <CardFooter className="justify-between">
+            <CardFooter>
               <Link to={manageRoute} className="ds-btn ds-btn--secondary">
                 {t('xpanelDatabases.webclient.manageDbs')}
               </Link>
@@ -303,13 +304,13 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
             </CardFooter>
           </Card>
 
-          <Card className="lg:col-span-5">
+          <Card>
             <CardHeader
               title={t('xpanelDatabases.webclient.checksTitle')}
               subtitle={t('xpanelDatabases.webclient.checksNote')}
             />
             <CardBody>
-              <ol className="list-none p-0 space-y-3">
+              <ol className="list-none p-0 space-y-2">
                 {steps.map((step, index) => {
                   const passed = failedIndex >= 0 && index < failedIndex
                   const failed = failedIndex >= 0 && index === failedIndex
@@ -332,7 +333,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
               </ol>
             </CardBody>
           </Card>
-        </div>
+        </Columns>
       )}
     </div>
   )

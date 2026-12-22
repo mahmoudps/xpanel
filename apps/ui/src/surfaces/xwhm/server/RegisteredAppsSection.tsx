@@ -14,6 +14,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -92,17 +93,16 @@ export function RegisteredAppsSection() {
         ? translate(locale, 'xwhmServer.registeredAppsSection.rootOnly')
         : `${translate(locale, 'xwhmServer.registeredAppsSection.rootResellers')}: ${row.acls.map(acl => names.get(acl) ?? acl).join(', ')}`,
     },
+  ]
+
+  const rowActions: readonly RowAction<RegisteredApp>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="secondary" iconOnly aria-label={`${t('common.edit')} ${row.displayName}`} onClick={() => setEditing({ app: row, saved: true })}><Pencil className="size-4" aria-hidden="true" /></Button>
-          <Button size="sm" variant="danger" iconOnly aria-label={`${t('common.delete')} ${row.displayName}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>
-        </div>
-      ),
+      id: 'edit',
+      action: row => <Button size="sm" variant="secondary" iconOnly aria-label={`${t('common.edit')} ${row.displayName}`} onClick={() => setEditing({ app: row, saved: true })}><Pencil className="size-4" aria-hidden="true" /></Button>,
+    },
+    {
+      id: 'delete',
+      action: row => <Button size="sm" variant="danger" iconOnly aria-label={`${t('common.delete')} ${row.displayName}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>,
     },
   ]
 
@@ -111,6 +111,7 @@ export function RegisteredAppsSection() {
       <DataTable
         rows={data.apps}
         columns={columns}
+        rowActions={rowActions}
         getRowId={row => row.name}
         getRowLabel={row => row.displayName}
         toolbarExtra={<Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => setEditing({ app: NEW_APP, saved: false })}>{translate(locale, 'xwhmServer.registeredAppsSection.registerApplication')}</Button>}
@@ -145,7 +146,7 @@ export function RegisteredAppsSection() {
             </Field>
             <fieldset className="space-y-2">
               <legend className="text-[13px] font-medium text-text">{translate(locale, 'xwhmServer.registeredAppsSection.alsoShowResellersAnyPrivileges')}</legend>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-x-8 gap-y-2 sm:grid-cols-2">
                 {ALL_RESELLER_ACLS.map(acl => (
                   <Switch
                     key={acl.key}

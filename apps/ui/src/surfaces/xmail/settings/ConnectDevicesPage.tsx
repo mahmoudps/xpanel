@@ -324,7 +324,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                         message={translate(locale, 'xmailSettings.connectDevices.installSslTlsCertificateDomain')}
                       />
                     ) : (
-                      <>
+                      <div className="grid gap-x-8 @min-[50rem]/page:grid-cols-2 @min-[50rem]/page:[&>:nth-child(odd):nth-last-child(2)]:border-b-0">
                         <KeyValueRow
                           label={translate(locale, 'xmailSettings.connectDevices.login')}
                           value={<TechnicalValue value={davSetup.login} />}
@@ -349,7 +349,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             actions={<CopyButton value={davSetup.addressBook} label={translate(locale, 'xmailSettings.connectDevices.copyCarddavUrl')} onCopied={notifyCopied} />}
                           />
                         )}
-                      </>
+                      </div>
                     )}
                   </CardBody>
                 </Card>

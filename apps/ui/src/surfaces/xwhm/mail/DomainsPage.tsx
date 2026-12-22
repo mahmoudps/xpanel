@@ -1,11 +1,12 @@
 import { Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -26,7 +27,9 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
+import { changeDomains, domainsToast, type DomainAction } from './bulk.ts'
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -322,23 +325,11 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
   }
 
   const runBulkAction = async (
-    action: 'stop' | 'start' | 'backup' | 'delete',
+    action: DomainAction,
     selectedRows: readonly WhmDomain[],
   ) => {
-    const targets = selectedRows.slice(0, 25).map(row => ({ id: row.id }))
     try {
-      const res = await apiPost<{
-        summary: { applied: number; refused: number; reviewRequired: number; notAttempted: number }
-      }>('/api/domains/bulk-actions', {
-        action,
-        domains: targets,
-      })
-      const { applied, refused, reviewRequired } = res.summary
-      pushToast({
-        title: translate(locale, 'xwhmMail.domains.bulkDomainActionCompleted'),
-        description: translate(locale, 'xwhmMail.domains.appliedAppliedRefusedRefusedReview', { applied: formatNumber(applied, locale), refused: formatNumber(refused, locale), reviewRequired: formatNumber(reviewRequired, locale) }),
-        tone: reviewRequired > 0 || refused > 0 ? 'warn' : 'ok',
-      })
+      pushToast(domainsToast(await changeDomains(action, selectedRows.map(row => row.id)), locale))
       await loadData()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -466,46 +457,49 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       sortValue: row => (row.suspended ? 0 : 1),
       mobileRole: 'metric',
     },
+  ], [locale, t, accountMap])
+
+  const rowActions: readonly RowAction<WhmDomain>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              void openManageDrawer(row)
-            }}
-          >
-            {translate(locale, 'xwhmMail.domains.manage')}
-          </Button>
-          <ActionMenu
-            label={translate(locale, 'xwhmMail.domains.actionsName', { name: row.name })}
-            items={[
-              {
-                id: 'edit-root',
-                label: translate(locale, 'xwhmMail.domains.editDocumentRoot'),
-                onSelect: () => {
-                  void openManageDrawer(row)
-                },
-              },
-              ...(row.kind !== 'primary'
-                ? [{
-                    id: 'delete',
-                    label: t('common.delete'),
-                    destructive: true,
-                    onSelect: () => setDeleteTarget(row),
-                  }]
-                : []),
-            ]}
-          />
-        </div>
+      id: 'manage',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            void openManageDrawer(row)
+          }}
+        >
+          {translate(locale, 'xwhmMail.domains.manage')}
+        </Button>
       ),
     },
-  ], [locale, t, accountMap])
+    {
+      id: 'more',
+      action: row => (
+        <ActionMenu
+          label={translate(locale, 'xwhmMail.domains.actionsName', { name: row.name })}
+          items={[
+            {
+              id: 'edit-root',
+              label: translate(locale, 'xwhmMail.domains.editDocumentRoot'),
+              onSelect: () => {
+                void openManageDrawer(row)
+              },
+            },
+            ...(row.kind !== 'primary'
+              ? [{
+                  id: 'delete',
+                  label: t('common.delete'),
+                  destructive: true,
+                  onSelect: () => setDeleteTarget(row),
+                }]
+              : []),
+          ]}
+        />
+      ),
+    },
+  ]
 
   const bulkActions = useMemo<DataTableBulkAction<WhmDomain>[]>(() => {
     if (!isRoot) return []
@@ -572,6 +566,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       <DataTable
         rows={filteredDomains}
         columns={columns}
+        rowActions={rowActions}
         getRowId={r => r.id}
         getRowLabel={r => r.name}
         selectable={isRoot}
@@ -705,11 +700,12 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               getRowId={(r, ) => `${r.at}-${r.host}-${r.address}`}
               getRowLabel={r => r.host}
               searchable={false}
+              toolbarExtra={defaultSiteRequests.truncated && <CutNotice shown={defaultSiteRequests.items.length} />}
               columns={[
                 {
                   id: 'at',
                   header: translate(locale, 'xwhmMail.common.time'),
-                  cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>,
+                  cell: r => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>,
                   mobileRole: 'secondary',
                 },
                 {
@@ -933,11 +929,11 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             <dl className="grid grid-cols-2 gap-3 text-[13px] leading-[20px]">
               <div>
                 <dt className="text-muted">{translate(locale, 'xwhmMail.domains.kind')}</dt>
-                <dd className="font-medium text-text">{activeDomain.kind}</dd>
+                <dd className="font-medium text-text">{stateLabel(locale, activeDomain.kind)}</dd>
               </div>
               <div>
                 <dt className="text-muted">{translate(locale, 'xwhmMail.domains.siteType')}</dt>
-                <dd className="font-medium text-text">{activeDomain.siteType}</dd>
+                <dd className="font-medium text-text">{stateLabel(locale, activeDomain.siteType)}</dd>
               </div>
               <div>
                 <dt className="text-muted">PHP</dt>

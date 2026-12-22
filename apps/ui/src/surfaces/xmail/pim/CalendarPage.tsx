@@ -23,6 +23,7 @@ import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { ScrollRegion } from '../../../components/ScrollRegion.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -87,6 +88,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
   const [anchorDay, setAnchorDay] = useState<number>(() => todayDayNumber())
   const [selectedDay, setSelectedDay] = useState<number>(() => todayDayNumber())
   const [calendarFilter, setCalendarFilter] = useState<string>('__all__')
+  const [agendaQuery, setAgendaQuery] = useState('')
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerDate, setDrawerDate] = useState<string>(() => isoDateFromDayNumber(todayDayNumber()))
@@ -252,6 +254,57 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     return ''
   }
 
+  const eventRow = (occ: CalendarOccurrence) => {
+    const preset = resolveCalendarColorPreset(occ.calendar.color)
+    return (
+      <button
+        key={occ.key}
+        type="button"
+        onClick={() => openEditEvent(occ)}
+        className="w-full text-start rounded-card border border-line bg-surface hover:bg-subtle p-3 flex items-start gap-3 cursor-pointer transition-colors focus-visible:-outline-offset-2"
+      >
+        <span className={`mt-1.5 size-2.5 rounded-pill shrink-0 ${preset.dotClass}`} aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-1 wrap-anywhere">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[14px] leading-[22px] font-semibold text-text">
+              {occ.event.summary}
+            </span>
+            <span className={`ds-badge ${preset.badgeClass}`}>
+              {occ.calendar.name}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[13px] leading-[20px] text-text-2">
+            <Bdi className="font-mono tabular-nums">{formatOccurrenceTime(occ)}</Bdi>
+            {occ.event.location && (
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="size-3.5 text-muted" aria-hidden="true" />
+                <span>{occ.event.location}</span>
+              </span>
+            )}
+            {occ.parsed.recurrence !== 'none' && (
+              <span className="inline-flex items-center gap-1 text-muted">
+                <Repeat className="size-3.5" aria-hidden="true" />
+                <span>{recurrenceLabel(occ.parsed.recurrence)}</span>
+              </span>
+            )}
+            {occ.parsed.attendees.length > 0 && (
+              <span className="inline-flex items-center gap-1 text-muted tabular-nums">
+                <Users className="size-3.5" aria-hidden="true" />
+                <span>{t('xmailPim.cal.attendeesBadge', { count: formatNumber(occ.parsed.attendees.length, locale) })}</span>
+              </span>
+            )}
+            {occ.parsed.reminder !== 'none' && (
+              <span className="inline-flex items-center gap-1 text-muted">
+                <Bell className="size-3.5" aria-hidden="true" />
+                <span>{reminderLabel(occ.parsed.reminder)}</span>
+              </span>
+            )}
+          </div>
+        </div>
+      </button>
+    )
+  }
+
   const secondaryActions = useMemo(() => [
     {
       id: 'refresh',
@@ -307,14 +360,14 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
 
   const agendaDays = useMemo(() => {
     const grouped: { readonly day: number; readonly items: readonly CalendarOccurrence[] }[] = []
+    const words = agendaQuery.trim().toLowerCase()
     for (let d = activeRange.first; d <= activeRange.last; d++) {
-      const items = occurrencesByDay.get(d)
-      if (items && items.length > 0) {
-        grouped.push({ day: d, items })
-      }
+      const items = (occurrencesByDay.get(d) ?? []).filter(({ event, calendar }) =>
+        `${event.summary} ${event.location} ${calendar.name}`.toLowerCase().includes(words))
+      if (items.length > 0) grouped.push({ day: d, items })
     }
     return grouped
-  }, [activeRange.first, activeRange.last, occurrencesByDay])
+  }, [activeRange.first, activeRange.last, agendaQuery, occurrencesByDay])
 
   const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
@@ -352,7 +405,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
           />
         </Card>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-6">
           {/* Single-row toolbar keeping primary calendar grid well within Y <= 260px */}
           <div className="ds-table-card">
             <div className="ds-table-toolbar">
@@ -379,25 +432,23 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                   <ChevronRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
                 </Button>
                 <h2 className="ms-2 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
-                  <Bdi>{periodLabel}</Bdi>
+                  <bdi>{periodLabel}</bdi>
                 </h2>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <div className="min-w-0 sm:min-w-[180px]">
-                  <Select
-                    value={calendarFilter}
-                    onValueChange={setCalendarFilter}
-                    ariaLabel={t('xmailPim.cal.filterCalendar')}
-                    options={[
-                      { value: '__all__', label: t('xmailPim.cal.allCalendars') },
-                      ...calendars.map(cal => ({
-                        value: cal.id,
-                        label: cal.canManage ? cal.name : `${cal.name} (${cal.owner})`,
-                      })),
-                    ]}
-                  />
-                </div>
+                <Select
+                  value={calendarFilter}
+                  onValueChange={setCalendarFilter}
+                  ariaLabel={t('xmailPim.cal.filterCalendar')}
+                  options={[
+                    { value: '__all__', label: t('xmailPim.cal.allCalendars') },
+                    ...calendars.map(cal => ({
+                      value: cal.id,
+                      label: cal.canManage ? cal.name : `${cal.name} (${cal.owner})`,
+                    })),
+                  ]}
+                />
 
                 <div
                   role="group"
@@ -457,7 +508,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                     return (
                       <div
                         key={day}
-                        className={`min-h-[56px] sm:min-h-[108px] border-b border-e border-line p-1.5 flex flex-col gap-1 ${
+                        className={`min-h-[56px] sm:min-h-[108px] border-b border-e nth-[7n]:border-e-0 border-line p-1.5 flex flex-col gap-1 ${
                           inMonth ? 'bg-surface' : 'bg-sunken'
                         } ${isSelected ? 'ring-2 ring-inset ring-accent' : ''}`}
                       >
@@ -490,10 +541,10 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                           )}
                         </div>
 
-                        {/* Mobile compact dot summary */}
+                        {/* On a phone a day shows a dot for each event: up to three, or two and how many more there are. */}
                         {dayItems.length > 0 && (
-                          <div className="flex sm:hidden flex-wrap items-center justify-center gap-1 pt-0.5">
-                            {dayItems.slice(0, 3).map((occ) => {
+                          <div className={`flex sm:hidden items-center justify-center pt-0.5 ${dayItems.length > 3 ? 'gap-0.5' : 'gap-1'}`}>
+                            {dayItems.slice(0, dayItems.length > 3 ? 2 : 3).map((occ) => {
                               const preset = resolveCalendarColorPreset(occ.calendar.color)
                               return (
                                 <span
@@ -503,6 +554,11 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                                 />
                               )
                             })}
+                            {dayItems.length > 3 && (
+                              <span className="text-[12px] leading-none text-text-2 tabular-nums" aria-hidden="true">
+                                <Bdi>{`+${formatNumber(dayItems.length - 2, locale)}`}</Bdi>
+                              </span>
+                            )}
                           </div>
                         )}
 
@@ -625,7 +681,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
 
             {viewMode === 'agenda' && (
               <div className="p-4 sm:p-6">
-                {agendaDays.length === 0 ? (
+                {occurrencesByDay.size === 0 ? (
                   <EmptyState
                     icon={<CalendarIcon className="size-5" />}
                     title={t('xmailPim.cal.noEventsInPeriod')}
@@ -644,74 +700,30 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                     }
                   />
                 ) : (
-                  <div className="space-y-6">
-                    {agendaDays.map((group) => (
-                      <section key={group.day} className="space-y-2">
-                        <div className="flex items-center gap-2 pb-1 border-b border-line">
-                          <h3 className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
-                            <Bdi>{formatDayMonthYear(dateFromDayNumber(group.day), locale)}</Bdi>
-                          </h3>
-                          {group.day === todayDay && (
-                            <StatusBadge tone="info" label={t('xmailPim.cal.today')} />
-                          )}
-                        </div>
-                        <div className="space-y-2">
-                          {group.items.map((occ) => {
-                            const preset = resolveCalendarColorPreset(occ.calendar.color)
-                            return (
-                              <button
-                                key={occ.key}
-                                type="button"
-                                onClick={() => openEditEvent(occ)}
-                                className="w-full text-start rounded-card border border-line bg-surface hover:bg-subtle p-3 flex flex-wrap items-start justify-between gap-3 cursor-pointer transition-colors"
-                              >
-                                <div className="flex items-start gap-3 min-w-0 flex-1">
-                                  <span className={`mt-1.5 size-2.5 rounded-pill shrink-0 ${preset.dotClass}`} aria-hidden="true" />
-                                  <div className="min-w-0 flex-1 space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="text-[14px] leading-[22px] font-semibold text-text">
-                                        {occ.event.summary}
-                                      </span>
-                                      <span className={`ds-badge ${preset.badgeClass}`}>
-                                        {occ.calendar.name}
-                                      </span>
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-3 text-[13px] leading-[20px] text-text-2">
-                                      <Bdi className="font-mono tabular-nums">{formatOccurrenceTime(occ)}</Bdi>
-                                      {occ.event.location && (
-                                        <span className="inline-flex items-center gap-1">
-                                          <MapPin className="size-3.5 text-muted" aria-hidden="true" />
-                                          <span>{occ.event.location}</span>
-                                        </span>
-                                      )}
-                                      {occ.parsed.recurrence !== 'none' && (
-                                        <span className="inline-flex items-center gap-1 text-muted">
-                                          <Repeat className="size-3.5" aria-hidden="true" />
-                                          <span>{recurrenceLabel(occ.parsed.recurrence)}</span>
-                                        </span>
-                                      )}
-                                      {occ.parsed.attendees.length > 0 && (
-                                        <span className="inline-flex items-center gap-1 text-muted tabular-nums">
-                                          <Users className="size-3.5" aria-hidden="true" />
-                                          <span>{t('xmailPim.cal.attendeesBadge', { count: formatNumber(occ.parsed.attendees.length, locale) })}</span>
-                                        </span>
-                                      )}
-                                      {occ.parsed.reminder !== 'none' && (
-                                        <span className="inline-flex items-center gap-1 text-muted">
-                                          <Bell className="size-3.5" aria-hidden="true" />
-                                          <span>{reminderLabel(occ.parsed.reminder)}</span>
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </section>
-                    ))}
-                  </div>
+                  <ScrollRegion
+                    label={`${t('xmailPim.cal.viewAgenda')} — ${periodLabel}`}
+                    count={agendaDays.reduce((sum, group) => sum + group.items.length, 0)}
+                    query={agendaQuery}
+                    onQuery={setAgendaQuery}
+                  >
+                    <div className="space-y-6">
+                      {agendaDays.map((group) => (
+                        <section key={group.day} className="space-y-2">
+                          <div className="flex items-center gap-2 pb-1 border-b border-line bg-surface @min-[50rem]/page:sticky @min-[50rem]/page:top-0">
+                            <h3 className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
+                              <bdi>{formatDayMonthYear(dateFromDayNumber(group.day), locale)}</bdi>
+                            </h3>
+                            {group.day === todayDay && (
+                              <StatusBadge tone="info" label={t('xmailPim.cal.today')} />
+                            )}
+                          </div>
+                          <div className="space-y-2">
+                            {group.items.map(eventRow)}
+                          </div>
+                        </section>
+                      ))}
+                    </div>
+                  </ScrollRegion>
                 )}
               </div>
             )}
@@ -725,9 +737,9 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                   <span className="text-[14px] leading-[22px] font-semibold text-text">
                     {t('xmailPim.cal.selectedDay')}:
                   </span>
-                  <Bdi className="text-[14px] leading-[22px] font-semibold text-accent tabular-nums">
+                  <bdi className="text-[14px] leading-[22px] font-semibold text-accent tabular-nums">
                     {formatDayMonthYear(dateFromDayNumber(selectedDay), locale)}
-                  </Bdi>
+                  </bdi>
                 </div>
                 {writableCalendars.length > 0 && (
                   <Button
@@ -747,30 +759,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                     {t('xmailPim.cal.noEventsOnDay', { date: formatDayMonthYear(dateFromDayNumber(selectedDay), locale) })}
                   </p>
                 ) : (
-                  <div className="space-y-2">
-                    {selectedDayEvents.map((occ) => {
-                      const preset = resolveCalendarColorPreset(occ.calendar.color)
-                      return (
-                        <button
-                          key={occ.key}
-                          type="button"
-                          onClick={() => openEditEvent(occ)}
-                          className="w-full text-start rounded-control border border-line bg-surface hover:bg-subtle p-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className={`size-2.5 rounded-pill shrink-0 ${preset.dotClass}`} aria-hidden="true" />
-                            <span className="text-[14px] leading-[22px] font-medium text-text truncate">
-                              {occ.event.summary}
-                            </span>
-                            <span className={`ds-badge ${preset.badgeClass}`}>{occ.calendar.name}</span>
-                          </div>
-                          <Bdi className="text-[13px] leading-[20px] font-mono text-text-2 tabular-nums">
-                            {formatOccurrenceTime(occ)}
-                          </Bdi>
-                        </button>
-                      )
-                    })}
-                  </div>
+                  <div className="grid gap-2 @min-[50rem]/page:grid-cols-2">{selectedDayEvents.map(eventRow)}</div>
                 )}
               </div>
             </Card>
@@ -858,7 +847,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                 onChange={(e) => setImportIcsText(e.target.value)}
                 placeholder={t('xmailPim.cal.icsPlaceholder')}
                 disabled={importing}
-                className="ds-input font-mono min-h-[140px] py-2 resize-y"
+                className="ds-input font-mono resize-y"
               />
             )}
           </Field>

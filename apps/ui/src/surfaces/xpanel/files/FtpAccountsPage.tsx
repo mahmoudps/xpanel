@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -429,37 +429,45 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         </span>
       ),
     },
+  ], [locale])
+
+  const accountActions = useMemo<readonly RowAction<ServiceUserRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setConfigUser(row)}>
-            {translate(locale, 'xpanelFiles.ftpAccounts.configureFtp')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={translate(locale, 'xpanelFiles.common.editLogin', { login: row.login })}
-            onClick={() => openEditDrawer(row)}
-          >
-            <Pencil className="size-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-bad hover:bg-bad-soft"
-            aria-label={translate(locale, 'xpanelFiles.ftpAccounts.deleteLogin', { login: row.login })}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+      id: 'configure',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => setConfigUser(row)}>
+          {translate(locale, 'xpanelFiles.ftpAccounts.configureFtp')}
+        </Button>
       ),
     },
-  ], [locale, t, openEditDrawer])
+    {
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={translate(locale, 'xpanelFiles.common.editLogin', { login: row.login })}
+          onClick={() => openEditDrawer(row)}
+        >
+          <Pencil className="size-3.5" />
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-bad hover:bg-bad-soft"
+          aria-label={translate(locale, 'xpanelFiles.ftpAccounts.deleteLogin', { login: row.login })}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
+      ),
+    },
+  ], [locale, openEditDrawer])
 
   const sessionColumns = useMemo<DataTableColumn<FtpSessionRow>[]>(() => [
     {
@@ -509,12 +517,12 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       numeric: true,
       cell: row => <Bdi className="font-mono text-[12px] text-muted tabular-nums">{String(row.pid)}</Bdi>,
     },
+  ], [locale, t])
+
+  const sessionActions = useMemo<readonly RowAction<FtpSessionRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'disconnect',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -526,7 +534,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [locale])
 
   return (
     <div className="space-y-4">
@@ -569,6 +577,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
               <DataTable
                 rows={users}
                 columns={accountColumns}
+                rowActions={accountActions}
                 getRowId={row => row.id}
                 getRowLabel={row => row.login}
                 searchable
@@ -596,6 +605,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
               <DataTable
                 rows={sessionsView?.sessions ?? []}
                 columns={sessionColumns}
+                rowActions={sessionActions}
                 getRowId={row => String(row.pid)}
                 getRowLabel={row => `${row.login} (${row.client})`}
                 searchable
@@ -658,18 +668,20 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                     <LiveFormNotice form={anonForm} />
                     {anonView ? (
                       <>
-                        <Switch
-                          checked={anonEnabled}
-                          onCheckedChange={setAnonEnabled}
-                          disabled={!anonView.server.enabled || !anonView.server.anonymous || anonBusy}
-                          label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousDownloadsPublicFtp')}
-                        />
-                        <Switch
-                          checked={anonUploads}
-                          onCheckedChange={setAnonUploads}
-                          disabled={!anonView.server.enabled || !anonView.server.anonymous || !anonEnabled || !anonView.server.anonymousUploads || anonBusy}
-                          label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousUploadsPublicFtp')}
-                        />
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <Switch
+                            checked={anonEnabled}
+                            onCheckedChange={setAnonEnabled}
+                            disabled={!anonView.server.enabled || !anonView.server.anonymous || anonBusy}
+                            label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousDownloadsPublicFtp')}
+                          />
+                          <Switch
+                            checked={anonUploads}
+                            onCheckedChange={setAnonUploads}
+                            disabled={!anonView.server.enabled || !anonView.server.anonymous || !anonEnabled || !anonView.server.anonymousUploads || anonBusy}
+                            label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousUploadsPublicFtp')}
+                          />
+                        </div>
                         <Field label={translate(locale, 'xpanelFiles.ftpAccounts.welcomeBannerMessage')}>
                           {({ id }) => (
                             <textarea
@@ -711,7 +723,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                   </CardBody>
                 </Card>}
 
-                {canReadReports && <div className="space-y-4">
+                {canReadReports && <div className="space-y-6">
                   <div className="flex flex-wrap items-end justify-between gap-4">
                     <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                       {translate(locale, 'xpanelFiles.ftpAccounts.monthlyFtpTransferSummary')}

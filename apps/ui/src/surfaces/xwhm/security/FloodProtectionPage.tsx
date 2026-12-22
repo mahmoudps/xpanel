@@ -245,7 +245,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
               ? t('xwhmSecurity.floodProtection.firewallRuleChangeNeedsConfirmation')
               : canConfirm ? t('xwhmSecurity.floodProtection.checkAccessPanelHostedSites') : notice}</p>
             <p data-ds-ts="true">
-              {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+              {t('xwhmSecurity.floodProtection.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline, locale)}</Bdi>
             </p>
           </div>
           {pending.kind === 'rules' ? (

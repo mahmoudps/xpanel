@@ -75,7 +75,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.common.memory'),
         value: memTotal !== undefined ? formatBytes(memTotal, locale) : '—',
         helper: memPct !== null && memAvail !== undefined
-          ? `${formatPercent(100 - memPct, locale, 1)} ${translate(locale, 'xwhmMonitoring.serverInformation.available')} (${formatBytes(memAvail, locale)})`
+          ? <>{formatPercent(100 - memPct, locale, 1)} {translate(locale, 'xwhmMonitoring.serverInformation.available')} (<Bdi>{formatBytes(memAvail, locale)}</Bdi>)</>
           : undefined,
       },
     ]

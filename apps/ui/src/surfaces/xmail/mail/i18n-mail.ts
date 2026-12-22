@@ -3,7 +3,8 @@ import { translate } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import './messages.ts'
 
-export const STANDARD_MAIL_FOLDERS = ['INBOX', 'Sent', 'Drafts', 'Junk', 'Trash', 'Archive'] as const
+/** For a subject or a preview with `dir="auto"`: the text keeps its own direction and stands at the edge of its row. */
+export const ROW_EDGE = '[text-align:-webkit-match-parent] [text-align:match-parent]'
 
 export function mailFolderLabel(folder: string, locale: LocaleCode): string {
   switch (folder.toLowerCase()) {

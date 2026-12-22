@@ -80,6 +80,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 ### 3.3 Digits, Alignment & Bidi Isolation
 - **ASCII Digits Only:** Every rendered number, date, percentage, quota, count, and identifier uses ASCII `0-9` with `font-variant-numeric: tabular-nums`.
 - **Technical Isolation:** Wrap domains, emails, IPs, paths, usernames, systemd units, and formatted timestamps in `<bdi dir="ltr">`.
+  Sizes, rates and dates from `lib/formatters.ts` isolate themselves in Arabic; add no marks by hand.
   Inside a translated sentence, render it with `IsolatedText` (`components/Bdi.tsx`) so each named file name or pattern (`composer.json`, `cpmove-*.tar.gz`) gets its own isolate; mark `Select` options that list domains or paths `technical`.
 - **Field-Value Alignment:** Labels sit directly above controls/values (`8px` gap) aligned on the inline-start edge; LTR values inside RTL forms keep their inline-start placement without flipping to the opposite side.
 - **Logical CSS Only:** Use `margin-inline`, `padding-inline`, `inset-inline-start`, `border-inline-start`, and `text-align: start/end`. Physical `left`/`right` properties are prohibited.
@@ -109,7 +110,7 @@ A page is read by someone with a task. What needs action comes first with its re
 
 | To arrange | Build it with |
 |---|---|
-| Number cards | `<StatStrip>`: the label with its badge, the large value with its curve beside it, a note under them. A name, a state or a date is set at `20px`, below a number's size. One width and one height; two in a row on a narrow strip, up to five on a wide one, and no card alone in a row. |
+| Number cards | `<StatStrip>`: the label with its badge, the large value with its curve beside it, a note under them. The label wraps when both are too long for one line; in narrow cards the badge stands under the number. A name, a state or a date is set at `20px`, below a number's size. One width and one height; two in a row on a narrow strip, up to five on a wide one, and no card alone in a row. |
 | Many small states of one kind | Tiles in a grid inside one card, what needs attention first with its reason. |
 | One line: pinned links, a short notice | A card with `ds-card--row`: title, content, action. |
 | Two components of similar height | `<Columns split="7:5">`: `6:6` (default), `7:5`, `8:4` and their reverse. A child without a neighbour takes the full width. |

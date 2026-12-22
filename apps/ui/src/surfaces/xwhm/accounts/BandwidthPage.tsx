@@ -324,7 +324,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
           <div className="flex flex-wrap items-center gap-1.5">
             <StatusBadge tone={tone} label={label} />
             {r.limited && <StatusBadge tone="bad" label={translate(locale, 'xwhmAccounts.bandwidth.limited')} />}
-            {r.reliefThrough && <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.bandwidth.reliefReliefthrough', { reliefThrough: r.reliefThrough })} />}
+            {r.reliefThrough && <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.bandwidth.reliefReliefthrough', { reliefThrough: `\u2068${r.reliefThrough}\u2069` })} />}
           </div>
         )
       },

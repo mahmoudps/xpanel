@@ -37,6 +37,11 @@ const EVIDENCE: Partial<Record<ServerHealthCheckId, string>> = {
   bandwidth: 'bandwidth',
 }
 
+/** Each value keeps its own direction inside an Arabic sentence. */
+const isolated = (values: Readonly<Record<string, string>>, locale: LocaleCode): Readonly<Record<string, string>> => locale === 'ar'
+  ? Object.fromEntries(Object.entries(values).map(([name, value]) => [name, `\u2068${value}\u2069`]))
+  : values
+
 /** What a health check, or one of its items, measured, as a sentence; null when it measured nothing. */
 export function healthEvidence(id: ServerHealthCheckId, row: ServerHealthCheck | ServerHealthItem, locale: LocaleCode): string | null {
   const { facts } = row
@@ -59,20 +64,16 @@ export function healthEvidence(id: ServerHealthCheckId, row: ServerHealthCheck |
     else if (name === 'generation') values.generation = String(fact)
     else values[name] = typeof fact === 'number' ? formatNumber(fact, locale, { maximumFractionDigits: 2 }) : String(fact)
   }
-  // Each value keeps its own direction inside an Arabic sentence.
-  const isolated = locale === 'ar'
-    ? Object.fromEntries(Object.entries(values).map(([name, value]) => [name, `\u2068${value}\u2069`]))
-    : values
-  return translate(locale, `monitoringLabels.healthEvidence.${message}`, isolated)
+  return translate(locale, `monitoringLabels.healthEvidence.${message}`, isolated(values, locale))
 }
 
 /** `44.0 GiB used, 98.9 GiB free, 7.0 GiB kept for root`: the three parts a file system's size is made of. */
 export function diskSplit(disk: { readonly totalBytes: number; readonly usedBytes: number; readonly availableBytes: number }, locale: LocaleCode): string {
   const reserved = diskReservedBytes(disk)
-  return translate(locale, reserved > 0 ? 'monitoringLabels.disk.freeAndReserved' : 'monitoringLabels.disk.free', {
+  return translate(locale, reserved > 0 ? 'monitoringLabels.disk.freeAndReserved' : 'monitoringLabels.disk.free', isolated({
     free: formatBytes(disk.availableBytes, locale),
     reserved: formatBytes(reserved, locale),
-  })
+  }, locale))
 }
 
 export function healthStateBadge(state: 'ok' | 'warning' | 'problem' | 'unavailable', locale: LocaleCode): {
