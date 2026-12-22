@@ -654,7 +654,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                     },
                     {
                       id: 'confirm',
-                      title: t('wizard.summaryTitle'),
+                      title: translate(locale, 'xpanelOps.software.reviewInstall'),
                       content: (
                         <div className="space-y-3 text-[14px] text-text-2">
                           <p>

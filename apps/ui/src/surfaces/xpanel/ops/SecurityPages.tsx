@@ -539,7 +539,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             },
             {
               id: 'review',
-              title: t('wizard.summaryTitle'),
+              title: translate(locale, 'xpanelOps.security.reviewIssue'),
               description: translate(locale, 'xpanelOps.security.confirmAcmeIssuanceDetailsBefore'),
               content: (
                 <div className="space-y-2 text-[14px] leading-[22px] text-text-2">
