@@ -203,6 +203,22 @@ pub(super) fn survey_tar(
     Ok((panel, docs))
 }
 
+/// Tells the job that reads an archive how much of its file is read.
+struct Counted {
+    file: std::fs::File,
+    done: u64,
+    size: Option<u64>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.done += n as u64;
+        crate::job_progress::bytes(self.done, self.size);
+        Ok(n)
+    }
+}
+
 /// Reads the archive at `path` with the reader of the panel that made it.
 pub(super) fn read_path(
     path: &Path,
@@ -215,7 +231,12 @@ pub(super) fn read_path(
         v::validate_username(t)?;
     }
     let (panel, docs) = survey(path, limits)?;
-    let f = crate::peer_auth::open_nofollow_readonly(path)?;
+    let file = crate::peer_auth::open_nofollow_readonly(path)?;
+    let f = Counted {
+        size: file.metadata().ok().map(|m| m.len()),
+        file,
+        done: 0,
+    };
     let w = Walk::new(limits, sink.as_deref_mut());
     if panel == Origin::Cpanel {
         return read_archive(f, target, limits, w.sink, now_iso);

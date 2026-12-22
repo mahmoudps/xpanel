@@ -40,7 +40,7 @@ case "$1 $2" in
     file="\${3#filename=}"; name="\${file%.tar.gz}"; id="imp-\${name#*-}"
     [[ -f "$R/var/lib/xpanel/state/server/transfers/inbox/$file" ]] || refuse 404 'the inbox holds no such file'
     printf '{"id":"%s","state":"review","revision":"rev-a"}\\n' "$id" > "$A/imports/$id"
-    ok 201 "{\\"cpanelImport\\":{\\"id\\":\\"$id\\",\\"state\\":\\"inspecting\\",\\"revision\\":\\"rev-0\\"},\\"chunkBytes\\":1}" ;;
+    ok 202 "{\\"job\\":{\\"id\\":\\"job-2\\"},\\"cpanelImport\\":{\\"id\\":\\"$id\\",\\"state\\":\\"inspecting\\",\\"revision\\":\\"rev-0\\"},\\"chunkBytes\\":1}" ;;
   'GET /api/transfers/cpanel-imports') ok 200 "{\\"cpanelImports\\":[$(cat "$A/imports"/* 2>/dev/null | paste -sd, -)]}" ;;
   PATCH\\ /api/transfers/cpanel-imports/*)
     id="\${2##*/}"; user="\${id#imp-}"
@@ -639,7 +639,7 @@ test('every account is imported through the API, with what its backup holds', li
   const got = run('convert', '--yes')
   assert.equal(got.status, 0, got.stdout + got.stderr)
   assert.deepEqual([state(root).steps.import, state(root).steps.probe], ['done', 'done'])
-  inOrder(read(root, 'api/calls.log'), ['POST /api/transfers/cpanel-imports filename=hestia-alice.tar.gz inbox:=true', 'GET /api/transfers/cpanel-imports',
+  inOrder(read(root, 'api/calls.log'), ['POST /api/transfers/cpanel-imports filename=hestia-alice.tar.gz inbox:=true --no-wait', 'GET /api/transfers/cpanel-imports',
     'PATCH /api/transfers/cpanel-imports/imp-alice action=import expectedRevision=rev-a planFromSource:=true cleanup:=[0,1] importMailRouting:=false',
     'GET /api/transfers/cpanel-imports', 'POST /api/transfers/cpanel-imports filename=hestia-carol.tar.gz inbox:=true',
     'PATCH /api/transfers/cpanel-imports/imp-carol action=import'])

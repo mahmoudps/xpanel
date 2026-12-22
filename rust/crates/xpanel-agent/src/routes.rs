@@ -64,8 +64,8 @@ use crate::peer_auth::{
     authenticate_service_token,
 };
 use crate::ports::{
-    AccountRecord, AgentDbPort, LiveEvent, LiveEventScope, is_valid_username, now_iso_millis_utc,
-    now_iso_utc,
+    AccountRecord, AgentDbPort, DatabaseRecord, LiveEvent, LiveEventScope, PlanRecord,
+    is_valid_username, now_iso_millis_utc, now_iso_utc,
 };
 use crate::reconciler::HostReconciler;
 use crate::ssl_store;
@@ -1014,7 +1014,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/transfers/cpanel-imports/{id}/inspect",
-            post(transfers_cpanel_inspect_handler),
+            get(transfers_cpanel_read_handler).post(transfers_cpanel_inspect_handler),
         )
         .route(
             "/transfers/cpanel-imports/{id}/fetch",
@@ -1051,6 +1051,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/host/nodes/certificate", get(nodes_certificate_handler))
         .route("/host/dns-cluster", get(dns_cluster_view_handler))
         .route("/host/dns-cluster/{op}", post(dns_cluster_op_handler))
+        .route(
+            "/transfers/cpanel-imports/{id}/sync",
+            post(transfers_cpanel_sync_handler),
+        )
         .route(
             "/transfers/cpanel-imports/{id}/restore",
             post(transfers_cpanel_restore_handler),
@@ -10835,7 +10839,23 @@ async fn transfers_ssh_key_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Reads an uploaded or fetched cPanel archive into its import plan; nothing is written.
+/// What the read job of an import found: its plan, for the API alone.
+async fn transfers_cpanel_read_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let read = crate::cpanel_import::take_read(&id).map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &read))
+}
+
+/// Reads an uploaded or fetched cPanel archive into its import plan as a
+/// `restore.cpanel-import.inspect` job (`202 {"job": …}`); nothing is written, and the plan waits
+/// at the same path for the API.
 async fn transfers_cpanel_inspect_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10844,25 +10864,31 @@ async fn transfers_cpanel_inspect_handler(
     Path(id): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let root = state.store.root_dir().to_path_buf();
-    let server = crate::cpanel_import::ServerNames::read(&state.store, &state.executor)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let out = tokio::task::spawn_blocking(move || {
-        crate::cpanel_import::inspect(&root, &id, &parsed, &server)
-    })
-    .await
-    .map_err(|_| {
-        RouteError::from_err(
-            xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"),
-            &uri,
-        )
-    })?
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let spec = crate::job_progress::JobSpec {
+        kind: "restore.cpanel-import.inspect",
+        account_id: None,
+        actor: caller.actor,
+        summary: "Read an account archive for its review".to_owned(),
+        steps: crate::cpanel_import::INSPECT_STEPS,
+        cancellable: false,
+    };
+    let work = {
+        let state = state.clone();
+        async move {
+            let server =
+                crate::cpanel_import::ServerNames::read(&state.store, &state.executor).await?;
+            let root = state.store.root_dir().to_path_buf();
+            crate::job_progress::blocking(move || {
+                crate::cpanel_import::inspect_job(&root, &id, &parsed, &server)
+            })
+            .await
+            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"))?
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 /// What each DNS cluster member last did, and the key this server presents to members.
@@ -11081,7 +11107,9 @@ async fn transfers_cpanel_settings_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Fetches the reviewed archive over the pinned SSH connection.
+/// Fetches the reviewed archive over the pinned SSH connection as a `restore.cpanel-import.fetch`
+/// job (`202 {"job": …}`) whose result names the stored archive. Neither a fetch nor a read is
+/// stopped halfway, like the restore they lead to.
 async fn transfers_cpanel_fetch_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -11090,16 +11118,25 @@ async fn transfers_cpanel_fetch_handler(
     Path(id): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::cpanel_fetch::fetch(state.store.root_dir(), &id, &parsed)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let spec = crate::job_progress::JobSpec {
+        kind: "restore.cpanel-import.fetch",
+        account_id: None,
+        actor: caller.actor,
+        summary: "Fetch an account archive".to_owned(),
+        steps: crate::cpanel_fetch::FETCH_STEPS,
+        cancellable: false,
+    };
+    let work = {
+        let state = state.clone();
+        async move { crate::cpanel_fetch::fetch(state.store.root_dir(), &id, &parsed).await }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 /// A cPanel account reached with its own sign-in: the certificate its server presents
@@ -11140,6 +11177,47 @@ async fn transfers_inbox_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
+/// The account an archive is restored into, with what its restore needs of the saved state.
+struct ImportTarget {
+    account: AccountRecord,
+    databases: Vec<DatabaseRecord>,
+    plan: Option<PlanRecord>,
+}
+
+impl ImportTarget {
+    fn read(state: &AgentAppState, request: &serde_json::Value, uri: &Uri) -> RouteResult<Self> {
+        let username = request["username"].as_str().unwrap_or_default();
+        let account = resolve_account_by_username(state, username, uri)?;
+        let databases = state
+            .store
+            .list_databases(&account.account.id)
+            .map_err(|e| RouteError::from_err(e, uri))?;
+        let plan = state
+            .store
+            .get_plan(&account.account.plan_id)
+            .map_err(|e| RouteError::from_err(e, uri))?;
+        Ok(Self {
+            account,
+            databases,
+            plan,
+        })
+    }
+
+    fn files<'a>(
+        &'a self,
+        state: &'a AgentAppState,
+    ) -> Option<crate::staging::ConfinedStagingFiles<'a>> {
+        self.plan
+            .as_ref()
+            .zip(state.file_runner.as_ref())
+            .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
+                runner,
+                account: &self.account,
+                disk_quota_mb: self.account.effective_resources(plan).disk_mb,
+            })
+    }
+}
+
 /// Restores a reviewed cPanel archive into the account the panel created from its plan: what
 /// can be refused is refused at once, then the restore runs as a `restore.cpanel-import` job
 /// (`202 {"job": …}`) whose result is the restore's reply. One job restores one account whole; a
@@ -11158,34 +11236,21 @@ async fn transfers_cpanel_restore_handler(
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let username = parsed
-        .get("username")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let acc = resolve_account_by_username(&state, &username, &uri)?;
-    let databases = state
-        .store
-        .list_databases(&acc.account.id)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let plan = state
-        .store
-        .get_plan(&acc.account.plan_id)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let target = ImportTarget::read(&state, &parsed, &uri)?;
     let executor = LinuxHostExecutor::for_account_data();
     let prepared = crate::cpanel_import::prepare_restore(
         &executor,
         &state.store,
         &id,
-        &acc,
+        &target.account,
         &parsed,
-        plan.is_some() && state.file_runner.is_some(),
+        target.files(&state).is_some(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
     let spec = account_job(
         "restore.cpanel-import",
-        &acc,
+        &target.account,
         &caller.actor,
         "Restore the imported archive into",
         crate::cpanel_import::RESTORE_STEPS,
@@ -11194,23 +11259,62 @@ async fn transfers_cpanel_restore_handler(
     let work = {
         let state = state.clone();
         async move {
-            let files = plan
-                .as_ref()
-                .zip(state.file_runner.as_ref())
-                .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
-                    runner,
-                    account: &acc,
-                    disk_quota_mb: acc.effective_resources(plan).disk_mb,
-                });
             // The home and the databases of the account are extracted, compared and loaded here.
             crate::cpanel_import::restore(
                 &executor,
                 &id,
-                &acc,
-                &databases,
+                &target.account,
+                &target.databases,
                 prepared,
                 &state.store,
-                files.as_ref(),
+                target.files(&state).as_ref(),
+            )
+            .await
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
+}
+
+/// Brings an imported account up to its source: `source` is a fetch request with `changedSince`,
+/// `restore` a restore request without the archive's digest. Both run in one
+/// `restore.cpanel-import.sync` job (`202 {"job": …}`), so whoever follows it sees the account
+/// synced or the reason it is not. It is not stopped halfway: the restore writes the live account.
+async fn transfers_cpanel_sync_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let mut parsed = parse_json_value(&body, &uri)?;
+    let (source, request) = (parsed["source"].take(), parsed["restore"].take());
+    let target = ImportTarget::read(&state, &request, &uri)?;
+    let spec = account_job(
+        "restore.cpanel-import.sync",
+        &target.account,
+        &caller.actor,
+        "Sync the changes on the source into",
+        crate::cpanel_import::SYNC_STEPS,
+        false,
+    );
+    let work = {
+        let state = state.clone();
+        async move {
+            crate::cpanel_import::sync(
+                &LinuxHostExecutor::for_account_data(),
+                &id,
+                &target.account,
+                &target.databases,
+                &source,
+                request,
+                &state.store,
+                target.files(&state).as_ref(),
             )
             .await
         }

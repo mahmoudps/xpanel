@@ -384,6 +384,36 @@ fn inplace_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, 
     Some((200, answer.to_string()))
 }
 
+/// How a sync job ends once the host holds the archive `got`: refused before the restore, failed
+/// as a test asks (`refusal`), or restored.
+fn synced_from(
+    source: &Value,
+    got: &Value,
+    started: u64,
+    refusal: Option<&Value>,
+) -> Result<Value, Value> {
+    let failed = |code: &Value, message: &Value, detail: Option<&Value>| {
+        let mut detail = detail.cloned().unwrap_or_else(|| json!({}));
+        detail["archive"] = got.clone();
+        Err(json!({ "code": code, "message": message, "detail": detail, "status": 412 }))
+    };
+    if source["changedSince"]
+        .as_u64()
+        .is_none_or(|since| started < since)
+    {
+        let earlier = json!("the source clock is invalid or earlier than the last successful copy");
+        let untouched = json!({ "restoreStarted": false });
+        return failed(&json!("PRECONDITION_FAILED"), &earlier, Some(&untouched));
+    }
+    if let Some(refused) = refusal {
+        return failed(&refused["code"], &refused["detail"], refused.get("details"));
+    }
+    Ok(json!({
+        "home": { "files": 2, "directories": 3, "bytes": 40, "compared": true },
+        "databases": [{ "name": "bobimp_wp" }], "certificates": [], "dkimKept": [], "archive": got,
+    }))
+}
+
 /// A job of `kind` the agent ran, already ended in the shared jobs table: with the work's reply as
 /// its result, or with `failure` (the error the work met). Answers the agent's start reply.
 fn ended_agent_job(
@@ -552,7 +582,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("POST /host/mailx/accounts/alice/learn ")
                     || head.starts_with("POST /host/mailx/accounts/alice/quality-check ")
                     || head.starts_with("GET /host/mail/log/account/alice")
-                    || head.starts_with("POST /transfers/cpanel-imports/")
+                    || head.contains(" /transfers/cpanel-imports/")
                     || head.contains(" /accounts/alice/packages ")
                     || head.contains(" /accounts/alice/perl-modules")
                     || head.contains(" /accounts/alice/images ")
@@ -667,7 +697,9 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     let _ = stream.shutdown().await;
                     return;
                 }
-                if restore && let Some(refused) = refusal {
+                if let Some(refused) = refusal.as_ref()
+                    && (restore || (head.contains("/sync ") && refused["atOnce"] == true))
+                {
                     let body = refused.to_string();
                     let resp = format!(
                         "HTTP/1.1 412 X\r\ncontent-type: application/problem+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -824,6 +856,13 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         r#"{"checkedAt":"2026-12-16T00:00:00Z","timedOut":false,"results":[]}"#
                     } else if head.starts_with("GET /host/mail/log/account/alice") {
                         r#"{"scope":"account","account":"alice","state":"read","observedAt":"2026-12-16T00:00:00Z","messages":[]}"#
+                    } else if head.starts_with("GET /transfers/cpanel-imports/") {
+                        // The plan a read job found, taken once.
+                        let id = head.split('/').nth(3).unwrap_or_default();
+                        let kept = drop_log.with_file_name(format!("read-{id}.json"));
+                        let read = fs::read_to_string(&kept).unwrap();
+                        fs::remove_file(kept).unwrap();
+                        Box::leak(read.into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/")
                         && head.contains("/inspect ")
                     {
@@ -861,9 +900,13 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         };
                         let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req, &server)
                             .unwrap();
-                        Box::leak(read.to_string().into_boxed_str())
+                        let kept = drop_log.with_file_name(format!("read-{id}.json"));
+                        fs::write(kept, read.to_string()).unwrap();
+                        let archive = json!({ "archive": id, "bytes": read["bytes"], "sha256": read["sha256"] });
+                        let kind = "restore.cpanel-import.inspect";
+                        Box::leak(ended_agent_job(&db, kind, None, Ok(archive)).into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/")
-                        && head.contains("/fetch ")
+                        && (head.contains("/fetch ") || head.contains("/sync "))
                     {
                         // The host copied the source's pkgacct archive into the upload path.
                         let id = head.split('/').nth(3).unwrap_or_default().to_owned();
@@ -876,7 +919,16 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                                 .ok()
                                 .map_or(1_766_140_000, |s| s.parse::<u64>().unwrap());
                         let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": started });
-                        Box::leak(got.to_string().into_boxed_str())
+                        let job = if head.contains("/fetch ") {
+                            ended_agent_job(&db, "restore.cpanel-import.fetch", None, Ok(got))
+                        } else {
+                            let body = head.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                            let body: Value = serde_json::from_str(body).unwrap();
+                            let outcome =
+                                synced_from(&body["source"], &got, started, refusal.as_ref());
+                            ended_agent_job(&db, "restore.cpanel-import.sync", None, outcome)
+                        };
+                        Box::leak(job.into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         // The restore runs as a job; its result is what the host restored.
                         let restored = if head.contains(r#""cleanup":["#) {
@@ -20194,8 +20246,15 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         Some(json!({ "offset": 0, "data": data })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{put}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{put}");
     assert_eq!(put["received"], json!(archive.len()));
+    // The host reads the archive as a job. Its plan holds password hashes, so the job, which any
+    // follower reads, names only the archive.
+    assert_eq!(put["job"]["kind"], json!("restore.cpanel-import.inspect"));
+    assert_eq!(
+        put["job"]["result"],
+        json!({ "archive": id, "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)) })
+    );
     let sealed = fix
         ._sandbox
         .root
@@ -20610,7 +20669,7 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
         Some(json!({ "offset": 0, "data": data })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{put}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{put}");
     let wait_for = |want: &'static str| async move {
         for _ in 0..200 {
             let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
@@ -20906,7 +20965,7 @@ async fn an_import_whose_kept_password_is_not_saved_fails_and_removes_the_accoun
         Some(json!({ "offset": 0, "data": data })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{put}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{put}");
     let record = || async {
         let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
         ws["cpanelImports"][0].clone()
@@ -21082,7 +21141,7 @@ async fn an_import_whose_restore_is_refused_or_fails_removes_the_account_and_say
                 Some(json!({ "offset": 0, "data": data })),
             )
             .await;
-            assert_eq!(st, StatusCode::OK, "{put}");
+            assert_eq!(st, StatusCode::ACCEPTED, "{put}");
             let mut review = Value::Null;
             for _ in 0..200 {
                 review = record(id.clone()).await;
@@ -21252,8 +21311,9 @@ async fn an_inbox_file_and_a_cpanel_account_sign_in_are_fetched_by_the_host_and_
         Some(json!({ "filename": "cpmove-bob.tar.gz", "inbox": true, "targetUsername": "bobimp" })),
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{created}");
     assert_eq!(created["cpanelImport"]["origin"], json!("inbox"));
+    assert_eq!(created["job"]["kind"], json!("restore.cpanel-import.fetch"));
     assert_eq!(created["cpanelImport"]["state"], json!("fetching"));
     let id = created["cpanelImport"]["id"].as_str().unwrap().to_owned();
     let review = reviewed(id.clone()).await;
@@ -21318,7 +21378,7 @@ async fn an_inbox_file_and_a_cpanel_account_sign_in_are_fetched_by_the_host_and_
         with(json!({ "mode": "stream", "password": secret, "targetUsername": "bobacc" })),
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{created}");
     let rec = &created["cpanelImport"];
     assert_eq!(rec["origin"], json!("account"));
     assert_eq!(
@@ -21398,7 +21458,7 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
         Some(json!({ "offset": 0, "data": data })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{put}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{put}");
 
     let wait_for = |want: &'static str| async move {
         for _ in 0..200 {
@@ -27423,8 +27483,9 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
         Some(confirmed),
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{created}");
     assert_eq!(created["cpanelImports"][0]["state"], json!("fetching"));
+    assert_eq!(created["job"]["kind"], json!("restore.cpanel-import.fetch"));
     assert!(created.get("sources").is_none(), "{created}");
     let id = created["cpanelImports"][0]["id"]
         .as_str()
@@ -27513,6 +27574,8 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     .unwrap();
     let (st, body) = root(Method::PATCH, path.clone(), Some(sync(&imported))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["cpanelImport"]["state"], json!("syncing"));
+    assert_eq!(body["job"]["kind"], json!("restore.cpanel-import.sync"));
     let failed = settle("imported").await;
     assert_eq!(failed["sourceFetchedAt"], 1_766_140_000);
     assert_eq!(failed["archiveSourceStartedAt"], 1_766_140_010);
@@ -27536,11 +27599,14 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert!(synced["syncError"].is_null(), "{synced}");
     assert!(synced["createdAccountId"].is_string());
     let log = agent_log(&fix);
+    // One job fetches what changed and restores it; the import's own restore ran once.
+    let syncs = format!("POST /transfers/cpanel-imports/{id}/sync ");
+    assert_eq!(log.matches(&syncs).count(), 2, "{log}");
     assert_eq!(log.matches(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
+        r#""source":{{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}}}"#
     )).count(), 2, "{log}");
     let restores = format!("POST /transfers/cpanel-imports/{id}/restore ");
-    assert_eq!(log.matches(&restores).count(), 3, "{log}");
+    assert_eq!(log.matches(&restores).count(), 1, "{log}");
     assert!(
         log.contains(
             r#""certificates":[],"databases":[{"sourceName":"bob_wp","target":"bobimp_wp"}]"#
@@ -27548,7 +27614,8 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
         "{log}"
     );
 
-    // A backwards source clock cannot move the checkpoint or trigger extraction.
+    // A backwards source clock, which the host refuses before extraction, cannot move the
+    // checkpoint.
     fs::write(&source_time, "1766140019").unwrap();
     let (st, _) = root(Method::PATCH, path.clone(), Some(sync(&synced))).await;
     assert_eq!(st, StatusCode::ACCEPTED);
@@ -27558,7 +27625,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(back["lastSync"], synced["lastSync"]);
     assert_eq!(back["syncReviewRequired"], false);
     assert!(back["syncError"].is_string());
-    assert_eq!(agent_log(&fix).matches(&restores).count(), 3);
+    assert_eq!(agent_log(&fix).matches(&syncs).count(), 3);
 
     // A comparison failure may follow extraction. Never replay it automatically
     // or allow the normal action until root attests to recovery on this revision.
@@ -27576,7 +27643,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(partial["syncReviewRequired"], true);
     let (st, _) = root(Method::PATCH, path.clone(), Some(sync(&partial))).await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(agent_log(&fix).matches(&restores).count(), 4);
+    assert_eq!(agent_log(&fix).matches(&syncs).count(), 4);
     fs::write(&refusal, "").unwrap();
     let mut retry = sync(&partial);
     retry["reviewedPartial"] = json!(true);
@@ -27588,15 +27655,28 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(recovered["syncReviewRequired"], false);
     assert!(recovered["syncError"].is_null());
     let log = agent_log(&fix);
-    assert_eq!(log.matches(&restores).count(), 5);
-    assert_eq!(
-        log.matches(&format!(
-            "{restores}HTTP/1.1 {{\"accountId\":{},",
-            imported["createdAccountId"]
-        ))
-        .count(),
-        5
-    );
+    assert_eq!(log.matches(&syncs).count(), 5);
+    let account = &imported["createdAccountId"];
+    for (request, sent) in [
+        (format!("{restores}HTTP/1.1 {{\"accountId\":{account},"), 1),
+        (
+            format!("{syncs}HTTP/1.1 {{\"restore\":{{\"accountId\":{account},"),
+            5,
+        ),
+    ] {
+        assert_eq!(log.matches(&request).count(), sent, "{request}");
+    }
+
+    // A host that refuses the sync before it starts a job leaves nothing to review.
+    let refused = json!({"code":"NOT_FOUND", "detail":"account not found", "atOnce":true});
+    fs::write(&refusal, refused.to_string()).unwrap();
+    let path = format!("/api/transfers/cpanel-imports/{id}");
+    let (st, body) = root(Method::PATCH, path, Some(sync(&recovered))).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    let kept = settle("imported").await;
+    assert_eq!(kept["syncError"], "account not found");
+    assert_eq!(kept["syncReviewRequired"], false);
+    assert_eq!(kept["lastSync"], recovered["lastSync"]);
 }
 
 #[tokio::test]

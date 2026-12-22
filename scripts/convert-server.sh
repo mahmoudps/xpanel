@@ -1306,11 +1306,12 @@ import_account() {
     <<< "$(json_tool row "$STATE" "accounts/$name" file importId import read/cleanup read/mailRouting)"
   [[ "$imported" != "done" ]] || return 0
   if [[ -z "$id" ]]; then
-    # The import takes the file out of the inbox with a rename: no second copy on the disk.
+    # The import takes the file out of the inbox with a rename: no second copy on the disk. The
+    # record's id is written down before its job ends, so a run stopped meanwhile finds it again.
     mkdir -p "$XPANEL_INBOX"
     chmod 700 "$XPANEL_INBOX"
     [[ -e "$XPANEL_INBOX/$file" ]] || mv -- "$WORK/accounts/$file" "$XPANEL_INBOX/$file"
-    id="$(api pick cpanelImport/id -- POST /api/transfers/cpanel-imports "filename=$file" inbox:=true 2>&1)" || { import_failed "$name" "$id"; return 1; }
+    id="$(api pick cpanelImport/id -- POST /api/transfers/cpanel-imports "filename=$file" inbox:=true --no-wait 2>&1)" || { import_failed "$name" "$id"; return 1; }
     [[ -n "$id" ]] || { import_failed "$name" "xPanel gave the backup no import record"; return 1; }
     state_set "accounts/$name/importId" "$id"
   fi

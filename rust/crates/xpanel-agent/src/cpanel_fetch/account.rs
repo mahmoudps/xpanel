@@ -25,9 +25,10 @@ use xpanel_core::validation::{is_cpanel_user, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_os::crypto::base64_encode;
 
-use super::{MAX_TOTAL_BYTES, Removed, STEP_TIMEOUT, invalid, io_err, sha256_path};
+use super::{MAX_TOTAL_BYTES, Removed, STEP_TIMEOUT, invalid, io_err, read_back};
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
+use crate::job_progress;
 use crate::transfer_source::{self, CURL, OPENSSL, STATUS_MARK};
 
 /// An API reply is a listing or a status, never a file.
@@ -433,13 +434,18 @@ async fn download(acc: &Account, spki: &str, file: &str, target: &Path) -> Resul
             "fail".to_owned(),
         ],
     );
-    let out = executor
-        .run_command_input(
+    job_progress::phase("copying");
+    // cPanel names no size for the backup it made.
+    let out = job_progress::watch_size(
+        target,
+        None,
+        executor.run_command_input(
             &[CURL, "-q", "--config", "-"].map(str::to_owned),
             None,
             Some(config.as_bytes()),
-        )
-        .await?;
+        ),
+    )
+    .await?;
     if !out.ok {
         return Err(super::fetch_failed("downloading the backup", &out.stderr));
     }
@@ -466,21 +472,23 @@ fn archive_top(archive: &Path) -> Result<String> {
         .ok_or_else(unreadable)
 }
 
-/// Stops a stream that grows past the import limit.
+/// Stops a stream that grows past the import limit, and tells the job how much it wrote.
 struct Capped<W> {
     inner: W,
-    left: u64,
+    written: u64,
+    max: u64,
 }
 
 impl<W: Write> Write for Capped<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if buf.len() as u64 > self.left {
+        if self.written + buf.len() as u64 > self.max {
             return Err(std::io::Error::other(
                 "the home is larger than the import limit",
             ));
         }
         let n = self.inner.write(buf)?;
-        self.left -= n as u64;
+        self.written += n as u64;
+        job_progress::bytes(self.written, None);
         Ok(n)
     }
 
@@ -574,7 +582,8 @@ fn append_home(config: &str, archive: &Path, top: &str, changed_since: Option<u6
             BufReader::new(stream),
             Capped {
                 inner: &out,
-                left: room,
+                written: 0,
+                max: room,
             },
             top,
             changed_since,
@@ -609,6 +618,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         Some("stream") => false,
         _ => return Err(invalid("mode is backup or stream")),
     };
+    job_progress::phase("exporting");
+    job_progress::item(Some(&acc.user));
     let executor = LinuxHostExecutor::with_limits(30_000, 256 * 1024);
     let spki = transfer_source::spki_pin(&executor, &acc.host, acc.port, &acc.pin).await?;
 
@@ -640,22 +651,15 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             ],
         );
         let archive = part.clone();
-        tokio::task::spawn_blocking(move || {
+        job_progress::phase("home");
+        job_progress::blocking(move || {
             let top = archive_top(&archive)?;
             append_home(&config, &archive, &top, changed_since)
         })
         .await
         .map_err(|_| refused("the home stream stopped"))??;
     }
-    let hashed = part.clone();
-    let (bytes, sha256) = tokio::task::spawn_blocking(move || {
-        Ok::<_, xpanel_core::XpanelError>((
-            std::fs::metadata(&hashed).map_err(io_err)?.len(),
-            sha256_path(&hashed)?,
-        ))
-    })
-    .await
-    .map_err(|_| refused("the archive could not be read back"))??;
+    let (bytes, sha256) = read_back(&part).await?;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
     std::mem::forget(guard);
     Ok(json!({
@@ -869,7 +873,8 @@ mod tests {
     fn a_home_past_the_import_limit_stops_the_stream() {
         let mut small = Capped {
             inner: Vec::new(),
-            left: 16,
+            written: 0,
+            max: 16,
         };
         let stopped = reroot_home(
             home_stream().as_slice(),

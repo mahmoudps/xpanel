@@ -105,7 +105,7 @@ pub fn claim(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             "the inbox has no such archive; copy it there as root first",
         )
     };
-    let file = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&from)
@@ -127,7 +127,7 @@ pub fn claim(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             "this import already has an archive",
         ));
     }
-    let sha256 = super::sha256_reader(&file)?;
+    let (_, sha256) = super::sha256_of(&mut file)?;
     // The same filesystem: a rename, not a copy. Another filesystem is refused by the kernel.
     std::fs::rename(&from, &target).map_err(|e| {
         xpanel_err(

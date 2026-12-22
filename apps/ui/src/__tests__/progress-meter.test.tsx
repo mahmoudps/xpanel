@@ -170,6 +170,21 @@ describe('ProgressMeter', () => {
     }
     expect(html).not.toContain('<button')
   })
+
+  it('names the fetch, the inspection and the sync of an account archive with their stages', () => {
+    const shown = (kind: string, phase: string, measured: Partial<Meter>) =>
+      render(<JobProgress job={job({ kind, cancellable: false, meter: meter({ steps: [], phase, ...measured }) })} />)
+    // The source does not say how large the home is: its bytes stand without a share.
+    const fetch = shown('restore.cpanel-import.fetch', 'home', { bytes: 1048576 })
+    expect(fetch).toContain('Account archive fetch')
+    expect(fetch).toContain('Copying the home folder')
+    expect(fetch).not.toContain('%')
+    const read = shown('restore.cpanel-import.inspect', 'read-archive', { bytes: 1048576, bytesTotal: 2097152, percent: 50 })
+    expect(read).toContain('Account archive inspection')
+    expect(read).toContain('Reading the archive&#x27;s contents')
+    expect(read).toContain('50%')
+    expect(shown('restore.cpanel-import.sync', 'exporting', {})).toContain('Imported account sync')
+  })
 })
 
 describe('job results', () => {
