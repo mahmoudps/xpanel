@@ -278,7 +278,8 @@ function fill(schema, real, name, ctx) {
   const healthy = schema.examples && known(schema.examples, { ...ctx, depth: 0 })
   if (typeof real === 'string') {
     // The local server has no web, mail or database engine: every mode shows the page of a server that does.
-    if (schema.examples && UNHEALTHY.test(real) && healthy !== undefined) return healthy
+    // A record's own name, such as the check `drift`, is not a state.
+    if (schema.examples && !IDENTITY.includes(name) && UNHEALTHY.test(real) && healthy !== undefined) return healthy
     return EXCEPTIONAL.test(name) && !ctx.depth ? (types.includes('null') ? null : '') : real
   }
   if (typeof real === 'number') return real

@@ -68,12 +68,13 @@ run the measurement is checked on a page with known gaps.
 
 | Failure | Measured |
 |---|---|
-| `inner-gap` | More than 24 pixels between the last visible content of a card, or of a bordered box, and its padding edge, or a hole of more than 120 pixels in it. The end of a list that scrolls counts as content. |
-| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns when more of the page follows below. Beside the last content of the page the space is its bottom. |
-| `tail-gap` | More than 240 pixels between the ends of two neighbouring columns in the last band. |
-| `orphan-card` | A card alone on the last row of a grid, or number cards in rows that are not full. |
-| `split-row` | From 768 pixels up, a row of two items with more than half of its width empty between them. Headings with their actions, forms, toolbars and tables are left out. |
-| `nested-scroll` | On a phone, an area scrolls although its content is not longer than 640 pixels. |
+| `inner-gap` | More than 24 pixels between the last visible content of a card, or of a bordered box, and its padding edge, or a hole of more than 120 pixels in it. A peer or a tile takes the height of its row and fails when half of it is blank. The end of a list that scrolls counts as content. |
+| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns. |
+| `orphan-card` | A card alone on the last row of a grid. |
+| `uneven-peers` | Cards of a `peers` band or a number strip that differ by more than 1 pixel in width or height, or other neighbouring cards that differ by 2 to 48 pixels in height. |
+| `crowding` | Less than 8 pixels between two cards. |
+| `broken-word` | A badge, a cell or a button breaks a word across two lines. |
+| `nested-scroll` | On a phone, an area inside the page scrolls. |
 | `content-width`, `navigation-height` | The content fills up to 1680 pixels and is centred; the navigation colour reaches the end of the page. |
 
 The `space` field holds the numbers with the element they belong to, and

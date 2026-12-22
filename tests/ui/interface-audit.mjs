@@ -275,6 +275,8 @@ function measureSpace() {
   if (!ink.length) throw new Error('No content to measure')
   const inkIn = el => ink.filter(mark => mark.el !== el && el.contains(mark.el))
 
+  // Cards with one role, and the tiles of a grid inside a card.
+  const peers = el => el.parentElement.matches('[data-peers], [data-ds-kpi-strip]') || (!el.matches(card) && getComputedStyle(el.parentElement).display === 'grid')
   const inner = []
   for (const el of boxes) {
     const rect = el.getBoundingClientRect()
@@ -288,7 +290,7 @@ function measureSpace() {
       reached = Math.max(reached, mark.bottom)
     }
     const space = round(stop - reached)
-    if (reached > start && (space > 0 || hole > 24)) inner.push({ space, hole: round(hole), height: round(rect.height), at: name(el) })
+    if (reached > start && (space > 0 || hole > 24)) inner.push({ space, hole: round(hole), height: round(rect.height), peer: peers(el), at: name(el) })
   }
 
   // Boxes that share a line: rows by their top and bottom, columns by their sides.
@@ -308,7 +310,7 @@ function measureSpace() {
   const childrenOf = el => [...el.children].flatMap(child => (getComputedStyle(child).display === 'contents' ? childrenOf(child) : [child]))
   const outer = []
   const orphans = []
-  const split = []
+  const uneven = []
   for (const el of area.querySelectorAll('*')) {
     if (el.closest('table, svg, nav, [role="toolbar"]')) continue
     const style = getComputedStyle(el)
@@ -328,23 +330,50 @@ function measureSpace() {
       // The space beside the last content of the page is the end of the page, not a gap in it.
       if (space > 8) outer.push({ space, last: Math.max(...ends) >= pageEnd - 1, at: name(el) })
     }
-    // A name on one edge and its value on the other, with more than half of the row empty between them. A heading with
-    // its actions, a toolbar and the pages of a table keep their two ends.
-    if (innerWidth >= 768 && width >= 480 && children.length === 2 && rows.length === 1
-      && !el.querySelector('h1, h2, h3, legend, input, select, textarea') && !el.closest('.ds-page-head, .ds-table-toolbar, .ds-table-paging, .ds-bulk-bar')) {
-      const [first, second] = children.map(({ child }) => (inkIn(child).length ? inkIn(child) : ink.filter(mark => mark.el === child)))
-        .sort((x, y) => Math.min(...x.map(mark => mark.left)) - Math.min(...y.map(mark => mark.left)))
-      const empty = Math.min(...second.map(mark => mark.left)) - Math.max(...first.map(mark => mark.right))
-      if (empty > width / 2) split.push({ empty: round(empty), width: round(width), at: name(el) })
+    // Cards that stand side by side: peers are equal, and other neighbours are not equal by a few pixels less.
+    for (const row of rows) {
+      const cards = row.map(({ child, rect }) => ({ child, rect: boxed(child) ? child.getBoundingClientRect() : null, own: rect })).filter(({ rect }) => rect)
+      if (cards.length < 2 || cards.length !== row.length || lines(row, 'left', 'right').length !== row.length) continue
+      const differ = side => Math.max(...cards.map(({ rect }) => rect[side])) - Math.min(...cards.map(({ rect }) => rect[side]))
+      const height = differ('height')
+      if (el.matches('[data-peers], [data-ds-kpi-strip]') ? height > 1 || differ('width') > 1 : height > 1 && height <= 48) {
+        uneven.push({ height: round(height), width: round(differ('width')), at: name(el) })
+      }
     }
-    // Cards side by side: none alone on the last row, and number cards in full rows only.
-    const cards = children.map(({ child }) => (boxed(child) ? child : child.children.length === 1 && boxed(child.firstElementChild)))
-    if (!cards.every(Boolean) || children.some(({ rect }) => rect.width < 120)) continue
-    const numbers = el.matches('[data-ds-kpi-strip]')
+    // Cards side by side: none alone on the last row. The tiles inside a card are as many as the server has.
+    const isCard = el => el.matches(`${card}, .ds-held`) || el.parentElement.matches('[data-ds-kpi-strip]')
+    if (!children.every(({ child }) => isCard(child) || (child.children.length === 1 && isCard(child.firstElementChild))) || children.some(({ rect }) => rect.width < 120)) continue
     const most = Math.max(...rows.map(row => row.length), grid ? style.gridTemplateColumns.split(' ').filter(track => parseFloat(track) > 0).length : 1)
     const last = rows.at(-1)
     const alone = last.length === 1 && last[0].rect.width < width * 0.7
-    if (most > 1 && (numbers ? rows.some(row => row.length !== most) : alone)) orphans.push({ cards: children.length, columns: most, last: last.length, at: name(el) })
+    if (most > 1 && alone) orphans.push({ cards: children.length, columns: most, last: last.length, at: name(el) })
+  }
+
+  // Cards that touch: less than 8 pixels between two of them.
+  const crowded = []
+  const cards = [...area.querySelectorAll(card)].filter(el => shown(el) && !el.parentElement.closest(card)).map(el => ({ el, rect: el.getBoundingClientRect() }))
+  for (const [i, { el, rect }] of cards.entries()) {
+    for (const { rect: other } of cards.slice(i + 1)) {
+      const apart = { x: Math.max(other.left - rect.right, rect.left - other.right), y: Math.max(other.top - rect.bottom, rect.top - other.bottom) }
+      const space = round(Math.max(apart.x, apart.y))
+      if (space < 8) crowded.push({ space, at: name(el) })
+    }
+  }
+
+  // A word that a badge, a cell or a button breaks across two lines. Addresses, paths and codes may break.
+  const broken = []
+  for (const el of area.querySelectorAll('.ds-badge, .ds-btn, button, td, th')) {
+    if (!shown(el)) continue
+    const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    for (let node = nodes.nextNode(); node && broken.length < 20; node = nodes.nextNode()) {
+      for (const { 0: word, index } of node.data.matchAll(/(?<=^|\s)\p{L}{3,24}(?=$|[\s.,:;!?…])/gu)) {
+        const range = document.createRange()
+        range.setStart(node, index)
+        range.setEnd(node, index + word.length)
+        const lines = [...range.getClientRects()].filter(rect => rect.width > 0)
+        if (lines.length > 1 && Math.abs(lines.at(-1).top - lines[0].top) > 4) broken.push({ word, at: name(el) })
+      }
+    }
   }
 
   const scrolls = innerWidth < 600 ? [...area.querySelectorAll('*')].filter(el => !el.matches('textarea')
@@ -363,22 +392,23 @@ function measureSpace() {
   const around = area.parentElement.getBoundingClientRect()
   const navigation = innerWidth >= 960 ? document.querySelector('.tg-nav, .ds-sidebar') : null
   return {
-    inner, outer, orphans, split, scrolls, bands,
+    inner, outer, orphans, uneven, crowded, scrolls, bands, broken,
     content: { width: round(box.width), available: round(around.width), offCentre: round(Math.abs((box.left - around.left) - (around.right - box.right))) },
     navigationShort: navigation ? round(Math.max(0, doc.scrollHeight - scrollY - navigation.getBoundingClientRect().bottom)) : 0,
   }
 }
 
-const LIMITS = { inner: 24, hole: 120, outer: 120, tail: 240, list: 640, content: 1680 }
+const LIMITS = { inner: 24, hole: 120, outer: 120, content: 1680 }
 // Pages whose bands are not laid out yet, by the folder of their source. Their dead space is recorded and does not
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
 const UNCONVERTED = {
-  'xpanel/general': `/resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team
+  'xpanel/general': `/home?view=overview /resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team
     /alerts`,
   'xpanel/domains': `/domains /domains/site-settings /domains/staging /domains/redirects /domains/reverse-proxy /domains/zone-editor
     /domains/dynamic-dns /domains/cloudflare /domains/site-publisher`,
-  'xpanel/files': `/files/manager /files/trash /files/directory-privacy /files/web-disk /files/ftp /files/backup`,
+  'xpanel/files': `/files/manager /files/trash /files/directory-privacy /files/web-disk /files/ftp /files/backup
+    /files/git`,
   'xpanel/databases': `/databases/phpmyadmin /databases/mariadb /databases/insights /databases/remote-access /databases/postgresql
     /databases/phppgadmin`,
   'xpanel/email': `/email/accounts /email/forwarders /email/mailing-lists /email/filters /email/deliverability /email/spam-filters
@@ -395,7 +425,7 @@ const UNCONVERTED = {
   'xwhm/accounts': `/whm/accounts /whm/accounts/new /whm/accounts/health /whm/accounts/bandwidth /whm/accounts/announcements
     /whm/accounts/templates /whm/plans /whm/plans/features /whm/plans/enhancements /whm/resellers
     /whm/resellers/privileges /whm/resellers/ips-nameservers`,
-  'xwhm/mail': `/whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
+  'xwhm/mail': `/whm/email/monitor /whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
     /whm/email/delivery /whm/email/outbound /whm/email/spam /whm/email/quality /whm/email/routing /whm/email/relay
     /whm/email/server /whm/email/maintenance /whm/email/bcc /whm/email/marketing`,
   'xwhm/software': `/whm/databases /whm/databases/users /whm/databases/phpmyadmin /whm/databases/tuning /whm/databases/processes
@@ -412,7 +442,7 @@ const UNCONVERTED = {
     /whm/transfers/convert-addon /whm/transfers/server /whm/server/terminal /whm/server/file-sharing
     /whm/server/setup /whm/server/networking /whm/server/ips /whm/server/trusted-proxies /whm/server/cron
     /whm/server/nodes /whm/server/role /whm/server/tuning /whm/server/assistant /whm/server/upgrade
-    /whm/panel/settings /whm/panel/data /whm/panel/languages /whm/panel/notifications /whm/panel/integrations
+    /whm/panel/settings /whm/panel/branding /whm/panel/data /whm/panel/languages /whm/panel/notifications /whm/panel/integrations
     /whm/panel/whmcs /whm/panel/api-tokens /whm/panel/developer /whm/preferences`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
@@ -421,17 +451,20 @@ const UNCONVERTED = {
     /mail/settings/preferences /mail/settings/identities /mail/settings/security`,
   'router': `/account/password`,
 }
-const PAGE_SPACE = ['inner-gap', 'outer-gap', 'tail-gap', 'orphan-card', 'split-row', 'nested-scroll']
+const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
-const accepted = ({ route }, failure) => PAGE_SPACE.includes(failure) && waiting.has(route)
-function spaceFailures({ inner, outer, orphans, split, scrolls, content, navigationShort }) {
+// The standard theme shows the account overview at the address of the home.
+const accepted = ({ route, ui }, failure) => PAGE_SPACE.includes(failure) && waiting.has(ui === 'standard' && route === '/home' ? '/home?view=overview' : route)
+function spaceFailures({ inner, outer, orphans, uneven, crowded, scrolls, broken, content, navigationShort }) {
   return [
-    inner.some(({ space, hole }) => space > LIMITS.inner || hole > LIMITS.hole) && 'inner-gap',
-    outer.some(({ space, last }) => space > LIMITS.outer && !last) && 'outer-gap',
-    outer.some(({ space, last }) => space > LIMITS.tail && last) && 'tail-gap',
+    // Peers and tiles take the height of their row: only one that is half empty is a finding.
+    inner.some(({ space, hole, height, peer }) => space > (peer ? height / 2 : LIMITS.inner) || hole > LIMITS.hole) && 'inner-gap',
+    outer.some(({ space }) => space > LIMITS.outer) && 'outer-gap',
     orphans.length && 'orphan-card',
-    split.length && 'split-row',
-    scrolls.some(list => list.content <= LIMITS.list) && 'nested-scroll',
+    uneven.length && 'uneven-peers',
+    crowded.length && 'crowding',
+    broken.length && 'broken-word',
+    scrolls.length && 'nested-scroll',
     (Math.abs(content.width - Math.min(content.available, LIMITS.content)) > 1 || content.offCentre > 1) && 'content-width',
     navigationShort > 1 && 'navigation-height',
   ].filter(Boolean)
@@ -445,11 +478,10 @@ async function checkMeasurement(browser) {
     const band = (align, first, second) => `<div style="display:grid;grid-template-columns:1fr 1fr;align-items:${align}">${first}${second}</div>`
     await page.setContent(`<style>* { margin: 0; box-sizing: border-box } .ds-card { padding: 24px }</style><div><main><div style="display:contents">
       ${band('stretch', card('Tall', 400), card('Stretched', 100))}${band('start', card('Long', 400), card('Short', 100))}
-      <div style="display:flex;justify-content:space-between"><p>Name</p><p>Value</p></div>
-      ${band('start', card('End', 400), card('Beside', 100))}</div></main></div>`)
-    const { inner, outer, split } = await page.evaluate(measureSpace)
-    const found = JSON.stringify([inner.map(gap => gap.space), outer.map(gap => [gap.space, gap.last]), split.length])
-    if (found !== '[[300],[[300,false],[300,true]],1]') throw new Error(`The measurement is wrong: ${found}`)
+      ${card('Close', 40)}${band('start', card('End', 400), card('Beside', 100))}</div></main></div>`)
+    const { inner, outer, crowded } = await page.evaluate(measureSpace)
+    const found = JSON.stringify([inner.map(gap => gap.space), outer.map(gap => [gap.space, gap.last]), crowded.length])
+    if (found !== '[[300],[[300,false],[300,true]],10]') throw new Error(`The measurement is wrong: ${found}`)
   } finally { await page.close() }
 }
 

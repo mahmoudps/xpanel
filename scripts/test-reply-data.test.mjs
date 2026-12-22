@@ -51,6 +51,10 @@ describe('generated replies of the interface audit', () => {
     assert.equal(accounts[0].username, 'browserowner')
     assert.match(accounts[0].createdAt, /^2026-12-/)
     assert.equal(complete('xwhm', '/api/accounts', real, 'empty').accounts.length, 1)
+    // The health check `drift` is a name, not a bad state to be healed.
+    const { checks } = complete('xwhm', '/api/server/server-health', { checks: [{ id: 'drift', state: 'ok' }, { id: 'bandwidth', state: 'ok' }] }, 'short')
+    assert.deepEqual(checks.slice(0, 2).map(check => check.id), ['drift', 'bandwidth'])
+    assert.equal(new Set(checks.map(check => check.id)).size, checks.length)
   })
 
   it('answers a detail with the record that was asked for, and nothing for an undeclared read', () => {
