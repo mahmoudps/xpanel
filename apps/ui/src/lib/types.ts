@@ -162,5 +162,4 @@ export interface RouteSectionDef {
 export interface SurfaceRouteManifest {
   readonly surface: Surface
   readonly sections: readonly RouteSectionDef[]
-  readonly aliases: readonly { readonly route: string; readonly parentRoute: string }[]
 }

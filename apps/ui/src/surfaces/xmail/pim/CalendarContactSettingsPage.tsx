@@ -12,6 +12,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -399,7 +400,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   })
                 }).catch((err: unknown) => {
                   pushToast({
-                    title: t('states.errorDefaultTitle'),
+                    title: t('states.actionFailed', { action: t('xmailPim.pim.copy') }),
                     description: err instanceof Error ? err.message : t('states.errorDefaultBody'),
                     tone: 'bad',
                   })
@@ -787,7 +788,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           </>
         }
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={(e) => {
             void handleSaveCalendar(e)
@@ -851,7 +852,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Drawer>
 
       {/* Share Calendar Drawer */}
@@ -872,7 +873,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           <div className="space-y-6">
             {shareError && <ErrorState message={shareError} />}
 
-            <form
+            <Form
               className="ds-form"
               onSubmit={(e) => {
                 void handleAddShare(e)
@@ -912,7 +913,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   {t('common.save')}
                 </Button>
               </div>
-            </form>
+            </Form>
 
             <div className="pt-4 border-t border-line space-y-3">
               {shareTarget.shares.length === 0 ? (
@@ -1008,7 +1009,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           </>
         }
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={(e) => {
             void handleSaveGroup(e)
@@ -1027,7 +1028,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Delete Contact Group Confirm */}

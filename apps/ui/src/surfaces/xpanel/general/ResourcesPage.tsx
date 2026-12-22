@@ -70,7 +70,6 @@ interface FolderUsageRow {
 }
 
 interface FolderUsageResponse {
-  readonly observedAt: string
   readonly state: 'read' | 'unavailable'
   readonly totalBytes: number | null
   readonly truncated: boolean

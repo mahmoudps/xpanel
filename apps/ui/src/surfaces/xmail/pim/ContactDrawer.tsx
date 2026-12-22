@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -56,7 +57,6 @@ export function ContactDrawer({
   const [saving, setSaving] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [formError, setFormError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
-  const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({})
 
   const isOwned = useMemo(() => {
     if (!editingContact) return true
@@ -76,7 +76,6 @@ export function ContactDrawer({
   useEffect(() => {
     if (!open) return
     setFormError(null)
-    setFieldErrors({})
     setNewGroupName('')
     if (editingContact) {
       setFullName(editingContact.fullName)
@@ -121,26 +120,12 @@ export function ContactDrawer({
     e?.preventDefault()
     if (saving || readOnly) return
 
-    const nextErrors: Record<string, string> = {}
     const cleanName = fullName.trim()
     const cleanEmail = email.trim().toLowerCase()
     const cleanPhone = phone.trim()
     const cleanOrg = organization.trim()
     const cleanTitle = title.trim()
 
-    if (!cleanName) {
-      nextErrors.fullName = t('xmailPim.contacts.errNameRequired')
-    }
-    if (cleanEmail && !EMAIL_RE.test(cleanEmail)) {
-      nextErrors.email = t('xmailPim.contacts.errEmailInvalid')
-    }
-
-    if (Object.keys(nextErrors).length > 0) {
-      setFieldErrors(nextErrors)
-      return
-    }
-
-    setFieldErrors({})
     setFormError(null)
     setSaving(true)
 
@@ -272,7 +257,7 @@ export function ContactDrawer({
           </div>
         }
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={(e) => {
             void handleSubmit(e)
@@ -292,7 +277,7 @@ export function ContactDrawer({
             />
           )}
 
-          <Field label={t('xmailPim.contacts.fieldFullName')} required error={fieldErrors.fullName}>
+          <Field label={t('xmailPim.contacts.fieldFullName')} required>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -308,7 +293,7 @@ export function ContactDrawer({
             )}
           </Field>
 
-          <Field label={t('xmailPim.contacts.fieldEmail')} error={fieldErrors.email}>
+          <Field label={t('xmailPim.contacts.fieldEmail')} problem={EMAIL_RE.test(email.trim()) ? null : t('forms.email')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -432,7 +417,7 @@ export function ContactDrawer({
               </div>
             </div>
           )}
-        </form>
+        </Form>
       </Drawer>
 
       {editingContact && (

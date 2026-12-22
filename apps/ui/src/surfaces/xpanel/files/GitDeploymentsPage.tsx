@@ -1071,7 +1071,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                     />
                                   )}
                                 </Field>
-                                {sshError && <ErrorState message={sshError} />}
+                                {sshError && <ErrorState failedAction={translate(locale, 'xpanelFiles.gitDeployments.addSshKey')} message={sshError} />}
                                 <Button
                                   variant="secondary"
                                   size="sm"

@@ -40,11 +40,7 @@ interface ApiShellFunction {
 }
 
 interface DeveloperOverviewResponse {
-  readonly surface: string
   readonly available: boolean
-  readonly operations?: readonly { readonly id: string; readonly label?: string }[]
-  readonly writes?: boolean
-  readonly rawResponses?: boolean
 }
 
 interface DeveloperFunctionsResponse {

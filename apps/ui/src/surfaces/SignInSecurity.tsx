@@ -14,6 +14,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Form,
   Input,
   LiveFormNotice,
   Skeleton,
@@ -162,13 +163,13 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
             description={t('signInSecurity.enableOptionalMfaProductionConfiguration')}
           />
         ) : enabled ? (
-          <form className="ds-form max-w-md" onSubmit={e => void send(e, disable)}>
+          <Form className="ds-form max-w-md" onSubmit={e => void send(e, disable)}>
             {passwordField}
             {codeField}
             <div>
               <Button type="submit" variant="danger" loading={busy}>{t('signInSecurity.disableTwofactor')}</Button>
             </div>
-          </form>
+          </Form>
         ) : setup ? (
           <div className="flex flex-wrap items-start gap-6">
             {setup.qrCodeSvg && (
@@ -185,22 +186,22 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
                 language="text"
                 code={setup.recoveryCodes.join('\n')}
               />
-              <form className="ds-form max-w-sm" onSubmit={e => void send(e, enable)}>
+              <Form className="ds-form max-w-sm" onSubmit={e => void send(e, enable)}>
                 {codeField}
                 <div className="flex flex-wrap gap-2">
                   <Button type="submit" variant="primary" loading={busy}>{t('signInSecurity.verifyEnable')}</Button>
                   <Button variant="secondary" onClick={() => setSetup(null)}>{t('common.cancel')}</Button>
                 </div>
-              </form>
+              </Form>
             </div>
           </div>
         ) : (
-          <form className="ds-form max-w-md" onSubmit={e => void send(e, start)}>
+          <Form className="ds-form max-w-md" onSubmit={e => void send(e, start)}>
             {passwordField}
             <div>
               <Button type="submit" variant="primary" loading={busy}>{t('signInSecurity.setUpTwofactor')}</Button>
             </div>
-          </form>
+          </Form>
         )}
       </CardBody>
     </Card>
@@ -336,7 +337,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
           }
         />
         <CardBody>
-          <form
+          <Form
             className="ds-form"
             aria-label={t('signInSecurity.securityQuestions')}
             onSubmit={(event: FormEvent) => {
@@ -400,7 +401,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
                 </Button>
               )}
             </div>
-          </form>
+          </Form>
         </CardBody>
       </Card>
 
@@ -418,7 +419,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
             actions={data.client.verified && <StatusBadge tone="ok" label={t('signInSecurity.verifiedLabel')} />}
           />
           <CardBody>
-            <form
+            <Form
               className="ds-form"
               onSubmit={(event: FormEvent) => {
                 event.preventDefault()
@@ -445,7 +446,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
                   </Button>
                 )}
               </div>
-            </form>
+            </Form>
           </CardBody>
         </Card>
         <DataTable
@@ -527,7 +528,7 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
       />
       <CardBody className="space-y-4">
         {outcome === 'failed' && (
-          <ErrorState message={t('signInSecurity.identityNotLinkedTryAgain')} />
+          <ErrorState title={t('signInSecurity.identityNotLinkedTryAgain')} />
         )}
         {outcome === 'linked' && (
           <p role="status">

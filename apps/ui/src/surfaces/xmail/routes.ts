@@ -266,23 +266,5 @@ export const xmailManifest: SurfaceRouteManifest = {
         }
       ]
     }
-  ],
-  "aliases": [
-    {
-      "route": "/mail/sent",
-      "parentRoute": "/mail/inbox"
-    },
-    {
-      "route": "/mail/drafts",
-      "parentRoute": "/mail/inbox"
-    },
-    {
-      "route": "/mail/trash",
-      "parentRoute": "/mail/inbox"
-    },
-    {
-      "route": "/mail/search",
-      "parentRoute": "/mail/inbox"
-    }
   ]
 } as const

@@ -5,8 +5,6 @@ const ROOT = resolve(import.meta.dirname, '../..')
 const DEFAULT_DIST_DIR = resolve(ROOT, 'apps/ui/dist')
 const CATALOG_MANIFEST_PATH = resolve(ROOT, 'rust/crates/xpanel-core/src/catalog_manifest.json')
 const catalogManifest = JSON.parse(readFileSync(CATALOG_MANIFEST_PATH, 'utf8'))
-const canonicalParents = new Map((catalogManifest.aliases ?? []).map(row => [row.route, row.parentRoute]))
-const canonicalNavigationRoute = route => canonicalParents.get(route) ?? route
 const CSP_HEADER =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;"
 
@@ -27,7 +25,7 @@ const KNOWN_SPA_ROUTES = new Set([
   '/whm',
   '/mail',
   ...(catalogManifest.navigation ?? []).flatMap(surface =>
-    surface.sections.flatMap(section => section.pages.map(page => canonicalNavigationRoute(page.route))),
+    surface.sections.flatMap(section => section.pages.map(page => page.route)),
   ),
 ])
 
@@ -135,8 +133,7 @@ export async function createVisualFixture({ port = 0, host = '127.0.0.1', distDi
         }
       }
 
-      const normalized = canonicalNavigationRoute(url.pathname)
-      const isKnownRoute = KNOWN_SPA_ROUTES.has(url.pathname) || KNOWN_SPA_ROUTES.has(normalized)
+      const isKnownRoute = KNOWN_SPA_ROUTES.has(url.pathname)
       const indexHtml = join(absDistDir, 'index.html')
       if (!isKnownRoute || !existsSync(indexHtml)) {
         outgoing.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })

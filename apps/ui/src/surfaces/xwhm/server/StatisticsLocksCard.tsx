@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Button, Card, CardBody, CardHeader, ErrorState, Field, LiveFormNotice, Select, Skeleton, useToast } from '../../../components/index.ts'
+import { Button, Card, CardBody, CardHeader, ErrorState, Field, Form, LiveFormNotice, Select, Skeleton, useToast } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -53,9 +53,9 @@ export function StatisticsLocksCard() {
         {!data ? (
           loadError ? <ErrorState message={extractErrorInfo(loadError, locale).message} onRetry={() => void reload()} /> : <Skeleton heightClass="h-24" />
         ) : (
-          <form className="ds-form" noValidate onSubmit={(event) => { event.preventDefault(); void save() }}>
+          <Form className="ds-form" onSubmit={(event) => { event.preventDefault(); void save() }}>
             <LiveFormNotice form={form} />
-            {problem && <ErrorState message={problem.message} unknownOutcome={problem.unknownOutcome} />}
+            {problem && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               {STATISTICS_ENGINES.filter(engine => data.available.includes(engine)).map((engine) => {
                 const lock = form.values.locks[engine]
@@ -80,7 +80,7 @@ export function StatisticsLocksCard() {
             <div className="flex justify-end">
               <Button type="submit" variant="primary" loading={busy}>{t('common.save')}</Button>
             </div>
-          </form>
+          </Form>
         )}
       </CardBody>
     </Card>

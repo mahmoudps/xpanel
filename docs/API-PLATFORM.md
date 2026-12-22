@@ -129,10 +129,16 @@ A reseller reads the jobs of its own accounts and their logs; any other job answ
   - The body lists the fields the interface sends to that operation, known values as `examples`, and under
     `x-xpanel-always-sent` the fields it never leaves out. An operation the interface does not call with a typed body
     is a plain object: send it once and read the problem, which names the fields it accepts.
-  - The `200` reply lists the fields of the type the interface reads it as, with `required` for the ones every caller
-    relies on. A reply may carry more fields than it names. Every successful reply the API tests receive is checked
-    against its schema (`xpanel_contract::reply::mismatch`), so a schema that claims a field the server does not send
-    fails the tests. An operation the interface does not read with a typed reply has an empty schema. Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
+  - The `200` reply lists the fields of the type the interface reads it as, in nested objects too. For a read,
+    `required` names the fields any caller relies on; for a change, which can answer by what was asked, those every
+    caller relies on. Two reads of one field as different types stop the generation. A reply may carry more fields
+    than it names. An operation the interface does not read with a typed reply has an empty schema.
+  - Every successful reply the API tests receive is checked against what the interface declares for that path
+    (`xpanel_contract::reply`): a route with a view in its path or its query has one reply for each view, a path that
+    answers each surface with its own fields has one for each, and the routes a token cannot call are checked too.
+    One test makes every read of the interface that its fixture can answer
+    (`every_read_of_the_interface_fits_its_declared_reply`), so a field the server does not send fails the tests.
+  - Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
   `x-xpanel-effect`, `x-xpanel-idempotent`, `x-xpanel-reseller-acl`, `x-xpanel-root-only`, `x-xpanel-features`.
 - A whole number that can pass 2^53 (`fs.file-max`) travels as text, because JavaScript rounds it: the field uses
   `xpanel_core::exact_integer`, which reads a plain number too. The same check of every reply fails on a larger number.
@@ -142,7 +148,8 @@ A reseller reads the jobs of its own accounts and their logs; any other job answ
 
 The API keeps no version numbers before launch: a change is a clean cutover of the contract, the SDK and the UI
 together. Errors are RFC 9457 problems with a stable `code`, `detail`, `fields` for validation, `stateChanged: false`
-when nothing changed and `unknownOutcome: true` when a change may or may not have happened.
+when nothing changed and `unknownOutcome: true` when a change may or may not have happened. A refusal about one input
+names it in `fields` as `{ "field": "username" }` (`XpanelError::on_field`), and the form shows the message there.
 
 ## 4. TypeScript SDK (`packages/sdk`)
 

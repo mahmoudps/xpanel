@@ -9,6 +9,7 @@ import {
   DataTable,
   ErrorState,
   Field,
+  Form,
   Input,
   LiveFormNotice,
   Select,
@@ -205,9 +206,9 @@ export function WebStatisticsSection() {
           onRetry={() => void reload()}
         />
       )}
-      {problem && <ErrorState message={problem.message} unknownOutcome={problem.unknownOutcome} />}
+      {problem && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
 
-      <form className="space-y-6" noValidate onSubmit={(event) => { event.preventDefault(); void save() }}>
+      <Form className="space-y-6" onSubmit={(event) => { event.preventDefault(); void save() }}>
         <LiveFormNotice form={form} />
         <Card>
           <CardHeader title={translate(locale, 'xwhmMonitoring.webStatisticsSection.engines')} subtitle={translate(locale, 'xwhmMonitoring.webStatisticsSection.engineNotOfferedOffEvery')} />
@@ -340,7 +341,7 @@ export function WebStatisticsSection() {
             </div>
           </CardBody>
         </Card>
-      </form>
+      </Form>
 
       {data.host && (
         <Card>

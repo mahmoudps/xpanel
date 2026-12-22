@@ -261,7 +261,7 @@ export function CloudflarePage(props: WorkspacePageProps) {
           {zoneLoading ? (
             <Skeleton heightClass="h-64" />
           ) : zoneError ? (
-            <ErrorState message={zoneError} />
+            <ErrorState title={t('states.errorDefaultTitle')} message={zoneError} />
           ) : zoneDetail ? (
             <Card>
               <CardHeader

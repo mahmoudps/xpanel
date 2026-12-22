@@ -22,6 +22,7 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
+import { isWholeNumber } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import {
   buildBreadcrumbs,
@@ -29,6 +30,9 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import './messages.ts'
+
+/** The highest amount the server takes. */
+const MAX_AMOUNT = 1_000_000_000
 
 interface EnhancementDefinition {
   readonly id: string
@@ -250,6 +254,11 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
 
   const definitions = isRoot ? (rootView?.document.definitions ?? []) : (resellerView?.definitions ?? [])
 
+  const assignDefinition = definitions.find(d => d.id === assignEnhId)
+
+  const amountProblem = (raw: string, min = 0, max = MAX_AMOUNT) => (isWholeNumber(raw, min, max)
+    ? null : t('forms.wholeRange', { min: formatNumber(min, locale), max: formatNumber(max, locale) }))
+
   const openAssignDialog = () => {
     const scope = isRoot ? 'plan' : 'account'
     setAssignScope(scope)
@@ -264,13 +273,9 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
   }
 
   const handleAssignSave = async () => {
-    const def = definitions.find(d => d.id === assignEnhId)
+    const def = assignDefinition
     if (!def || !assignTargetId) return
     const val: true | number = def.kind === 'flag' ? true : Number(assignValue)
-    if (def.kind === 'limit' && (!Number.isSafeInteger(val) || (val as number) < (def.min ?? 0) || (val as number) > (def.max ?? 1_000_000_000))) {
-      pushToast({ title: translate(locale, 'xwhmAccounts.accountEnhancements.invalidEnhancementValue'), tone: 'bad' })
-      return
-    }
 
     if (isRoot) {
       const ok = await saveRootDocument((doc) => {
@@ -628,7 +633,12 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         }
       >
         <div className="ds-form">
-          <Field label="ID" required hint={translate(locale, 'xwhmAccounts.accountEnhancements.lowercaseLettersDigitsHyphens')}>
+          <Field
+            label="ID"
+            required
+            hint={translate(locale, 'xwhmAccounts.accountEnhancements.lowercaseLettersDigitsHyphens')}
+            problem={/^[a-z][a-z0-9-]*$/.test(defId.trim()) ? null : translate(locale, 'xwhmAccounts.accountEnhancements.lowercaseLettersDigitsHyphens')}
+          >
             {({ id, describedBy }) => (
               <Input id={id} aria-describedby={describedBy} technicalLtr maxLength={48} value={defId} onChange={e => setDefId(e.target.value)} />
             )}
@@ -651,10 +661,15 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           </Field>
           {defKind === 'limit' && (
             <div className="grid grid-cols-2 gap-4">
-              <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.minimum')}>
+              <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.minimum')} required problem={amountProblem(defMin)}>
                 {({ id }) => <Input id={id} type="number" technicalLtr value={defMin} onChange={e => setDefMin(e.target.value)} />}
               </Field>
-              <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.maximum')}>
+              <Field
+                label={translate(locale, 'xwhmAccounts.accountEnhancements.maximum')}
+                required
+                problem={amountProblem(defMax)
+                  ?? (Number(defMax) < Number(defMin) ? translate(locale, 'xwhmAccounts.accountEnhancements.maximumBelowMinimum') : null)}
+              >
                 {({ id }) => <Input id={id} type="number" technicalLtr value={defMax} onChange={e => setDefMax(e.target.value)} />}
               </Field>
             </div>
@@ -697,7 +712,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               )}
             </Field>
           )}
-          <Field label={assignScope === 'plan' ? translate(locale, 'xwhmAccounts.common.plan') : translate(locale, 'xwhmAccounts.common.account')}>
+          <Field label={assignScope === 'plan' ? translate(locale, 'xwhmAccounts.common.plan') : translate(locale, 'xwhmAccounts.common.account')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -713,7 +728,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               />
             )}
           </Field>
-          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.enhancement')}>
+          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.enhancement')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -723,8 +738,12 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               />
             )}
           </Field>
-          {definitions.find(d => d.id === assignEnhId)?.kind === 'limit' && (
-            <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.value')}>
+          {assignDefinition?.kind === 'limit' && (
+            <Field
+              label={translate(locale, 'xwhmAccounts.accountEnhancements.value')}
+              required
+              problem={amountProblem(assignValue, assignDefinition.min ?? 0, assignDefinition.max ?? MAX_AMOUNT)}
+            >
               {({ id }) => <Input id={id} type="number" technicalLtr value={assignValue} onChange={e => setAssignValue(e.target.value)} />}
             </Field>
           )}
@@ -758,7 +777,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         }
       >
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmAccounts.common.reseller')}>
+          <Field label={translate(locale, 'xwhmAccounts.common.reseller')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -768,7 +787,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
               />
             )}
           </Field>
-          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.enhancement')}>
+          <Field label={translate(locale, 'xwhmAccounts.accountEnhancements.enhancement')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -780,6 +799,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
           </Field>
           <Field
             label={translate(locale, 'xwhmAccounts.accountEnhancements.maxAccountsBlankUnlimited')}
+            problem={amountProblem(limitValue)}
           >
             {({ id }) => <Input id={id} type="number" technicalLtr value={limitValue} onChange={e => setLimitValue(e.target.value)} />}
           </Field>

@@ -1410,7 +1410,8 @@ pub fn validate_plan(plan: &Plan) -> Result<Plan> {
     {
         return Err(validation(
             "plan name must be 1-64 characters of letters, digits, space, \"_\", \".\" or \"-\"",
-        ));
+        )
+        .on_field("name"));
     }
     let owner_id = assert_id_or_null(plan.owner_id.as_deref(), "ownerId")?;
     let feature_list_id = assert_id(&plan.feature_list_id, "featureListId")?;
@@ -1444,9 +1445,10 @@ pub fn validate_plan(plan: &Plan) -> Result<Plan> {
     if !plan.default_mailbox_quota_mb.is_unlimited()
         && !limit_lte(plan.default_mailbox_quota_mb, r.disk_mb)
     {
-        return Err(validation(
-            "defaultMailboxQuotaMb may not exceed the disk quota",
-        ));
+        return Err(
+            validation("defaultMailboxQuotaMb may not exceed the disk quota")
+                .on_field("defaultMailboxQuotaMb"),
+        );
     }
 
     let updated_at = match &plan.updated_at {
@@ -1480,7 +1482,8 @@ pub fn validate_new_plan(plan: &Plan) -> Result<Plan> {
         return Err(validation(format!(
             "invalid plan: \"{}\" is a reserved plan name",
             valid.name
-        )));
+        ))
+        .on_field("name"));
     }
     Ok(valid)
 }
@@ -1532,7 +1535,7 @@ pub fn assert_delegated_ips(ips: &[String]) -> Result<Vec<String>> {
 
 pub fn validate_stored_reseller(r: &StoredReseller) -> Result<StoredReseller> {
     let id = assert_id(&r.id, "id")?;
-    let username = validate_username(&r.username)?;
+    let username = validate_username(&r.username).map_err(|e| e.on_field("username"))?;
     let acl = assert_reseller_acl(&r.acl)?;
     let nameservers = assert_reseller_nameservers(&r.nameservers)?;
     let delegated_ips = assert_delegated_ips(&r.delegated_ips)?;
@@ -1563,7 +1566,9 @@ pub fn validate_stored_reseller(r: &StoredReseller) -> Result<StoredReseller> {
         None => None,
     };
     let contact_email = match &r.contact_email {
-        Some(email) => Some(assert_email(email, "contactEmail")?),
+        Some(email) => {
+            Some(assert_email(email, "contactEmail").map_err(|e| e.on_field("contactEmail"))?)
+        }
         None => None,
     };
     let suspended = if r.suspended == Some(true) {
@@ -1804,7 +1809,8 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
         status: a.status,
         suspend_reason,
         suspended_at,
-        contact_email: assert_email(&a.contact_email, "contactEmail")?,
+        contact_email: assert_email(&a.contact_email, "contactEmail")
+            .map_err(|e| e.on_field("contactEmail"))?,
         ipv4: assert_ipv4(&a.ipv4, "ipv4")?,
         ipv6,
         extra_ips,

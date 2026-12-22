@@ -525,7 +525,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       })
     } catch (err) {
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.saveDraft') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })

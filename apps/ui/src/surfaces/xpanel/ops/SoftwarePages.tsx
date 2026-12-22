@@ -22,7 +22,7 @@ import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { CodeBlock } from '../../../components/index.ts'
+import { CodeBlock, Form } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -244,7 +244,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
             />
             <CardBody className="space-y-4">
               <LiveFormNotice form={runtimeForm} />
-              <form
+              <Form
                 className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end"
                 onSubmit={async (e: FormEvent) => {
                   e.preventDefault()
@@ -295,7 +295,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     {t('common.apply')}
                   </Button>
                 </div>
-              </form>
+              </Form>
             </CardBody>
           </Card>
 
@@ -903,7 +903,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       )}
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.software.createApplication')}>
-        <form
+        <Form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
@@ -986,7 +986,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{t('common.create')}</Button>
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <Dialog open={logDialog !== null} onOpenChange={(open) => { if (!open) setLogDialog(null) }} title={logDialog ? `${translate(locale, 'xpanelOps.software.logsTitle')}: ${logDialog.name}` : ''}>
@@ -1195,7 +1195,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       )}
 
       <Dialog open={runOpen} onOpenChange={setRunOpen} title={translate(locale, 'xpanelOps.software.runRootlessContainer')}>
-        <form
+        <Form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
@@ -1293,7 +1293,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             <Button variant="secondary" onClick={() => setRunOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{translate(locale, 'xpanelOps.common.run')}</Button>
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog
@@ -1862,7 +1862,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                   onRetry={load}
                 />
               ) : (
-                <form
+                <Form
                   className="ds-form max-w-lg"
                   onSubmit={async (e: FormEvent) => {
                     e.preventDefault()
@@ -1921,7 +1921,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                       {t('common.save')}
                     </Button>
                   </div>
-                </form>
+                </Form>
               )}
             </CardBody>
           </Card>
@@ -2078,7 +2078,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
           <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
             <Bdi>{data.includeSnippet}</Bdi>
           </div>
-          <form
+          <Form
             className="flex flex-wrap items-end gap-3"
             onSubmit={async (e: FormEvent) => {
               e.preventDefault()
@@ -2107,7 +2107,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
             <Button type="submit" variant="primary" loading={busy} disabled={!data.engine}>
               {t('common.search')}
             </Button>
-          </form>
+          </Form>
         </CardBody>
       </Card>
 

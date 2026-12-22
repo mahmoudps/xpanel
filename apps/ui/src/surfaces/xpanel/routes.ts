@@ -902,35 +902,5 @@ export const xpanelManifest: SurfaceRouteManifest = {
         }
       ]
     }
-  ],
-  "aliases": [
-    {
-      "route": "/software/store",
-      "parentRoute": "/software/installer"
-    },
-    {
-      "route": "/software/store/app",
-      "parentRoute": "/software/installer"
-    },
-    {
-      "route": "/software/store/install",
-      "parentRoute": "/software/installer"
-    },
-    {
-      "route": "/software/store/progress",
-      "parentRoute": "/software/installer"
-    },
-    {
-      "route": "/software/store/installed",
-      "parentRoute": "/software/installer"
-    },
-    {
-      "route": "/software/store/updates",
-      "parentRoute": "/software/installer"
-    },
-    {
-      "route": "/software/store/error",
-      "parentRoute": "/software/installer"
-    }
   ]
 } as const

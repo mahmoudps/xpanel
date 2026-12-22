@@ -80,13 +80,13 @@
     "tlsStatusTitle": "تغطية TLS",
     "tlsCovered": "مغطى بشهادة صالحة",
     "tlsUncovered": "لا توجد شهادة نشطة تغطي هذا الاسم",
-    "tlsIssuer": "الجهة المصدرة",
     "tlsExpires": "ينتهي في",
     "quotaPrimary": "النطاق الرئيسي",
     "quotaAddons": "النطاقات الإضافية",
     "quotaSubdomains": "النطاقات الفرعية",
     "quotaAliases": "الأسماء المستعارة",
-    "bulkHttpsDone": "تم تحديث إجبار HTTPS للنطاقات المحددة"
+    "bulkHttpsDone": "تم تحديث إجبار HTTPS للنطاقات المحددة",
+    "tlsSource": "المصدر"
   },
   "siteSettings": {
     "tabGeneral": "المسارات ودورة الحياة",

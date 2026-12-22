@@ -12,6 +12,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Form,
   Input,
   LiveFormNotice,
   Select,
@@ -199,7 +200,7 @@ export function DynamicDnsSection() {
         emptyTitle={translate(locale, 'xwhmServer.dynamicDnsSection.noDynamicHostNames')}
         emptyDescription={translate(locale, 'xwhmServer.dynamicDnsSection.addNameFollowsChangingAddress')}
       />
-      <form onSubmit={(event) => {
+      <Form onSubmit={(event) => {
         event.preventDefault()
         void run('settings', async () => {
           await apiPut(SETTINGS_ROUTE, { intervalMinutes: Number(form.values.interval), ipSource: form.values.source.trim(), expectedRevision: revision })
@@ -225,7 +226,7 @@ export function DynamicDnsSection() {
           </CardBody>
           <CardFooter><Button type="submit" variant="primary" loading={busy === 'settings'}>{t('common.save')}</Button></CardFooter>
         </Card>
-      </form>
+      </Form>
       <Dialog
         open={editing !== null}
         onOpenChange={(open) => { if (!open) close() }}
@@ -239,7 +240,7 @@ export function DynamicDnsSection() {
         }
       >
         {editing && (
-          <form id="ddns-record-form" className="ds-form" noValidate onSubmit={event => void saveRecord(event)}>
+          <Form id="ddns-record-form" className="ds-form" onSubmit={event => void saveRecord(event)}>
             {problem && <ErrorState message={problem} />}
             <Field label={translate(locale, 'xwhmServer.dynamicDnsSection.hostName')} required>
               {({ id }) => <Input id={id} technicalLtr maxLength={253} value={editing.hostname} onChange={event => setEditing({ ...editing, hostname: event.target.value })} />}
@@ -266,7 +267,7 @@ export function DynamicDnsSection() {
                 {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} type="password" technicalLtr autoComplete="new-password" maxLength={256} value={secret} onChange={event => setSecret(event.target.value)} />}
               </Field>
             )}
-          </form>
+          </Form>
         )}
       </Dialog>
       <ConfirmDialog

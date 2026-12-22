@@ -232,7 +232,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t(editing ? 'xwhmServer.backupDestinations.editBackupDestination' : 'xwhmServer.backupDestinations.addBackupDestination') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -303,7 +303,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.generateSshKeyPair') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -325,7 +325,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.saveFtpLogin') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }

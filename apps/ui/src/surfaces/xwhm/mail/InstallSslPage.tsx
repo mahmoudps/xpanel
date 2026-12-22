@@ -14,6 +14,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { Wizard } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { isCertificatePem, privateKeyMessage, privateKeyProblem } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -172,14 +173,15 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
         ? { ok: true, message: translate(locale, 'xwhmMail.installSsl.storedCertificateSelected') }
         : { ok: false, message: translate(locale, 'xwhmMail.installSsl.selectStoredCertificate') }
     }
-    if (!certPem.includes('-----BEGIN CERTIFICATE-----')) {
+    if (!isCertificatePem(certPem)) {
       return { ok: false, message: translate(locale, 'xwhmMail.installSsl.certificatePemMissing') }
     }
-    if (/ENCRYPTED PRIVATE KEY|Proc-Type:/i.test(keyPem)) {
-      return { ok: false, message: translate(locale, 'xwhmMail.installSsl.removePassphrasePrivateKey') }
-    }
-    if (!/-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/.test(keyPem)) {
-      return { ok: false, message: translate(locale, 'xwhmMail.installSsl.privateKeyPemMissing') }
+    const keyProblem = privateKeyProblem(keyPem)
+    if (keyProblem) {
+      return {
+        ok: false,
+        message: translate(locale, keyProblem === 'encrypted' ? 'xwhmMail.installSsl.removePassphrasePrivateKey' : 'xwhmMail.installSsl.privateKeyPemMissing'),
+      }
     }
     return { ok: true, message: translate(locale, 'xwhmMail.installSsl.pemFormatLooksReady') }
   }, [selectedUsername, selectedDomain, sourceMode, storeCertId, certPem, keyPem, locale])
@@ -325,7 +327,6 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
               id: 'target',
               title: translate(locale, 'xwhmMail.installSsl.domainSanCoverage'),
               description: translate(locale, 'xwhmMail.installSsl.selectHostingAccountPrimaryDomain'),
-              validate: () => Boolean(selectedUsername && selectedDomain),
               content: (
                 <div className="ds-form">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -390,7 +391,6 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
               id: 'material',
               title: translate(locale, 'xwhmMail.installSsl.certificatePrivateKey'),
               description: translate(locale, 'xwhmMail.installSsl.pastePemBlocksSelectExisting'),
-              validate: () => (sourceMode === 'store' ? Boolean(storeCertId) : Boolean(certPem.trim() && keyPem.trim())),
               content: (
                 <div className="ds-form">
                   <Field label={translate(locale, 'xwhmMail.installSsl.certificateSource')}>
@@ -411,7 +411,11 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
 
                   {sourceMode === 'paste' ? (
                     <>
-                      <Field label={translate(locale, 'xwhmMail.installSsl.siteCertificatePem')} required>
+                      <Field
+                        label={translate(locale, 'xwhmMail.installSsl.siteCertificatePem')}
+                        required
+                        problem={isCertificatePem(certPem) ? null : t('forms.certificatePem')}
+                      >
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -424,7 +428,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmMail.installSsl.caBundleOptionalPem')}>
+                      <Field label={translate(locale, 'xwhmMail.installSsl.caBundleOptionalPem')} problem={isCertificatePem(caBundlePem) ? null : t('forms.certificatePem')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -440,6 +444,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                       <Field
                         label={translate(locale, 'xwhmMail.installSsl.privateKeyUnencryptedPem')}
                         required
+                        problem={privateKeyMessage(t, keyPem)}
                       >
                         {({ id, describedBy }) => (
                           <Textarea
@@ -472,7 +477,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmMail.installSsl.additionalCaBundleOptionalPem')}>
+                      <Field label={translate(locale, 'xwhmMail.installSsl.additionalCaBundleOptionalPem')} problem={isCertificatePem(caBundlePem) ? null : t('forms.certificatePem')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}

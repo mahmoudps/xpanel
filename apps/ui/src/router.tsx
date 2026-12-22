@@ -163,27 +163,6 @@ export function AppRouter() {
               }),
             )}
 
-            {manifest.aliases.map((alias) => {
-              const parentSection = manifest.sections.find(sec => sec.pages.some(p => p.route === alias.parentRoute))
-              const parentPage = parentSection?.pages.find(p => p.route === alias.parentRoute)
-              if (!parentSection || !parentPage) return null
-              const allowed = canAccessPage(parentPage)
-              const pageTitle = tPage(surface, parentPage.id, parentPage.name)
-              return (
-                <Route
-                  key={alias.route}
-                  path={alias.route}
-                  element={
-                    allowed ? (
-                      <WorkspaceView surface={surface} section={parentSection} page={parentPage} />
-                    ) : (
-                      <ForbiddenView title={pageTitle} />
-                    )
-                  }
-                />
-              )
-            })}
-
             <Route path="*" element={<NotFoundState />} />
           </Routes>
         </Suspense>

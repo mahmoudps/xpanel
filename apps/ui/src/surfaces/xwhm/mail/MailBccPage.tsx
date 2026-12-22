@@ -22,6 +22,7 @@ import {
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
+import { isEmail } from '../../../lib/form-rules.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   buildBreadcrumbs,
@@ -105,15 +106,6 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     if (!data) return;
     const match = newMatch.trim().toLowerCase();
     const copyTo = newCopyTo.trim().toLowerCase();
-    if (!match || !copyTo || !copyTo.includes('@') || match === copyTo) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailBcc.invalidBccRule'),
-        description: translate(locale, 'xwhmMail.mailBcc.provideUserDomainDomainMatch'),
-      });
-      return;
-    }
-
     const nextPolicy: BccPolicy = {
       ...data.policy,
       sender:
@@ -354,7 +346,11 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={translate(locale, 'xwhmMail.mailBcc.matchAddressDomainLabel')} required>
+          <Field
+            label={translate(locale, 'xwhmMail.mailBcc.matchAddressDomainLabel')}
+            required
+            problem={newMatch.includes('@') ? null : translate(locale, 'xwhmMail.mailBcc.provideUserDomainDomainMatch')}
+          >
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -366,7 +362,12 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={translate(locale, 'xwhmMail.mailBcc.copyDestinationAddress')} required>
+          <Field
+            label={translate(locale, 'xwhmMail.mailBcc.copyDestinationAddress')}
+            required
+            problem={!isEmail(newCopyTo.trim()) ? t('forms.email')
+              : newCopyTo.trim().toLowerCase() === newMatch.trim().toLowerCase() ? translate(locale, 'xwhmMail.mailBcc.copyAddressMustDiffer') : null}
+          >
             {({ id, describedBy }) => (
               <Input
                 id={id}

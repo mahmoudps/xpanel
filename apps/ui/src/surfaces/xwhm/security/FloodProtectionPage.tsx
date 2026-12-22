@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
 import {
-  Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Input, LiveFormNotice, RunningBadge, StatusBadge, Switch,
+  Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Form, Input, LiveFormNotice, RunningBadge, StatusBadge, Switch,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
@@ -258,7 +258,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
         </div>
       )}
       {data && (
-        <form noValidate onSubmit={event => { event.preventDefault(); void preview(false) }}>
+        <Form onSubmit={event => { event.preventDefault(); void preview(false) }}>
           <Card>
             <CardBody className="space-y-6">
               <LiveFormNotice form={form} />
@@ -317,7 +317,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
               <Button type="submit" variant="primary" loading={busy} disabled={!canReview}>{reviewLabel}</Button>
             </CardFooter>
           </Card>
-        </form>
+        </Form>
       )}
 
       <Dialog

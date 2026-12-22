@@ -2,6 +2,7 @@ import { Check, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -284,7 +285,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="xmail-identity-form" className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
+        <Form id="xmail-identity-form" className="ds-form" onSubmit={(e) => { void handleSave(e) }}>
           {formError && <ErrorState message={formError.message} unknownOutcome={formError.unknownOutcome} />}
 
           <Field label={translate(locale, 'xmailSettings.identities.displayName')} required>
@@ -355,7 +356,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
             onCheckedChange={setIsDefault}
             disabled={saving || Boolean(editing?.isDefault)}
           />
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog

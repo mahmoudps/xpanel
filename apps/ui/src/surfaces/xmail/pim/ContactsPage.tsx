@@ -150,7 +150,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       })
     } catch (err) {
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailPim.contacts.exportOne') }),
         description: err instanceof Error ? err.message : t('states.errorDefaultBody'),
         tone: 'bad',
       })
@@ -167,7 +167,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       })
     } catch (err) {
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailPim.contacts.exportAll') }),
         description: err instanceof Error ? err.message : t('states.errorDefaultBody'),
         tone: 'bad',
       })

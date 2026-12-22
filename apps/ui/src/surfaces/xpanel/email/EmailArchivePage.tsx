@@ -1,6 +1,7 @@
 import { Archive, Check, Clock, RefreshCw, Settings2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -356,7 +357,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="archive-domain-form" className="ds-form" onSubmit={e => { void handleSaveDrawer(e) }}>
+        <Form id="archive-domain-form" className="ds-form" onSubmit={e => { void handleSaveDrawer(e) }}>
           <Switch
             checked={editEnabled}
             onCheckedChange={setEditEnabled}
@@ -366,7 +367,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
 
           {(editChoice?.availableMailboxes.length ?? 0) === 0 && (
             <ErrorState
-              message={t('xpanelEmail.emailArchive.createLeastOneMailboxDomain')}
+              title={t('xpanelEmail.emailArchive.createLeastOneMailboxDomain')}
             />
           )}
 
@@ -419,7 +420,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
             </>
           )}
           {editError && <ErrorState message={editError} />}
-        </form>
+        </Form>
       </Drawer>
     </EmailPageShell>
   )

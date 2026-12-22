@@ -99,6 +99,7 @@ node tests/ui/tools-grid-skip-link.mjs
 node tests/ui/sign-in-interface.mjs
 node tests/ui/transfer-source-selection.mjs
 node tests/ui/folder-path.mjs
+node tests/ui/form-feedback.mjs
 node apps/ui/scripts/test-table-navigation.mjs
 ```
 
@@ -107,6 +108,10 @@ node apps/ui/scripts/test-table-navigation.mjs
   narrow layouts, password shortcuts and restricted sessions. Link coverage does not exercise each destination.
 - [Sign-in](operations/sign-in-interface.md) exercises the login, second factor and password forms against
   synthetic responses. The real Rust acceptance suite remains necessary for session and API behavior.
+- Form feedback: an invalid form is not sent and says why on its fields, the server's field error shows on its
+  field, a result replaces the older error without covering a button, a saved row shows before the list is read
+  again, and a tab that cannot be drawn leaves the page and its other tabs working. English and Arabic at 1280,
+  390 and 320 px.
 - Folder paths: copies and moves a file through the file manager dialogs with typed, picked and missing folders.
 - [Transfers](planning/SERVER-MIGRATION.md) uses two isolated source responses with a shared username to check
   selection resets, port validation and duplicate submission prevention without an SSH connection.

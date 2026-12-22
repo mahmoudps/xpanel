@@ -308,6 +308,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
             <Field
               label={t('xwhmSecurity.defaultIndex.orderedIndexFilenamesCommaseparated')}
               hint={t('xwhmSecurity.defaultIndex.exampleIndexPhpIndexHtml')}
+              required
             >
               {({ id }) => (
                 <Input

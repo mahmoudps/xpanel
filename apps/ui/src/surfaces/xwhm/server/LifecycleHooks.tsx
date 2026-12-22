@@ -177,7 +177,7 @@ export function LifecycleHooks() {
     <div className="space-y-4">
       {data.state === 'invalid' && (
         <ErrorState
-          message={translate(locale, 'xwhmServer.lifecycleHooks.savedHooksCannotReadAccount')}
+          title={translate(locale, 'xwhmServer.lifecycleHooks.savedHooksCannotReadAccount')}
           action={<Button variant="danger" onClick={() => setClearing(true)}>{translate(locale, 'xwhmServer.lifecycleHooks.deleteList')}</Button>}
         />
       )}

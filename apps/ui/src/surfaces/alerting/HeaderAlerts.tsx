@@ -172,7 +172,7 @@ interface Row {
 function Group({ id, heading, resource, empty, action, rows }: {
   readonly id: string
   readonly heading: string
-  readonly resource: LiveResource<unknown>
+  readonly resource: Omit<LiveResource<unknown>, 'apply'>
   readonly empty: string
   readonly action: ReactNode
   readonly rows: readonly Row[]

@@ -19,6 +19,7 @@ import {
   Switch,
   TableSkeleton,
   Tabs,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
@@ -26,6 +27,7 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
+import { isEmail } from '../../../lib/form-rules.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   buildBreadcrumbs,
@@ -120,6 +122,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
 
   const [traceAddress, setTraceAddress] = useState('');
   const [tracing, setTracing] = useState(false);
+  const traceForm = useForm();
   const [traceResult, setTraceResult] = useState<MailTraceResponse | null>(null);
 
   const delivery = useLiveResource(
@@ -147,14 +150,8 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
   const error = delivery.error ? extractErrorMessage(delivery.error, locale).message : null;
 
   const handleTrace = async () => {
+    if (!traceForm.check()) return;
     const address = traceAddress.trim();
-    if (!address.includes('@')) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.deliveryReports.enterFullEmailAddress'),
-      });
-      return;
-    }
     setTracing(true);
     try {
       const res = await apiPost<MailTraceResponse>('/api/server/mail-reports/mail-trace', { address });
@@ -383,14 +380,18 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
             label: translate(locale, 'xwhmMail.deliveryReports.addressTrace'),
             content: (
               <div className="space-y-4">
-                <Card>
+                <Card form={traceForm}>
                   <CardHeader
                     title={translate(locale, 'xwhmMail.deliveryReports.mailDeliveryPathTrace')}
                     subtitle={translate(locale, 'xwhmMail.deliveryReports.testDnsMxDnssecSmtp')}
                   />
                   <CardBody>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Field label={translate(locale, 'xwhmMail.deliveryReports.destinationEmailAddress')}>
+                      <Field
+                        label={translate(locale, 'xwhmMail.deliveryReports.destinationEmailAddress')}
+                        required
+                        problem={isEmail(traceAddress.trim()) ? null : t('forms.email')}
+                      >
                         {({ id, describedBy }) => (
                           <Input
                             id={id}

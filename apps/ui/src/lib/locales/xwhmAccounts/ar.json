@@ -203,7 +203,6 @@
     }
   },
   "plans": {
-    "planNameRequired": "اسم الخطة مطلوب",
     "planUpdated": "تم تحديث الخطة",
     "planCreated": "تم إنشاء الخطة",
     "couldNotSavePlan": "تعذر حفظ الخطة",
@@ -226,7 +225,9 @@
     "planDeleted": "تم حذف الخطة",
     "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.",
     "trashedAccounts": "في السلة: {count}",
-    "unlimitedNeedsPrivilege": "صلاحياتك لا تشمل الخطط غير المحدودة، لذلك يحتاج كل حدّ إلى قيمة. يمكن أن تبقى سرعة القرص وحجم صندوق البريد الافتراضي فقط بلا حد."
+    "unlimitedNeedsPrivilege": "صلاحياتك لا تشمل الخطط غير المحدودة، لذلك يحتاج كل حدّ إلى قيمة. يمكن أن تبقى سرعة القرص وحجم صندوق البريد الافتراضي فقط بلا حد.",
+    "planNameRule": "استخدم أحرفًا إنجليزية وأرقامًا ومسافات ونقاطًا وشرطات (- و_)، 64 على الأكثر، بدايتها حرف أو رقم.",
+    "mailboxQuotaOverDisk": "لا يمكن أن تتجاوز حصة صندوق البريد حصة القرص في الخطة."
   },
   "templates": {
     "accountTemplateSaved": "تم حفظ قالب الحساب",
@@ -263,7 +264,7 @@
     "createAccountTemplate": "إنشاء قالب حساب",
     "templateName": "اسم القالب",
     "dnsZoneRecords": "سجلات منطقة DNS",
-    "placeholdersDomainIpv4Ipv6Mailhost": "المتغيرات: ‎%domain%, %ipv4%, %ipv6%, %mailhost%",
+    "placeholdersDomainIpv4Ipv6Mailhost": "سجلات تُضاف إلى السجلات الافتراضية (www والبريد وSPF وغيرها)، سجل في كل سطر: الاسم ثم TTL ثم النوع ثم القيمة، مثل ⁦blog 3600 A %ipv4%⁩. المتغيرات: ⁦%domain%, %ipv4%, %ipv6%, %mailhost%⁩",
     "defaultPageTitle": "عنوان الصفحة الافتراضية",
     "suspendedPageTitle": "عنوان صفحة التعليق",
     "defaultPageText": "نص الصفحة الافتراضية",
@@ -273,7 +274,8 @@
     "templateDeleted": "تم حذف القالب",
     "removeSkeletonFile": "إزالة ملف القالب الأولي",
     "newAccountsNoLongerGet": "لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها.",
-    "fileRemoved": "تمت إزالة الملف"
+    "fileRemoved": "تمت إزالة الملف",
+    "emptyPageUsesServerPage": "اترك العنوان والنص فارغين لعرض صفحة الخادم نفسها."
   },
   "homeMoveDialog": {
     "moveStarted": "بدأ النقل",
@@ -292,11 +294,9 @@
     "free": "متاحة"
   },
   "accounts": {
-    "invalidQuotaValue": "قيمة الحصة غير صالحة",
-    "enterPositiveIntegerMibUnlimited": "أدخل عددًا صحيحًا موجبًا بالميغابايت، أو \"unlimited\"، أو اتركه فارغًا لحد الخطة.",
+    "enterPositiveIntegerMibUnlimited": "أدخل عددًا صحيحًا من الميغابايت يبدأ من 1 أو unlimited. اتركه فارغًا لاستخدام حد الخطة.",
     "accountUpdated": "تم تحديث الحساب",
     "updateFailed": "تعذر تحديث الحساب",
-    "passwordTooShort": "كلمة المرور قصيرة جدًا",
     "passwordUpdated": "تم تحديث كلمة المرور",
     "passwordUpdateFailed": "تعذر تحديث كلمة المرور",
     "xpanelHandoffLinkCouldNot": "تعذر التحقق من رابط تمرير الجلسة إلى xPanel.",
@@ -394,7 +394,6 @@
     "createHostingAccountFirst": "أنشئ حساب استضافة أولًا."
   },
   "resellers": {
-    "invalidCapacityLimit": "حد السعة غير صالح",
     "resellerCreated": "تم إنشاء الموزع",
     "createFailed": "تعذر إنشاء الموزع",
     "resellerUpdated": "تم تحديث الموزع",
@@ -440,9 +439,8 @@
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.",
-    "unlimitedLimitRequiresPrivilege": "الحد غير المحدود يتطلب صلاحية",
-    "invalidLimit": "قيمة الحد غير صالحة",
-    "enterMibMonth1Unlimited": "أدخل القيمة بالميغابايت/شهر، أو \"unlimited\"، أو اتركه فارغًا للعودة لحد الخطة.",
+    "unlimitedLimitRequiresPrivilege": "حسابك لا يسمح بمنح حد غير محدود.",
+    "enterMibMonth1Unlimited": "أدخل عددًا صحيحًا من الميغابايت يبدأ من 1 أو unlimited. اتركه فارغًا لاستخدام حد الخطة.",
     "bandwidthLimitUpdated": "تم تحديث حد النطاق الترددي",
     "bandwidthReliefGrantedUntilEnd": "مُنح الإعفاء حتى نهاية اليوم بتوقيت UTC",
     "couldNotGrantRelief": "تعذر منح الإعفاء",
@@ -562,12 +560,17 @@
     "senderName": "اسم المرسل",
     "senderEmail": "بريد المرسل",
     "includeResellerCustomers": "تضمين عملاء الموزعين",
-    "readySendRecipientsAccountsSkippedcount": "جاهز للإرسال إلى {recipients} حسابًا (تم تخطي {skippedCount} بدون بريد)."
+    "readySendRecipientsAccountsSkippedcount": "جاهز للإرسال إلى {recipients} حسابًا (تم تخطي {skippedCount} بدون بريد).",
+    "endAfterStart": "يجب أن تكون النهاية بعد البداية.",
+    "endInFuture": "يجب أن تكون النهاية في وقت لاحق.",
+    "accountUsernamesRule": "أدخل أسماء مستخدمي الحسابات مفصولة بفواصل، مثل alpha, beta.",
+    "deleteAnnouncement": "حذف الإعلان",
+    "announcementLeavesListAccounts": "يختفي الإعلان من هذه القائمة ومن كل حساب يعرضه.",
+    "announcementDeleted": "حُذف الإعلان"
   },
   "accountEnhancements": {
     "plan": "خطة",
     "account": "حساب",
-    "invalidEnhancementValue": "قيمة الترقية غير صالحة",
     "enhancementAssigned": "تم تعيين الترقية",
     "assignmentFailed": "تعذر التعيين",
     "assignmentRemoved": "تمت إزالة التعيين",
@@ -598,7 +601,7 @@
     "assignAvailableEnhancementsGrantedRoot": "عيّن الترقيات المتاحة الممنوحة من المدير العام لحساباتك.",
     "enhancementDefinition": "تعريف الترقية",
     "enhancementSaved": "تم حفظ الترقية",
-    "lowercaseLettersDigitsHyphens": "حروف إنجليزية صغيرة وأرقام وشرطات.",
+    "lowercaseLettersDigitsHyphens": "أحرف إنجليزية صغيرة وأرقام وشرطات، بدايتها حرف.",
     "kind": "النوع",
     "off": "تشغيل أو إيقاف",
     "numericRange": "نطاق رقمي",
@@ -610,7 +613,8 @@
     "maxAccountsBlankUnlimited": "الحد الأقصى للحسابات (فارغ = غير محدود)",
     "deleteEnhancement": "حذف الترقية",
     "enhancementAssignmentsResellerLimitsDeleted": "تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه.",
-    "enhancementDeleted": "تم حذف الترقية"
+    "enhancementDeleted": "تم حذف الترقية",
+    "maximumBelowMinimum": "يجب ألا يقل الحد الأقصى عن الحد الأدنى."
   },
   "resellerPrivileges": {
     "resellerPrivilegesSaved": "تم حفظ صلاحيات الموزعين",

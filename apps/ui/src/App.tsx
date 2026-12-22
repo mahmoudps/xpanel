@@ -1,13 +1,14 @@
 import { BrowserRouter } from 'react-router'
 import { RenderErrorBoundary } from './components/RenderErrorBoundary.tsx'
-import { ToastProvider } from './components/Toast.tsx'
+import { ToastProvider, useClearToastsOnNavigation } from './components/Toast.tsx'
 import { AuthProvider } from './lib/auth-context.tsx'
 import { I18nProvider } from './lib/i18n.tsx'
 import { AppRouter } from './router.tsx'
 import { useReleaseReload } from './lib/stale-build.ts'
 
-function ReleaseWatch() {
+function NavigationWatch() {
   useReleaseReload()
+  useClearToastsOnNavigation()
   return null
 }
 
@@ -17,7 +18,7 @@ export function App() {
       <AuthProvider>
         <ToastProvider>
           <BrowserRouter>
-            <ReleaseWatch />
+            <NavigationWatch />
             <RenderErrorBoundary>
               <AppRouter />
             </RenderErrorBoundary>

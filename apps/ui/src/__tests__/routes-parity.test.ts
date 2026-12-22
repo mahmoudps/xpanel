@@ -30,16 +30,10 @@ interface CatalogSurface {
   readonly sections: readonly CatalogSection[]
 }
 
-interface CatalogAlias {
-  readonly route: string
-  readonly parentRoute: string
-}
-
 type CatalogDisposition = 'live' | 'host-gated' | 'unavailable'
 
 interface CatalogManifest {
   readonly navigation: readonly CatalogSurface[]
-  readonly aliases: readonly CatalogAlias[]
   readonly pageDispositions: Readonly<Record<string, CatalogDisposition>>
 }
 
@@ -60,7 +54,6 @@ function lookupTranslation(tree: Record<string, unknown>, dottedKey: string): st
 describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_manifest.json', () => {
   const manifest = catalogManifest as unknown as CatalogManifest
   const catalogSurfaces = manifest.navigation
-  const catalogAliases = manifest.aliases
   const catalogDispositions = manifest.pageDispositions
   const manifests: readonly SurfaceRouteManifest[] = [xpanelManifest, xwhmManifest, xmailManifest]
 
@@ -119,44 +112,13 @@ describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_man
     }
   })
 
-  it('covers all 18 registered document aliases with exact parentRoute bindings and zero duplicates', () => {
-    expect(catalogAliases).toHaveLength(18)
-    expect(new Set(catalogAliases.map(a => a.route)).size).toBe(18)
-
-    const spaAliases = manifests.flatMap(manifest =>
-      manifest.aliases.map(alias => ({ surface: manifest.surface, ...alias })),
-    )
-    expect(spaAliases).toHaveLength(18)
-    expect(new Set(spaAliases.map(a => a.route)).size).toBe(18)
-
-    const allCanonicalRoutes = new Set(
-      manifests.flatMap(m => m.sections.flatMap(s => s.pages.map(p => p.route))),
-    )
-
-    for (const catAlias of catalogAliases) {
-      expect(allCanonicalRoutes.has(catAlias.route)).toBe(false)
-      expect(allCanonicalRoutes.has(catAlias.parentRoute)).toBe(true)
-
-      const spaMatch = spaAliases.find(a => a.route === catAlias.route)
-      expect(spaMatch, `Missing SPA alias ${catAlias.route}`).toBeDefined()
-      expect(spaMatch!.parentRoute).toBe(catAlias.parentRoute)
-
-      const resolved = findRouteMatch(spaMatch!.surface, catAlias.route)
-      expect(resolved).not.toBeNull()
-      expect(resolved!.isAlias).toBe(true)
-      expect(resolved!.canonicalRoute).toBe(catAlias.parentRoute)
-    }
-
-    expect(allCanonicalRoutes.size + spaAliases.length).toBe(222)
-  })
-
   it('resolves default home routes and bilingual EN/AR nav translation keys for all 204 pages and 27 sections', () => {
     expect(getDefaultHomeRoute('xpanel')).toBe('/home')
     expect(getDefaultHomeRoute('xwhm')).toBe('/whm')
     expect(getDefaultHomeRoute('xmail')).toBe('/mail/inbox')
 
     for (const manifest of manifests) {
-      expect(findRouteMatch(manifest.surface, getDefaultHomeRoute(manifest.surface))?.isAlias).toBe(false)
+      expect(findRouteMatch(manifest.surface, getDefaultHomeRoute(manifest.surface))).not.toBeNull()
       expect(findRouteMatch(manifest.surface, '/nonexistent-spa-route')).toBeNull()
 
       for (const section of manifest.sections) {

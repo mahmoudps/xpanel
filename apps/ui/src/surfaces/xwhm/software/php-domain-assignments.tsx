@@ -9,7 +9,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { ApiErrorBanner, parseApiFailure, Tech, type ParsedApiFailure } from './shared.tsx'
+import { ApiErrorBanner, parseActionFailure, Tech, type ParsedApiFailure } from './shared.tsx'
 import './messages.ts'
 
 export interface PhpDomainRow {
@@ -103,7 +103,7 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
       })
       done?.()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, t('xwhmSoftware.phpAssign.confirmAction')))
     } finally {
       setSaving(prev => {
         const next = new Set(prev)

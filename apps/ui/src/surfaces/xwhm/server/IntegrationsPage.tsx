@@ -20,6 +20,7 @@ import {
   StatusBadge,
   Switch,
   Tabs,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
@@ -175,13 +176,6 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
 
   const handleSaveEndpoint = async () => {
     if (!intData) return
-    if (!epUrl.trim()) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmServer.integrations.webhookUrlRequired'),
-      })
-      return
-    }
     setSavingEndpoint(true)
     try {
       const current = [...intData.endpoints]
@@ -288,16 +282,10 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     }
   }
 
+  const reportingForm = useForm()
   const handleSaveErrorReporting = async () => {
-    if (!errRepData) return
-    const rate = Number.parseFloat(sentrySampleRate)
-    if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmServer.integrations.sampleRateMustBetween0'),
-      })
-      return
-    }
+    if (!errRepData || !reportingForm.check()) return
+    const rate = Number(sentrySampleRate)
     setSavingErrRep(true)
     try {
       await apiPut<ErrorReportingResponse>('/api/server/error-reporting', {
@@ -530,7 +518,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
               value: 'error-reporting',
               label: translate(locale, 'xwhmServer.integrations.errorTelemetrySentry'),
               content: (
-                <Card>
+                <Card form={reportingForm}>
                   <CardHeader
                     title={translate(locale, 'xwhmServer.integrations.externalErrorReporting')}
                     actions={<AlertTriangle className="size-4 text-text-2" />}
@@ -571,7 +559,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={translate(locale, 'xwhmServer.integrations.sampleRate001')}>
+                          <Field label={translate(locale, 'xwhmServer.integrations.sampleRate001')} required>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -637,7 +625,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmServer.integrations.httpsDestinationUrl')} required>
+          <Field
+            label={translate(locale, 'xwhmServer.integrations.httpsDestinationUrl')}
+            required
+            problem={/^https:\/\/[^\s/]/i.test(epUrl.trim()) ? null : t('forms.url')}
+          >
             {({ id }) => (
               <Input
                 id={id}

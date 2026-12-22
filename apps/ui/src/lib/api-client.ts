@@ -64,6 +64,7 @@ let csrfToken: string | null = null
 let readerLocale: string | null = null
 let unauthorizedListener: (() => void) | null = null
 let listenerMismatchListener: ((message: string) => void) | null = null
+let changeListener: (() => void) | null = null
 
 export function setCsrfToken(token: string | null): void {
   csrfToken = token
@@ -85,6 +86,14 @@ export function onListenerMismatch(listener: (message: string) => void): () => v
   listenerMismatchListener = listener
   return () => {
     if (listenerMismatchListener === listener) listenerMismatchListener = null
+  }
+}
+
+/** Calls `listener` when a change is sent, before its answer arrives. */
+export function onChangeSent(listener: () => void): () => void {
+  changeListener = listener
+  return () => {
+    if (changeListener === listener) changeListener = null
   }
 }
 
@@ -137,6 +146,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   if (isMutation && csrfToken) {
     headers['X-XPanel-CSRF'] = csrfToken
   }
+  if (isMutation) changeListener?.()
 
   let response: Response
   try {

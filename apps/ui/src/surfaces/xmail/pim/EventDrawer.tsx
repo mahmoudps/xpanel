@@ -2,6 +2,7 @@ import { Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -77,12 +78,10 @@ export function EventDrawer({
   const [saving, setSaving] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [formError, setFormError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
-  const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({})
 
   useEffect(() => {
     if (!open) return
     setFormError(null)
-    setFieldErrors({})
     if (editingEvent) {
       const { calendar, event } = editingEvent
       const timing = eventToFormInputs(event)
@@ -143,42 +142,14 @@ export function EventDrawer({
     }))
   }, [editingEvent, calendars, writableCalendars])
 
+  const parsedDates = formInputsToIcalDates({ allDay, startDate, startTime, endDate, endTime, timezone })
+  const attendees = attendeesInput.split(',').map(item => item.trim().toLowerCase()).filter(Boolean)
+
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault()
-    if (saving || readOnly || !selectedCalendar) return
+    if (saving || readOnly || !selectedCalendar || !parsedDates) return
 
-    const nextErrors: Record<string, string> = {}
     const cleanSummary = summary.trim()
-    if (!cleanSummary) {
-      nextErrors.summary = t('xmailPim.cal.errSummaryRequired')
-    }
-
-    const parsedDates = formInputsToIcalDates({
-      allDay,
-      startDate,
-      startTime,
-      endDate,
-      endTime,
-      timezone,
-    })
-    if (!parsedDates) {
-      nextErrors.endDate = t('xmailPim.cal.errDatesInvalid')
-    }
-
-    const attendees = attendeesInput
-      .split(',')
-      .map(item => item.trim().toLowerCase())
-      .filter(Boolean)
-    if (attendees.some(addr => !EMAIL_RE.test(addr))) {
-      nextErrors.attendees = t('xmailPim.cal.errAttendeesInvalid')
-    }
-
-    if (Object.keys(nextErrors).length > 0 || !parsedDates) {
-      setFieldErrors(nextErrors)
-      return
-    }
-
-    setFieldErrors({})
     setFormError(null)
     setSaving(true)
 
@@ -289,7 +260,7 @@ export function EventDrawer({
           </div>
         }
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={(e) => {
             void handleSubmit(e)
@@ -327,7 +298,7 @@ export function EventDrawer({
             )}
           </Field>
 
-          <Field label={t('xmailPim.cal.fieldSummary')} required error={fieldErrors.summary}>
+          <Field label={t('xmailPim.cal.fieldSummary')} required>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -389,7 +360,7 @@ export function EventDrawer({
               </Field>
             )}
 
-            <Field label={t('xmailPim.cal.fieldEndDate')} required error={fieldErrors.endDate}>
+            <Field label={t('xmailPim.cal.fieldEndDate')} required problem={parsedDates ? null : t('xmailPim.cal.errDatesInvalid')}>
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
@@ -499,7 +470,7 @@ export function EventDrawer({
           <Field
             label={t('xmailPim.cal.fieldAttendees')}
             hint={t('xmailPim.cal.fieldAttendeesHint')}
-            error={fieldErrors.attendees}
+            problem={attendees.every(address => EMAIL_RE.test(address)) ? null : t('xmailPim.cal.errAttendeesInvalid')}
           >
             {({ id, describedBy, invalid }) => (
               <Input
@@ -538,7 +509,7 @@ export function EventDrawer({
               <Bdi className="font-mono">{editingEvent.event.uid}</Bdi>
             </div>
           )}
-        </form>
+        </Form>
       </Drawer>
 
       {editingEvent && (

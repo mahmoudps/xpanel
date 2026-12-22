@@ -425,7 +425,6 @@
     "appliedHost": "مطبّقة على الخادم",
     "noWebDiskCalendarListener": "لا يوجد منفذ للقرص الشبكي أو التقويم",
     "webDiskTlsPolicyApplied": "طُبّقت سياسة TLS للقرص الشبكي",
-    "selectDomainFirst": "اختر نطاقًا أولًا",
     "certificateInstalled": "تم تثبيت الشهادة",
     "certificateInstallationFailed": "فشل تثبيت الشهادة",
     "autosslCheckTriggered": "تم تشغيل فحص AutoSSL",
@@ -552,7 +551,9 @@
     "provisionDnsZonesInspectNameserver": "أنشئ مناطق DNS لعرض تناسق تفويض خوادم الأسماء.",
     "zoneSyntaxCheck": "فحص صياغة المنطقة",
     "runningPdnsutilCheckzone": "جارٍ تشغيل pdnsutil check-zone...",
-    "recordsRecordsErrorsErrorsWarnings": "{records} سجل، {errors} خطأ، {warnings} تحذير"
+    "recordsRecordsErrorsErrorsWarnings": "{records} سجل، {errors} خطأ، {warnings} تحذير",
+    "expectedNameservers": "خوادم الأسماء المتوقعة",
+    "noNameserversSet": "لا توجد خوادم أسماء افتراضية"
   },
   "panelAddress": {
     "serverAgentDidNotReport": "لم يُبلغ وكيل الخادم عن عنوان اللوحة.",
@@ -780,7 +781,8 @@
     "locationPath": "مسار الموقع",
     "upstreamTargetUrl": "عنوان الوجهة الخلفية",
     "proxyWebsocketUpgrades": "تمرير ترقيات WebSocket",
-    "preserveHostHeader": "الاحتفاظ بترويسة Host"
+    "preserveHostHeader": "الاحتفاظ بترويسة Host",
+    "pathStartsSlash": "يبدأ المسار بـ / مثل ⁦/api⁩."
   },
   "webServer": {
     "webServerConfigurationSaved": "تم حفظ إعدادات خادم الويب",
@@ -1034,7 +1036,7 @@
     "addRootSshPublicKey": "إضافة مفتاح SSH عام لحساب root",
     "addKeyButton": "إضافة المفتاح",
     "opensshPublicKey": "مفتاح OpenSSH العام",
-    "startsSshed25519Sshrsa": "يبدأ بـ ssh-ed25519 أو ssh-rsa.",
+    "startsSshed25519Sshrsa": "الصق المفتاح العام كاملًا في سطر واحد. يبدأ بـ ssh-ed25519 أو ssh-rsa أو ecdsa-sha2.",
     "removeRootSshKey": "إزالة مفتاح SSH لحساب root",
     "whoeverUsesKeyNoLonger": "لن يتمكن من يستخدم هذا المفتاح من الدخول بحساب root. أبقِ مفتاحًا آخر يعمل. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد."
   },

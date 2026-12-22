@@ -14,6 +14,7 @@ import {
   Skeleton,
   StatusBadge,
   Switch,
+  useForm,
   useToast,
 } from '../../../components/index.ts';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -71,26 +72,11 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
+  const checks = useForm();
 
   const handleSave = async () => {
-    if (!data) return;
-    const portNum = Number.parseInt(port, 10);
-    if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535 || portNum === 465) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.smtpRelay.invalidRelayPort'),
-        description: translate(locale, 'xwhmMail.smtpRelay.useValidTcpPortTypically'),
-      });
-      return;
-    }
-
-    if (enabled && !host.trim()) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.smtpRelay.relayHostRequired'),
-      });
-      return;
-    }
+    if (!data || !checks.check()) return;
+    const portNum = Number(port);
 
     setSaving(true);
     try {
@@ -109,6 +95,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
       pushToast(describeMailxApplication(updated.application, locale));
       await loadData();
     } catch (err) {
+      if (checks.refuse(err)) return;
       pushToast({
         tone: 'bad',
         title: translate(locale, 'xwhmMail.smtpRelay.failedSaveSmtpRelay'),
@@ -183,7 +170,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
       ) : loading && !data ? (
         <Skeleton heightClass="h-48" />
       ) : (
-        <Card>
+        <Card form={checks}>
           <CardHeader
             title={translate(locale, 'xwhmMail.smtpRelay.outboundSmtpRelayHost')}
             subtitle={translate(locale, 'xwhmMail.smtpRelay.routeOutboundServerMailThrough')}
@@ -204,7 +191,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
                 label={translate(locale, 'xwhmMail.smtpRelay.enableOutboundSmtpRelay')}
               />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={translate(locale, 'xwhmMail.smtpRelay.relayHostname')} required={enabled}>
+                <Field label={translate(locale, 'xwhmMail.smtpRelay.relayHostname')} name="host" required={enabled}>
                   {({ id, describedBy }) => (
                     <Input
                       id={id}
@@ -216,7 +203,12 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={translate(locale, 'xwhmMail.smtpRelay.relayPort')} required>
+                <Field
+                  label={translate(locale, 'xwhmMail.smtpRelay.relayPort')}
+                  name="port"
+                  required
+                  problem={port.trim() === '465' ? translate(locale, 'xwhmMail.smtpRelay.useValidTcpPortTypically') : null}
+                >
                   {({ id, describedBy }) => (
                     <Input
                       id={id}

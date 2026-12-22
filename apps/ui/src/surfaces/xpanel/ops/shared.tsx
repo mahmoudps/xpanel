@@ -108,7 +108,8 @@ export interface OpsPageShellProps {
   readonly secondaryActions?: readonly ActionMenuItem[]
   readonly loading?: boolean
   readonly skeletonMode?: 'table' | 'dashboard'
-  readonly error?: { readonly message: string; readonly unknownOutcome?: boolean; readonly hostGated?: boolean } | null
+  /** `action` names the change that failed; without it the page's read failed. */
+  readonly error?: { readonly message: string; readonly unknownOutcome?: boolean; readonly hostGated?: boolean; readonly action?: string } | null
   readonly onRetry?: () => void
   readonly children: ReactNode
 }
@@ -145,6 +146,7 @@ export function OpsPageShell({
 
       {error && !hostGated && (
         <ErrorState
+          failedAction={error.action}
           message={error.message}
           unknownOutcome={error.unknownOutcome}
           onRetry={onRetry}

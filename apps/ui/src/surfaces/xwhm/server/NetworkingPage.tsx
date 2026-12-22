@@ -124,7 +124,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.networking.saveRemoteIps') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -145,7 +145,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.networking.addDomainForward') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }

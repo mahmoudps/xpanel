@@ -11,12 +11,14 @@ import {
   Drawer,
   ErrorState,
   Field,
+  FormScope,
   Input,
   LiveReadState,
   PageHeader,
   Select,
   StatusBadge,
   TableSkeleton,
+  useForm,
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
@@ -24,6 +26,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { isEmail, PASSWORD_MIN } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { AccountTrashDrawer, trashPath } from './AccountTrashDrawer.tsx'
@@ -88,7 +91,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const canChangePassword = canAccessRoles(['root', 'reseller:change-password'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
 
-  const { data, loading, error: loadError, reload: load } = useLiveResource(
+  const { data, loading, error: loadError, reload: load, apply } = useLiveResource(
     async (signal) => {
       const accountsPath = isRoot ? '/api/accounts?includeUsage=1' : '/api/accounts'
       const [accRes, planRes, resellerRes] = await Promise.all([
@@ -112,6 +115,16 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const resellers: readonly ResellerRecord[] = data?.resellers ?? []
   const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
+  // The list read also measures usage on the host, so the row follows what the change itself answered.
+  const showAccount = useCallback((account: AccountRecord, limits?: AccountRecord['limits'] | null) => {
+    apply(current => ({
+      ...current,
+      accounts: current.accounts.map(row => row.id === account.id
+        ? { ...row, ...account, ...(limits !== undefined && { limits: limits ?? undefined }) }
+        : row),
+    }))
+  }, [apply])
+
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [planFilter, setPlanFilter] = useState<string>('all')
   const [ownerFilter, setOwnerFilter] = useState<string>('all')
@@ -126,6 +139,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
 
   const [newPassword, setNewPassword] = useState('')
   const [savingPassword, setSavingPassword] = useState(false)
+  const passwordForm = useForm()
   const [handoffPendingId, setHandoffPendingId] = useState<string | null>(null)
 
   const [suspendTarget, setSuspendTarget] = useState<readonly AccountRecord[] | null>(null)
@@ -163,11 +177,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     () => planOptions(plans, canUnlimited, locale, editing?.planId),
     [plans, canUnlimited, locale, editing?.planId],
   )
-  const overrideHint = [
-    translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit'),
-    !canUnlimited && translate(locale, 'xwhmAccounts.accounts.unlimitedOverrideNeedsPrivilege'),
-  ].filter(Boolean).join(' ')
-
   const parseOverrideInput = (raw: string): LimitValue | null | 'invalid' => {
     const trimmed = raw.trim().toLowerCase()
     if (!trimmed) return null
@@ -179,18 +188,16 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     return 'invalid'
   }
 
+  const overrideProblem = (raw: string) =>
+    (parseOverrideInput(raw) !== 'invalid' ? null
+      : raw.trim().toLowerCase() === 'unlimited' ? translate(locale, 'xwhmAccounts.accounts.unlimitedOverrideNeedsPrivilege')
+        : translate(locale, 'xwhmAccounts.accounts.enterPositiveIntegerMibUnlimited'))
+
   const handleSaveAccount = async () => {
     if (!editing || savingEdit) return
     const diskParsed = parseOverrideInput(editDiskMb)
     const bwParsed = parseOverrideInput(editBandwidthMb)
-    if (diskParsed === 'invalid' || bwParsed === 'invalid') {
-      pushToast({
-        title: translate(locale, 'xwhmAccounts.accounts.invalidQuotaValue'),
-        description: translate(locale, 'xwhmAccounts.accounts.enterPositiveIntegerMibUnlimited'),
-        tone: 'bad',
-      })
-      return
-    }
+    if (diskParsed === 'invalid' || bwParsed === 'invalid') return
     setSavingEdit(true)
     try {
       const patchPayload: Record<string, unknown> = {}
@@ -198,18 +205,20 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       if (editContactEmail.trim() !== editing.contactEmail) patchPayload.contactEmail = editContactEmail.trim()
       if (editShell !== editing.shell) patchPayload.shell = editShell
       if (Object.keys(patchPayload).length > 0) {
-        await apiPatch(`/api/accounts/${editing.id}`, patchPayload)
+        const { account } = await apiPatch<{ account: AccountRecord }>(`/api/accounts/${editing.id}`, patchPayload)
+        showAccount(account)
       }
 
       const prevDisk = editing.limits?.resources?.diskMb ?? null
       const prevBw = editing.limits?.resources?.bandwidthMbMonth ?? null
       if (diskParsed !== prevDisk || bwParsed !== prevBw) {
-        await apiPatch(`/api/accounts/${editing.id}/limits`, {
+        const saved = await apiPatch<{ account: AccountRecord; limits: AccountRecord['limits'] | null }>(`/api/accounts/${editing.id}/limits`, {
           resources: {
             ...(diskParsed !== prevDisk ? { diskMb: diskParsed } : {}),
             ...(bwParsed !== prevBw ? { bandwidthMbMonth: bwParsed } : {}),
           },
         })
+        showAccount(saved.account, saved.limits)
       }
 
       pushToast({
@@ -232,15 +241,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   }
 
   const handleSetPassword = async () => {
-    if (!editing || savingPassword) return
-    if (newPassword.length < 8) {
-      pushToast({
-        title: translate(locale, 'xwhmAccounts.accounts.passwordTooShort'),
-        description: t('auth.passwordMinLength'),
-        tone: 'bad',
-      })
-      return
-    }
+    if (!editing || savingPassword || !passwordForm.check()) return
     setSavingPassword(true)
     try {
       await apiPost(`/api/accounts/${editing.id}/password`, { password: newPassword })
@@ -294,7 +295,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     try {
       const reason = suspendReason.trim()
       if (suspendTarget.length === 1) {
-        await apiPost(`/api/accounts/${suspendTarget[0]!.id}/suspend`, reason ? { reason } : {})
+        const { account } = await apiPost<{ account: AccountRecord }>(`/api/accounts/${suspendTarget[0]!.id}/suspend`, reason ? { reason } : {})
+        showAccount(account)
         pushToast({
           title: translate(locale, 'xwhmAccounts.accounts.accountSuspended'),
           description: suspendTarget[0]!.username,
@@ -330,7 +332,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const handleUnsuspend = useCallback(async (accounts: readonly AccountRecord[]) => {
     try {
       if (accounts.length === 1) {
-        await apiPost(`/api/accounts/${accounts[0]!.id}/unsuspend`, {})
+        const { account } = await apiPost<{ account: AccountRecord }>(`/api/accounts/${accounts[0]!.id}/unsuspend`, {})
+        showAccount(account)
         pushToast({
           title: translate(locale, 'xwhmAccounts.accounts.accountUnsuspended'),
           description: accounts[0]!.username,
@@ -352,7 +355,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       pushToast({ title: translate(locale, 'xwhmAccounts.common.couldNotUnsuspend'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     }
     await load()
-  }, [load, locale, pushToast])
+  }, [load, locale, pushToast, showAccount])
 
   const columns = useMemo<DataTableColumn<AccountRecord>[]>(() => [
     {
@@ -717,7 +720,11 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   />
                 )}
               </Field>
-              <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
+              <Field
+                label={translate(locale, 'xwhmAccounts.common.contactEmail')}
+                required={editing.contactEmail !== ''}
+                problem={editContactEmail.trim() === editing.contactEmail || isEmail(editContactEmail.trim()) ? null : t('forms.email')}
+              >
                 {({ id }) => (
                   <Input
                     id={id}
@@ -745,7 +752,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               </Field>
               <Field
                 label={translate(locale, 'xwhmAccounts.accounts.diskQuotaOverrideMib')}
-                hint={overrideHint}
+                problem={overrideProblem(editDiskMb)}
+                hint={translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit')}
               >
                 {({ id, describedBy }) => (
                   <Input
@@ -761,7 +769,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               </Field>
               <Field
                 label={translate(locale, 'xwhmAccounts.accounts.monthlyBandwidthOverrideMib')}
-                hint={overrideHint}
+                problem={overrideProblem(editBandwidthMb)}
+                hint={translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit')}
               >
                 {({ id, describedBy }) => (
                   <Input
@@ -782,20 +791,22 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                 <h2 className="text-[16px] leading-[24px] font-semibold text-text">
                   {translate(locale, 'xwhmAccounts.accounts.resetAccountPassword')}
                 </h2>
-                <Field label={t('auth.newPasswordLabel')}>
-                  {({ id }) => (
-                    <Input
-                      id={id}
-                      type="password"
-                      allowPasswordToggle
-                      autoComplete="new-password"
-                      value={newPassword}
-                      onChange={e => setNewPassword(e.target.value)}
-                      placeholder={t('auth.passwordPlaceholder')}
-                      onGenerate={setNewPassword}
-                    />
-                  )}
-                </Field>
+                <FormScope form={passwordForm}>
+                  <Field label={t('auth.newPasswordLabel')} required problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        type="password"
+                        allowPasswordToggle
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={e => setNewPassword(e.target.value)}
+                        placeholder={t('auth.passwordPlaceholder')}
+                        onGenerate={setNewPassword}
+                      />
+                    )}
+                  </Field>
+                </FormScope>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     variant="primary"

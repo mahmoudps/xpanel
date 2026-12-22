@@ -5,7 +5,7 @@ type Loader = (signal: AbortSignal) => Promise<unknown>
 // The loaders a render asked for, in call order, and the outcomes the next render gets.
 const state: { loaders: Loader[]; results: LiveResource<unknown>[] } = { loaders: [], results: [] }
 
-const pending: LiveResource<unknown> = { data: null, loading: true, error: null, stale: false, reload: async () => {} }
+const pending: LiveResource<unknown> = { data: null, loading: true, error: null, stale: false, reload: async () => {}, apply: () => {} }
 
 /**
  * A `useLiveResource` that records each view's real loader and returns the outcome

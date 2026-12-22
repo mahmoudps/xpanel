@@ -1,5 +1,6 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useId, useMemo, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   ActionMenu,
   Bdi,
@@ -17,12 +18,14 @@ import {
   Switch,
   TableSkeleton,
   Tabs,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { isPlanName } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -46,6 +49,17 @@ import './messages.ts'
 
 type ResourceDraft = Record<keyof ResourceLimitsData, LimitValue>
 type CapDraft = Record<keyof PlanCapsData, LimitValue>
+
+interface PlanLimitBounds {
+  readonly min: number
+  readonly max?: number
+  readonly scale?: number
+}
+
+const MAILBOX_QUOTA_BOUNDS: PlanLimitBounds = { min: 1, max: 8_589_934_591 }
+
+const outOfBounds = (value: LimitValue, { min, max = Infinity }: PlanLimitBounds): boolean =>
+  value !== 'unlimited' && (value < min || value > max)
 
 const DEFAULT_RESOURCES: ResourceDraft = {
   diskMb: 5120,
@@ -115,6 +129,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
   const [resources, setResources] = useState<ResourceDraft>(DEFAULT_RESOURCES)
   const [caps, setCaps] = useState<CapDraft>(DEFAULT_CAPS)
   const [saving, setSaving] = useState(false)
+  const form = useForm()
+  const [tab, setTab] = useState('resources')
 
   const [deleteTarget, setDeleteTarget] = useState<PlanRecord | null>(null)
 
@@ -133,6 +149,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     setDefaultMailboxQuotaMb(512)
     setResources(DEFAULT_RESOURCES)
     setCaps(DEFAULT_CAPS)
+    setTab('resources')
     setEditorOpen(true)
   }
 
@@ -146,13 +163,22 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     setDefaultMailboxQuotaMb(plan.defaultMailboxQuotaMb)
     setResources({ ...plan.resources })
     setCaps({ ...plan.caps })
+    setTab('resources')
     setEditorOpen(true)
   }, [])
 
+  const quotaOverDisk = defaultMailboxQuotaMb !== 'unlimited' && resources.diskMb !== 'unlimited'
+    && defaultMailboxQuotaMb > resources.diskMb
+
   const handleSave = async () => {
     if (saving) return
-    if (!editingPlan && !planName.trim()) {
-      pushToast({ title: translate(locale, 'xwhmAccounts.plans.planNameRequired'), tone: 'bad' })
+    // Only the open tab's fields can check themselves: a wrong value under the other tab opens it.
+    const wrongTab = PLAN_RESOURCE_FIELDS.some(f => outOfBounds(resources[f.key], f)) ? 'resources'
+      : quotaOverDisk || outOfBounds(defaultMailboxQuotaMb, MAILBOX_QUOTA_BOUNDS)
+        || PLAN_CAP_FIELDS.some(f => outOfBounds(caps[f.key], f)) ? 'caps' : null
+    if (wrongTab) {
+      flushSync(() => setTab(wrongTab))
+      form.check()
       return
     }
     setSaving(true)
@@ -183,6 +209,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
       setEditorOpen(false)
       await load()
     } catch (err) {
+      if (form.refuse(err)) return
       const info = extractErrorMessage(err, locale)
       pushToast({
         title: translate(locale, 'xwhmAccounts.plans.couldNotSavePlan'),
@@ -297,9 +324,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     label: string,
     value: LimitValue,
     onChange: (next: LimitValue) => void,
-    min: number,
-    max: number,
-    scale = 1,
+    { min, max, scale = 1 }: PlanLimitBounds,
+    problem: string | null = null,
     // Whether the limit may be left off without the privilege, or is off in the saved plan already.
     free = false,
   ) => {
@@ -308,14 +334,14 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     const numericVal = isUnlimited ? '' : String(Math.round((value / scale) * 100) / 100)
     return (
       <div className="space-y-1">
-        <Field label={label}>
+        <Field label={label} required problem={problem}>
           {({ id }) => (
             <Input
               id={id}
               type="number"
               technicalLtr
               min={min / scale}
-              max={max / scale}
+              max={max === undefined ? undefined : max / scale}
               step={scale === 1 ? 1 : 'any'}
               disabled={isUnlimited}
               value={numericVal}
@@ -395,6 +421,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
 
       <Dialog
         open={editorOpen}
+        form={form}
         onOpenChange={(open) => { if (!open && !saving) setEditorOpen(false) }}
         title={editingPlan ? translate(locale, 'xwhmAccounts.plans.editPlanName', { name: editingPlan.name }) : translate(locale, 'xwhmAccounts.plans.createPlan')}
         footer={
@@ -409,7 +436,12 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         }
       >
         <div className="space-y-4">
-          <Field label={translate(locale, 'xwhmAccounts.plans.planName')} required>
+          <Field
+            label={translate(locale, 'xwhmAccounts.plans.planName')}
+            name="name"
+            required
+            problem={isPlanName(planName.trim()) ? null : translate(locale, 'xwhmAccounts.plans.planNameRule')}
+          >
             {({ id }) => (
               <Input
                 id={id}
@@ -422,7 +454,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
           </Field>
 
           <Tabs
-            defaultValue="resources"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'resources',
@@ -437,9 +470,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                             translate(locale, f.label),
                             resources[f.key],
                             next => setResources(prev => ({ ...prev, [f.key]: next })),
-                            f.min,
-                            f.max,
-                            f.scale,
+                            f,
+                            null,
                             isIoLimit(f.key) || editingPlan?.resources[f.key] === 'unlimited',
                           )}
                         </div>
@@ -472,9 +504,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                             translate(locale, f.label),
                             caps[f.key],
                             next => setCaps(prev => ({ ...prev, [f.key]: next })),
-                            f.min,
-                            f.max,
-                            1,
+                            f,
+                            null,
                             editingPlan?.caps[f.key] === 'unlimited',
                           )}
                         </div>
@@ -484,9 +515,8 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
                           translate(locale, 'xwhmAccounts.plans.defaultMailboxQuotaMib'),
                           defaultMailboxQuotaMb,
                           setDefaultMailboxQuotaMb,
-                          1,
-                          1_000_000_000,
-                          1,
+                          MAILBOX_QUOTA_BOUNDS,
+                          quotaOverDisk ? translate(locale, 'xwhmAccounts.plans.mailboxQuotaOverDisk') : null,
                           true,
                         )}
                       </div>

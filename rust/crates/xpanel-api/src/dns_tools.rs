@@ -3,6 +3,8 @@
 //! resolvers, and the DNSSEC rollover record kept beside the host's key store. Host reads and
 //! DNSSEC changes run in the agent (`xpanel_agent::dns_host`).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use xpanel_core::{ErrorCode, Result, XpanelError};
@@ -12,7 +14,7 @@ use xpanel_os::dns::{
 use xpanel_os::{RecordInput, ZoneRecord, ZoneRecordType};
 use xpanel_state::paths::RESOLVERS_FILE;
 use xpanel_state::server_settings::revision_of;
-use xpanel_state::{DnsRecord, DnsZoneState, MutationOptions, StateStore};
+use xpanel_state::{DnsRecord, DnsRecordType, DnsZoneState, MutationOptions, StateStore};
 
 const TTL_ZONES_MAX: usize = 32;
 const ZONE_TEXT_MAX: usize = 512 * 1024;
@@ -165,11 +167,7 @@ pub(crate) fn zone_file_preview(store: &StateStore, name: &str, body: &Value) ->
                 .find(|(_, s)| identity(s) == identity(r))
                 .map(|(id, _)| id.clone())
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let mut row = json!({ "id": id, "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content });
-            if let Some(p) = r.priority {
-                row["priority"] = json!(p);
-            }
-            row
+            json!({ "id": id, "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority })
         })
         .collect();
     Ok(json!({
@@ -202,6 +200,62 @@ pub(crate) fn overview(store: &StateStore) -> Result<Value> {
         })
         .collect();
     Ok(json!({ "observedAt": xpanel_state::now_iso_utc(), "zones": zones }))
+}
+
+fn host_key(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Each zone's own NS records beside the nameservers its owner's zones are given: the
+/// reseller's when it has them, the server's otherwise.
+pub(crate) fn nameserver_report(store: &StateStore) -> Result<Value> {
+    let server = store
+        .get_server_settings()?
+        .map(|s| s.settings.nameservers)
+        .unwrap_or_default();
+    let resellers: BTreeMap<String, Vec<String>> = store
+        .list_resellers()?
+        .into_iter()
+        .filter(|r| !r.nameservers.is_empty())
+        .map(|r| (r.id, r.nameservers))
+        .collect();
+    let owners: BTreeMap<String, String> = store
+        .list_stored_accounts(None)?
+        .into_iter()
+        .filter_map(|a| Some((a.id, a.owner_id?)))
+        .collect();
+    let zones: Vec<Value> = store
+        .list_zones(None)?
+        .iter()
+        .map(|z| {
+            let own: BTreeSet<String> = z
+                .records
+                .iter()
+                .filter(|r| r.r#type == DnsRecordType::Ns)
+                .filter_map(|r| canonical(&z.name, r).ok())
+                .filter(|r| r.name == "@")
+                .map(|r| host_key(&r.content))
+                .collect();
+            let expected: BTreeSet<String> = z
+                .account_id
+                .as_ref()
+                .and_then(|a| owners.get(a))
+                .and_then(|owner| resellers.get(owner))
+                .unwrap_or(&server)
+                .iter()
+                .map(|n| host_key(n))
+                .collect();
+            let state = if expected.is_empty() {
+                "unset"
+            } else if own == expected {
+                "aligned"
+            } else {
+                "mismatch"
+            };
+            json!({ "zone": z.name, "records": z.records.len(), "nameservers": own, "expected": expected, "state": state })
+        })
+        .collect();
+    Ok(json!({ "nameservers": server, "zones": zones }))
 }
 
 fn ttl_of(body: &Map<String, Value>) -> Result<u32> {

@@ -147,7 +147,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.ipAddresses.addIpAddress') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -165,7 +165,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'warn' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.ipAddresses.rebuildIpPool') }), description: info.message, tone: 'warn' })
     } finally {
       setSubmitting(false)
     }
@@ -178,7 +178,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t(entry.reserved ? 'xwhmServer.ipAddresses.unreserve' : 'xwhmServer.ipAddresses.markReserved') }), description: info.message, tone: 'bad' })
     }
   }
 
@@ -197,7 +197,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.ipAddresses.setPublicNatAddress') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -214,7 +214,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.ipAddresses.addIpv6AllocationRange') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }

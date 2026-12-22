@@ -19,6 +19,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Form,
   Input,
   PageHeader,
   Select,
@@ -172,7 +173,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertain(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.folderSubscriptionStatus') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -477,7 +478,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="xmail-create-folder-form" onSubmit={(e) => void handleCreate(e)} className="ds-form">
+        <Form id="xmail-create-folder-form" onSubmit={(e) => void handleCreate(e)} className="ds-form">
           {createError && <ErrorState message={createError} />}
           <Field
             label={translate(locale, 'xmailMail.folderName')}
@@ -510,7 +511,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Rename Folder Dialog */}
@@ -538,7 +539,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="xmail-rename-folder-form" onSubmit={(e) => void handleRename(e)} className="ds-form">
+        <Form id="xmail-rename-folder-form" onSubmit={(e) => void handleRename(e)} className="ds-form">
           {renameError && <ErrorState message={renameError} />}
           <Field
             label={translate(locale, 'xmailMail.newFolderName')}
@@ -559,7 +560,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Delete Folder ConfirmDialog */}

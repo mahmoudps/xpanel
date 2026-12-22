@@ -27,6 +27,7 @@ import {
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { isUsername } from '../../../lib/form-rules.ts'
 import { JobProgress, ProgressBar, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
@@ -377,6 +378,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   const handleUploadArchive = async () => {
     if (!archiveFile || !archiveFile.size || submitting) return
+    if (cpanelTargetUser.trim() && !isUsername(cpanelTargetUser.trim())) return
     setSubmitting(true)
     setUpload({ received: 0, total: archiveFile.size })
     try {
@@ -467,7 +469,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshHostKeys(res.hostKeys)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.scanHostKeys') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -478,7 +480,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setTransferKey(await apiGet<{ publicKey: string; fingerprint: string }>('/api/transfers/ssh-key'))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.showTransferKey') }), description: info.message, tone: 'bad' })
     }
   }
 
@@ -506,7 +508,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshInventory(await apiPost<SourceInventory>('/api/transfers/cpanel-imports/ssh/accounts', sshSource()))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.sourcePlan.discover') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -520,7 +522,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshPackages(res.packages)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.listSourcePackages') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -547,7 +549,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.makePlansSelectedPackages') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -560,7 +562,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.reviewSourceServerSettings') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -585,7 +587,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.takeSelectedSettings') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -704,7 +706,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.saveCredential') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -731,7 +733,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.connectDiscover') }), description: info.message, tone: 'bad' })
       await loadAll()
     } finally {
       setSubmitting(false)
@@ -752,7 +754,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t(action === 'stop' ? 'xwhmServer.common.stop' : 'common.cancel') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -877,6 +879,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       id: 'acquire',
       title: translate(locale, 'xwhmServer.transferTool.uploadFetchAccountBackup'),
       description: translate(locale, 'xwhmServer.transferTool.uploadAccountBackupCpanelDirectadmin'),
+      blockedReason: activeImport ? undefined : translate(locale, 'xwhmServer.transferTool.uploadChooseArchiveFirst'),
       content: (
         <div className="space-y-6">
           <div className="ds-form">
@@ -892,7 +895,10 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}>
+            <Field
+              label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}
+              problem={isUsername(cpanelTargetUser.trim()) ? null : t('forms.username')}
+            >
               {({ id }) => (
                 <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
               )}
@@ -1098,7 +1104,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'review',
-      validate: () => Boolean(activeImport && mailReviewed(activeImport)),
+      blockedReason: activeImport && !mailReviewed(activeImport) ? translate(locale, 'xwhmServer.transferTool.chooseMailRoutingFirst') : undefined,
       title: translate(locale, 'xwhmServer.transferTool.reviewMapPlan'),
       description: translate(locale, 'xwhmServer.transferTool.inspectUnmappedWarningsNameDomain'),
       content: (
@@ -1118,7 +1124,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')}>
+          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -1237,7 +1243,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'import',
       title: translate(locale, 'xwhmServer.transferTool.executeImport'),
-      validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId && mailReviewed(activeImport)),
+      blockedReason: activeImport?.state === 'review' ? undefined : translate(locale, 'xwhmServer.transferTool.onlyArchiveUnderReviewImports'),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
@@ -1600,14 +1606,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     destructive
                     onConfirm={async () => {
                       if (!removeSession) return
-                      try {
-                        await apiDelete(`/api/transfers/sessions/${removeSession.session.id}`, { expectedRevision: removeSession.revision })
-                        pushToast({ title: translate(locale, 'xwhmServer.transferTool.transferSessionRemoved'), tone: 'ok' })
-                        await loadAll()
-                      } catch (err) {
-                        const info = extractErrorInfo(err, locale)
-                        pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
-                      }
+                      await apiDelete(`/api/transfers/sessions/${removeSession.session.id}`, { expectedRevision: removeSession.revision })
+                      pushToast({ title: translate(locale, 'xwhmServer.transferTool.transferSessionRemoved'), tone: 'ok' })
+                      await loadAll()
                     }}
                   />
                 </div>

@@ -2,6 +2,7 @@ import { Plus, Save, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -220,10 +221,10 @@ export function PreferencesPage(props: WorkspacePageProps) {
       ) : loadError ? (
         <SettingsLoadError error={loadError} onRetry={() => { void loadPreferences() }} />
       ) : prefsView ? (
-        <form className="space-y-6" onSubmit={(e) => { void handleSave(e) }} noValidate>
+        <Form className="space-y-6" onSubmit={(e) => { void handleSave(e) }}>
           {stale && <ErrorState tone="warn" message={t('states.stale')} onRetry={loadPreferences} />}
           <LiveFormNotice form={prefsForm} />
-          {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+          {saveError && <ErrorState failedAction={t('common.save')} message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
           <Card>
             <CardHeader
@@ -446,7 +447,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
-        </form>
+        </Form>
       ) : null}
     </div>
   )

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError } from './api-client.ts'
 import { DEFAULT_LIVE_TOPICS, LiveRefreshController, type LiveTopic } from './live-refresh.ts'
 import { liveWsClient } from './ws-client.ts'
 
@@ -19,11 +20,17 @@ export interface LiveResource<T> {
   readonly stale: boolean
   /** Refetches without a loading state; resolves once the result is applied. */
   readonly reload: () => Promise<void>
+  /** Puts in what a change answered, so the view is right before the next read; no read that began earlier undoes it. */
+  readonly apply: (change: (current: T) => T) => void
 }
+
+const RETRY_MS = 3_000
+const RETRY_MAX_MS = 60_000
 
 /**
  * Which answers a view shows when its reads overlap: each one as it comes, also while a newer read
- * runs, and never one older than what it shows. A first load an event overtook is still shown.
+ * runs, and never one older than what it shows, such as a change applied meanwhile. A first load an
+ * event overtook is still shown.
  */
 export function readOrder() {
   let started = 0
@@ -58,15 +65,19 @@ export function useLiveResource<T>(
   loaderRef.current = loader
   const hasData = useRef(false)
   const [order] = useState(readOrder)
+  const failures = useRef(0)
+  const retry = useRef(0)
   const controllers = useRef(new Set<AbortController>())
 
   const fetchOnce = useCallback(async (first: boolean): Promise<void> => {
+    window.clearTimeout(retry.current)
     const seq = order.start()
     const controller = new AbortController()
     controllers.current.add(controller)
     try {
       const result = await loaderRef.current(controller.signal)
       if (controller.signal.aborted || !order.accept(seq)) return
+      failures.current = 0
       hasData.current = true
       setData(result)
       setError(null)
@@ -80,6 +91,10 @@ export function useLiveResource<T>(
         setLoading(false)
       } else {
         setStale(true)
+        // A read lost to a restarting service heals by itself; a refused one does not change by asking again.
+        if (!(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
+          retry.current = window.setTimeout(() => void fetchOnce(false), Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** failures.current++))
+        }
       }
     } finally {
       controllers.current.delete(controller)
@@ -94,6 +109,7 @@ export function useLiveResource<T>(
     void fetchOnce(true)
     const active = controllers.current
     return () => {
+      window.clearTimeout(retry.current)
       for (const c of active) c.abort()
       active.clear()
     }
@@ -111,7 +127,12 @@ export function useLiveResource<T>(
   }, [fetchOnce, topicsKey])
 
   const reload = useCallback(() => fetchOnce(false), [fetchOnce])
-  return { data, loading, error, stale, reload }
+  const apply = useCallback((change: (current: T) => T) => {
+    if (!hasData.current) return
+    order.accept(order.start())
+    setData(current => (current === null ? current : change(current)))
+  }, [order])
+  return { data, loading, error, stale, reload, apply }
 }
 
 export interface LiveForm<F> {

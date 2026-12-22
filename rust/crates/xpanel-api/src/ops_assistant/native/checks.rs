@@ -92,7 +92,7 @@ pub(super) fn metrics(action: &str, view: &Value) -> Result<Value, ApiError> {
             let zones = rows(&view["zones"])?;
             let mut empty = 0;
             for zone in zones {
-                empty += usize::from(rows(&zone["records"])?.is_empty());
+                empty += usize::from(count(&zone["records"])? == 0);
             }
             Ok(
                 json!({"nameservers":rows(&view["nameservers"])?.len(),"zones":zones.len(),"emptyZones":empty}),
@@ -238,7 +238,7 @@ mod tests {
             ),
             (
                 "dns-check",
-                json!({"nameservers":["private"],"zones":[{"records":[]}]}),
+                json!({"nameservers":["private"],"zones":[{"records":0}]}),
                 json!({"nameservers":1,"zones":1,"emptyZones":1}),
             ),
             (

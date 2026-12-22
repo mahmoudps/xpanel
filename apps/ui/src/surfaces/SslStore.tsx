@@ -2,6 +2,7 @@ import { Copy, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Bdi } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
+import { Form } from '../components/Form.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../components/DataTable.tsx'
 import { Dialog } from '../components/Dialog.tsx'
@@ -301,7 +302,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
             ? translate(locale, 'sslStore.generateCsrTitle')
             : translate(locale, 'sslStore.generateSelfsignedCertificate')}
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
@@ -365,7 +366,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{t('common.create')}</Button>
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <Dialog

@@ -332,7 +332,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (852). */
+/** Operations of the xWHM server API (853). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -594,6 +594,7 @@ export const serverOperations = {
   "server.account_templates_update": {"method":"PUT","path":"/api/server/account-templates/{id}","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: account templates update"},
   "server.announcements_archive": {"method":"POST","path":"/api/server/announcements/{id}/archive","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: announcements archive"},
   "server.announcements_create": {"method":"POST","path":"/api/server/announcements","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: announcements create"},
+  "server.announcements_delete": {"method":"DELETE","path":"/api/server/announcements/{id}","scope":"server:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Server: announcements delete"},
   "server.announcements_list": {"method":"GET","path":"/api/server/announcements","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: announcements list"},
   "server.announcements_update": {"method":"PUT","path":"/api/server/announcements/{id}","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: announcements update"},
   "server.application_projects_change": {"method":"POST","path":"/api/server/application-projects","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: application projects change"},

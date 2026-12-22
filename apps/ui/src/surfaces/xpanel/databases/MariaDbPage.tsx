@@ -18,6 +18,7 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu, type ActionMenuItem } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -964,7 +965,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="mariadb-create-db-form" className="ds-form" onSubmit={(e) => { void handleCreateDatabase(e) }} noValidate>
+        <Form id="mariadb-create-db-form" className="ds-form" onSubmit={(e) => { void handleCreateDatabase(e) }}>
           {dbCreateError && <ErrorState message={dbCreateError} />}
           <Field
             label={t('xpanelDatabases.mariadb.dbSuffixLabel')}
@@ -994,7 +995,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               </div>
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Create User Dialog */}
@@ -1019,7 +1020,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="mariadb-create-user-form" className="ds-form" onSubmit={(e) => { void handleCreateUser(e) }} noValidate>
+        <Form id="mariadb-create-user-form" className="ds-form" onSubmit={(e) => { void handleCreateUser(e) }}>
           {userCreateError && <ErrorState message={userCreateError} />}
           <Field
             label={t('xpanelDatabases.mariadb.userNameLabel')}
@@ -1099,7 +1100,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               </div>
             </fieldset>
           )}
-        </form>
+        </Form>
       </Dialog>
 
       {/* Rename Database Dialog */}
@@ -1121,7 +1122,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="mariadb-rename-form" className="ds-form" onSubmit={(e) => { void handleRenameSubmit(e) }} noValidate>
+        <Form id="mariadb-rename-form" className="ds-form" onSubmit={(e) => { void handleRenameSubmit(e) }}>
           {renameError && <ErrorState message={renameError} />}
           <Field label={t('xpanelDatabases.mariadb.renameLabel')} required>
             {({ id, invalid }) => (
@@ -1142,7 +1143,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               </div>
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Import SQL Dump Dialog */}
@@ -1164,7 +1165,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="mariadb-import-form" className="ds-form" onSubmit={(e) => { void handleImportSubmit(e) }} noValidate>
+        <Form id="mariadb-import-form" className="ds-form" onSubmit={(e) => { void handleImportSubmit(e) }}>
           {importError && <ErrorState message={importError} />}
           <Field label={t('xpanelDatabases.mariadb.importLabel')} required>
             {({ id, invalid }) => (
@@ -1180,7 +1181,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Reset User Password Dialog */}
@@ -1205,7 +1206,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="mariadb-password-form" className="ds-form" onSubmit={(e) => { void handlePasswordSubmit(e) }} noValidate>
+        <Form id="mariadb-password-form" className="ds-form" onSubmit={(e) => { void handlePasswordSubmit(e) }}>
           {passwordError && <ErrorState message={passwordError} />}
           <Field label={t('xpanelDatabases.common.newPassword')} required hint={t('xpanelDatabases.mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
@@ -1226,7 +1227,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Maintenance Check / Repair Report Dialog */}

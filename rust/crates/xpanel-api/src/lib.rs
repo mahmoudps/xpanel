@@ -2955,10 +2955,13 @@ impl AppState {
                         p.chars().count() < xpanel_core::authz::ACCOUNT_SELF_PASSWORD_MIN_LENGTH
                     })
                 {
-                    return Err(ApiError::unchanged(
+                    return Err(XpanelError::with_detail(
                         ErrorCode::Validation,
                         "password must be at least 8 characters",
-                    ));
+                        [("stateChanged".to_owned(), json!(false))].into(),
+                    )
+                    .on_field("password")
+                    .into());
                 }
                 // A name already in use is refused before anything is saved.
                 if op != "resellers.update"
@@ -6077,13 +6080,7 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
         "server.dns_ops.mail_auth.get" => store
             .server_settings()
             .read_or_default(dns_tools::MAIL_AUTH_FILE, json!({ "job": null }))?,
-        "server.dns.nameserver_report" => {
-            let srv = store.get_server_settings()?;
-            json!({
-                "nameservers": srv.map(|s| s.settings.nameservers).unwrap_or_default(),
-                "zones": store.list_zones(None)?,
-            })
-        }
+        "server.dns.nameserver_report" => dns_tools::nameserver_report(store)?,
         "server.error_reporting.get" => integrations::error_reporting_view(store)?,
         "server.file_sharing.get" => workspace_views::build_server_file_sharing(store)?,
         "server.file_sharing.links.list" => {
@@ -9622,12 +9619,14 @@ fn dispatch_store_mutate(
             announcements::Change::Create,
             body,
         ),
-        "server.announcements.update" | "server.announcements.archive" => {
+        "server.announcements.update"
+        | "server.announcements.archive"
+        | "server.announcements.delete" => {
             let id = req_str_param(params, "id", "announcement id is required")?;
-            let change = if op == "server.announcements.update" {
-                announcements::Change::Update(id)
-            } else {
-                announcements::Change::Archive(id)
+            let change = match op {
+                "server.announcements.update" => announcements::Change::Update(id),
+                "server.announcements.archive" => announcements::Change::Archive(id),
+                _ => announcements::Change::Delete(id),
             };
             announcements::change(store, caller.username(), change, body)
         }
@@ -11311,7 +11310,7 @@ fn dispatch_db_op(
             params["window"].as_str().unwrap_or("24h"),
             session::now_ms(),
         ),
-        "sessions.list" | "sessions.list_for_principal" => {
+        "sessions.list_for_principal" => {
             let pid = params
                 .get("principalId")
                 .and_then(Value::as_str)

@@ -123,6 +123,13 @@ impl XpanelError {
         }
     }
 
+    /// Names the input the refusal is about, so a form shows the message on that field.
+    pub fn on_field(mut self, name: &str) -> Self {
+        self.detail
+            .insert("field".to_owned(), serde_json::json!(name));
+        self
+    }
+
     pub const fn status(&self) -> u16 {
         self.code.http_status()
     }

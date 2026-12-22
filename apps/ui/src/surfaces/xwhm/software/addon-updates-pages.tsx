@@ -28,6 +28,7 @@ import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
   JobReceiptBanner,
+  parseActionFailure,
   parseApiFailure,
   ServiceStateBadge,
   stateTone,
@@ -200,7 +201,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     setBusy(true)
     setError(null)
     void run()
-      .catch(err => setError(parseApiFailure(err, locale)))
+      .catch(err => setError(parseActionFailure(err, locale)))
       .finally(() => setBusy(false))
   }
 
@@ -286,7 +287,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         await load()
       }
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, mode === 'preview' ? 'xwhmSoftware.common.previewDropin' : 'xwhmSoftware.addonUpdates.applyDropin')))
     } finally {
       setBusy(false)
     }
@@ -443,7 +444,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
           try {
             await confirmAction.onConfirm()
           } catch (err) {
-            setError(parseApiFailure(err, locale))
+            setError(parseActionFailure(err, locale, confirmAction.title))
           } finally {
             setBusy(false)
           }
@@ -624,7 +625,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
       setJobReceipt(res.job)
       pushToast({ title: translate(locale, 'xwhmSoftware.addonUpdates.repositoryListRefreshSubmitted'), tone: 'ok' })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.addonUpdates.refreshPackageLists')))
     } finally {
       setBusy(false)
     }
@@ -646,7 +647,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         pushToast({ title: translate(locale, 'xwhmSoftware.addonUpdates.systemUpdateJobSubmitted'), tone: 'ok' })
       }
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.addonUpdates.applyUpdates')))
     } finally {
       setBusy(false)
     }

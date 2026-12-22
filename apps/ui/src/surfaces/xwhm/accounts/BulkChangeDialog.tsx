@@ -138,7 +138,7 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
         {tooMany && (
           <ErrorState
             tone="warn"
-            message={translate(locale, 'xwhmAccounts.bulkChangeDialog.selectMostBulkLimitAccounts', { BULK_LIMIT: formatNumber(BULK_LIMIT, locale) })}
+            title={translate(locale, 'xwhmAccounts.bulkChangeDialog.selectMostBulkLimitAccounts', { BULK_LIMIT: formatNumber(BULK_LIMIT, locale) })}
           />
         )}
         <ul className="max-h-56 list-none space-y-2 overflow-y-auto p-0" aria-label={translate(locale, 'xwhmAccounts.bulkChangeDialog.selectedAccounts')}>

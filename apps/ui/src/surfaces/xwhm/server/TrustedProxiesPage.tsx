@@ -15,9 +15,11 @@ import {
   Skeleton,
   StatStrip,
   StatusBadge,
+  useForm,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { isNetwork } from '../../../lib/form-rules.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   extractErrorInfo,
@@ -74,10 +76,11 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
   const { cidrsText } = policyForm.values
   const setCidrsText = (value: string) => policyForm.set('cidrsText', value)
   const [saving, setSaving] = useState(false)
+  const checks = useForm()
   const [applying, setApplying] = useState(false)
 
   const handleSave = async () => {
-    if (!data) return
+    if (!data || !checks.check()) return
     setSaving(true)
     try {
       const cidrs = parseCommaOrLineList(cidrsText)
@@ -212,7 +215,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
           />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <Card className="lg:col-span-7">
+            <Card className="lg:col-span-7" form={checks}>
               <CardHeader
                 title={translate(locale, 'xwhmServer.trustedProxies.reverseProxyTrustPolicy')}
                 subtitle={translate(locale, 'xwhmServer.trustedProxies.onlyRequestsArrivingProxyAddresses')}
@@ -222,6 +225,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 <Field
                   label={translate(locale, 'xwhmServer.trustedProxies.trustedProxyNetworksCidrForm')}
                   hint={translate(locale, 'xwhmServer.trustedProxies.publicIpv4Ipv6NetworksSuch')}
+                  problem={parseCommaOrLineList(cidrsText).every(isNetwork) ? null : t('forms.networkList')}
                 >
                   {({ id }) => (
                     <textarea
@@ -230,7 +234,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                       dir="ltr"
                       value={cidrsText}
                       onChange={(e) => setCidrsText(e.target.value)}
-                      placeholder={'127.0.0.1\n10.0.0.0/8'}
+                      placeholder={'203.0.113.7\n198.51.100.0/24'}
                       className="ds-input font-mono"
                     />
                   )}

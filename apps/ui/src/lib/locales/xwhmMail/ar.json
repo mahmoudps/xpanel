@@ -236,11 +236,9 @@
   },
   "mailMarketing": {
     "actionFailed": "فشل تنفيذ الإجراء",
-    "completeAllRequiredCampaignFields": "أكمل جميع حقول الحملة المطلوبة",
     "campaignSaved": "تم حفظ الحملة",
     "subscriberListCreated": "تم إنشاء قائمة المشتركين",
     "subscribersImported": "تم استيراد المشتركين",
-    "nameSubjectTextBodyRequired": "الاسم والموضوع والنص مطلوبة",
     "templateSaved": "تم حفظ القالب",
     "failedSaveBulkRateLimits": "تعذر حفظ حدود الإرسال الجماعي",
     "campaign": "الحملة",
@@ -329,7 +327,6 @@
     "flowStopsDeletedCannotUndone": "يتوقف المسار ويُحذف."
   },
   "deliveryReports": {
-    "enterFullEmailAddress": "أدخل عنوان بريد إلكتروني كاملاً",
     "traceFailed": "فشل تتبع المسار",
     "matchedMatched": "{matched} مطابق",
     "logsUnavailable": "السجلات غير متاحة",
@@ -368,9 +365,7 @@
     "timelineEvents": "الخط الزمني للأحداث"
   },
   "smtpRelay": {
-    "invalidRelayPort": "منفذ ترحيل غير صالح",
-    "useValidTcpPortTypically": "استخدم منفذ TCP صالحاً (عادة 587 STARTTLS أو 2525). المنفذ 465 غير مدعوم في ترحيل Postfix.",
-    "relayHostRequired": "مضيف الترحيل مطلوب",
+    "useValidTcpPortTypically": "المنفذ 465 (TLS الضمني) غير مدعوم هنا. استخدم 587 (STARTTLS) أو 2525.",
     "failedSaveSmtpRelay": "تعذر حفظ مرحل SMTP",
     "configureAuthenticatedOutboundSmtpSmarthost": "إعداد توجيه البريد الصادر عبر مزود مرحل SMTP موثق.",
     "applyRelay": "تطبيق المرحل",
@@ -581,7 +576,6 @@
     "holdReleased": "تم فك التعليق",
     "heldMessagesDeleted": "تم حذف الرسائل المعلقة",
     "holdActionFailed": "فشل إجراء التعليق",
-    "invalidRuleFields": "حقول قاعدة غير صالحة",
     "heldEntity": "الكيان المعلق",
     "scope": "النطاق",
     "countLimit": "العدد / الحد",
@@ -813,7 +807,6 @@
   },
   "dnsZones": {
     "dnsToolsUnavailable": "تعذر تحميل أدوات DNS",
-    "zoneDomainNameRequired": "اسم النطاق مطلوب.",
     "dnsZoneCreated": "تم إنشاء منطقة DNS",
     "dnsZoneSaved": "تم حفظ منطقة DNS",
     "failedSaveZone": "فشل حفظ المنطقة",
@@ -895,12 +888,13 @@
     "changesDetectedDifferencescount": "التغييرات المكتشفة: {differencesCount}",
     "deleteDnsZone": "حذف منطقة DNS",
     "allDnsRecordsZoneDeleted": "تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها.",
-    "zoneNoLongerSignedRegistrar": "لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد."
+    "zoneNoLongerSignedRegistrar": "لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد.",
+    "recordChangesNotSaved": "تعديلات السجلات لم تُحفظ بعد. اختر حفظ المنطقة لنشرها.",
+    "zoneSavedSerial": "حُفظت المنطقة: الرقم التسلسلي {serial}، وعدد السجلات {records}."
   },
   "mailBcc": {
     "failedSaveBccPolicy": "تعذر حفظ سياسة النسخة المخفية",
-    "invalidBccRule": "قاعدة BCC غير صالحة",
-    "provideUserDomainDomainMatch": "أدخل user@domain أو @domain للمطابقة، وبريداً إلكترونياً مختلفاً لنسخة الأرشفة.",
+    "provideUserDomainDomainMatch": "أدخل عنوانًا مثل user@example.com أو نطاقًا كاملًا مثل ⁦@example.com⁩.",
     "direction": "الاتجاه",
     "senderBcc": "نسخة مخفية للمرسل",
     "recipientBcc": "نسخة مخفية للمستلم",
@@ -921,11 +915,10 @@
     "senderSenderBccMaps": "المرسل (sender_bcc_maps)",
     "recipientRecipientBccMaps": "المستلم (recipient_bcc_maps)",
     "matchAddressDomainLabel": "العنوان أو @النطاق المطابق",
-    "copyDestinationAddress": "عنوان الوجهة للنسخ"
+    "copyDestinationAddress": "عنوان الوجهة للنسخ",
+    "copyAddressMustDiffer": "يجب أن تصل النسخة إلى عنوان آخر."
   },
   "mailMonitor": {
-    "invalidThresholdValues": "قيم حدود غير صالحة",
-    "enterNonnegativeIntegersPercentageBetween": "أدخل أعداداً صحيحة غير سالبة ونسبة مئوية بين 0 و100.",
     "sendLimitsSaved": "تم حفظ حدود الإرسال",
     "failedSaveLimits": "تعذر حفظ الحدود",
     "senderUser": "المرسل / المستخدم",

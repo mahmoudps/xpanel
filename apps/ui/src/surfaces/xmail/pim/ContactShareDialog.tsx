@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -87,12 +88,12 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
       }
     >
       {!contact ? (
-        <ErrorState message={t('xmailPim.contacts.shareGone')} />
+        <ErrorState title={t('xmailPim.contacts.shareGone')} />
       ) : (
         <div className="space-y-6">
           {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
 
-          <form className="ds-form" onSubmit={(e) => { void handleAdd(e) }}>
+          <Form className="ds-form" onSubmit={(e) => { void handleAdd(e) }}>
             <Field label={t('xmailPim.settings.calShareRecipient')} required>
               {({ id }) => (
                 <Input
@@ -126,7 +127,7 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
                 {t('common.save')}
               </Button>
             </div>
-          </form>
+          </Form>
 
           <div className="pt-4 border-t border-line space-y-2">
             {contact.shares.length === 0 ? (

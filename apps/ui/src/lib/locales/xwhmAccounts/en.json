@@ -203,7 +203,6 @@
     }
   },
   "plans": {
-    "planNameRequired": "Plan name is required",
     "planUpdated": "Plan updated",
     "planCreated": "Plan created",
     "couldNotSavePlan": "Could not save plan",
@@ -226,7 +225,9 @@
     "planDeleted": "Plan deleted",
     "planDeletedPlanAccountsUse": "The plan is deleted. A plan that accounts use is refused until they move to another plan.",
     "trashedAccounts": "In the Trash: {count}",
-    "unlimitedNeedsPrivilege": "Your privileges do not include unlimited plans, so every limit needs a value. Only disk speed and the default mailbox size may stay unlimited."
+    "unlimitedNeedsPrivilege": "Your privileges do not include unlimited plans, so every limit needs a value. Only disk speed and the default mailbox size may stay unlimited.",
+    "planNameRule": "Use English letters, digits, spaces, dots, dashes and underscores, up to 64, starting with a letter or digit.",
+    "mailboxQuotaOverDisk": "The mailbox quota cannot be larger than the plan’s disk quota."
   },
   "templates": {
     "accountTemplateSaved": "Account template saved",
@@ -263,7 +264,7 @@
     "createAccountTemplate": "Create account template",
     "templateName": "Template name",
     "dnsZoneRecords": "DNS zone records",
-    "placeholdersDomainIpv4Ipv6Mailhost": "Placeholders: %domain%, %ipv4%, %ipv6%, %mailhost%",
+    "placeholdersDomainIpv4Ipv6Mailhost": "Records added to the default ones (www, mail, SPF and the others), one per line: name TTL type value, such as blog 3600 A %ipv4%. Placeholders: %domain%, %ipv4%, %ipv6%, %mailhost%",
     "defaultPageTitle": "Default page title",
     "suspendedPageTitle": "Suspended page title",
     "defaultPageText": "Default page text",
@@ -273,7 +274,8 @@
     "templateDeleted": "Template deleted",
     "removeSkeletonFile": "Remove skeleton file",
     "newAccountsNoLongerGet": "New accounts no longer get this file. Existing accounts keep their copy.",
-    "fileRemoved": "File removed"
+    "fileRemoved": "File removed",
+    "emptyPageUsesServerPage": "Leave the title and the text empty to show the server’s own page."
   },
   "homeMoveDialog": {
     "moveStarted": "The move started",
@@ -292,11 +294,9 @@
     "free": "free"
   },
   "accounts": {
-    "invalidQuotaValue": "Invalid quota value",
-    "enterPositiveIntegerMibUnlimited": "Enter a positive integer in MiB, \"unlimited\", or leave blank for plan default.",
+    "enterPositiveIntegerMibUnlimited": "Enter a whole number of MiB from 1, or unlimited. Leave it empty to use the plan’s limit.",
     "accountUpdated": "Account updated",
     "updateFailed": "Update failed",
-    "passwordTooShort": "Password too short",
     "passwordUpdated": "Password updated",
     "passwordUpdateFailed": "Password update failed",
     "xpanelHandoffLinkCouldNot": "The xPanel handoff link could not be verified.",
@@ -394,7 +394,6 @@
     "createHostingAccountFirst": "Create a hosting account first."
   },
   "resellers": {
-    "invalidCapacityLimit": "Invalid capacity limit",
     "resellerCreated": "Reseller created",
     "createFailed": "Create failed",
     "resellerUpdated": "Reseller updated",
@@ -440,9 +439,8 @@
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "Live bandwidth metering data is unavailable from the host agent.",
-    "unlimitedLimitRequiresPrivilege": "Unlimited limit requires privilege",
-    "invalidLimit": "Invalid limit",
-    "enterMibMonth1Unlimited": "Enter MiB/month (>= 1), \"unlimited\", or blank to reset to plan.",
+    "unlimitedLimitRequiresPrivilege": "Your account may not give an unlimited limit.",
+    "enterMibMonth1Unlimited": "Enter a whole number of MiB from 1, or unlimited. Leave it empty to use the plan’s limit.",
     "bandwidthLimitUpdated": "Bandwidth limit updated",
     "bandwidthReliefGrantedUntilEnd": "Bandwidth relief granted until the end of today (UTC)",
     "couldNotGrantRelief": "Could not grant relief",
@@ -562,12 +560,17 @@
     "senderName": "Sender name",
     "senderEmail": "Sender email",
     "includeResellerCustomers": "Include reseller customers",
-    "readySendRecipientsAccountsSkippedcount": "Ready to send to {recipients} accounts ({skippedCount} skipped without email)."
+    "readySendRecipientsAccountsSkippedcount": "Ready to send to {recipients} accounts ({skippedCount} skipped without email).",
+    "endAfterStart": "The end must be after the start.",
+    "endInFuture": "The end must be in the future.",
+    "accountUsernamesRule": "Enter account usernames separated by commas, such as alpha, beta.",
+    "deleteAnnouncement": "Delete announcement",
+    "announcementLeavesListAccounts": "The announcement leaves this list and every account that shows it.",
+    "announcementDeleted": "Announcement deleted"
   },
   "accountEnhancements": {
     "plan": "Plan",
     "account": "Account",
-    "invalidEnhancementValue": "Invalid enhancement value",
     "enhancementAssigned": "Enhancement assigned",
     "assignmentFailed": "Assignment failed",
     "assignmentRemoved": "Assignment removed",
@@ -598,7 +601,7 @@
     "assignAvailableEnhancementsGrantedRoot": "Assign available enhancements granted by root to your owned accounts.",
     "enhancementDefinition": "Enhancement definition",
     "enhancementSaved": "Enhancement saved",
-    "lowercaseLettersDigitsHyphens": "Lowercase letters, digits, hyphens.",
+    "lowercaseLettersDigitsHyphens": "Lowercase letters, digits and hyphens, starting with a letter.",
     "kind": "Kind",
     "off": "On or off",
     "numericRange": "Numeric range",
@@ -610,7 +613,8 @@
     "maxAccountsBlankUnlimited": "Max accounts (blank = unlimited)",
     "deleteEnhancement": "Delete enhancement",
     "enhancementAssignmentsResellerLimitsDeleted": "The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them.",
-    "enhancementDeleted": "Enhancement deleted"
+    "enhancementDeleted": "Enhancement deleted",
+    "maximumBelowMinimum": "The maximum must not be below the minimum."
   },
   "resellerPrivileges": {
     "resellerPrivilegesSaved": "Reseller privileges saved",

@@ -27,6 +27,7 @@ import { PhpGuardian } from '../server/HostWatch.tsx'
 import {
   ApiErrorBanner,
   JobReceiptBanner,
+  parseActionFailure,
   parseApiFailure,
   stateTone,
   Tech,
@@ -279,7 +280,7 @@ export function PhpPage(props: WorkspacePageProps) {
     try {
       await work()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale))
     } finally {
       setBusy(false)
     }
@@ -313,7 +314,7 @@ export function PhpPage(props: WorkspacePageProps) {
         pushToast({ title: successMsg, tone: 'ok' })
         await load()
       } catch (err) {
-        setError(parseApiFailure(err, locale))
+        setError(parseActionFailure(err, locale))
       } finally {
         setBusy(false)
       }
@@ -406,7 +407,7 @@ export function PhpPage(props: WorkspacePageProps) {
                   })
                   await load()
                 } catch (err) {
-                  setError(parseApiFailure(err, locale))
+                  setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.php.setDefault')))
                 } finally {
                   setBusy(false)
                 }
@@ -711,7 +712,7 @@ export function PhpPage(props: WorkspacePageProps) {
                                 })
                                 setIniPreviewText(res.previewText)
                               } catch (err) {
-                                setError(parseApiFailure(err, locale))
+                                setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.php.previewPhpIni')))
                               } finally {
                                 setBusy(false)
                               }

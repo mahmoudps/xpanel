@@ -22,25 +22,12 @@ export function getDefaultHomeRoute(surface: Surface): string {
 export interface ResolvedRouteMatch {
   readonly section: RouteSectionDef
   readonly page: RoutePageDef
-  readonly canonicalRoute: string
-  readonly isAlias: boolean
 }
 
 export function findRouteMatch(surface: Surface, pathname: string): ResolvedRouteMatch | null {
-  const manifest = MANIFESTS[surface]
-  const alias = manifest.aliases.find(item => item.route === pathname)
-  const targetRoute = alias ? alias.parentRoute : pathname
-
-  for (const section of manifest.sections) {
-    const page = section.pages.find(p => p.route === targetRoute)
-    if (page) {
-      return {
-        section,
-        page,
-        canonicalRoute: page.route,
-        isAlias: Boolean(alias),
-      }
-    }
+  for (const section of MANIFESTS[surface].sections) {
+    const page = section.pages.find(p => p.route === pathname)
+    if (page) return { section, page }
   }
   return null
 }

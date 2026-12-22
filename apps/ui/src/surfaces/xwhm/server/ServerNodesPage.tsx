@@ -165,13 +165,6 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
   }
 
   const handleLinkNode = async () => {
-    if (!joinCode.trim() || !joinLabel.trim()) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmServer.serverNodes.linkCodeNodeLabelRequired'),
-      })
-      return
-    }
     setLinking(true)
     try {
       await apiPost('/api/server/nodes/link', {

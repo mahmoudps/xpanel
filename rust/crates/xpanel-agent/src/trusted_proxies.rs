@@ -73,6 +73,22 @@ mod tests {
                 header: "X-Forwarded-For".into(),
             }))
         );
+        // A single address is saved, rendered and read back without its prefix.
+        let policy = parse_trusted_proxy_policy(
+            &TrustedProxyPolicy {
+                cidrs: vec![
+                    "203.0.113.7/32".into(),
+                    "198.51.100.7".into(),
+                    "2001:DB8::7/128".into(),
+                ],
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(policy.cidrs, ["198.51.100.7", "2001:db8::7", "203.0.113.7"]);
+        let conf = xpanel_os::web::render_trusted_proxy_real_ip(&policy).unwrap();
+        assert_eq!(observe(Some(&conf))["active"]["policy"], json!(policy));
         assert_eq!(observe(None)["state"], "unavailable");
         assert_eq!(
             observe(Some("set_real_ip_from 10.0.0.0/8;\n"))["reason"],

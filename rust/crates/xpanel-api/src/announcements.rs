@@ -1,7 +1,8 @@
 //! Server announcements (`/api/server/announcements`): root writes bilingual notices addressed
 //! to all accounts, one plan, one reseller's accounts or named accounts; an account owner sees
 //! the live ones addressed to it (`/api/account/announcements`). Saved in
-//! `server/accounts/announcements.json`; every change is checked against the read revision.
+//! `server/accounts/announcements.json`; every change is checked against the read revision. An
+//! archived one leaves every account and stays in the list; a deleted one is gone.
 
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -34,6 +35,7 @@ pub enum Change<'a> {
     Create,
     Update(&'a str),
     Archive(&'a str),
+    Delete(&'a str),
 }
 
 fn invalid(message: impl Into<String>) -> XpanelError {
@@ -342,7 +344,7 @@ fn assert_audience_known(store: &StateStore, audience: &Value) -> Result<()> {
     Ok(())
 }
 
-/// One create, update or archive against the read revision. Answers the new view and the id
+/// One create, update, archive or delete against the read revision. Answers the new view and the id
 /// it changed.
 pub fn change(store: &StateStore, actor: &str, change: Change<'_>, body: &Value) -> Result<Value> {
     let obj = body
@@ -350,7 +352,7 @@ pub fn change(store: &StateStore, actor: &str, change: Change<'_>, body: &Value)
         .ok_or_else(|| invalid("a JSON object is required"))?;
     let now = OffsetDateTime::now_utc();
     let fields = match change {
-        Change::Archive(_) => {
+        Change::Archive(_) | Change::Delete(_) => {
             if !exact_keys(obj, &["expectedRevision"]) {
                 return Err(invalid(
                     "only the observed announcements revision is accepted",
@@ -418,6 +420,14 @@ pub fn change(store: &StateStore, actor: &str, change: Change<'_>, body: &Value)
                 };
             }
             id
+        }
+        Change::Delete(id) => {
+            let count = list.len();
+            list.retain(|r| r["id"] != id);
+            if list.len() == count {
+                return Err(refused(ErrorCode::NotFound, "announcement not found"));
+            }
+            id.to_owned()
         }
         Change::Update(id) | Change::Archive(id) => {
             let record = list

@@ -1,6 +1,7 @@
 import * as RadixTabs from '@radix-ui/react-tabs'
 import type { ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
+import { RenderErrorBoundary } from './RenderErrorBoundary.tsx'
 
 export interface TabItem {
   readonly value: string
@@ -52,7 +53,7 @@ export function Tabs({ items, value, defaultValue, onValueChange, className = ''
       </RadixTabs.List>
       {items.map(item => (
         <RadixTabs.Content key={item.value} value={item.value} className="min-w-0 rounded-control">
-          {item.content}
+          <RenderErrorBoundary>{item.content}</RenderErrorBoundary>
         </RadixTabs.Content>
       ))}
     </RadixTabs.Root>
