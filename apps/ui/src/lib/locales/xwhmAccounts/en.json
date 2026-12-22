@@ -350,7 +350,6 @@
     "returnsSuspended": "Returns suspended",
     "returnsActive": "Returns active",
     "moved": "Moved",
-    "action": "Action",
     "restore": "Restore",
     "moveAccountTrash": "Move account to trash",
     "websitesMailPanelAccessStop": "Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.",

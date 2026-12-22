@@ -125,19 +125,21 @@ export function AccountTrashDrawer({ open, onOpenChange, onChanged }: AccountTra
                     )}
                     <span>{row.wasSuspended ? translate(locale, 'xwhmAccounts.accounts.returnsSuspended') : translate(locale, 'xwhmAccounts.accounts.returnsActive')}</span>
                   </div> },
-                { id: 'actions', header: translate(locale, 'xwhmAccounts.accounts.action'), mobileRole: 'actions',
-                  cell: row => <div className="flex flex-wrap gap-2 sm:grid">
-                    <Button variant="secondary" size="sm" leadingIcon={<ArchiveRestore className="size-4" />}
-                      loading={restoringId === row.id} disabled={restoringId !== null}
-                      onClick={() => { if (trash.data) void restore(row, trash.data.revision) }}>
-                      {translate(locale, 'xwhmAccounts.accounts.restore')}
-                    </Button>
-                    <Button variant="danger" size="sm" leadingIcon={<Trash2 className="size-4" />}
-                      disabled={restoringId !== null} onClick={() => setDoomed([row])}>
-                      {translate(locale, 'xwhmAccounts.trash.deletePermanently')}
-                    </Button>
-                  </div> },
               ]}
+              rowActions={[{
+                id: 'keep-or-delete',
+                action: row => <div className="flex flex-wrap gap-2 sm:grid">
+                  <Button variant="secondary" size="sm" leadingIcon={<ArchiveRestore className="size-4" />}
+                    loading={restoringId === row.id} disabled={restoringId !== null}
+                    onClick={() => { if (trash.data) void restore(row, trash.data.revision) }}>
+                    {translate(locale, 'xwhmAccounts.accounts.restore')}
+                  </Button>
+                  <Button variant="danger" size="sm" leadingIcon={<Trash2 className="size-4" />}
+                    disabled={restoringId !== null} onClick={() => setDoomed([row])}>
+                    {translate(locale, 'xwhmAccounts.trash.deletePermanently')}
+                  </Button>
+                </div>,
+              }]}
             />
           )}
         </div>

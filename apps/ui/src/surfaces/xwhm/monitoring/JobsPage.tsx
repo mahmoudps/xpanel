@@ -1,8 +1,8 @@
 import { FileText, RefreshCw, XOctagon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -131,7 +131,7 @@ export default function JobsPage(props: WorkspacePageProps) {
       cell: (row) => {
         const badge = jobStatusBadge(row.status, locale)
         return (
-          <div className="grid gap-2">
+          <div className="flex flex-col items-start gap-2">
             <StatusBadge tone={badge.tone} label={badge.label} />
             {(row.status === 'running' || row.status === 'queued') && (
               <ProgressBar
@@ -149,38 +149,39 @@ export default function JobsPage(props: WorkspacePageProps) {
       id: 'createdAt',
       header: translate(locale, 'xwhmMonitoring.jobs.created'),
       cell: (row) => (
-        <span className="text-[13px] leading-[20px] text-text-2 tabular-nums" data-ds-ts="true">
-          <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>
+        <span className="text-[13px] leading-[20px] text-text-2">
+          <DateCell>{formatDateTime(row.createdAt, locale)}</DateCell>
         </span>
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<RowAction<JobView>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => (
-        <div className="inline-flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<FileText className="size-3.5" />}
-            onClick={() => setSelectedJobId(row.id)}
-          >
-            {translate(locale, 'xwhmMonitoring.jobs.log')}
-          </Button>
-          {mayStop && (row.status === 'queued' || row.status === 'running') && !row.cancelRequested && (
-            <Button
-              variant="danger"
-              size="sm"
-              leadingIcon={<XOctagon className="size-3.5" />}
-              loading={cancelingId === row.id}
-              onClick={() => { void handleCancelJob(row) }}
-            >
-              {t('common.cancel')}
-            </Button>
-          )}
-        </div>
+      id: 'log',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<FileText className="size-3.5" />}
+          onClick={() => setSelectedJobId(row.id)}
+        >
+          {translate(locale, 'xwhmMonitoring.jobs.log')}
+        </Button>
+      ),
+    },
+    {
+      id: 'cancel',
+      action: (row) => mayStop && (row.status === 'queued' || row.status === 'running') && !row.cancelRequested && (
+        <Button
+          variant="danger"
+          size="sm"
+          leadingIcon={<XOctagon className="size-3.5" />}
+          loading={cancelingId === row.id}
+          onClick={() => { void handleCancelJob(row) }}
+        >
+          {t('common.cancel')}
+        </Button>
       ),
     },
   ], [cancelingId, handleCancelJob, locale, mayStop, t])
@@ -226,6 +227,7 @@ export default function JobsPage(props: WorkspacePageProps) {
             },
           }}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(row) => row.id}
           getRowLabel={(row) => `${row.referenceCode ?? row.id} ${row.kind} ${row.summary}`}
           searchPlaceholder={translate(locale, 'xwhmMonitoring.jobs.searchJobsReferenceKindSummary')}
@@ -360,7 +362,7 @@ export default function JobsPage(props: WorkspacePageProps) {
               {logResource.error ? (
                 <ErrorState message={logResource.error.message} onRetry={refreshSelectedJob} />
               ) : (
-                <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap break-all">
+                <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap wrap-anywhere">
                   <Bdi>{logText || translate(locale, 'xwhmMonitoring.jobs.noOutputRecordedYet')}</Bdi>
                 </pre>
               )}

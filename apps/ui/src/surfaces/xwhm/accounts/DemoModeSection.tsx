@@ -8,6 +8,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -31,7 +32,7 @@ interface DemoModeView {
 
 /** The accounts whose users may look at everything and change nothing. */
 export function DemoModeSection() {
-  const { locale, t } = useI18n()
+  const { locale } = useI18n()
   const { pushToast } = useToast()
   const { data, loading, error, reload } = useLiveResource(signal => apiGet<DemoModeView>('/api/server/demo-mode', { signal }))
   const demo = useMemo(() => new Set(data?.accountIds ?? []), [data])
@@ -97,12 +98,12 @@ export function DemoModeSection() {
         />
       ),
     },
+  ], [locale, demo])
+
+  const rowActions = useMemo<RowAction<DemoAccount>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
+      id: 'switch',
+      action: (row) => {
         const on = !demo.has(row.id)
         const label = on ? translate(locale, 'xwhmAccounts.demoModeSection.turn') : translate(locale, 'xwhmAccounts.demoModeSection.turnOff')
         return (
@@ -112,7 +113,7 @@ export function DemoModeSection() {
         )
       },
     },
-  ], [locale, t, demo, change])
+  ], [locale, demo, change])
 
   if (error && !data) {
     const info = extractErrorMessage(error, locale)
@@ -132,6 +133,7 @@ export function DemoModeSection() {
     <DataTable
       rows={data?.accounts ?? []}
       columns={columns}
+      rowActions={rowActions}
       getRowId={row => row.id}
       getRowLabel={row => row.username}
       searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}

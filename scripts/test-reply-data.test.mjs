@@ -52,6 +52,12 @@ describe('generated replies of the interface audit', () => {
     assert.equal(accounts[0].username, 'browserowner')
     assert.match(accounts[0].createdAt, /^2026-12-/)
     assert.equal(complete('xwhm', '/api/accounts', real, 'empty').accounts.length, 1)
+    const jobs = Array.from({ length: 8 }, (_, i) => ({ id: `job-${i}` }))
+    assert.equal(complete('xwhm', '/api/jobs', { jobs, total: 2 }, 'short').total, 8)
+    assert.equal(complete('xwhm', '/api/jobs', undefined, 'long').total, 40)
+    const page = complete('xwhm', '/api/jobs?limit=25', undefined, 'long')
+    assert.deepEqual([page.jobs.length, page.total], [25, 40])
+    assert.equal(complete('xwhm', '/api/jobs', undefined, 'empty').total, 0)
     // The health check `drift` is a name, not a bad state to be healed.
     const { checks } = complete('xwhm', '/api/server/server-health', { checks: [{ id: 'drift', state: 'ok' }, { id: 'bandwidth', state: 'ok' }] }, 'short')
     assert.deepEqual(checks.slice(0, 2).map(check => check.id), ['drift', 'bandwidth'])
@@ -85,6 +91,8 @@ describe('generated replies of the interface audit', () => {
     const { staged } = complete('xwhm', '/api/firewall', undefined, 'long')
     assert.ok(staged.diff.changed.every(id => staged.rules.some(rule => rule.id === id)))
     assert.equal(complete('xwhm', '/api/server/host-tools/watchdog', undefined, 'long').services.length, 6)
+    const { manifest, summary } = complete('xwhm', '/api/server/support', undefined, 'long')
+    assert.deepEqual([manifest.sections.length, manifest.excluded.length, summary.failedJobs.items.length], [6, 3, 10])
     const network = { hostname: { state: 'read', value: 'real-machine' }, pool: [{ address: '1.2.3.4', interfaceName: 'br-other' }] }
     assert.doesNotMatch(JSON.stringify(complete('xwhm', '/api/server/server-observation/network', network, 'long')), /real-machine|1\.2\.3\.4|br-other/)
     const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })

@@ -983,6 +983,16 @@ body {
   padding-inline: calc(var(--ds-space-32) + var(--ds-space-4));
 }
 
+/* A number stands at the edge of its field in both directions: the browser keeps no room for its small arrows. The arrow
+   keys go on changing the value. */
+.ds-input[type="number"] {
+  appearance: textfield;
+}
+
+.ds-input::-webkit-inner-spin-button {
+  display: none;
+}
+
 /* The search field already has a localized, keyboard-accessible clear button. */
 .ds-input--search::-webkit-search-cancel-button {
   appearance: none;
@@ -990,9 +1000,12 @@ body {
 
 @media (max-width: 500px) {
   .ds-input:not(.ds-input--auth) {
-    min-block-size: var(--ds-touch-min);
     font-size: var(--ds-text-16);
     line-height: var(--ds-lh-16);
+  }
+
+  .ds-input:not(.ds-input--auth, textarea) {
+    min-block-size: var(--ds-touch-min);
   }
 }
 

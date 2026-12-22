@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -228,17 +229,26 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
         title={title}
         breadcrumbs={breadcrumbs}
         statusPill={
-          report?.observedAt ? (
-            <span className="inline-flex items-center gap-2">
-              <StatusBadge
-                tone={report.interfaces.state === 'read' ? 'ok' : report.interfaces.state === 'partial' ? 'warn' : 'neutral'}
-                label={stateLabel(locale, report.interfaces.state)}
-              />
-              <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
-                <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>
+          <>
+            {report?.observedAt && (
+              <span className="inline-flex items-center gap-2">
+                <StatusBadge
+                  tone={report.interfaces.state === 'read' ? 'ok' : report.interfaces.state === 'partial' ? 'warn' : 'neutral'}
+                  label={stateLabel(locale, report.interfaces.state)}
+                />
+                <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
+                  <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>
+                </span>
               </span>
-            </span>
-          ) : undefined
+            )}
+            {/* It refreshes the numbers and every tab, so it sits on the header's status line. */}
+            <Switch
+              className="sm:ms-3"
+              checked={autoRefresh}
+              onCheckedChange={setAutoRefresh}
+              label={translate(locale, 'xwhmMonitoring.trafficMonitor.autorefresh10s')}
+            />
+          </>
         }
         secondaryActions={[
           {
@@ -275,14 +285,6 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
         <>
           <StatStrip items={stats} />
 
-          <div className="flex items-center justify-end">
-            <Switch
-              checked={autoRefresh}
-              onCheckedChange={setAutoRefresh}
-              label={translate(locale, 'xwhmMonitoring.trafficMonitor.autorefresh10s')}
-            />
-          </div>
-
           <Tabs
             items={[
               {
@@ -307,6 +309,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
                     columns={siteColumns}
                     getRowId={(r) => r.domain}
                     getRowLabel={(r) => `${r.domain} ${r.account}`}
+                    toolbarExtra={report && report.http.omittedRows > 0 && <CutNotice shown={report.http.rows.length} />}
                     pageSize={25}
                   />
                 ),
