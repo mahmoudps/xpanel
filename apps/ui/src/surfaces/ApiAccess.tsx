@@ -211,8 +211,9 @@ export function ApiAccessPanel({
         header: t('common.actions'),
         align: 'end',
         mobileRole: 'actions',
-        cell: (row) => (
-          <Button size="sm" variant="ghost" disabled={row.state !== 'active' || !canManage} onClick={() => setRevoking(row)}>
+        // A revoked or expired token has nothing left to do.
+        cell: (row) => row.state === 'active' && canManage && (
+          <Button size="sm" variant="ghost" onClick={() => setRevoking(row)}>
             <ShieldOff className="size-4 me-1" />
             {t('apiAccess.revoke')}
           </Button>
