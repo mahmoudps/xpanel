@@ -31,10 +31,10 @@ import {
 import { ApiError } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import {
   formatMailCount,
   formatMailTimestamp,
-  mailFolderLabel,
 } from './i18n-mail.ts'
 import {
   createImapFolder,
@@ -283,7 +283,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             <Folder className="size-4 text-muted shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <div className="font-medium text-text wrap-anywhere">{row.system ? displayName : <Bdi>{displayName}</Bdi>}</div>
-              {row.folder !== displayName && (
+              {row.folder !== row.name && (
                 <div className="font-mono text-[12px] leading-[18px] text-muted wrap-anywhere">
                   <Bdi>{row.folder}</Bdi>
                 </div>

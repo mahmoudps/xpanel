@@ -39,8 +39,8 @@
     "icsContentLabel": "محتوى iCalendar",
     "icsPlaceholder": "BEGIN:VCALENDAR\nVERSION:2.0\n...",
     "icsRequired": "أدخل محتوى iCalendar صالحًا قبل الاستيراد.",
-    "icsImported": "تم استيراد {count} حدث.",
-    "icsExported": "تم تصدير التقويم ({count} حدث).",
+    "icsImported": "تم استيراد {count, plural, zero {# حدث} one {حدث واحد} two {حدثين} few {# أحداث} many {# حدثًا} other {# حدث}}.",
+    "icsExported": "تم تصدير التقويم ({count, plural, zero {لا أحداث} one {حدث واحد} two {حدثان} few {# أحداث} many {# حدثًا} other {# حدث}}).",
     "eventDrawerCreateDesc": "أضف حدثًا إلى تقويمك المتزامن عبر CalDAV.",
     "eventDrawerEditDesc": "عدّل توقيت الحدث وموقعه وتفاصيله.",
     "eventDrawerReadOnly": "هذا التقويم مشارك للقراءة فقط. يمكنك عرض التفاصيل لكن التعديل معطّل.",
@@ -80,7 +80,7 @@
     "eventDeleted": "تم حذف الحدث.",
     "deleteEventTitle": "حذف الحدث",
     "deleteEventBody": "يُحذف الحدث من التقويم ومن كل جهاز متصل.",
-    "attendeesBadge": "{count} مدعو"
+    "attendeesBadge": "{count, plural, zero {لا مدعوين} one {مدعو واحد} two {مدعوان} few {# مدعوين} many {# مدعوًا} other {# مدعو}}"
   },
   "contacts": {
     "addContact": "إضافة جهة اتصال",
@@ -126,7 +126,7 @@
     "updated": "تم تحديث جهة الاتصال.",
     "deleted": "تم حذف جهة الاتصال.",
     "bulkCounts": "المحذوف: {done}. غير المحذوف أو غير المؤكد: {left}.",
-    "bulkDeleted": "تم حذف {count} جهة اتصال.",
+    "bulkDeleted": "تم حذف {count, plural, zero {# جهة اتصال} one {جهة اتصال واحدة} two {جهتي اتصال} few {# جهات اتصال} many {# جهة اتصال} other {# جهة اتصال}}.",
     "deleteTitle": "حذف جهة اتصال",
     "deleteBody": "تُحذف جهة الاتصال من دفتر العناوين ومن كل جهاز متصل.",
     "bulkDeleteTitle": "حذف جهات الاتصال المحددة",
@@ -134,7 +134,7 @@
     "exportAll": "تصدير الكل (.vcf)",
     "exportOne": "تصدير .vcf",
     "exportSelected": "تصدير المحدد (.vcf)",
-    "exportedCount": "تم تصدير {count} جهة اتصال إلى vCard.",
+    "exportedCount": "تم تصدير {count, plural, zero {# جهة اتصال} one {جهة اتصال واحدة} two {جهتي اتصال} few {# جهات اتصال} many {# جهة اتصال} other {# جهة اتصال}} إلى vCard.",
     "importVcard": "استيراد vCard",
     "importTitle": "استيراد جهات اتصال من vCard (.vcf)",
     "importDesc": "ارفع ملف .vcf أو الصق بطاقات vCard 3.0 / 4.0.",
@@ -142,7 +142,7 @@
     "importTextLabel": "محتوى vCard",
     "importPlaceholder": "BEGIN:VCARD\nVERSION:3.0\nFN:...\nEND:VCARD",
     "importRequired": "أدخل محتوى vCard صالحًا قبل الاستيراد.",
-    "importedCount": "تم استيراد {count} جهة اتصال.",
+    "importedCount": "تم استيراد {count, plural, zero {# جهة اتصال} one {جهة اتصال واحدة} two {جهتي اتصال} few {# جهات اتصال} many {# جهة اتصال} other {# جهة اتصال}}.",
     "manageGroups": "إدارة المجموعات",
     "noGroups": "بدون مجموعات"
   },

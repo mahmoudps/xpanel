@@ -204,10 +204,12 @@ export default function SetupServerPage(props: WorkspacePageProps) {
     }
   }
 
+  const quotaFilesystem = wizardInfo?.quotaInitialization?.filesystem
   const handleInitQuotas = async () => {
+    if (!quotaFilesystem) return
     setInitQuotasPending(true)
     try {
-      await apiPost('/api/server/quotas/init', { filesystem: '/home' })
+      await apiPost('/api/server/quotas/init', { filesystem: quotaFilesystem })
       pushToast({ title: translate(locale, 'xwhmServer.setupServer.quotaCheckCompleted'), tone: 'ok' })
       await loadAll()
     } catch (err) {
@@ -225,7 +227,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: translate(locale, 'xwhmServer.setupServer.reviewApply'),
+          label: translate(locale, 'xwhmServer.setupServer.saveServerSettings'),
           icon: <Save className="size-4" />,
           disabled: loading || savingSettings || !settings,
           onClick: () => {
@@ -399,7 +401,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   ) : (
                     <div className="flex flex-wrap items-center gap-2 text-[14px]">
                       <span className="text-text-2">{translate(locale, 'xwhmServer.setupServer.mountPoint')}</span>
-                      <Bdi className="me-2 font-mono">{wizardInfo?.quotaInitialization?.filesystem ?? '/home'}</Bdi>
+                      <Bdi className="me-2 font-mono">{quotaFilesystem ?? '—'}</Bdi>
                       <StatusBadge
                         tone={wizardInfo?.quotaInitialized ? 'ok' : 'warn'}
                         label={wizardInfo?.quotaInitialized ? translate(locale, 'xwhmServer.setupServer.quotasEnforced') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? translate(locale, 'xwhmServer.setupServer.needsInitialization')}
@@ -408,7 +410,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   )}
                 </CardBody>
                 <CardFooter>
-                  <Button variant="secondary" leadingIcon={<CheckCircle2 className="size-4" />} loading={initQuotasPending} onClick={() => void handleInitQuotas()}>
+                  <Button variant="secondary" leadingIcon={<CheckCircle2 className="size-4" />} loading={initQuotasPending} disabled={!quotaFilesystem} onClick={() => void handleInitQuotas()}>
                     {translate(locale, 'xwhmServer.setupServer.initializeQuotas')}
                   </Button>
                 </CardFooter>

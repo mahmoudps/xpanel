@@ -270,7 +270,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
                       view && view.unmeasuredAccounts > 0 ? (
                         <StatusBadge
                           tone="warn"
-                          label={translate(locale, 'xwhmMonitoring.ioMonitor.nUnmeasuredAccounts').replace('{n}', formatNumber(view.unmeasuredAccounts, locale))}
+                          label={translate(locale, 'xwhmMonitoring.ioMonitor.nUnmeasuredAccounts', { n: formatNumber(view.unmeasuredAccounts, locale) })}
                         />
                       ) : undefined
                     }

@@ -514,7 +514,7 @@
     "outsideWebsiteFolders": "خارج مجلدات الموقع",
     "conflictingHtaccessRules": "قواعد ‎.htaccess‎ متعارضة",
     "folder": "المجلد",
-    "upCountSigninAddresses2": "حتى {count} عناوين دخول خلال ساعتين",
+    "upCountSigninAddresses2": "حتى {count, plural, zero {# عنوان دخول} one {عنوان دخول واحد} two {عنواني دخول} few {# عناوين دخول} many {# عنوان دخول} other {# عنوان دخول}} خلال ساعتين",
     "usersOverLimit": "مستخدمون تجاوزوا الحد",
     "editPath": "تعديل {path}",
     "removeProtectionPath": "إزالة الحماية عن {path}",

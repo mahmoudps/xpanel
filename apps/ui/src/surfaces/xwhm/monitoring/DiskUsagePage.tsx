@@ -44,7 +44,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
         id: 'filesystems',
         label: translate(locale, 'xwhmMonitoring.diskUsage.persistentMounts'),
         value: data ? formatNumber(items.length, locale) : '—',
-        helper: data ? translate(locale, 'xwhmMonitoring.diskUsage.nTotalMounts').replace('{n}', formatNumber(data.filesystems.items.length, locale)) : undefined,
+        helper: data ? translate(locale, 'xwhmMonitoring.diskUsage.nTotalMounts', { n: formatNumber(data.filesystems.items.length, locale) }) : undefined,
       },
       {
         id: 'capacity',

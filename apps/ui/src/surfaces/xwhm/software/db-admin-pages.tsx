@@ -621,7 +621,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: translate(locale, 'xwhmSoftware.dbAdmin.reviewApply'),
+          label: translate(locale, 'xwhmSoftware.dbAdmin.applyTuning'),
           disabled: loading || busy || !view?.capabilities.apply,
           onClick: () => setConfirmMode('apply'),
         }}

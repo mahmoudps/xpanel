@@ -35,6 +35,9 @@ import {
 } from './shared.tsx'
 import './messages.ts'
 
+const WEB_PAGES = ['default', 'suspended'] as const
+type WebPageKind = (typeof WEB_PAGES)[number]
+
 interface AccountTemplateRecord {
   readonly id: string
   readonly name: string
@@ -136,7 +139,10 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const { defaultHtml, suspendedHtml } = webForm.values
   const setDefaultHtml = (value: string) => webForm.set('defaultHtml', value)
   const setSuspendedHtml = (value: string) => webForm.set('suspendedHtml', value)
-  const [savingWeb, setSavingWeb] = useState<'default' | 'suspended' | null>(null)
+  const [savingWeb, setSavingWeb] = useState<WebPageKind | null>(null)
+  const changedWebPages = WEB_PAGES.filter(kind => webTemplates && webForm.values[`${kind}Html`] !== webTemplates.pages[kind].html)
+  const webPageTitle = (kind: WebPageKind) =>
+    translate(locale, kind === 'default' ? 'xwhmAccounts.templates.defaultWebsitePage' : 'xwhmAccounts.templates.suspendedAccountPage')
 
   const [skelPath, setSkelPath] = useState('public_html/index.html')
   const [skelContent, setSkelContent] = useState('')
@@ -207,43 +213,53 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
     }
   }
 
-  const handleSaveWebPage = async (kind: 'default' | 'suspended') => {
+  /** Takes over one page as the server answered it; an unsaved edit of the other page stays. */
+  const showSavedWebPage = (kind: WebPageKind, next: WebTemplatesView) => {
+    webForm.markSaved({ [`${kind}Html`]: next.pages[kind].html, revision: next.revision })
+    apply(current => ({ ...current, webTemplates: next }))
+  }
+
+  const handleSaveWebPages = async (kinds: readonly WebPageKind[]) => {
     if (!webTemplates || savingWeb) return
-    setSavingWeb(kind)
-    try {
-      const html = kind === 'default' ? defaultHtml : suspendedHtml
-      await apiPut<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
-        html,
-        expectedRevision: webForm.values.revision,
-      })
-      webForm.markSaved()
-      await load()
+    let expectedRevision = webForm.values.revision
+    const saved: WebPageKind[] = []
+    for (const kind of kinds) {
+      setSavingWeb(kind)
+      try {
+        const next = await apiPut<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
+          html: webForm.values[`${kind}Html`],
+          expectedRevision,
+        })
+        expectedRevision = next.revision
+        showSavedWebPage(kind, next)
+        saved.push(kind)
+      } catch (err) {
+        const info = extractErrorMessage(err, locale)
+        pushToast({
+          title: translate(locale, 'xwhmAccounts.common.saveFailed'),
+          description: `${webPageTitle(kind)}: ${info.message}`,
+          tone: info.unknownOutcome ? 'warn' : 'bad',
+        })
+        break
+      }
+    }
+    setSavingWeb(null)
+    if (saved.length > 0) {
       pushToast({
         title: translate(locale, 'xwhmAccounts.templates.webTemplatePublished'),
+        description: saved.map(webPageTitle).join(t('common.listSeparator')),
         tone: 'ok',
       })
-    } catch (err) {
-      const info = extractErrorMessage(err, locale)
-      pushToast({
-        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
-        description: info.message,
-        tone: info.unknownOutcome ? 'warn' : 'bad',
-      })
-    } finally {
-      setSavingWeb(null)
     }
   }
 
-  const handleRevertWebPage = async (kind: 'default' | 'suspended') => {
+  const handleRevertWebPage = async (kind: WebPageKind) => {
     if (!webTemplates || savingWeb) return
     setSavingWeb(kind)
     try {
-      await apiDelete<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
+      showSavedWebPage(kind, await apiDelete<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
         expectedRevision: webTemplates.revision,
-      })
-      // The restored page replaces the shown values, as before.
-      webForm.markSaved()
-      await load()
+      }))
       pushToast({
         title: translate(locale, 'xwhmAccounts.templates.restoredShippedPage'),
         tone: 'ok',
@@ -390,8 +406,9 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
               }
             : activeTab === 'web-templates'
               ? {
-                  label: translate(locale, 'xwhmAccounts.templates.saveTemplate'),
-                  onClick: () => { void handleSaveWebPage('default') },
+                  label: translate(locale, 'xwhmAccounts.templates.saveChangedPages'),
+                  disabled: savingWeb !== null || changedWebPages.length === 0,
+                  onClick: () => { void handleSaveWebPages(changedWebPages) },
                 }
               : {
                   label: translate(locale, 'xwhmAccounts.templates.saveFile'),
@@ -439,14 +456,14 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
               label: translate(locale, 'xwhmAccounts.templates.webPageTemplates'),
               content: (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {(['default', 'suspended'] as const).map((kind) => {
+                  {WEB_PAGES.map((kind) => {
                     const entry = webTemplates?.pages[kind]
                     const htmlVal = kind === 'default' ? defaultHtml : suspendedHtml
                     const setHtmlVal = kind === 'default' ? setDefaultHtml : setSuspendedHtml
                     return (
                       <Card key={kind}>
                         <CardHeader
-                          title={kind === 'default' ? translate(locale, 'xwhmAccounts.templates.defaultWebsitePage') : translate(locale, 'xwhmAccounts.templates.suspendedAccountPage')}
+                          title={webPageTitle(kind)}
                           subtitle={entry?.state === 'custom' ? translate(locale, 'xwhmAccounts.templates.customPageActive') : translate(locale, 'xwhmAccounts.templates.shippedDefaultActive')}
                         />
                         <CardBody className="space-y-4">
@@ -481,7 +498,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                               variant="primary"
                               size="sm"
                               loading={savingWeb === kind}
-                              onClick={() => void handleSaveWebPage(kind)}
+                              onClick={() => void handleSaveWebPages([kind])}
                             >
                               {t('common.save')}
                             </Button>

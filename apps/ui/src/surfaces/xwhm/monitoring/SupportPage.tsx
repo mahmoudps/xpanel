@@ -153,7 +153,7 @@ export default function SupportPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.support.recentFailedJobs'),
         value: failed?.state === 'read' ? formatNumber(failed.items.length, locale) : '—',
         helper: drift?.count !== undefined
-          ? translate(locale, 'xwhmMonitoring.support.countDriftedFiles').replace('{count}', formatNumber(drift.count, locale))
+          ? translate(locale, 'xwhmMonitoring.support.countDriftedFiles', { count: formatNumber(drift.count, locale) })
           : undefined,
         badge: failed?.state === 'read'
           ? failed.items.length > 0

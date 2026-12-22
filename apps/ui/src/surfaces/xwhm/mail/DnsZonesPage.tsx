@@ -1,5 +1,5 @@
 import { FileCode2, Plus, RefreshCw, ShieldCheck, Trash2, Wrench } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
@@ -25,6 +25,7 @@ import { isDomain, isNetwork } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { readZoneReport, type ZoneReport } from './bulk.ts'
 import { BulkTtlCard } from './BulkTtlCard.tsx'
 import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
@@ -104,6 +105,19 @@ interface DnssecStatus {
     readonly notBefore: string
     readonly ready: boolean
   }[]
+}
+
+interface ComparedZone {
+  readonly zone: string
+  readonly drift: readonly string[]
+  readonly saved: { readonly stateSerial: number | null }
+  readonly live: { readonly state: string; readonly serial: number | null }
+}
+
+interface AuditedZone {
+  readonly zone: string
+  readonly soa: string
+  readonly nameservers: readonly { readonly host: string; readonly result: string }[]
 }
 
 interface DnsToolsOverview {
@@ -209,10 +223,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const toolsData = toolsResource.data ?? null
   const [toolsActing, setToolsLoading] = useState(false)
   const toolsLoading = toolsActing || (toolsRequested && toolsResource.loading)
-  const [compareRows, setCompareRows] = useState<readonly { zone: string; drift: readonly string[]; saved: { stateSerial: number | null }; live: { state: string; serial: number | null } }[]>([])
-  const [nsRows, setNsRows] = useState<readonly { zone: string; soa: string; nameservers: readonly { host: string; result: string }[] }[]>([])
-  // The server reads one page of the zones for each of the two reports and names how many there are.
-  const [zoneTotal, setZoneTotal] = useState(0)
+  const [compared, setCompared] = useState<ZoneReport<ComparedZone>>({ zones: [], total: 0 })
+  const [audited, setAudited] = useState<ZoneReport<AuditedZone>>({ zones: [], total: 0 })
+  const reports = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    reports.current = controller
+    return () => controller.abort()
+  }, [])
   const [cleanupPreview, setCleanupPreview] = useState<{ removedZones: readonly string[]; keptZones: readonly string[] } | null>(null)
 
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a.username])), [accounts])
@@ -445,31 +463,25 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     }
   }
 
-  const runZoneCompare = async () => {
+  /** The reads stop when the reader leaves the page. */
+  const runReport = async (failed: string, run: (signal: AbortSignal | undefined) => Promise<void>) => {
+    const signal = reports.current?.signal
     setToolsLoading(true)
     try {
-      const res = await apiGet<{ zones: typeof compareRows; total?: number }>('/api/server/dns-tools/compare?page=1')
-      setCompareRows(res.zones ?? [])
-      setZoneTotal(res.total ?? 0)
+      await run(signal)
     } catch (err) {
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.comparisonFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      if (signal?.aborted) return
+      pushToast({ title: translate(locale, failed), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setToolsLoading(false)
     }
   }
 
-  const runNameserverAudit = async () => {
-    setToolsLoading(true)
-    try {
-      const res = await apiGet<{ zones: typeof nsRows; total?: number }>('/api/server/dns-tools/nameservers?page=1')
-      setNsRows(res.zones ?? [])
-      setZoneTotal(res.total ?? 0)
-    } catch (err) {
-      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.nameserverAuditFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
-    } finally {
-      setToolsLoading(false)
-    }
-  }
+  const runZoneCompare = () => runReport('xwhmMail.dnsZones.comparisonFailed', signal => readZoneReport(
+    page => apiGet<{ zones: readonly ComparedZone[]; total?: number }>(`/api/server/dns-tools/compare?page=${page}`, { signal }), setCompared))
+
+  const runNameserverAudit = () => runReport('xwhmMail.dnsZones.nameserverAuditFailed', signal => readZoneReport(
+    page => apiGet<{ zones: readonly AuditedZone[]; total?: number }>(`/api/server/dns-tools/nameservers?page=${page}`, { signal }), setAudited))
 
   const runCleanup = async (dryRun: boolean) => {
     try {
@@ -862,15 +874,15 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             </div>
           }
         />
-        {(compareRows.length > 0 || nsRows.length > 0) && (
+        {(compared.zones.length > 0 || audited.zones.length > 0) && (
           <CardBody className="space-y-4">
-            {compareRows.length > 0 && (
+            {compared.zones.length > 0 && (
               <DataTable
-                rows={compareRows}
+                rows={compared.zones}
                 getRowId={r => r.zone}
                 getRowLabel={r => r.zone}
                 searchable={false}
-                toolbarExtra={zoneTotal > compareRows.length && <CutNotice shown={compareRows.length} />}
+                toolbarExtra={compared.total > compared.zones.length && <CutNotice shown={compared.zones.length} />}
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
@@ -879,13 +891,13 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 ]}
               />
             )}
-            {nsRows.length > 0 && (
+            {audited.zones.length > 0 && (
               <DataTable
-                rows={nsRows}
+                rows={audited.zones}
                 getRowId={r => r.zone}
                 getRowLabel={r => r.zone}
                 searchable={false}
-                toolbarExtra={zoneTotal > nsRows.length && <CutNotice shown={nsRows.length} />}
+                toolbarExtra={audited.total > audited.zones.length && <CutNotice shown={audited.zones.length} />}
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },

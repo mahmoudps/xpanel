@@ -435,7 +435,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         label:
           activeTab === 'greylist'
             ? t('xpanelEmail.spamFilters.saveGreylisting')
-            : t('xpanelEmail.common.reviewApply'),
+            : t('common.save'),
         icon: <Check className="size-4" />,
         disabled: loading || saving || (activeTab === 'greylist' && !greylistRev),
         onClick: () => {

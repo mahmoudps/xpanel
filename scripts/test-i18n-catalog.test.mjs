@@ -16,8 +16,8 @@ function withRepo(files, check) {
       'scripts/install-command/ar.json': json({}),
       'apps/ui/src/lib/locales/en.json': json({ common: { save: 'Save' } }),
       'apps/ui/src/lib/locales/ar.json': json({ common: { save: 'حفظ' } }),
-      'apps/ui/src/lib/locales/demoPages/en.json': json({ list: { title: 'Items', count: '{count} items' }, tweaks: { cache: { label: 'Cache' } } }),
-      'apps/ui/src/lib/locales/demoPages/ar.json': json({ list: { title: 'العناصر', count: '{count} عنصر' }, tweaks: { cache: { label: 'التخزين المؤقت' } } }),
+      'apps/ui/src/lib/locales/demoPages/en.json': json({ list: { title: 'Items', count: '{count, plural, one {# item} other {# items}}' }, tweaks: { cache: { label: 'Cache' } } }),
+      'apps/ui/src/lib/locales/demoPages/ar.json': json({ list: { title: 'العناصر', count: '{count} من العناصر' }, tweaks: { cache: { label: 'التخزين المؤقت' } } }),
       'apps/ui/src/surfaces/demo/messages.ts': "import { loadNamespace } from '../../lib/i18n.tsx'\nawait loadNamespace('demoPages')\n",
       'apps/ui/src/lib/i18n.tsx': "export async function loadNamespace(namespace: string) {}\n",
       'apps/ui/src/main.tsx': "import './lib/i18n.tsx'\n",
@@ -69,6 +69,27 @@ test('passes a page that loads its namespace and names only keys that exist', ()
     assert.deepEqual(result.errors, [])
     assert.equal(result.namespaceCount, 1)
   })
+})
+
+test('asks a counted noun for the plural forms of its language, and nothing of a neutral message', () => {
+  const [plural, short] = ['zero {لا عناصر} one {عنصر} two {عنصران} few {# عناصر} many {# عنصرًا} other {# عنصر}', 'one {عنصر} other {# عنصر}']
+    .map(forms => `{count, plural, ${forms}} في {folder}`)
+  const list = (en, ar) => ({
+    'apps/ui/src/lib/locales/demoPages/en.json': json({ list: { title: 'Items', count: en } }),
+    'apps/ui/src/lib/locales/demoPages/ar.json': json({ list: { title: 'العناصر', count: ar } }),
+  })
+  const catalog = 'apps/ui/src/lib/locales/demoPages'
+  const good = '{count, plural, one {# item} other {# items}} in {folder}'
+  withRepo(list(good, plural), result => assert.deepEqual(result.errors, []))
+  withRepo(list('Items in {folder}: {count}', 'العناصر في {folder}: {count}'), result => assert.deepEqual(result.errors, []))
+  withRepo(list(good, short), result => assert.deepEqual(result.errors, [
+    `${catalog}: ar demoPages.list.count: the plural of {count} needs the forms few, many, one, other, two, zero`,
+  ]))
+  for (const counted of ['{count} items in {folder}', '{count} item(s) in {folder}']) {
+    withRepo(list(counted, plural), result => assert.deepEqual(result.errors, [`${catalog}: en demoPages.list.count: a counted noun without its singular`]))
+  }
+  withRepo(list('{count,plural, one {# item} other {# items}} in {folder}', plural), result =>
+    assert.ok(result.errors.includes(`${catalog}: en demoPages.list.count: a plural that cannot be read`)))
 })
 
 test('fails an inline Arabic pair, outside the allowed endonym', () => {

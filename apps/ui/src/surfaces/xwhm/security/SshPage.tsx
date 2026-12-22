@@ -31,7 +31,9 @@ import { RootPasswordDialog } from './RootPasswordDialog.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
-type SshRootLogin = 'yes' | 'prohibit-password' | 'forced-commands-only' | 'no'
+/** What root may sign in with, from every way to none. */
+const ROOT_LOGINS = ['yes', 'prohibit-password', 'forced-commands-only', 'no'] as const
+type SshRootLogin = (typeof ROOT_LOGINS)[number]
 
 interface SshWorkspaceData {
   readonly settings: {
@@ -112,7 +114,6 @@ export function SshPage(props: WorkspacePageProps) {
   )
   const sshData = data?.ssh ?? null
   const secSsh = data?.sec ?? null
-  const loginAlarm = sshData?.settings.loginAlarm ?? false
 
   // Policy fields
   const savedPolicy = useMemo(
@@ -123,6 +124,7 @@ export function SshPage(props: WorkspacePageProps) {
             passwordAuth: sshData.settings.passwordAuth,
             pubkeyAuth: sshData.settings.pubkeyAuth,
             rootLogin: sshData.settings.rootLogin,
+            loginAlarm: sshData.settings.loginAlarm,
             revision: sshData.settings.revision,
           }
         : null,
@@ -133,23 +135,34 @@ export function SshPage(props: WorkspacePageProps) {
     passwordAuth: false,
     pubkeyAuth: true,
     rootLogin: 'prohibit-password' as SshRootLogin,
+    loginAlarm: false,
     revision: '',
   })
-  const { port, passwordAuth, pubkeyAuth, rootLogin } = policyForm.values
+  const { port, passwordAuth, pubkeyAuth, rootLogin, loginAlarm } = policyForm.values
   const setPort = (value: string) => policyForm.set('port', value)
   const setPasswordAuth = (value: boolean) => policyForm.set('passwordAuth', value)
   const setPubkeyAuth = (value: boolean) => policyForm.set('pubkeyAuth', value)
   const setRootLogin = (value: SshRootLogin) => policyForm.set('rootLogin', value)
+  const setLoginAlarm = (value: boolean) => policyForm.set('loginAlarm', value)
+  // The ways to sign in that the save asked about closes, one line of sshd's for each.
+  const [closedLogins, setClosedLogins] = useState('')
 
   // Add key drawer
   const [addKeyOpen, setAddKeyOpen] = useState(false)
   const [publicKeyText, setPublicKeyText] = useState('')
   const [removeKeyTarget, setRemoveKeyTarget] = useState<SshKeyItem | null>(null)
 
-  const handleSavePolicy = async () => {
+  const savePolicy = async () => {
     if (!sshData) return
+    const alarmChanged = loginAlarm !== sshData.settings.loginAlarm
+    let failed = 'xwhmSecurity.ssh.alarmUpdateFailed'
     setSaving(true)
     try {
+      if (alarmChanged) {
+        await apiPut('/api/server/ssh/login-alarm', { enabled: loginAlarm })
+        policyForm.markSaved({ loginAlarm })
+      }
+      failed = 'xwhmSecurity.ssh.sshPolicyRefused'
       const res = await apiPut<{ application: { changed: boolean } }>('/api/server/ssh', {
         port: Number(port),
         passwordAuth,
@@ -162,40 +175,32 @@ export function SshPage(props: WorkspacePageProps) {
         tone: 'ok',
         title: res.application.changed
           ? t('xwhmSecurity.ssh.sshPolicyVerifiedApplied')
-          : t('xwhmSecurity.ssh.noChangesApply'),
+          : alarmChanged
+            ? t(loginAlarm ? 'xwhmSecurity.ssh.sshLoginAlarmEnabled' : 'xwhmSecurity.ssh.sshLoginAlarmDisabled')
+            : t('xwhmSecurity.ssh.noChangesApply'),
       })
-      await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: t('xwhmSecurity.ssh.sshPolicyRefused'),
+        title: t(failed),
         description: describeApiError(err, locale).message,
       })
     } finally {
+      await loadData()
       setSaving(false)
     }
   }
 
-  const handleToggleAlarm = async (next: boolean) => {
-    setSaving(true)
-    try {
-      await apiPut('/api/server/ssh/login-alarm', { enabled: next })
-      await loadData()
-      pushToast({
-        tone: 'ok',
-        title: next
-          ? t('xwhmSecurity.ssh.sshLoginAlarmEnabled')
-          : t('xwhmSecurity.ssh.sshLoginAlarmDisabled'),
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.ssh.alarmUpdateFailed'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
+  const handleSavePolicy = () => {
+    if (!sshData) return
+    const { settings } = sshData
+    const closed = [
+      ROOT_LOGINS.indexOf(rootLogin) > ROOT_LOGINS.indexOf(settings.rootLogin) && `PermitRootLogin ${rootLogin}`,
+      settings.pubkeyAuth && !pubkeyAuth && 'PubkeyAuthentication no',
+      settings.passwordAuth && !passwordAuth && 'PasswordAuthentication no',
+    ].filter(Boolean)
+    if (closed.length > 0) setClosedLogins(closed.join('\n'))
+    else void savePolicy()
   }
 
   const handleServiceAction = async (action: 'start' | 'stop') => {
@@ -396,7 +401,7 @@ export function SshPage(props: WorkspacePageProps) {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !sshData,
-        onClick: () => void handleSavePolicy(),
+        onClick: handleSavePolicy,
       } : undefined}
       secondaryActions={[
         {
@@ -520,7 +525,7 @@ export function SshPage(props: WorkspacePageProps) {
                       />
                       <Switch
                         checked={loginAlarm}
-                        onCheckedChange={(checked) => void handleToggleAlarm(checked)}
+                        onCheckedChange={setLoginAlarm}
                         label={t('xwhmSecurity.ssh.alertInteractiveRootSshSignin')}
                         description={
                           sshData?.alarmChannels.length
@@ -533,7 +538,7 @@ export function SshPage(props: WorkspacePageProps) {
                     </div>
                   </CardBody>
                   <CardFooter>
-                    <Button variant="primary" loading={saving} onClick={() => void handleSavePolicy()}>
+                    <Button variant="primary" loading={saving} onClick={handleSavePolicy}>
                       {t('xwhmSecurity.common.reviewApply')}
                     </Button>
                   </CardFooter>
@@ -645,6 +650,17 @@ export function SshPage(props: WorkspacePageProps) {
         </Field>
       </Drawer>
 
+      <ConfirmDialog
+        reversible
+        open={closedLogins !== ''}
+        onOpenChange={(open) => { if (!open) setClosedLogins('') }}
+        title={t('xwhmSecurity.ssh.closeSignInTitle')}
+        description={t('xwhmSecurity.ssh.closeSignInEffect')}
+        targetLabel={closedLogins}
+        destructive
+        confirmLabel={t('xwhmSecurity.common.reviewApply')}
+        onConfirm={savePolicy}
+      />
       <ConfirmDialog
         reversible={false}
         open={Boolean(removeKeyTarget)}

@@ -18,6 +18,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
@@ -378,9 +379,9 @@ export function FiltersPage(props: WorkspacePageProps) {
   }, [])
 
   const formatActionSummary = useCallback((act: FilterAction): string => {
-    if (act.target) return `${act.type}: ${act.target}`
+    if (act.target) return `${act.type}: ${act.type === 'fileinto' ? mailFolderLabel(act.target, locale) : act.target}`
     return act.type
-  }, [])
+  }, [locale])
 
   const columns = useMemo<DataTableColumn<FilterRuleItem>[]>(() => [
     {
@@ -579,7 +580,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           searchMatcher={(row, q) =>
             (row.name ?? '').toLowerCase().includes(q)
             || row.conditions.some(c => c.value.toLowerCase().includes(q) || c.field.toLowerCase().includes(q))
-            || row.actions.some(a => a.type.toLowerCase().includes(q) || (a.target ?? '').toLowerCase().includes(q))
+            || row.actions.some(a => formatActionSummary(a).toLowerCase().includes(q))
           }
           emptyTitle={translate(locale, 'xmailSettings.filters.noEmailFiltersYet')}
           emptyDescription={translate(locale, 'xmailSettings.filters.createSieveRulesSortIncoming')}

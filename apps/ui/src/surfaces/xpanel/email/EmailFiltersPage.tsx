@@ -29,6 +29,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import {
   ApplicationBadge,
   EmailPageShell,
@@ -372,9 +373,9 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           <div className="text-[12px] text-muted">
             {row.matchAll ? t('xpanelEmail.emailFilters.matchAll') : t('xpanelEmail.emailFilters.matchAny')}
             {' · '}
-            {formatNumber(row.conditions.length, locale)} {t('xpanelEmail.emailFilters.conditions')}
+            {t('xpanelEmail.emailFilters.conditions', { count: formatNumber(row.conditions.length, locale) })}
             <ArrowRight className="mx-1 inline size-3 rtl:-scale-x-100" aria-hidden="true" />
-            {row.actions.map(a => (a.target ? `${a.type}: ${a.target}` : a.type)).join(', ')}
+            {row.actions.map(a => (a.target ? `${a.type}: ${a.type === 'fileinto' ? mailFolderLabel(a.target, locale) : a.target}` : a.type)).join(', ')}
           </div>
         </div>
       ),
@@ -827,7 +828,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                     : testResult.outcome.rejected !== null
                       ? t('xpanelEmail.emailFilters.messageRejected')
                       : testResult.outcome.folders.length > 0
-                        ? `${t('xpanelEmail.emailFilters.deliveredFolders')} ${testResult.outcome.folders.join(', ')}`
+                        ? `${t('xpanelEmail.emailFilters.deliveredFolders')} ${testResult.outcome.folders.map(folder => mailFolderLabel(folder, locale)).join(t('common.listSeparator'))}`
                         : t('xpanelEmail.emailFilters.deliveredInbox')
                 }
               />

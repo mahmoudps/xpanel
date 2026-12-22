@@ -39,8 +39,8 @@
     "icsContentLabel": "iCalendar content",
     "icsPlaceholder": "BEGIN:VCALENDAR\nVERSION:2.0\n...",
     "icsRequired": "Provide valid iCalendar content before importing.",
-    "icsImported": "Imported {count} event(s).",
-    "icsExported": "Calendar exported ({count} event(s)).",
+    "icsImported": "Imported {count, plural, one {# event} other {# events}}.",
+    "icsExported": "Calendar exported ({count, plural, one {# event} other {# events}}).",
     "eventDrawerCreateDesc": "Add an event to your CalDAV-synced calendar.",
     "eventDrawerEditDesc": "Update event timing, location, and details.",
     "eventDrawerReadOnly": "This calendar is shared as read-only. You can inspect details, but edits are disabled.",
@@ -80,7 +80,7 @@
     "eventDeleted": "Event deleted.",
     "deleteEventTitle": "Delete event",
     "deleteEventBody": "The event is deleted from the calendar and from every connected device.",
-    "attendeesBadge": "{count} attendee(s)"
+    "attendeesBadge": "{count, plural, one {# attendee} other {# attendees}}"
   },
   "contacts": {
     "addContact": "Add contact",
@@ -126,7 +126,7 @@
     "updated": "Contact updated.",
     "deleted": "Contact deleted.",
     "bulkCounts": "Deleted: {done}. Not deleted or not confirmed: {left}.",
-    "bulkDeleted": "Deleted {count} contact(s).",
+    "bulkDeleted": "Deleted {count, plural, one {# contact} other {# contacts}}.",
     "deleteTitle": "Delete contact",
     "deleteBody": "The contact is deleted from your address book and from every connected device.",
     "bulkDeleteTitle": "Delete selected contacts",
@@ -134,7 +134,7 @@
     "exportAll": "Export all (.vcf)",
     "exportOne": "Export .vcf",
     "exportSelected": "Export selected (.vcf)",
-    "exportedCount": "Exported {count} contact(s) to vCard.",
+    "exportedCount": "Exported {count, plural, one {# contact} other {# contacts}} to vCard.",
     "importVcard": "Import vCard",
     "importTitle": "Import contacts from vCard (.vcf)",
     "importDesc": "Upload a .vcf file or paste vCard 3.0 / 4.0 entries.",
@@ -142,7 +142,7 @@
     "importTextLabel": "vCard content",
     "importPlaceholder": "BEGIN:VCARD\nVERSION:3.0\nFN:...\nEND:VCARD",
     "importRequired": "Provide valid vCard content before importing.",
-    "importedCount": "Imported {count} contact(s).",
+    "importedCount": "Imported {count, plural, one {# contact} other {# contacts}}.",
     "manageGroups": "Manage groups",
     "noGroups": "No groups"
   },

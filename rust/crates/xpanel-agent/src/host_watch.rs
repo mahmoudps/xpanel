@@ -605,7 +605,7 @@ fn installed(id: &str) -> bool {
 }
 
 /// `GET /host/watchdog`: the saved settings, every watchable service with its live probe state,
-/// and the latest events.
+/// and every event kept, the newest first.
 pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
     let watchdog = read_watchdog(root);
     let state: WatchState = read_json_if_exists(state_path)
@@ -631,7 +631,7 @@ pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
             })
         })
         .collect();
-    let events: Vec<&WatchEvent> = state.events.iter().rev().take(50).collect();
+    let events: Vec<&WatchEvent> = state.events.iter().rev().collect();
     json!({
         "budgetPerHour": watchdog.budget_per_hour,
         "services": services,
@@ -651,7 +651,6 @@ pub fn guardian_view(root: &Path, state_path: &Path) -> Value {
         .iter()
         .rev()
         .filter(|e| e.target.contains(':'))
-        .take(50)
         .collect();
     json!({
         "enabled": guardian.enabled,
@@ -807,6 +806,23 @@ mod tests {
         );
         let kinds: Vec<&str> = st.events.iter().map(|e| e.kind.as_str()).collect();
         assert_eq!(kinds, ["failure", "alert"]);
+    }
+
+    #[test]
+    fn the_views_show_every_event_kept_newest_first() {
+        let dir = crate::test_dir::TestDir::new("watch-events");
+        let path = dir.join("watch.json");
+        let mut state = WatchState::default();
+        for second in 0..EVENTS_KEPT as i64 + 6 {
+            let target = if second % 2 == 0 { "nginx" } else { "fpm:shop" };
+            push_event(&mut state.events, second * 1000, target, "failure");
+        }
+        atomic_write_json(&path, &state, 0o600).unwrap();
+        let events = watchdog_view(&dir, &path, 0)["events"].clone();
+        assert_eq!(events.as_array().unwrap().len(), EVENTS_KEPT);
+        assert_eq!(events[0]["at"], json!(iso_ms(205_000)));
+        let pools = guardian_view(&dir, &path)["events"].clone();
+        assert_eq!(pools.as_array().unwrap().len(), EVENTS_KEPT / 2);
     }
 
     #[test]

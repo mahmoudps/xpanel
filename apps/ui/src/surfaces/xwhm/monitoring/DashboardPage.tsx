@@ -199,7 +199,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         id: 'cpu-load',
         label: translate(locale, 'xwhmMonitoring.common.loadAverage1m'),
         value: load1 !== undefined ? formatNumber(load1, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—',
-        helper: cores !== undefined ? translate(locale, 'xwhmMonitoring.dashboard.coresCpuCores').replace('{cores}', formatNumber(cores, locale)) : t('states.unavailable'),
+        helper: cores !== undefined ? translate(locale, 'xwhmMonitoring.dashboard.coresCpuCores', { cores: formatNumber(cores, locale) }) : t('states.unavailable'),
         badge:
           load1 !== undefined && cores
             ? {
@@ -430,7 +430,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                           ? t('states.unavailable')
                           : data.driftCount === 0
                             ? translate(locale, 'xwhmMonitoring.dashboard.zeroDriftedFiles')
-                            : translate(locale, 'xwhmMonitoring.dashboard.countFilesDifferGeneration').replace('{count}', formatNumber(data.driftCount, locale))}
+                            : translate(locale, 'xwhmMonitoring.dashboard.countFilesDifferGeneration', { count: formatNumber(data.driftCount, locale) })}
                       </div>
                     </div>
                   </div>
@@ -494,7 +494,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
                   {data.certificates !== null && data.certificates > 0 && (
                     <div className="text-[13px] leading-[20px] text-text-2">
-                      {translate(locale, 'xwhmMonitoring.dashboard.countTlsCertificatesTracked').replace('{count}', formatNumber(data.certificates, locale))}
+                      {translate(locale, 'xwhmMonitoring.dashboard.countTlsCertificatesTracked', { count: formatNumber(data.certificates, locale) })}
                       {' · '}
                       <Button variant="ghost" size="sm" onClick={() => navigate('/whm/ssl')}>
                         {translate(locale, 'xwhmMonitoring.dashboard.viewSslTls')}

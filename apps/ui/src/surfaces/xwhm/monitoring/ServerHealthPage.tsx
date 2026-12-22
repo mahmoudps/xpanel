@@ -219,7 +219,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
           <div className="space-y-3">
             {selectedCheck.omitted !== undefined && selectedCheck.omitted > 0 && (
               <p className="text-[13px] leading-[20px] text-muted">
-                {translate(locale, 'xwhmMonitoring.serverHealth.countAdditionalItemsOmittedBeyond').replace('{count}', formatNumber(selectedCheck.omitted, locale))}
+                {translate(locale, 'xwhmMonitoring.serverHealth.countAdditionalItemsOmittedBeyond', { count: formatNumber(selectedCheck.omitted, locale) })}
               </p>
             )}
             {(selectedCheck.items ?? []).map((item, idx) => {

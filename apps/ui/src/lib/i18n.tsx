@@ -1,13 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { setReaderLocale } from './api-client.ts'
 import { toAsciiDigits } from './formatters.ts'
+import { replacePlurals } from './plural-messages.ts'
 import type { LocaleCode, OfferedLocale, Surface } from './types.ts'
 
 export const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 
 type MessageTree = Record<string, unknown>
 
-/** Values a message's `{name}` placeholders take. */
+/** Values a message's `{name}` placeholders and `{name, plural, …}` forms take; a count may come formatted. */
 export type MessageValues = Readonly<Record<string, string | number>>
 
 // The shell's catalog: its messages ship with the first screen.
@@ -144,23 +145,23 @@ export function pageLabel(locale: LocaleCode, surface: Surface, pageId: string):
   return lookupPath(catalogs[locale], `nav.pages.${surface}.${pageId}`)
 }
 
-function interpolate(template: string, vars?: MessageValues): string {
+function interpolate(locale: LocaleCode, template: string, vars?: MessageValues): string {
   if (!vars) return toAsciiDigits(template)
-  const replaced = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name: string) => {
+  const chosen = replacePlurals(template, (name, forms) => {
+    const category = new Intl.PluralRules(locale).select(Number(String(vars[name]).replaceAll(',', '')))
+    return (forms.get(category) ?? '').replaceAll('#', `{${name}}`)
+  })
+  const replaced = chosen.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name: string) => {
     const val = vars[name]
     return val === undefined ? `{${name}}` : String(val)
   })
   return toAsciiDigits(replaced)
 }
 
-function messageIn(tree: MessageTree | undefined, key: string, vars?: MessageValues): string | null {
-  const template = lookupPath(tree, key)
-  return template === null ? null : interpolate(template, vars)
-}
-
 /** A key's message in a locale with its placeholders filled, or null when no loaded catalog holds it. */
 export function lookupMessage(locale: LocaleCode, key: string, vars?: MessageValues): string | null {
-  return messageIn(catalogs[locale], key, vars)
+  const template = lookupPath(catalogs[locale], key)
+  return template === null ? null : interpolate(locale, template, vars)
 }
 
 /** A key's message in a locale with its placeholders filled; the key itself when no catalog holds it. */
@@ -230,7 +231,7 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
 
   // catalogVersion is a dependency only so that the functions change when a catalog arrives.
   const t = useCallback((key: string, vars?: MessageValues): string => {
-    return messageIn(catalogs[locale], key, vars) ?? key
+    return translate(locale, key, vars)
   }, [catalogVersion, locale])
 
   const tSection = useCallback((surface: Surface, sectionId: string, fallback: string): string => {

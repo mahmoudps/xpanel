@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
@@ -56,6 +56,23 @@ describe('design-qa-gates static compliance & scale checks', () => {
     }
     assert.ok(source.includes('wcag22aa'))
     assert.ok(source.includes('layout-shift'))
+  })
+
+  it('keeps no design token that nothing uses', () => {
+    const source = resolve(SCRIPTS_DIR, '../apps/ui/src')
+    const css = readFileSync(join(source, 'tokens/tokens.css'), 'utf8')
+    const code = readdirSync(source, { recursive: true })
+      .filter(path => /\.(?:css|tsx?)$/.test(path)).map(path => readFileSync(join(source, path), 'utf8')).join('\n')
+    const classes = code.replaceAll(/--[\w-]+/g, '')
+    const theme = css.slice(css.indexOf('@theme inline {'), css.indexOf('\n}', css.indexOf('@theme inline {')))
+    const names = [...new Set(Array.from(css.matchAll(/^\s*--([a-z0-9-]+):/gm), match => match[1]))]
+    // A Tailwind name is used through its utilities (`bg-nav-line`, `rounded-card`), any other through `var()` or `-(--name)`.
+    // Tailwind itself sets the page in `font-sans`.
+    const unused = names.filter(name => name !== 'font-sans').filter(name => theme.includes(` --${name}:`)
+      ? !new RegExp(`[a-z]-${name.slice(name.indexOf('-') + 1)}(?![\\w-])`).test(classes)
+      : !new RegExp(`\\(--${name}(?![\\w-])`).test(code))
+    assert.ok(names.length > 50)
+    assert.deepEqual(unused, [])
   })
 
   it('rejects forbidden prelaunch naming (classic, signature, smart, v2) inside strict design-system/ui zones', () => {

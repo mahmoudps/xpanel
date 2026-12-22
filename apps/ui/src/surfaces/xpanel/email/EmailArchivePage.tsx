@@ -236,7 +236,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
           <span className="tabular-nums text-[13px] font-medium text-text">
             {row.rule.retentionDays === 0
               ? t('xpanelEmail.emailArchive.keepForever')
-              : `${formatNumber(row.rule.retentionDays, locale)} ${t('xpanelEmail.emailArchive.days')}`}
+              : t('xpanelEmail.emailArchive.days', { count: formatNumber(row.rule.retentionDays, locale) })}
           </span>
         ) : (
           <span className="text-muted">—</span>
@@ -292,7 +292,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       {...props}
       statusPill={data ? <ApplicationBadge state={data.state} /> : undefined}
       primaryAction={{
-        label: t('xpanelEmail.common.reviewApply'),
+        label: t('xpanelEmail.emailArchive.saveApply'),
         icon: <Check className="size-4" />,
         disabled: loading || saving || !data,
         onClick: () => {

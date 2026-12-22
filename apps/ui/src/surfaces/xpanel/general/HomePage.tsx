@@ -713,7 +713,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 <div className="col-span-2 sm:col-span-1">
                   <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.renewalWindow')}</dt>
                   <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
-                    {formatNumber(data.autoSsl.renewDays, locale)} {translate(locale, 'xpanelGeneral.home.daysBeforeExpiry')}
+                    {translate(locale, 'xpanelGeneral.home.daysBeforeExpiry', { count: formatNumber(data.autoSsl.renewDays, locale) })}
                   </dd>
                 </div>
               )}

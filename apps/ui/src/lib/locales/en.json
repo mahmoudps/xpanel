@@ -45,6 +45,14 @@
     "hidePassword": "Hide password",
     "generatePassword": "Generate a strong password",
     "listSeparator": ", ",
+    "mailFolders": {
+      "inbox": "Inbox",
+      "sent": "Sent",
+      "drafts": "Drafts",
+      "junk": "Junk",
+      "trash": "Trash",
+      "archive": "Archive"
+    },
     "requestNotCompleted": "The request could not be completed.",
     "duration": {
       "days": "{count}d",
@@ -632,7 +640,7 @@
       "expires": "Expires"
     },
     "reach": {
-      "accounts": "{count} accounts",
+      "accounts": "{count, plural, one {# account} other {# accounts}}",
       "domains": "Domains: {count}"
     },
     "field": {
@@ -939,7 +947,7 @@
       "acknowledgedBy": "Acknowledged {at} by {by}",
       "resolvedBy": "Resolved {at} by {by}",
       "auto": "the check, when it passed again",
-      "reopened": "Fired again {count} times after it cleared",
+      "reopened": "Fired again {count, plural, one {once} other {# times}} after it cleared",
       "id": "Alert id"
     },
     "rules": {
@@ -950,7 +958,7 @@
       "colEnabled": "On",
       "above": "above",
       "below": "below",
-      "window": "within {minutes} minutes",
+      "window": "within {minutes, plural, one {# minute} other {# minutes}}",
       "thresholdRange": "Enter a number from {min} to {max}.",
       "thresholdFor": "Limit for {rule} in {unit}",
       "severityFor": "Severity of {rule}",

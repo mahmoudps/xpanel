@@ -177,7 +177,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
                   history.truncated
                     ? translate(locale, 'xwhmMonitoring.performanceHistory.partialHistory')
                     : history.state === 'read'
-                      ? translate(locale, 'xwhmMonitoring.performanceHistory.countSamples').replace('{count}', formatNumber(history.samples, locale))
+                      ? translate(locale, 'xwhmMonitoring.performanceHistory.countSamples', { count: formatNumber(history.samples, locale) })
                       : t('states.unavailable')
                 }
               />

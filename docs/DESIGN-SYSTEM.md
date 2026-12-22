@@ -46,7 +46,7 @@ All colors derive from one canonical `apps/ui/src/tokens/tokens.json` source and
 | | `--bad`, `--bad-soft`, `--bad-line` | `#B91C1C`, `#FEF2F2`, `#FECACA` | `#F87171`, `rgba(248, 113, 113, 0.14)`, `rgba(248, 113, 113, 0.34)` | Error, failed, destructive |
 | | `--bad-fill` | `#B91C1C` | `#B91C1C` | Destructive button fill under `--on-accent` text |
 | | `--info`, `--info-soft`, `--info-line` | `#1A51C2`, `#EFF5FF`, `#BFDBFE` | `#7EB0FF`, `rgba(126, 176, 255, 0.14)`, `rgba(126, 176, 255, 0.32)` | Informational & in-progress |
-| **Code & Chart (4)** | `--code`, `--code-text`, `--code-muted`, `--chart-2` | `#0B1220`, `#E2E8F0`, `#94A3B8`, `#B45309` | `#060A12`, `#E2E8F0`, `#94A3B8`, `#2DD4BF` | Code blocks, terminal, secondary series |
+| **Code (3)** | `--code`, `--code-text`, `--code-muted` | `#0B1220`, `#E2E8F0`, `#94A3B8` | `#060A12`, `#E2E8F0`, `#94A3B8` | Code blocks, terminal |
 | **Nav Rail (3 core)** | `--nav`, `--nav-2`, `--nav-line` | `#FFFFFF`, `#F1F5F9`, `#E2E8F0` (xPanel/xMail) / `#0A1830`, `#132647`, `#1C355E` (xWHM) | `#070B13`, `#131C2E`, `#1E293B` | Rail background, hover, divider |
 
 All foreground/background combinations must maintain `>= 4.5:1` contrast (normal text) and `>= 3:1` (large text and UI boundaries).

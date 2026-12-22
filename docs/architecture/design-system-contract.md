@@ -67,7 +67,7 @@ Both Light and Dark themes derive from the exact same semantic variable names (d
   - Warning: `--warn`, `--warn-soft`, `--warn-line`
   - Danger: `--bad`, `--bad-soft`, `--bad-line`
   - Info: `--info`, `--info-soft`, `--info-line`
-- **Code & Charts (4):** `--code`, `--code-text`, `--code-muted`, `--chart-2`.
+- **Code (3):** `--code`, `--code-text`, `--code-muted`.
 - **Navigation Surface Overrides (in Light Mode):**
   - `xWHM` (`[data-surface="xwhm"]`): Deep navy/obsidian administration sidebar (`--nav: #0A1830`, `--nav-2: #132647`, `--nav-line: #1C355E`, `--nav-text: #CBD5E1`, `--nav-muted: #94A3B8`, `--nav-strong: #FFFFFF`, `--nav-accent: #4FE0C2`, `--nav-focus: #6EA0FF`; content `--accent: #1A51C2`, `--accent-fill-hover: #14409E`).
   - `xPanel` (`[data-surface="xpanel"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F1F5F9`, `--nav-line: #E2E8F0`, `--nav-text: #334155`, `--nav-muted: #526074`, `--nav-strong: #0B1220`, `--nav-accent: #0A6A5F`, `--nav-focus: #0A6A5F`).

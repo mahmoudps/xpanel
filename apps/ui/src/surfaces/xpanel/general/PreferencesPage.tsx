@@ -1,4 +1,3 @@
-import { Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -229,12 +228,6 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={personal ? <LiveReadState state="verified" /> : loadError ? <LiveReadState state="unavailable" /> : undefined}
-        primaryAction={{
-          label: savingPersonal ? t('common.saving') : t('common.save'),
-          icon: <Save className="size-4" aria-hidden="true" />,
-          disabled: loading || savingPersonal || !personal,
-          onClick: () => { void handleSavePersonal() },
-        }}
       />
 
       {loading && !personal ? (
