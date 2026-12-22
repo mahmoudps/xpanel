@@ -204,7 +204,7 @@
     "createAccountTemplate": "Create account template",
     "templateName": "Template name",
     "dnsZoneRecords": "DNS zone records",
-    "placeholdersDomainIpv4Ipv6Mailhost": "Placeholders: %domain%, %ipv4%, %ipv6%, %mailhost%",
+    "placeholdersDomainIpv4Ipv6Mailhost": "Records added to the default ones (www, mail, SPF and the others), one per line: name TTL type value, such as blog 3600 A %ipv4%. Placeholders: %domain%, %ipv4%, %ipv6%, %mailhost%",
     "defaultPageTitle": "Default page title",
     "suspendedPageTitle": "Suspended page title",
     "defaultPageText": "Default page text",
@@ -214,7 +214,8 @@
     "templateDeleted": "Template deleted",
     "removeSkeletonFile": "Remove skeleton file",
     "newAccountsNoLongerGet": "New accounts no longer get this file. Existing accounts keep their copy.",
-    "fileRemoved": "File removed"
+    "fileRemoved": "File removed",
+    "emptyPageUsesServerPage": "Leave the title and the text empty to show the server’s own page."
   },
   "homeMoveDialog": {
     "moveStarted": "The move started",

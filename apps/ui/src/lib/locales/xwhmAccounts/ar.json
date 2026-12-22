@@ -204,7 +204,7 @@
     "createAccountTemplate": "إنشاء قالب حساب",
     "templateName": "اسم القالب",
     "dnsZoneRecords": "سجلات منطقة DNS",
-    "placeholdersDomainIpv4Ipv6Mailhost": "المتغيرات: ‎%domain%, %ipv4%, %ipv6%, %mailhost%",
+    "placeholdersDomainIpv4Ipv6Mailhost": "سجلات تُضاف إلى السجلات الافتراضية (www والبريد وSPF وغيرها)، سجل في كل سطر: الاسم ثم TTL ثم النوع ثم القيمة، مثل ⁦blog 3600 A %ipv4%⁩. المتغيرات: ⁦%domain%, %ipv4%, %ipv6%, %mailhost%⁩",
     "defaultPageTitle": "عنوان الصفحة الافتراضية",
     "suspendedPageTitle": "عنوان صفحة التعليق",
     "defaultPageText": "نص الصفحة الافتراضية",
@@ -214,7 +214,8 @@
     "templateDeleted": "تم حذف القالب",
     "removeSkeletonFile": "إزالة ملف القالب الأولي",
     "newAccountsNoLongerGet": "لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها.",
-    "fileRemoved": "تمت إزالة الملف"
+    "fileRemoved": "تمت إزالة الملف",
+    "emptyPageUsesServerPage": "اترك العنوان والنص فارغين لعرض صفحة الخادم نفسها."
   },
   "homeMoveDialog": {
     "moveStarted": "بدأ النقل",

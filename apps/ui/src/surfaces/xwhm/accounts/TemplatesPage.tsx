@@ -11,12 +11,14 @@ import {
   Dialog,
   ErrorState,
   Field,
+  FormScope,
   Input,
   LiveFormNotice,
   LiveReadState,
   PageHeader,
   Tabs,
   TableSkeleton,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
@@ -87,7 +89,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const isRoot = principal?.kind === 'root'
 
   const [activeTab, setActiveTab] = useState<string>(isRoot ? 'account-templates' : 'web-templates')
-  const { data, loading, error: loadError, reload: load } = useLiveResource(
+  const { data, loading, error: loadError, reload: load, apply } = useLiveResource(
     async (signal) => {
       const [acctRes, webRes, skelRes] = await Promise.all([
         isRoot ? apiGet<AccountTemplatesView>('/api/server/account-templates', { signal }) : Promise.resolve(null),
@@ -115,6 +117,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const [tplSuspendedBody, setTplSuspendedBody] = useState('')
   const [tplPlanIds, setTplPlanIds] = useState<readonly string[]>([])
   const [savingTpl, setSavingTpl] = useState(false)
+  const tplForm = useForm()
   const [deleteTplTarget, setDeleteTplTarget] = useState<AccountTemplateRecord | null>(null)
 
   const savedWeb = useMemo(
@@ -137,13 +140,16 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const [skelPath, setSkelPath] = useState('public_html/index.html')
   const [skelContent, setSkelContent] = useState('')
   const [savingSkel, setSavingSkel] = useState(false)
+  const skeletonForm = useForm()
   const [deleteSkelTarget, setDeleteSkelTarget] = useState<SkeletonFileEntry | null>(null)
+
+  const plainText = (value: string) => (/[<>]/.test(value) ? t('forms.plainText') : null)
 
   const openCreateTemplate = () => {
     setEditingTplId(null)
     setTplRevision(acctTemplates?.revision ?? '')
     setTplName('')
-    setTplZone('www 3600 A %ipv4%\n@ 3600 TXT "v=spf1 a mx ~all"')
+    setTplZone('')
     setTplDefaultTitle('Site ready')
     setTplDefaultBody('This domain is hosted on xPanel.')
     setTplSuspendedTitle('Account suspended')
@@ -177,16 +183,18 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         planIds: tplPlanIds,
         expectedRevision: tplRevision,
       }
-      if (editingTplId) await apiPut<AccountTemplatesView>(`/api/server/account-templates/${editingTplId}`, payload)
-      else await apiPost<AccountTemplatesView>('/api/server/account-templates', payload)
+      const next = editingTplId
+        ? await apiPut<AccountTemplatesView>(`/api/server/account-templates/${editingTplId}`, payload)
+        : await apiPost<AccountTemplatesView>('/api/server/account-templates', payload)
+      apply(current => ({ ...current, acctTemplates: next }))
       setTplDialogOpen(false)
-      await load()
       pushToast({
         title: translate(locale, 'xwhmAccounts.templates.accountTemplateSaved'),
         description: tplName.trim(),
         tone: 'ok',
       })
     } catch (err) {
+      if (tplForm.refuse(err)) return
       const info = extractErrorMessage(err, locale)
       pushToast({
         title: translate(locale, 'xwhmAccounts.common.saveFailed'),
@@ -252,7 +260,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   }
 
   const handleSaveSkeleton = async () => {
-    if (!skeleton || savingSkel) return
+    if (!skeleton || savingSkel || !skeletonForm.check()) return
     setSavingSkel(true)
     try {
       const bytes = new TextEncoder().encode(skelContent)
@@ -491,30 +499,32 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                       subtitle={translate(locale, 'xwhmAccounts.templates.copiedPublicHtmlPublicFtp')}
                     />
                     <CardBody className="ds-form">
-                      <Field label={translate(locale, 'xwhmAccounts.templates.relativePath')} required>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            value={skelPath}
-                            onChange={e => setSkelPath(e.target.value)}
-                            placeholder="public_html/index.html"
-                          />
-                        )}
-                      </Field>
-                      <Field label={translate(locale, 'xwhmAccounts.templates.fileContent')} required>
-                        {({ id }) => (
-                          <textarea
-                            id={id}
-                            dir="ltr"
-                            rows={5}
-                            spellCheck={false}
-                            value={skelContent}
-                            onChange={e => setSkelContent(e.target.value)}
-                            className="ds-input font-mono text-[13px]"
-                          />
-                        )}
-                      </Field>
+                      <FormScope form={skeletonForm}>
+                        <Field label={translate(locale, 'xwhmAccounts.templates.relativePath')} required>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              technicalLtr
+                              value={skelPath}
+                              onChange={e => setSkelPath(e.target.value)}
+                              placeholder="public_html/index.html"
+                            />
+                          )}
+                        </Field>
+                        <Field label={translate(locale, 'xwhmAccounts.templates.fileContent')}>
+                          {({ id }) => (
+                            <textarea
+                              id={id}
+                              dir="ltr"
+                              rows={5}
+                              spellCheck={false}
+                              value={skelContent}
+                              onChange={e => setSkelContent(e.target.value)}
+                              className="ds-input font-mono text-[13px]"
+                            />
+                          )}
+                        </Field>
+                      </FormScope>
                       <div className="flex justify-end">
                         <Button variant="primary" size="sm" loading={savingSkel} onClick={() => void handleSaveSkeleton()}>
                           {translate(locale, 'xwhmAccounts.templates.saveFile')}
@@ -541,6 +551,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
 
       <Dialog
         open={tplDialogOpen}
+        form={tplForm}
         onOpenChange={(open) => { if (!open && !savingTpl) setTplDialogOpen(false) }}
         title={editingTplId ? translate(locale, 'xwhmAccounts.templates.editAccountTemplate') : translate(locale, 'xwhmAccounts.templates.createAccountTemplate')}
         footer={
@@ -555,11 +566,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         }
       >
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmAccounts.templates.templateName')} required>
+          <Field label={translate(locale, 'xwhmAccounts.templates.templateName')} name="name" required problem={plainText(tplName)}>
             {({ id }) => <Input id={id} value={tplName} onChange={e => setTplName(e.target.value)} maxLength={64} />}
           </Field>
           <Field
             label={translate(locale, 'xwhmAccounts.templates.dnsZoneRecords')}
+            name="zone"
             hint={translate(locale, 'xwhmAccounts.templates.placeholdersDomainIpv4Ipv6Mailhost')}
           >
             {({ id, describedBy }) => (
@@ -576,17 +588,25 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={translate(locale, 'xwhmAccounts.templates.defaultPageTitle')} required>
+            <Field label={translate(locale, 'xwhmAccounts.templates.defaultPageTitle')} problem={plainText(tplDefaultTitle)}>
               {({ id }) => <Input id={id} value={tplDefaultTitle} onChange={e => setTplDefaultTitle(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.templates.suspendedPageTitle')} required>
+            <Field label={translate(locale, 'xwhmAccounts.templates.suspendedPageTitle')} problem={plainText(tplSuspendedTitle)}>
               {({ id }) => <Input id={id} value={tplSuspendedTitle} onChange={e => setTplSuspendedTitle(e.target.value)} />}
             </Field>
           </div>
-          <Field label={translate(locale, 'xwhmAccounts.templates.defaultPageText')} required>
+          <Field
+            label={translate(locale, 'xwhmAccounts.templates.defaultPageText')}
+            hint={translate(locale, 'xwhmAccounts.templates.emptyPageUsesServerPage')}
+            problem={plainText(tplDefaultBody)}
+          >
             {({ id }) => <textarea id={id} rows={2} value={tplDefaultBody} onChange={e => setTplDefaultBody(e.target.value)} className="ds-input" />}
           </Field>
-          <Field label={translate(locale, 'xwhmAccounts.templates.suspendedPageText')} required>
+          <Field
+            label={translate(locale, 'xwhmAccounts.templates.suspendedPageText')}
+            hint={translate(locale, 'xwhmAccounts.templates.emptyPageUsesServerPage')}
+            problem={plainText(tplSuspendedBody)}
+          >
             {({ id }) => <textarea id={id} rows={2} value={tplSuspendedBody} onChange={e => setTplSuspendedBody(e.target.value)} className="ds-input" />}
           </Field>
           {(acctTemplates?.plans.length ?? 0) > 0 && (
