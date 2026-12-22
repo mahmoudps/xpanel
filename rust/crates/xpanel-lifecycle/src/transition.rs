@@ -1973,6 +1973,7 @@ pub fn install(paths: &LifecyclePaths, opts: &InstallCommandOptions) -> Result<L
     let (panel_unit_files, coord_unit_files) = write_managed_units(paths, &release_root_str)?;
     owned_files.extend(panel_unit_files);
     replace_symlink_atomic(&paths.current_link(), &release_root)?;
+    crate::tls::ensure_ingress_include()?;
 
     let (priv_key, pub_key) = ensure_launcher_keypair(paths)?;
     let mut coord_files = coord_unit_files;

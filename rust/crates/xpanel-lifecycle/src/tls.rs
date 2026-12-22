@@ -1194,6 +1194,14 @@ fn ensure_ingress_secret_conf() -> Result<String> {
     Ok(sha256_hex(expected_conf.as_bytes()))
 }
 
+/// The include each nginx proxy to xPanel's API sends the ingress secret with: the management
+/// ingress and every account's Web Disk. The install writes it whatever the certificate options,
+/// since a Web Disk vhost includes it before any certificate is set; `tls apply` keeps it current.
+pub fn ensure_ingress_include() -> Result<()> {
+    ensure_root_dir(Path::new(PATH_INCLUDE_DIR), 0o700)?;
+    ensure_ingress_secret_conf().map(|_| ())
+}
+
 fn ensure_tls_policy_conf() -> Result<()> {
     verify_trusted_dir(Path::new(PATH_INCLUDE_DIR))?;
     if let Some(existing) = read_trusted_optional(Path::new(PATH_TLS_POLICY_CONF), 64 * 1024, None)?
@@ -2254,5 +2262,28 @@ pub fn run_tls_command(args: &[String]) -> Result<Value> {
             "UNKNOWN_COMMAND",
             format!("unknown tls subcommand: {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ingress_include_sends_the_secret_the_api_checks_and_refuses_a_malformed_one() {
+        let secret = "0123456789abcdef".repeat(4);
+        let conf = render_ingress_secret_conf(format!("{secret}\n").as_bytes()).unwrap();
+        assert_eq!(
+            conf,
+            format!("{MANAGED_MARKER}proxy_set_header X-XPanel-Ingress-Secret \"{secret}\";\n")
+        );
+        // The Web Disk vhosts and the management ingress include this very file.
+        assert_eq!(
+            PATH_INCLUDE_CONF,
+            format!("{PATH_INCLUDE_DIR}/ingress-secret.conf")
+        );
+        for bad in [&secret[1..], &secret.to_uppercase(), "\";\nallow all;"] {
+            assert!(render_ingress_secret_conf(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 }
