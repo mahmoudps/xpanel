@@ -129,7 +129,7 @@ describe('one TTL for many zones', () => {
 
   it('offers every zone, none chosen at first, and no change before a preview', () => {
     const html = renderToStaticMarkup(
-      <I18nProvider><ToastProvider><BulkTtlCard zones={zones} loading={false} onRefresh={() => {}} onApplied={async () => {}} /></ToastProvider></I18nProvider>,
+      <I18nProvider><ToastProvider><BulkTtlCard zones={zones} beside loading={false} onRefresh={() => {}} onApplied={async () => {}} /></ToastProvider></I18nProvider>,
     )
     expect(html.match(/type="checkbox"/g)).toHaveLength(zones.length + 1)
     expect(html).not.toContain('checked=""')

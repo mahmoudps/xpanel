@@ -468,7 +468,6 @@
     "chooseZonesPreviewApply": "اختر المناطق، ثم عاين ما سيتغير، ثم طبّقه.",
     "allZones": "كل المناطق ({count})",
     "allShown": "كل المناطق الظاهرة ({count})",
-    "noZone": "لا توجد منطقة مطابقة.",
     "zonesThatChange": "المناطق التي ستتغير: {count}",
     "stoppedEarly": "توقف الإجراء قبل اكتماله",
     "withoutResult": "بلا نتيجة: {count}",

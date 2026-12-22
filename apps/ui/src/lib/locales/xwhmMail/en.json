@@ -468,7 +468,6 @@
     "chooseZonesPreviewApply": "Choose the zones, preview what changes, then apply it.",
     "allZones": "All zones ({count})",
     "allShown": "All zones shown ({count})",
-    "noZone": "No zone matches.",
     "zonesThatChange": "Zones that change: {count}",
     "stoppedEarly": "The action stopped before the end",
     "withoutResult": "Without a result: {count}",

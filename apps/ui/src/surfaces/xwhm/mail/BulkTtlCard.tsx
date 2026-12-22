@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { Bdi, Button, Card, CardBody, CardFooter, CardHeader, Field, Input, ScrollRegion, StatusBadge, useToast } from '../../../components/index.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -12,16 +12,17 @@ import './messages.ts'
 export interface BulkTtlCardProps {
   /** Every zone of the server. */
   readonly zones: readonly string[]
+  /** The list is long and takes the height of the cards beside it. */
+  readonly beside: boolean
   readonly loading: boolean
   readonly onRefresh: () => void
   readonly onApplied: () => Promise<unknown>
 }
 
 /** One TTL for the zones chosen here: a preview of exactly these zones and this TTL, then the change. */
-export function BulkTtlCard({ zones, loading, onRefresh, onApplied }: BulkTtlCardProps) {
+export function BulkTtlCard({ zones, beside, loading, onRefresh, onApplied }: BulkTtlCardProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const titleId = useId()
   const [ttl, setTtl] = useState('3600')
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set())
@@ -68,11 +69,11 @@ export function BulkTtlCard({ zones, loading, onRefresh, onApplied }: BulkTtlCar
   })
 
   return (
-    <Card>
+    <Card held={beside}>
       <CardHeader
         title={
           <span className="flex flex-wrap items-center gap-2">
-            <span id={titleId}>{title}</span>
+            <span>{title}</span>
             <StatusBadge tone={chosen.length ? 'info' : 'neutral'} label={translate(locale, 'xwhmMail.bulk.chosenOfAll', { chosen: formatNumber(chosen.length, locale), all: formatNumber(zones.length, locale) })} />
           </span>
         }
@@ -83,67 +84,59 @@ export function BulkTtlCard({ zones, loading, onRefresh, onApplied }: BulkTtlCar
           </Button>
         }
       />
-      <CardBody>
-        <fieldset disabled={busy} aria-labelledby={titleId} className="ds-form">
-          <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-3">
-            <Field label={translate(locale, 'xwhmMail.dnsZones.targetTtlSeconds')}>
-              {({ id, describedBy, invalid }) => (
-                <Input
-                  id={id}
-                  aria-describedby={describedBy}
-                  aria-invalid={invalid || undefined}
-                  type="number"
-                  min={1}
-                  max={TTL_MAX}
-                  step={1}
-                  technicalLtr
-                  value={ttl}
-                  onChange={(event) => { setPreview(null); setTtl(event.target.value) }}
-                />
-              )}
-            </Field>
-            <Input
-              type="search"
-              aria-label={translate(locale, 'xwhmMail.dnsZones.searchDnsZones')}
-              placeholder={translate(locale, 'xwhmMail.dnsZones.searchDnsZones')}
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-            />
-            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[14px] leading-(--ds-lh-14) font-medium text-text sm:min-h-10">
-              <input
-                type="checkbox"
-                className="size-4 accent-accent"
-                checked={allShown}
-                disabled={!shown.length}
-                ref={(box) => { if (box) box.indeterminate = !allShown && shown.some(zone => picked.has(zone)) }}
-                onChange={event => pick(shown, event.target.checked)}
+      <CardBody className="space-y-4">
+        <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2">
+          <Field label={translate(locale, 'xwhmMail.dnsZones.targetTtlSeconds')}>
+            {({ id, describedBy, invalid }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                type="number"
+                min={1}
+                max={TTL_MAX}
+                step={1}
+                technicalLtr
+                disabled={busy}
+                value={ttl}
+                onChange={(event) => { setPreview(null); setTtl(event.target.value) }}
               />
-              {translate(locale, shown.length < zones.length ? 'xwhmMail.bulk.allShown' : 'xwhmMail.bulk.allZones', { count: formatNumber(shown.length, locale) })}
-            </label>
-          </div>
-          {shown.length === 0 ? (
-            <p className="text-[13px] text-muted">{translate(locale, 'xwhmMail.bulk.noZone')}</p>
-          ) : (
-            <ScrollRegion label={title}>
-              <ul className="grid list-none gap-x-6 p-0 sm:grid-cols-2 @min-[50rem]/page:grid-cols-3">
-                {shown.map((zone) => {
-                  const row = outcome.get(zone)
-                  return (
-                    <li key={zone} className="min-w-0">
-                      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[14px] leading-(--ds-lh-14) text-text sm:min-h-9">
-                        <input type="checkbox" className="size-4 shrink-0 accent-accent" checked={picked.has(zone)} onChange={event => pick([zone], event.target.checked)} />
-                        <span className="min-w-0 wrap-anywhere">
-                          <Bdi className="font-mono text-[13px]">{zone}</Bdi>
-                          {row && <span className="text-[13px] text-text-2"> — {stateLabel(locale, row.state)} ({formatNumber(row.changes, locale)})</span>}
-                        </span>
-                      </label>
-                    </li>
-                  )
-                })}
-              </ul>
-            </ScrollRegion>
-          )}
-        </fieldset>
+            )}
+          </Field>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[14px] leading-(--ds-lh-14) font-medium text-text sm:min-h-10">
+            <input
+              type="checkbox"
+              className="size-4 accent-accent"
+              checked={allShown}
+              disabled={busy || !shown.length}
+              ref={(box) => { if (box) box.indeterminate = !allShown && shown.some(zone => picked.has(zone)) }}
+              onChange={event => pick(shown, event.target.checked)}
+            />
+            {translate(locale, shown.length < zones.length ? 'xwhmMail.bulk.allShown' : 'xwhmMail.bulk.allZones', { count: formatNumber(shown.length, locale) })}
+          </label>
+        </div>
+        {zones.length === 0 ? (
+          <p className="text-[13px] text-muted">{translate(locale, 'xwhmMail.dnsZones.noDnsZonesFound')}</p>
+        ) : (
+          <ScrollRegion label={title} count={shown.length} query={query} onQuery={setQuery}>
+            <ul className="list-none p-0">
+              {shown.map((zone) => {
+                const row = outcome.get(zone)
+                return (
+                  <li key={zone} className="min-w-0">
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[14px] leading-(--ds-lh-14) text-text sm:min-h-9">
+                      <input type="checkbox" className="size-4 shrink-0 accent-accent" disabled={busy} checked={picked.has(zone)} onChange={event => pick([zone], event.target.checked)} />
+                      <span className="min-w-0 wrap-anywhere">
+                        <Bdi className="font-mono text-[13px]">{zone}</Bdi>
+                        {row && <span className="text-[13px] text-text-2"> — {stateLabel(locale, row.state)} ({formatNumber(row.changes, locale)})</span>}
+                      </span>
+                    </label>
+                  </li>
+                )
+              })}
+            </ul>
+          </ScrollRegion>
+        )}
       </CardBody>
       <CardFooter>
         {preview && (

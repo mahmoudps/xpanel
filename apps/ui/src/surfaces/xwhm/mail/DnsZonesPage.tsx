@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
-import { Columns } from '../../../components/Columns.tsx'
+import { Column, Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -776,53 +776,76 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     </div>
   )
 
-  const toolsTab = (
-    <div className="space-y-6">
-      <BulkTtlCard
-        zones={(toolsData?.zones ?? []).map(item => item.zone)}
-        loading={toolsLoading}
-        onRefresh={() => void loadTools()}
-        onApplied={() => Promise.all([loadTools(), loadZones()])}
+  // From eight zones on their list weighs as much as the three short cards; it then stands beside all of them.
+  const longZoneList = zones.length > 7
+  const ttlCard = (
+    <BulkTtlCard
+      zones={toolsData?.zones.map(item => item.zone) ?? zones.map(item => item.name)}
+      beside={longZoneList}
+      loading={toolsLoading}
+      onRefresh={() => void loadTools()}
+      onApplied={() => Promise.all([loadTools(), loadZones()])}
+    />
+  )
+  const orphanCard = (
+    <Card>
+      <CardHeader
+        title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
+        subtitle={translate(locale, 'xwhmMail.dnsZones.findRemoveDnsZonesWithout')}
       />
-
-      <Columns peers>
-        <Card>
-          <CardHeader
-            title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
-            subtitle={translate(locale, 'xwhmMail.dnsZones.findRemoveDnsZonesWithout')}
-          />
-          <CardBody>
-            {cleanupPreview ? (
-              <div className="space-y-2 text-[13px]">
-                <p className="font-medium text-text">
-                  {translate(locale, 'xwhmMail.dnsZones.orphanedZonesFoundRemovedzonescount', { removedZonesCount: formatNumber(cleanupPreview.removedZones.length, locale) })}
-                </p>
-                {cleanupPreview.removedZones.length > 0 && (
-                  <p className="font-mono text-text-2">
-                    <Bdi>{cleanupPreview.removedZones.join(', ')}</Bdi>
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="text-[13px] text-muted">
-                {translate(locale, 'xwhmMail.dnsZones.runDryrunScanBeforeDeleting')}
+      <CardBody>
+        {cleanupPreview ? (
+          <div className="space-y-2 text-[13px]">
+            <p className="font-medium text-text">
+              {translate(locale, 'xwhmMail.dnsZones.orphanedZonesFoundRemovedzonescount', { removedZonesCount: formatNumber(cleanupPreview.removedZones.length, locale) })}
+            </p>
+            {cleanupPreview.removedZones.length > 0 && (
+              <p className="font-mono text-text-2">
+                <Bdi>{cleanupPreview.removedZones.join(', ')}</Bdi>
               </p>
             )}
-          </CardBody>
-          <CardFooter>
-            <Button variant="secondary" onClick={() => void runCleanup(true)}>
-              {translate(locale, 'xwhmMail.dnsZones.scanDryRun')}
-            </Button>
-            {cleanupPreview && cleanupPreview.removedZones.length > 0 && (
-              <Button variant="danger" onClick={() => void runCleanup(false)}>
-                {translate(locale, 'xwhmMail.dnsZones.deleteOrphanedZones')}
-              </Button>
-            )}
-          </CardFooter>
-        </Card>
-        <HostnameRecordCard onSaved={loadZones} />
-        <ZoneCatalogCard />
-      </Columns>
+          </div>
+        ) : (
+          <p className="text-[13px] text-muted">
+            {translate(locale, 'xwhmMail.dnsZones.runDryrunScanBeforeDeleting')}
+          </p>
+        )}
+      </CardBody>
+      <CardFooter>
+        <Button variant="secondary" onClick={() => void runCleanup(true)}>
+          {translate(locale, 'xwhmMail.dnsZones.scanDryRun')}
+        </Button>
+        {cleanupPreview && cleanupPreview.removedZones.length > 0 && (
+          <Button variant="danger" onClick={() => void runCleanup(false)}>
+            {translate(locale, 'xwhmMail.dnsZones.deleteOrphanedZones')}
+          </Button>
+        )}
+      </CardFooter>
+    </Card>
+  )
+  const toolsTab = (
+    <div className="space-y-6">
+      {longZoneList ? (
+        <Columns>
+          {ttlCard}
+          <Column>
+            {orphanCard}
+            <HostnameRecordCard onSaved={loadZones} />
+            <ZoneCatalogCard />
+          </Column>
+        </Columns>
+      ) : (
+        <Columns>
+          <Column>
+            {ttlCard}
+            {orphanCard}
+          </Column>
+          <Column>
+            <HostnameRecordCard onSaved={loadZones} />
+            <ZoneCatalogCard />
+          </Column>
+        </Columns>
+      )}
 
       <Card>
         <CardHeader
