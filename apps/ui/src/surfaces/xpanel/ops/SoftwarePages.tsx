@@ -14,7 +14,8 @@ import {
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { apiGet, apiPost, apiPut, apiPatch } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { isPhpSizeAbove } from '../../../lib/form-rules.ts'
+import { formatBytes, formatMib, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
@@ -23,7 +24,7 @@ import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { CodeBlock, Form } from '../../../components/index.ts'
+import { CodeBlock, Form, useForm } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -141,6 +142,8 @@ interface AccountPhpIniView {
   readonly domainName: string
   readonly version: string
   readonly ini: Readonly<Record<string, string>>
+  /** The server's largest upload to a site, in MiB. */
+  readonly clientMaxBodyMb: number
   readonly previewText: string
 }
 
@@ -154,6 +157,8 @@ const PHP_INI_KEYS = [
   'display_errors',
   'date.timezone',
 ] as const
+
+const UPLOAD_INI_KEYS: readonly string[] = ['upload_max_filesize', 'post_max_size']
 
 export function PhpPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
@@ -191,7 +196,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
       for (const k of PHP_INI_KEYS) {
         ini[k] = res.ini[k] ?? ''
       }
-      return { ini, previewText: res.previewText }
+      return { ini, uploadMb: res.clientMaxBodyMb, previewText: res.previewText }
     },
     { deps: [domainId] },
   )
@@ -199,6 +204,20 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
   const iniForm = useLiveForm(iniData?.ini ?? null, {} as Record<string, string>)
   const iniValues = iniForm.values
   const setIniValues = iniForm.setValues
+  const iniCheck = useForm()
+  const uploadMb = iniData?.uploadMb
+  const uploadLimit = uploadMb === undefined ? '' : formatMib(uploadMb, locale)
+  // A site's own upload size: what bounds it, and what the server would refuse.
+  const uploadField = (key: string) => {
+    if (uploadMb === undefined || !UPLOAD_INI_KEYS.includes(key)) return {}
+    const most = translate(locale, 'xpanelOps.software.uploadUpToServerLimit', { limit: uploadLimit })
+    return {
+      hint: isPhpSizeAbove(iniData?.ini[key] ?? '', uploadMb)
+        ? translate(locale, 'xpanelOps.software.uploadRunsAtServerLimit', { limit: uploadLimit })
+        : most,
+      problem: isPhpSizeAbove(iniValues[key] ?? '', uploadMb) ? most : null,
+    }
+  }
   const previewText = preview?.domainId === domainId ? preview.text : (iniData?.previewText ?? '')
   const setPreviewText = (text: string) => setPreview({ domainId, text })
 
@@ -300,7 +319,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
             </CardBody>
           </Card>
 
-          <Card>
+          <Card form={iniCheck}>
             <CardHeader
               title={translate(locale, 'xpanelOps.software.phpIniDirectives')}
               subtitle={translate(locale, 'xpanelOps.software.leaveEmptyInheritServerDefaults')}
@@ -309,11 +328,12 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
               <LiveFormNotice form={iniForm} />
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {PHP_INI_KEYS.map((key) => (
-                  <Field key={key} label={key}>
+                  <Field key={key} label={key} name={key} {...uploadField(key)}>
                     {({ id }) => (
                       <Input
                         id={id}
                         value={iniValues[key] ?? ''}
+                        placeholder={uploadMb !== undefined && UPLOAD_INI_KEYS.includes(key) ? `${uploadMb}M` : undefined}
                         onChange={(e) => setIniValues(prev => ({ ...prev, [key]: e.target.value }))}
                         technicalLtr
                       />
@@ -326,13 +346,14 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                   variant="secondary"
                   loading={savingIni}
                   onClick={async () => {
-                    if (!domainId) return
+                    if (!domainId || !iniCheck.check()) return
                     setSavingIni(true)
                     try {
                       const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/preview', { domainId, ini: iniValues })
                       setPreviewText(res.previewText)
                       pushToast({ title: translate(locale, 'xpanelOps.software.previewUpdated'), tone: 'info' })
                     } catch (err) {
+                      if (iniCheck.refuse(err)) return
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
                       setSavingIni(false)
@@ -345,7 +366,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                   variant="primary"
                   loading={savingIni}
                   onClick={async () => {
-                    if (!domainId) return
+                    if (!domainId || !iniCheck.check()) return
                     setSavingIni(true)
                     try {
                       const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/apply', { domainId, ini: iniValues })
@@ -354,6 +375,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       pushToast({ title: translate(locale, 'xpanelOps.software.phpIniApplied'), tone: 'ok' })
                       await reloadDomains()
                     } catch (err) {
+                      if (iniCheck.refuse(err)) return
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
                       setSavingIni(false)

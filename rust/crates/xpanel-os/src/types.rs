@@ -597,6 +597,8 @@ pub struct WebIncludes {
 #[serde(rename_all = "camelCase")]
 pub struct ServerWebSettings {
     pub timeout_sec: u64,
+    /// The largest upload to a site, in MiB: nginx, the web engine behind it and every PHP pool
+    /// take it from here.
     pub client_max_body_mb: u64,
     pub tls_protocols: Vec<TlsProtocol>,
     pub tls_ciphers: String,
@@ -778,8 +780,6 @@ pub struct WafSitePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conn_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_body_mb: Option<Limit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modsecurity: Option<bool>,
 }
 
@@ -794,8 +794,6 @@ pub struct EdgeExtras {
     pub trusted_proxies: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub real_ip_header: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_max_body_mb: Option<Limit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_cache_max_mb: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

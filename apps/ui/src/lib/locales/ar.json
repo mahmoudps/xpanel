@@ -51,7 +51,9 @@
       "hours": "{count} س",
       "minutes": "{count} د",
       "seconds": "{count} ث"
-    }
+    },
+    "largestUpload": "الحد الأقصى للرفع إلى الموقع",
+    "changeOnWebServer": "غيّره في خادم الويب"
   },
   "shell": {
     "technologyBy": "تقنية من",

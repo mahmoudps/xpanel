@@ -28,13 +28,13 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import { LargestUpload } from '../LargestUpload.tsx'
 import { WafVendors } from './WafVendors.tsx'
 import './messages.ts'
 
 interface SecWafPolicy {
   readonly requestsPerSecond: number | null
   readonly burst: number | null
-  readonly maxBodyMb: number | null
   readonly deniedResponse: 403 | 444
   readonly denyIps: readonly string[]
   readonly denyPaths: readonly string[]
@@ -55,6 +55,8 @@ interface WafResponse {
   readonly state: 'default' | 'saved' | 'invalid'
   readonly revision: string
   readonly policy: SecWafPolicy | null
+  /** The web server's setting, shown here read-only. */
+  readonly clientMaxBodyMb: number
   readonly observation?: SecWafObservation | null
 }
 
@@ -105,7 +107,6 @@ export function WafPage(props: WorkspacePageProps) {
       modsecurity: p ? p.modsecurity : true,
       reqPerSec: p && p.requestsPerSecond !== null ? String(p.requestsPerSecond) : '',
       burst: p && p.burst !== null ? String(p.burst) : '',
-      maxBodyMb: p ? (p.maxBodyMb === null ? '' : String(p.maxBodyMb)) : '128',
       deniedResponse: p ? (String(p.deniedResponse) as '403' | '444') : '403',
       denyIpsText: p ? joinLineList(p.denyIps) : '',
       denyPathsText: p ? joinLineList(p.denyPaths) : '',
@@ -117,19 +118,17 @@ export function WafPage(props: WorkspacePageProps) {
     modsecurity: true,
     reqPerSec: '',
     burst: '',
-    maxBodyMb: '128',
     deniedResponse: '403' as '403' | '444',
     denyIpsText: '',
     denyPathsText: '',
     denyUaText: '',
     revision: '',
   })
-  const { modsecurity, reqPerSec, burst, maxBodyMb, deniedResponse, denyIpsText, denyPathsText, denyUaText } =
+  const { modsecurity, reqPerSec, burst, deniedResponse, denyIpsText, denyPathsText, denyUaText } =
     wafForm.values
   const setModsecurity = (value: boolean) => wafForm.set('modsecurity', value)
   const setReqPerSec = (value: string) => wafForm.set('reqPerSec', value)
   const setBurst = (value: string) => wafForm.set('burst', value)
-  const setMaxBodyMb = (value: string) => wafForm.set('maxBodyMb', value)
   const setDeniedResponse = (value: '403' | '444') => wafForm.set('deniedResponse', value)
   const setDenyIpsText = (value: string) => wafForm.set('denyIpsText', value)
   const setDenyPathsText = (value: string) => wafForm.set('denyPathsText', value)
@@ -166,7 +165,6 @@ export function WafPage(props: WorkspacePageProps) {
         policy: {
           requestsPerSecond: rps,
           burst: bst,
-          maxBodyMb: maxBodyMb.trim() ? Number(maxBodyMb) : null,
           deniedResponse: Number(deniedResponse) as 403 | 444,
           denyIps: parseLineList(denyIpsText),
           denyPaths: parseLineList(denyPathsText),
@@ -474,17 +472,7 @@ export function WafPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={t('xwhmSecurity.waf.maxRequestBodyMib')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="number"
-                              value={maxBodyMb}
-                              onChange={(e) => setMaxBodyMb(e.target.value)}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
+                        <LargestUpload mb={wafResp?.clientMaxBodyMb} />
                         <Field label={t('xwhmSecurity.waf.deniedHttpStatus')}>
                           {({ id }) => (
                             <Select

@@ -4056,6 +4056,7 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
     crate::job_progress::phase("read-archive");
     let mut read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
     db_names::settle(&mut read, server)?;
+    php_directives::note_large_uploads(&mut read, server.upload_mb);
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )

@@ -1628,7 +1628,6 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
         json!({
             "requestsPerSecond": rec.policy.requests_per_second,
             "burst": rec.policy.burst,
-            "maxBodyMb": rec.policy.max_body_mb,
             "deniedResponse": rec.policy.denied_response,
             "modsecurity": rec.policy.modsecurity,
             "lists": {
@@ -1640,6 +1639,7 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
     });
     Ok(json!({
         "server": server_view,
+        "clientMaxBodyMb": crate::server_settings::largest_upload_mb(store)?,
         "revision": revision,
         "domains": domains,
     }))

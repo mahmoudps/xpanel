@@ -123,7 +123,7 @@ export interface FactItem {
 
 export function FactGrid({ items }: { readonly items: readonly FactItem[] }) {
   return (
-    <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[800px]/page:grid-cols-4">
       {items.map((item) => (
         <div key={item.id} className="flex flex-col gap-2 min-w-0 rounded-control border border-line bg-subtle px-4 py-3">
           <dt className="text-[12px] leading-[18px] font-semibold text-muted">{item.label}</dt>

@@ -202,7 +202,6 @@ pub fn render_nginx(view: &HostView) -> String {
         ),
         format!("    root {};", view.root),
         "    index index.php;".to_owned(),
-        "    client_max_body_size 64m;".to_owned(),
     ]);
     if !access.public_access {
         lines
@@ -228,7 +227,8 @@ pub fn render_nginx(view: &HostView) -> String {
     lines.join("\n")
 }
 
-pub fn render_fpm(profile: &XpanelOsProfile) -> String {
+/// An import takes files as large as a site may upload.
+pub fn render_fpm(profile: &XpanelOsProfile, upload_mb: u64) -> String {
     let web = &profile.paths.apache_user;
     let nginx = &profile.paths.nginx_user;
     [
@@ -252,6 +252,8 @@ pub fn render_fpm(profile: &XpanelOsProfile) -> String {
         "pm.max_requests = 200".to_owned(),
         "security.limit_extensions = .php".to_owned(),
         "php_admin_value[memory_limit] = 128M".to_owned(),
+        format!("php_admin_value[post_max_size] = {upload_mb}M"),
+        format!("php_admin_value[upload_max_filesize] = {upload_mb}M"),
         "php_admin_flag[expose_php] = off".to_owned(),
         String::new(),
     ]
@@ -422,6 +424,7 @@ fn root_file(
 pub fn compile(
     profile: &XpanelOsProfile,
     view: &HostView,
+    upload_mb: u64,
 ) -> (Vec<RenderedConfigFile>, Vec<HostAction>, Vec<HostAction>) {
     let mut files = vec![
         root_file(
@@ -430,7 +433,7 @@ pub fn compile(
             0o644,
             "root",
         ),
-        root_file(FPM_CONF, render_fpm(profile), 0o644, "root"),
+        root_file(FPM_CONF, render_fpm(profile, upload_mb), 0o644, "root"),
         root_file(
             format!("{}/{UNIT}", profile.paths.systemd_dir),
             render_unit(&view.binary),
@@ -1333,7 +1336,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
         assert!(nginx.contains("    listen 8009 ssl;\n"));
         assert!(!nginx.contains("deny all;"));
         assert!(nginx.contains(&format!("auth_basic_user_file {HTPASSWD};")));
-        let (files, pre, post) = compile(&profile, &view);
+        assert!(
+            !nginx.contains("client_max_body_size"),
+            "the http block's applies"
+        );
+        let (files, pre, post) = compile(&profile, &view, 256);
+        let pool = &files.iter().find(|f| f.path == FPM_CONF).unwrap().content;
+        assert!(pool.contains("php_admin_value[post_max_size] = 256M\n"));
+        assert!(pool.contains("php_admin_value[upload_max_filesize] = 256M\n"));
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert!(paths.contains(&SIGNON_CONFIG_PATH));
         assert!(paths.contains(&"/usr/share/phpmyadmin/xpanel-signon.php"));
@@ -1355,7 +1365,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
         };
         assert!(render_nginx(&private).contains("    deny all;\n"));
         assert!(
-            compile(&profile, &private)
+            compile(&profile, &private, 256)
                 .0
                 .iter()
                 .all(|f| f.path != SIGNON_CONFIG_PATH)

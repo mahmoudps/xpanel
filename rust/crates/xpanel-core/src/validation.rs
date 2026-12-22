@@ -17,6 +17,11 @@ use time::Date;
 use url::Url;
 
 pub const MAX_PATH: usize = 4096;
+/// The highest value of the largest upload to a site, in MiB.
+pub const MAX_UPLOAD_MB: u64 = 10_240;
+/// The PHP settings that bound an upload, the whole request first: a file is part of it, so its
+/// size is never the larger one.
+pub const UPLOAD_SIZE_DIRECTIVES: [&str; 2] = ["post_max_size", "upload_max_filesize"];
 pub const RAW_DOMAIN_INPUT_MAX: usize = 1024;
 pub const MIN_ARGON2_MEMORY_KIB: u64 = 65_536;
 

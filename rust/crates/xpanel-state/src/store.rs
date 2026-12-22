@@ -10,6 +10,7 @@ use nix::unistd::{Uid, User};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
+use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
 use xpanel_core::{Account, AccountStatus, DomainKind, ErrorCode, Id, Limit, Result, XpanelError};
 
 use crate::atomic::{
@@ -38,10 +39,11 @@ use crate::types::{
     PanelTemporaryLogins, Plan, PlanPatch, PostgresqlUser, PrimaryRename, Reseller,
     ResellerAclList, ResellerPatch, ResellerUsage, SecCompilerAccessPolicy, SecFloodPolicy,
     SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
-    ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord, SignInPolicyView,
-    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
-    StoredPostgresqlUser, StoredReseller, StoredResellerOversell, StoredServerSettings,
-    StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState, WebExtrasConfig,
+    ServerWebSettings, ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord,
+    SignInPolicyView, StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser,
+    StoredFirewallState, StoredPostgresqlUser, StoredReseller, StoredResellerOversell,
+    StoredServerSettings, StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState,
+    WebExtrasConfig,
 };
 use crate::validate::{
     MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_cap_available,
@@ -49,19 +51,20 @@ use crate::validate::{
     assert_line, assert_mariadb_name, assert_mariadb_user_name, assert_name,
     assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
     assert_sha256_hex, checksum_state_tree, db_user_name, effective_plan, format_short_reference,
-    mariadb_name_keeps, panel_config_revision, parse_service_login, reseller_policy, sum_limits,
-    validate_account_file, validate_certificate_file, validate_cron_job, validate_database_file,
-    validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
-    validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
-    validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config, validate_new_plan,
-    validate_panel_branding_fields, validate_panel_branding_record, validate_panel_gate_policy,
-    validate_panel_settings_fields, validate_panel_settings_record,
-    validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
-    validate_postgresql_user_file, validate_reseller_acl_list, validate_sec_compiler_access_policy,
-    validate_sec_panel_access_policy, validate_sec_record, validate_sec_waf_policy,
-    validate_sec_waf_sites, validate_server_settings, validate_service_user_file,
-    validate_sign_in_policy, validate_stored_firewall_state, validate_stored_flood_policy,
-    validate_stored_reseller, validate_stored_server, validate_uid_allocator, validate_username,
+    mariadb_name_keeps, panel_config_revision, parse_service_login, refuse_server_upload_sizes,
+    reseller_policy, sum_limits, validate_account_file, validate_certificate_file,
+    validate_cron_job, validate_database_file, validate_database_user_file, validate_dns_zone_file,
+    validate_domain_custom_config, validate_domain_file, validate_domain_name,
+    validate_feature_keys, validate_feature_list, validate_ip_pool, validate_ipv6_ranges,
+    validate_mail_ip_config, validate_new_plan, validate_panel_branding_fields,
+    validate_panel_branding_record, validate_panel_gate_policy, validate_panel_settings_fields,
+    validate_panel_settings_record, validate_panel_temporary_logins, validate_plan,
+    validate_postgresql_database_file, validate_postgresql_user_file, validate_reseller_acl_list,
+    validate_sec_compiler_access_policy, validate_sec_panel_access_policy, validate_sec_record,
+    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
+    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
+    validate_stored_flood_policy, validate_stored_reseller, validate_stored_server,
+    validate_uid_allocator, validate_username,
 };
 use crate::{
     DesiredStateStore, MutationOptions, StateAuthorityMetadata, StateStoreConfig, WriterLease,
@@ -895,6 +898,11 @@ impl StateStore {
     ) -> Result<StoredServerSettings> {
         let valid_settings = validate_server_settings(settings, false)?;
         let existing = self.get_server_settings()?;
+        if existing.as_ref().map(|e| &e.settings.php_ini) != Some(&valid_settings.php_ini) {
+            for ini in valid_settings.php_ini.iter().flat_map(BTreeMap::values) {
+                refuse_server_upload_sizes(ini)?;
+            }
+        }
         let completed_at = match setup_completed_at {
             Some(ts) => Some(parse_iso_utc(&ts, "setupCompletedAt")?),
             None => existing.and_then(|e| e.setup_completed_at),
@@ -989,6 +997,76 @@ impl StateStore {
             Ok(())
         })?;
         Ok(updates.len())
+    }
+
+    /// The largest upload to a site is one setting, `clientMaxBodyMb` of the web server. nginx took
+    /// it from the firewall's `maxBodyMb` before, so a saved one becomes the setting (no limit
+    /// becomes the highest), and the server's php.ini values lose the two sizes PHP now takes from
+    /// it. The replaced values stay in a backup. `default_web` completes a server that never saved
+    /// its web server settings. A server that is not set up yet serves no site and has no settings
+    /// to hold the value: it stays in the firewall's file until a later start finds them. Returns
+    /// whether anything changed.
+    pub fn migrate_upload_limit(&self, default_web: &ServerWebSettings) -> Result<bool> {
+        let revision = self.authority()?.revision;
+        let waf_rel = paths::server_file("sec-waf.json");
+        let server_rel = paths::server_record(paths::ServerRecord::Settings);
+        let mut waf: Option<serde_json::Value> = read_json_if_exists(&self.path_for(&waf_rel)?)?;
+        let Some(mut server): Option<StoredServerSettings> =
+            read_json_if_exists(&self.path_for(&server_rel)?)?
+        else {
+            return Ok(false);
+        };
+
+        let from_waf = waf
+            .as_mut()
+            .and_then(|w| w.pointer_mut("/policy")?.as_object_mut())
+            .and_then(|policy| policy.remove("maxBodyMb"));
+        let mut php_ini: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        for (version, ini) in server.settings.php_ini.iter_mut().flatten() {
+            for key in UPLOAD_SIZE_DIRECTIVES {
+                if let Some(value) = ini.remove(key) {
+                    let values = php_ini.entry(version.clone()).or_default();
+                    values.insert(key.to_owned(), value);
+                }
+            }
+        }
+        if from_waf.is_none() && php_ini.is_empty() {
+            return Ok(false);
+        }
+        let waf = waf.filter(|_| from_waf.is_some());
+
+        let replaced = serde_json::json!({
+            "maxBodyMb": from_waf,
+            "clientMaxBodyMb": server.settings.web.as_ref().map(|w| w.client_max_body_mb),
+            "phpIni": php_ini,
+        });
+        if let Some(mb) = from_waf {
+            let web = server
+                .settings
+                .web
+                .get_or_insert_with(|| default_web.clone());
+            web.client_max_body_mb = mb
+                .as_u64()
+                .filter(|mb| *mb > 0)
+                .map_or(MAX_UPLOAD_MB, |mb| mb.min(MAX_UPLOAD_MB));
+        }
+        server.updated_at = now_iso_utc();
+        let backup = paths::upload_limit_backup(&Uuid::new_v4().to_string());
+        let opts = MutationOptions {
+            expected_revision: Some(revision),
+            ..Default::default()
+        };
+        self.run_locked_mutation_value("migrate-upload-limit", &opts, |lease| {
+            let mut prior = vec![server_rel.as_str()];
+            prior.extend(waf.is_some().then_some(waf_rel.as_str()));
+            lease.record_intent("migrate-upload-limit", vec![backup.clone()], &prior)?;
+            lease.write_state_json(&self.path_for(&backup)?, &replaced, 0o600)?;
+            if let Some(waf) = &waf {
+                lease.write_state_json(&self.path_for(&waf_rel)?, waf, 0o600)?;
+            }
+            lease.write_state_json(&self.path_for(&server_rel)?, &server, 0o600)
+        })?;
+        Ok(true)
     }
 
     pub fn list_feature_lists(&self, owner_id: Option<Option<&str>>) -> Result<Vec<FeatureList>> {

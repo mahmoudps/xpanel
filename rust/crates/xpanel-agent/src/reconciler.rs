@@ -3079,7 +3079,10 @@ mod tests {
                         max_requests: 1000,
                         process_idle_timeout_sec: 20,
                     }),
-                    web: None,
+                    web: Some(xpanel_os::ServerWebSettings {
+                        client_max_body_mb: 64,
+                        ..Default::default()
+                    }),
                     ssh: None,
                     ftp: None,
                     edge: None,
@@ -3148,7 +3151,10 @@ mod tests {
                         handler: PhpHandler::Fpm,
                         version: "8.3".to_string(),
                         fpm: xpanel_os::FpmSettings::default(),
-                        ini: BTreeMap::new(),
+                        ini: BTreeMap::from([(
+                            "upload_max_filesize".to_string(),
+                            "32M".to_string(),
+                        )]),
                     }),
                     wildcard: false,
                     certificate_id: Some(cert_id.clone()),
@@ -3176,7 +3182,10 @@ mod tests {
                         handler: PhpHandler::Fpm,
                         version: "8.3".to_string(),
                         fpm: xpanel_os::FpmSettings::default(),
-                        ini: BTreeMap::new(),
+                        ini: BTreeMap::from([(
+                            "post_max_size".to_string(),
+                            "512M".to_string(),
+                        )]),
                     }),
                     wildcard: false,
                     certificate_id: None,
@@ -3315,7 +3324,7 @@ mod tests {
         fs::create_dir_all(state_root.join("server")).unwrap();
         fs::write(
             state_root.join("server/sec-waf.json"),
-            r#"{"version":1,"updatedAt":"2026-12-16T00:00:00Z","policy":{"requestsPerSecond":20,"burst":40,"maxBodyMb":64,"deniedResponse":444,"denyIps":["198.51.100.0/24"],"denyPaths":["^/wp-login\\.php$"],"denyUserAgents":["sqlmap"],"modsecurity":true}}"#,
+            r#"{"version":1,"updatedAt":"2026-12-16T00:00:00Z","policy":{"requestsPerSecond":20,"burst":40,"deniedResponse":444,"denyIps":["198.51.100.0/24"],"denyPaths":["^/wp-login\\.php$"],"denyUserAgents":["sqlmap"],"modsecurity":true}}"#,
         )
         .unwrap();
         fs::write(
@@ -3391,7 +3400,7 @@ mod tests {
         assert!(main.content.contains("sqlmap"));
         for user in ["alice", "bob"] {
             assert!(site(user).contains("if ($xpanel_waf_deny_ip) { return 444; }"));
-            assert!(site(user).contains("client_max_body_size 64m;"));
+            assert!(!site(user).contains("client_max_body_size"));
             assert!(site(user).contains("burst=40 nodelay;"));
         }
         assert!(
@@ -3400,6 +3409,34 @@ mod tests {
                 .iter()
                 .any(|t| t.argv.iter().any(|a| a == "-t") && t.argv[0].ends_with("nginx"))
         );
+        // One upload limit: nginx holds it once, and every pool both PHP sizes within it.
+        assert_eq!(main.content.matches("client_max_body_size").count(), 1);
+        assert!(main.content.contains("client_max_body_size 64m;"));
+        let elsewhere = compiled.files.iter().filter(|f| {
+            f.path != main.path
+                && f.path.contains("nginx")
+                && f.content.contains("client_max_body_size")
+        });
+        assert_eq!(
+            elsewhere.map(|f| &f.path).collect::<Vec<_>>(),
+            Vec::<&String>::new()
+        );
+        for (user, upload, post) in [("alice", "32M", "64M"), ("bob", "64M", "64M")] {
+            let path = format!("/etc/xpanel/accounts/{user}/php-fpm/8.3.pool.conf");
+            let pool = &compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap()
+                .content;
+            for (key, value) in [("upload_max_filesize", upload), ("post_max_size", post)] {
+                assert_eq!(pool.matches(key).count(), 1, "{pool}");
+                assert!(
+                    pool.contains(&format!("php_value[{key}] = {value}\n")),
+                    "{pool}"
+                );
+            }
+        }
         // ModSecurity is rendered only where the nginx module and an engine config exist.
         let paths = crate::waf::modsec_paths(xpanel_core::OsFamily::Debian);
         let present = |p: &str| std::path::Path::new(p).is_file();

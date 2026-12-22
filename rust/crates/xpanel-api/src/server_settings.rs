@@ -44,6 +44,16 @@ pub(crate) fn get(store: &StateStore) -> Result<Value> {
     }))
 }
 
+/// The largest upload to a site, in MiB, as every layer applies it: the web server's
+/// `clientMaxBodyMb`. Pages that only show it read it here.
+pub(crate) fn largest_upload_mb(store: &StateStore) -> Result<u64> {
+    let web = store.get_server_settings()?.and_then(|s| s.settings.web);
+    Ok(web.map_or_else(
+        || xpanel_os::ServerWebSettings::default().client_max_body_mb,
+        |w| w.client_max_body_mb,
+    ))
+}
+
 /// `PUT /api/server/settings`: the settings object, plus `markSetupComplete` (default true).
 pub(crate) fn put(store: &StateStore, body: &Value, opts: &MutationOptions) -> Result<Value> {
     let mut input: Map<String, Value> = body.as_object().cloned().ok_or_else(|| {

@@ -806,8 +806,8 @@ pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> 
     };
     lines.extend([
         format!("SecRuleEngine {engine}"),
-        // nginx holds the upload limit of each site. The packaged limit would refuse every larger
-        // body; now the engine reads that much of it and lets the rest pass.
+        // nginx holds the upload limit. The packaged limit would refuse every larger body; now the
+        // engine reads that much of it and lets the rest pass.
         "SecRequestBodyLimitAction ProcessPartial".to_string(),
         // The packaged setting reports this server to the ModSecurity project.
         "SecStatusEngine Off".to_string(),
@@ -892,7 +892,6 @@ pub struct WafSiteRender {
 pub fn render_waf_site(
     site_name: &str,
     policy: Option<&WafSitePolicy>,
-    default_body_mb: Limit,
     modsecurity_present: bool,
     deny_status: u16,
 ) -> Result<WafSiteRender> {
@@ -911,13 +910,7 @@ pub fn render_waf_site(
         format!("if ($xpanel_waf_deny_path) {{ return {deny_status}; }}"),
     ];
     let mut http = Vec::new();
-    let enabled = p.enabled != Some(false);
-    let body = if enabled {
-        p.max_body_mb.unwrap_or(default_body_mb)
-    } else {
-        default_body_mb
-    };
-    if enabled {
+    if p.enabled != Some(false) {
         let id = site_zone_id(site_name);
         for ip in unique_cidrs("denied IP", &p.deny_ips)? {
             server.push(format!("deny {ip};"));
@@ -983,20 +976,6 @@ pub fn render_waf_site(
             server.push(format!("limit_conn xpw_c_{id} {conn};"));
         }
     }
-    let body_size = match body {
-        Limit::Unlimited => "0".to_string(),
-        Limit::Bounded(mb) => {
-            if !(1..=102_400).contains(&mb) {
-                return Err(invalid(
-                    "client_max_body_size (MB)",
-                    &mb.to_string(),
-                    "must be within 1..102400",
-                ));
-            }
-            format!("{mb}m")
-        }
-    };
-    server.push(format!("client_max_body_size {body_size};"));
     if modsecurity_present && p.modsecurity != Some(false) {
         server.push("modsecurity on;".to_string());
     }
@@ -2653,12 +2632,10 @@ pub fn render_nginx_site(
     let mut parts = Vec::new();
     for (idx, g) in groups.iter().enumerate() {
         let name = &g.main.name;
-        let default_body_mb = e.client_max_body_mb.unwrap_or(Limit::Bounded(128));
         let deny_status = e.waf.as_ref().and_then(|w| w.deny_status).unwrap_or(403);
         let waf = render_waf_site(
             name,
             opts.waf.get(name),
-            default_body_mb,
             e.modsecurity.is_some(),
             deny_status,
         )?;
@@ -3013,8 +2990,7 @@ mod traffic_limit_tests {
                 }),
                 ..Default::default()
             };
-            let site = render_waf_site("example.test", Some(&policy), Limit::Unlimited, false, 403)
-                .unwrap();
+            let site = render_waf_site("example.test", Some(&policy), false, 403).unwrap();
             let id = site_zone_id("example.test");
             assert!(
                 site.server
@@ -3052,7 +3028,7 @@ mod modsecurity_tests {
                 modsecurity: choice,
                 ..Default::default()
             };
-            render_waf_site("a.test", Some(&policy), Limit::Unlimited, present, 403)
+            render_waf_site("a.test", Some(&policy), present, 403)
                 .unwrap()
                 .server
                 .contains(&"modsecurity on;".to_owned())

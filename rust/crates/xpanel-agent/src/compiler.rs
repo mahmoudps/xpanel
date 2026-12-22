@@ -22,6 +22,7 @@ use xpanel_os::types::{
     AccountRenderExt, Certificate, CertificateSource, Domain, HostAction as OsHostAction,
     ServerSettings, XpanelOsProfile,
 };
+use xpanel_os::validate::{assert_web_directives, limit_upload_sizes};
 use xpanel_os::web::{
     NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_LIMITS_DROPIN, NGINX_PANEL_ACCESS_LOG,
     NginxSiteOptions, PanelRedirect, PanelTlsPolicy, account_probe_paths, default_site_file,
@@ -4382,6 +4383,13 @@ kernel.kptr_restrict = 2\n",
         .server
         .as_ref()
         .map(|s| to_os_server_settings(&s.settings));
+    // The largest upload to a site: nginx, the web engine and every PHP pool hold this one value.
+    let upload_mb = server_settings
+        .as_ref()
+        .map(assert_web_directives)
+        .transpose()?
+        .unwrap_or_default()
+        .client_max_body_mb;
     let network = read_server_network(state_root)?;
     let role_on = |role: &str| {
         network
@@ -4681,7 +4689,8 @@ server {{\n\
         });
         let mut firewall_ports = crate::panel_binding::saved_firewall_ports()?;
         if let Some(view) = &phpmyadmin {
-            let (pma_files, pma_pre, pma_post) = crate::phpmyadmin::compile(&os_prof, view);
+            let (pma_files, pma_pre, pma_post) =
+                crate::phpmyadmin::compile(&os_prof, view, upload_mb);
             files.extend(pma_files);
             pre_actions.extend(pma_pre);
             post_actions.extend(pma_post);
@@ -4994,6 +5003,7 @@ server {{\n\
                 if let Some(engine) = engine {
                     dom.php.handler = served_php_handler(engine, dom.php.handler);
                 }
+                limit_upload_sizes(&mut dom.php.ini, upload_mb);
                 dom
             })
             .collect();

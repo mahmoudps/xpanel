@@ -15,6 +15,7 @@ import {
   StatusBadge,
   Switch,
   Tabs,
+  useForm,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -141,6 +142,7 @@ export function WebServerPage(props: WorkspacePageProps) {
 
   const [tab, setTab] = useState<'engine' | 'directives' | 'stack'>('engine')
   const [saving, setSaving] = useState(false)
+  const edgeCheck = useForm()
 
   const { data, loading, error, reload: loadData } = useLiveResource(
     async (signal) => {
@@ -271,7 +273,7 @@ export function WebServerPage(props: WorkspacePageProps) {
   const [previewPending, setPreviewPending] = useState(false)
 
   const handleSaveSettings = async () => {
-    if (!settingsResp?.settings) return
+    if (!settingsResp?.settings || !edgeCheck.check()) return
     const protocols: string[] = []
     if (tls12) protocols.push('TLSv1.2')
     if (tls13) protocols.push('TLSv1.3')
@@ -489,7 +491,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                     ]}
                   />
 
-                  <Columns>
+                  <Columns peers>
                     <Card>
                       <CardHeader
                         title={t('xwhmSecurity.webServer.webBackendApacheMpm')}
@@ -570,7 +572,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       )}
                     </Card>
 
-                    <Card>
+                    <Card form={edgeCheck}>
                       <CardHeader
                         title={t('xwhmSecurity.webServer.nginxEdgeTuning')}
                         subtitle={t('xwhmSecurity.webServer.edgeWorkerProcessesConnectionsKeepalive')}
@@ -612,6 +614,24 @@ export function WebServerPage(props: WorkspacePageProps) {
                               )}
                             </Field>
                           </div>
+                          <Field
+                            label={`${t('common.largestUpload')} (MiB)`}
+                            hint={t('xwhmSecurity.webServer.largestUploadSetsNginxPhp')}
+                            required
+                          >
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="number"
+                                min={1}
+                                max={10240}
+                                step={1}
+                                value={clientMaxBodyMb}
+                                onChange={(e) => setClientMaxBodyMb(e.target.value)}
+                                technicalLtr
+                              />
+                            )}
+                          </Field>
                           <Switch
                             checked={multiAccept}
                             onCheckedChange={setMultiAccept}
@@ -649,17 +669,6 @@ export function WebServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={t('xwhmSecurity.webServer.maximumUploadBodyMib')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="number"
-                              value={clientMaxBodyMb}
-                              onChange={(e) => setClientMaxBodyMb(e.target.value)}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <Field label={t('xwhmSecurity.webServer.rlimitMemoryMib')}>
                             {({ id }) => (
@@ -681,6 +690,27 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 value={rlimitCpuSec}
                                 onChange={(e) => setRlimitCpuSec(e.target.value)}
                                 placeholder={t('xwhmSecurity.webServer.unset')}
+                                technicalLtr
+                              />
+                            )}
+                          </Field>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                          <Switch
+                            checked={gzipEnabled}
+                            onCheckedChange={setGzipEnabled}
+                            label={t('xwhmSecurity.webServer.gzipCompression')}
+                          />
+                          <Field label={t('xwhmSecurity.webServer.compressionLevel19')}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="number"
+                                min={1}
+                                max={9}
+                                value={gzipLevel}
+                                onChange={(e) => setGzipLevel(e.target.value)}
+                                disabled={!gzipEnabled}
                                 technicalLtr
                               />
                             )}
@@ -711,27 +741,6 @@ export function WebServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-                          <Switch
-                            checked={gzipEnabled}
-                            onCheckedChange={setGzipEnabled}
-                            label={t('xwhmSecurity.webServer.gzipCompression')}
-                          />
-                          <Field label={t('xwhmSecurity.webServer.compressionLevel19')}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                type="number"
-                                min={1}
-                                max={9}
-                                value={gzipLevel}
-                                onChange={(e) => setGzipLevel(e.target.value)}
-                                disabled={!gzipEnabled}
-                                technicalLtr
-                              />
-                            )}
-                          </Field>
-                        </div>
                       </div>
                     </div>
                   </CardBody>

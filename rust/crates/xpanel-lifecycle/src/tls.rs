@@ -741,7 +741,7 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
         };
 
         let main_block = format!(
-            "server {{\n{listen_port}\n    server_name {host};\n{tls_block}\n    if ($http_host != \"{host}:{port}\") {{ return {mismatch_code}; }}\n    proxy_hide_header X-Content-Type-Options;\n    add_header X-Content-Type-Options nosniff always;\n    add_header Strict-Transport-Security \"max-age=31536000\" always;\n{locations}\n}}\n",
+            "server {{\n{listen_port}\n    server_name {host};\n{tls_block}\n    # The http block's limit is the largest upload to a site; the panel's own uploads keep theirs.\n    client_max_body_size 128m;\n    if ($http_host != \"{host}:{port}\") {{ return {mismatch_code}; }}\n    proxy_hide_header X-Content-Type-Options;\n    add_header X-Content-Type-Options nosniff always;\n    add_header Strict-Transport-Security \"max-age=31536000\" always;\n{locations}\n}}\n",
             host = point.host,
             port = point.port,
         );

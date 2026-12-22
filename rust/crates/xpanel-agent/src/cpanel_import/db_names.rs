@@ -58,6 +58,8 @@ pub struct ServerNames {
     pub mariadb_read: bool,
     /// MariaDB's event scheduler is on, so an imported event fires.
     pub events_run: bool,
+    /// The largest upload to a site, in MiB.
+    pub upload_mb: u64,
 }
 
 impl ServerNames {
@@ -73,6 +75,11 @@ impl ServerNames {
             users: snap.database_users.iter().map(|u| lower(&u.name)).collect(),
             mariadb_read: false,
             events_run: false,
+            upload_mb: snap
+                .server
+                .and_then(|s| s.settings.web)
+                .unwrap_or_default()
+                .client_max_body_mb,
         };
         let names = crate::mariadb_ops::names_held(executor).await;
         let scheduler = crate::mariadb_ops::event_scheduler_on(executor).await;
@@ -247,6 +254,7 @@ mod tests {
             users: set(users),
             mariadb_read: true,
             events_run: true,
+            upload_mb: 128,
         }
     }
 

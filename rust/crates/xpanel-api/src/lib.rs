@@ -4488,11 +4488,9 @@ fn format_sec_record_view<T: serde::Serialize>(
 }
 
 fn build_sec_waf_response(store: &StateStore) -> xpanel_core::Result<Value> {
-    Ok(format_sec_record_view(
-        "waf",
-        store.get_sec_waf()?,
-        SecWafPolicy::default,
-    ))
+    let mut out = format_sec_record_view("waf", store.get_sec_waf()?, SecWafPolicy::default);
+    out["clientMaxBodyMb"] = json!(server_settings::largest_upload_mb(store)?);
+    Ok(out)
 }
 
 fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value> {
@@ -6951,7 +6949,7 @@ fn dispatch_store_mutate(
                 .get("shell")
                 .and_then(|v| serde_json::from_value::<ShellAccess>(v.clone()).ok())
                 .unwrap_or(ShellAccess::None);
-            let php = server_php::named_settings(body, &params["_installedPhp"])?
+            let php = server_php::named_settings(store, body, &params["_installedPhp"])?
                 .unwrap_or_else(|| default_php_settings(store));
             let input = NewAccount {
                 username,
@@ -7735,7 +7733,7 @@ fn dispatch_store_mutate(
             if let Some(u) = &upstream {
                 domain_ops::check_site_upstream(store, &acc.id, u)?;
             }
-            let php = server_php::named_settings(body, &params["_installedPhp"])?
+            let php = server_php::named_settings(store, body, &params["_installedPhp"])?
                 .unwrap_or_else(|| default_php_settings(store));
             let dom = store.create_domain(
                 &NewDomain {
@@ -7814,6 +7812,12 @@ fn dispatch_store_mutate(
                 && php.version != current.php.version
             {
                 server_php::assert_installed(&params["_installedPhp"], &php.version)?;
+            }
+            // So does saving its version while the server's upload limit is lower than its own.
+            if let Some(php) = &patch.php
+                && php.ini != current.php.ini
+            {
+                server_php::check_upload_sizes(store, &php.ini)?;
             }
             let dom = store.update_domain(did, &patch, &opts)?;
             let mut out = domain_workspace_view(store, &dom.account_id)?;
@@ -10737,11 +10741,23 @@ fn dispatch_store_mutate(
                         cur.get("revision").and_then(Value::as_str).unwrap_or(""),
                         "WAF policy changed; reload before saving",
                     )?;
+                    // A setting this policy does not hold is refused, not ignored.
+                    let known = json!(SecWafPolicy::default());
+                    if let Some(extra) =
+                        inner.as_object().into_iter().flatten().find_map(|(k, _)| {
+                            (k != "expectedRevision" && known.get(k).is_none()).then_some(k)
+                        })
+                    {
+                        return Err(XpanelError::new(
+                            ErrorCode::Validation,
+                            format!("unknown field {extra}"),
+                        ));
+                    }
                     let pol: SecWafPolicy = serde_json::from_value(inner).map_err(|e| {
                         XpanelError::new(ErrorCode::Validation, format!("invalid WAF policy: {e}"))
                     })?;
-                    let saved = store.save_sec_waf(&pol)?;
-                    let mut out = format_sec_record_view("waf", Some(saved), SecWafPolicy::default);
+                    store.save_sec_waf(&pol)?;
+                    let mut out = build_sec_waf_response(store)?;
                     if let Some(obj) = out.as_object_mut() {
                         obj.insert(
                             "reconcile".to_owned(),

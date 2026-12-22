@@ -35,6 +35,12 @@ export function isWholeNumber(value: string, min: number, max: number): boolean 
   return /^\d{1,15}$/.test(value.trim()) && Number(value) >= min && Number(value) <= max
 }
 
+/** Whether a php.ini size (`64M`, `1G`) is larger than `mb` MiB; text that is no size is the server's to refuse. */
+export function isPhpSizeAbove(value: string, mb: number): boolean {
+  const size = /^(\d{1,12})([KMG]?)$/i.exec(value.trim())
+  return size !== null && Number(size[1]) * 1024 ** ['', 'K', 'M', 'G'].indexOf(size[2]!.toUpperCase()) > mb * 1024 ** 2
+}
+
 /** A capacity as the API takes it: a whole number or `unlimited`; null for anything else. */
 export function parseLimit(raw: string): number | 'unlimited' | null {
   const value = raw.trim().toLowerCase()

@@ -49,6 +49,7 @@ server/
   plans/<id>.json                      root's plans
   feature-lists/<id>.json              root's feature lists
   feature-list-backups/<id>.json      originals from a feature list conversion
+  upload-limit-backups/<id>.json      values the one upload limit replaced
   zones/<zone>.json                    DNS zones no account owns (the server's host name zone)
   certificates/<id>.json               certificates no account owns
   preferences/<kind>/<principal id>.json   root sign-ins' preferences (ui, personal, admin, favorites, notifications)

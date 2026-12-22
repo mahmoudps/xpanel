@@ -60,8 +60,9 @@ const gated = 'ModSecurity is not installed on this server'
 const waf = (saved: boolean, active: boolean | null) => ({
   state: 'saved',
   revision: 'r',
+  clientMaxBodyMb: 128,
   policy: {
-    requestsPerSecond: null, burst: null, maxBodyMb: null, deniedResponse: 403, denyIps: [], denyPaths: [],
+    requestsPerSecond: null, burst: null, deniedResponse: 403, denyIps: [], denyPaths: [],
     denyUserAgents: [], modsecurity: saved,
   },
   observation: {

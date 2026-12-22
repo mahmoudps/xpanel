@@ -296,6 +296,12 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     if changed > 0 {
         tracing::info!(changed, "feature lists migrated to account feature ids");
     }
+    let default_web = serde_json::to_value(xpanel_os::ServerWebSettings::default())
+        .and_then(serde_json::from_value)
+        .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
+    if xpanel_state::StateStore::from_root(&config.state_root).migrate_upload_limit(&default_web)? {
+        tracing::info!("the firewall's body limit is now the web server's largest upload");
+    }
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
     let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));

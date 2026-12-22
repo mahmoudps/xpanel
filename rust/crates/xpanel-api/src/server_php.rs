@@ -8,12 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use xpanel_core::{ErrorCode, PhpHandler, Result, SiteType, XpanelError};
-use xpanel_os::validate::{PHP_EXCEPTION_FUNCTIONS, assert_php_version, sanitize_php_ini};
-use xpanel_state::validate::panel_config_revision;
+use xpanel_os::validate::{
+    PHP_EXCEPTION_FUNCTIONS, assert_php_version, assert_upload_sizes, limit_upload_sizes,
+    sanitize_php_ini,
+};
+use xpanel_state::validate::{panel_config_revision, refuse_server_upload_sizes};
 use xpanel_state::{
     DomainPatch, FpmSettings, MutationOptions, PhpFunctionException, PhpSettings, ServerSettings,
     StateStore, now_iso_utc,
 };
+
+use crate::server_settings::largest_upload_mb;
 
 const EXCEPTIONS_NAMESPACE: &str = "php-exceptions";
 const POOL_DEFAULTS_NAMESPACE: &str = "php-pool-defaults";
@@ -167,7 +172,11 @@ pub(crate) fn assert_installed(installed: &Value, version: &str) -> Result<()> {
 
 /// The PHP settings a create request names, its version checked against the host's list;
 /// `None` when the request names none.
-pub(crate) fn named_settings(body: &Value, installed: &Value) -> Result<Option<PhpSettings>> {
+pub(crate) fn named_settings(
+    store: &StateStore,
+    body: &Value,
+    installed: &Value,
+) -> Result<Option<PhpSettings>> {
     let Some(php) = body
         .get("php")
         .and_then(|v| serde_json::from_value::<PhpSettings>(v.clone()).ok())
@@ -175,6 +184,7 @@ pub(crate) fn named_settings(body: &Value, installed: &Value) -> Result<Option<P
         return Ok(None);
     };
     assert_installed(installed, &php.version)?;
+    check_upload_sizes(store, &php.ini)?;
     Ok(Some(php))
 }
 
@@ -404,10 +414,13 @@ pub fn exception_revoke(
 
 // --- Server php.ini ----------------------------------------------------------------------------
 
-fn render_ini(version: &str, ini: &BTreeMap<String, String>) -> String {
+/// What a pool gets: the values, and both upload sizes within the server's largest upload.
+fn render_ini(version: &str, ini: &BTreeMap<String, String>, upload_mb: u64) -> String {
     let mut lines = vec![format!(
         "; Managed by xPanel: server php.ini values for PHP {version}, inherited by every pool"
     )];
+    let mut ini = ini.clone();
+    limit_upload_sizes(&mut ini, upload_mb);
     lines.extend(ini.iter().map(|(k, v)| format!("{k} = {v}")));
     lines.join("\n") + "\n"
 }
@@ -437,10 +450,12 @@ pub fn ini_get(store: &StateStore, version: Option<&str>) -> Result<Value> {
     let srv = stored.as_ref().map(|s| &s.settings);
     let version = ini_version(version, &default_version(srv))?;
     let ini = ini_of(srv, &version);
+    let upload_mb = largest_upload_mb(store)?;
     Ok(json!({
         "version": version,
         "ini": ini,
-        "previewText": render_ini(&version, &ini),
+        "clientMaxBodyMb": upload_mb,
+        "previewText": render_ini(&version, &ini, upload_mb),
         "revision": ini_revision(&version, &ini),
         "updatedAt": stored.filter(|_| !ini.is_empty()).map(|s| s.updated_at),
     }))
@@ -472,10 +487,13 @@ pub fn ini_preview(store: &StateStore, body: &Value) -> Result<Value> {
         &default_version(srv.as_ref()),
     )?;
     let ini = requested_ini(obj)?;
+    refuse_server_upload_sizes(&ini)?;
+    let upload_mb = largest_upload_mb(store)?;
     Ok(json!({
         "version": version,
         "ini": ini,
-        "previewText": render_ini(&version, &ini),
+        "clientMaxBodyMb": upload_mb,
+        "previewText": render_ini(&version, &ini, upload_mb),
         "revision": ini_revision(&version, &ini_of(srv.as_ref(), &version)),
         "updatedAt": Value::Null,
     }))
@@ -710,15 +728,26 @@ fn account_php_domain(
         .ok_or_else(|| err(ErrorCode::NotFound, "PHP domain not found for this account"))
 }
 
-fn account_ini_view(domain: &xpanel_state::Domain, shared: &[String]) -> Value {
-    json!({
+fn account_ini_view(
+    store: &StateStore,
+    domain: &xpanel_state::Domain,
+    shared: &[String],
+) -> Result<Value> {
+    let upload_mb = largest_upload_mb(store)?;
+    Ok(json!({
         "domainId": domain.id,
         "domainName": domain.name,
         "version": domain.php.version,
         "ini": domain.php.ini,
-        "previewText": render_ini(&domain.php.version, &domain.php.ini),
+        "clientMaxBodyMb": upload_mb,
+        "previewText": render_ini(&domain.php.version, &domain.php.ini, upload_mb),
         "sharedWith": shared,
-    })
+    }))
+}
+
+/// Refuses a site's own upload size above the server's largest upload.
+pub(crate) fn check_upload_sizes(store: &StateStore, ini: &BTreeMap<String, String>) -> Result<()> {
+    assert_upload_sizes(ini, largest_upload_mb(store)?)
 }
 
 /// Domains of the account on the same PHP version share one pool, so they share its values.
@@ -744,7 +773,7 @@ pub fn account_ini_get(
         .filter(|d| d.id != domain.id)
         .map(|d| d.name)
         .collect();
-    Ok(account_ini_view(&domain, &shared))
+    account_ini_view(store, &domain, &shared)
 }
 
 /// The values checked against the directive rules and the account's memory limit.
@@ -762,8 +791,9 @@ fn account_requested_ini(
     let memory = xpanel_state::validate::effective_plan(&plan, &account)
         .resources
         .memory_mb;
-    let raw = requested_ini(obj)?;
-    sanitize_php_ini(&raw, Some(memory))
+    let ini = sanitize_php_ini(&requested_ini(obj)?, Some(memory))?;
+    check_upload_sizes(store, &ini)?;
+    Ok(ini)
 }
 
 pub fn account_ini_preview(store: &StateStore, account_id: &str, body: &Value) -> Result<Value> {
@@ -774,7 +804,7 @@ pub fn account_ini_preview(store: &StateStore, account_id: &str, body: &Value) -
         obj.get("domainId").and_then(Value::as_str),
     )?;
     domain.php.ini = account_requested_ini(store, account_id, obj)?;
-    Ok(account_ini_view(&domain, &[]))
+    account_ini_view(store, &domain, &[])
 }
 
 pub fn account_ini_apply(
@@ -807,7 +837,7 @@ pub fn account_ini_apply(
         }
     }
     let saved = account_php_domain(store, account_id, Some(&domain.id))?;
-    Ok(applied(account_ini_view(&saved, &shared)))
+    Ok(applied(account_ini_view(store, &saved, &shared)?))
 }
 
 #[cfg(test)]

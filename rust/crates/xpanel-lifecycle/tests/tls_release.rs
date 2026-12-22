@@ -501,6 +501,21 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(conf.contains("listen 198.51.100.10:2083 ssl;"));
     assert!(conf.contains("listen 198.51.100.10:2087 ssl;"));
     assert!(conf.contains("listen 198.51.100.10:2096 ssl;"));
+    // Each panel port keeps its own body limit, so the http block's, the largest upload to a site,
+    // never stops a panel upload.
+    for block in conf
+        .split("\nserver {")
+        .filter(|b| b.contains("location /api/"))
+    {
+        let own = block
+            .find("\n    client_max_body_size 128m;")
+            .expect("its own body limit");
+        assert!(
+            own < block.find("location").unwrap(),
+            "for the whole server"
+        );
+    }
+    assert_eq!(conf.matches("client_max_body_size").count(), 3);
     assert!(conf.contains("location = /_xpanel_gate {"));
     assert!(conf.contains("auth_request /_xpanel_gate;"));
     assert!(conf.contains("error_page 403 = @gate_proxy;"));

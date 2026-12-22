@@ -17705,6 +17705,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "clientMaxBodyMb": {
+                      "type": "number"
+                    },
                     "domainId": {
                       "type": "string"
                     },
@@ -17722,6 +17725,7 @@
                     }
                   },
                   "required": [
+                    "clientMaxBodyMb",
                     "domainId",
                     "domainName",
                     "ini",
@@ -17798,6 +17802,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "clientMaxBodyMb": {
+                      "type": "number"
+                    },
                     "domainId": {
                       "type": "string"
                     },
@@ -17815,6 +17822,7 @@
                     }
                   },
                   "required": [
+                    "clientMaxBodyMb",
                     "domainId",
                     "domainName",
                     "ini",
@@ -17891,6 +17899,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "clientMaxBodyMb": {
+                      "type": "number"
+                    },
                     "domainId": {
                       "type": "string"
                     },
@@ -17908,6 +17919,7 @@
                     }
                   },
                   "required": [
+                    "clientMaxBodyMb",
                     "domainId",
                     "domainName",
                     "ini",
@@ -20939,6 +20951,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "clientMaxBodyMb": {
+                      "type": "number"
+                    },
                     "domains": {
                       "items": {
                         "properties": {
@@ -21026,9 +21041,6 @@
                           ],
                           "type": "object"
                         },
-                        "maxBodyMb": {
-                          "type": "number"
-                        },
                         "modsecurity": {
                           "type": "boolean"
                         },
@@ -21040,7 +21052,6 @@
                         "burst",
                         "deniedResponse",
                         "lists",
-                        "maxBodyMb",
                         "modsecurity",
                         "requestsPerSecond"
                       ],
@@ -21051,6 +21062,7 @@
                     }
                   },
                   "required": [
+                    "clientMaxBodyMb",
                     "domains",
                     "live",
                     "revision",
@@ -21128,6 +21140,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "clientMaxBodyMb": {
+                      "type": "number"
+                    },
                     "domains": {
                       "items": {
                         "properties": {
@@ -21176,9 +21191,6 @@
                           ],
                           "type": "object"
                         },
-                        "maxBodyMb": {
-                          "type": "number"
-                        },
                         "modsecurity": {
                           "type": "boolean"
                         },
@@ -21190,7 +21202,6 @@
                         "burst",
                         "deniedResponse",
                         "lists",
-                        "maxBodyMb",
                         "modsecurity",
                         "requestsPerSecond"
                       ],
@@ -21201,6 +21212,7 @@
                     }
                   },
                   "required": [
+                    "clientMaxBodyMb",
                     "domains",
                     "revision",
                     "server"

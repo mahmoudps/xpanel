@@ -837,7 +837,6 @@
     "globalHttpTlsDirectives": "توجيهات HTTP وTLS العامة",
     "validatedAgainstNginxTApachectl": "يتم التحقق من سلامة الصياغة عبر nginx -t وapachectl -t قبل التطبيق.",
     "requestTimeoutSeconds": "مهلة الطلب (بالثواني)",
-    "maximumUploadBodyMib": "الحد الأقصى لحجم الطلب (MiB)",
     "rlimitMemoryMib": "حد الذاكرة (MiB)",
     "unset": "غير محدد",
     "rlimitCpuSeconds": "حد المعالج (ثانية)",
@@ -858,7 +857,8 @@
     "lastObserved": "آخر رصد:",
     "previewPlan": "معاينة الخطة",
     "applyStack": "تطبيق الحزمة",
-    "webEngine": "محرك الويب"
+    "webEngine": "محرك الويب",
+    "largestUploadSetsNginxPhp": "يضبط NGINX وPHP ‏(⁦upload_max_filesize⁩ و⁦post_max_size⁩) لكل المواقع."
   },
   "securityAdvisor": {
     "sshPasswordAuthentication": "المصادقة بكلمة المرور عبر SSH",
@@ -972,7 +972,6 @@
     "requestsSecondPerIp": "الطلبات / ثانية لكل IP",
     "unlimited": "غير محدود",
     "burstQueue": "حد الاندفاع",
-    "maxRequestBodyMib": "أقصى حجم جسم الطلب (MiB)",
     "deniedHttpStatus": "رمز الرفض HTTP",
     "444DropConnection": "444 (قطع الاتصال)",
     "deniedIpAddressesCidrsOne": "عناوين IP / CIDR المحظورة",

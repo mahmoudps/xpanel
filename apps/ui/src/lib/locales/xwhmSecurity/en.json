@@ -837,7 +837,6 @@
     "globalHttpTlsDirectives": "Global HTTP & TLS directives",
     "validatedAgainstNginxTApachectl": "Validated against nginx -t and apachectl -t before applying.",
     "requestTimeoutSeconds": "Request timeout (seconds)",
-    "maximumUploadBodyMib": "Maximum upload body (MiB)",
     "rlimitMemoryMib": "RLimit memory (MiB)",
     "unset": "Unset",
     "rlimitCpuSeconds": "RLimit CPU (seconds)",
@@ -858,7 +857,8 @@
     "lastObserved": "Last observed:",
     "previewPlan": "Preview plan",
     "applyStack": "Apply stack",
-    "webEngine": "Web engine"
+    "webEngine": "Web engine",
+    "largestUploadSetsNginxPhp": "Sets NGINX and PHP (upload_max_filesize, post_max_size) for every site."
   },
   "securityAdvisor": {
     "sshPasswordAuthentication": "SSH password authentication",
@@ -972,7 +972,6 @@
     "requestsSecondPerIp": "Requests / second per IP",
     "unlimited": "Unlimited",
     "burstQueue": "Burst queue",
-    "maxRequestBodyMib": "Max request body (MiB)",
     "deniedHttpStatus": "Denied HTTP status",
     "444DropConnection": "444 Drop connection",
     "deniedIpAddressesCidrsOne": "Denied IP addresses / CIDRs (one per line)",
