@@ -23,7 +23,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { reasonLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import {
   ApiErrorBanner,
   FactGrid,
@@ -1288,7 +1288,7 @@ export function ComposerPage(props: WorkspacePageProps) {
             <FactGrid
               columns={2}
               items={[
-                { id: 'action', label: translate(locale, 'xwhmSoftware.project.action'), value: previewReview.action, technical: true },
+                { id: 'action', label: translate(locale, 'xwhmSoftware.project.action'), value: stateLabel(locale, previewReview.action) },
                 { id: 'php', label: translate(locale, 'xwhmSoftware.project.phpVersion'), value: previewReview.phpVersion ?? '—', technical: true },
                 { id: 'fp', label: translate(locale, 'xwhmSoftware.project.reviewFingerprint'), value: previewReview.reviewFingerprint.slice(0, 16), technical: true },
                 { id: 'graph', label: translate(locale, 'xwhmSoftware.project.graphDigest'), value: previewReview.graphDigest.slice(0, 16), technical: true },
