@@ -22,6 +22,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { reasonLabel } from '../../../lib/state-labels.ts';
 import { MailingListsSection } from './MailingListsSection.tsx';
 import {
   buildBreadcrumbs,
@@ -382,7 +383,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
               <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.mailboxMaintenance.imapFolders')}</h3>
               {report.folders.folders.length === 0 ? (
                 <p className="text-muted">
-                  {report.folders.reason ?? translate(locale, 'xwhmMail.mailboxMaintenance.noFoldersObserved')}
+                  {reasonLabel(locale, report.folders.reason) ?? translate(locale, 'xwhmMail.mailboxMaintenance.noFoldersObserved')}
                 </p>
               ) : (
                 report.folders.folders.map((folder) => (

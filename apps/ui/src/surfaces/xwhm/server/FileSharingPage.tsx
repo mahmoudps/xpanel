@@ -33,7 +33,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -329,7 +329,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
                     <CardBody className="flex flex-wrap items-center gap-3 text-[13px]">
                       <StatusBadge
                         tone={nfsData?.observed.state === 'read' ? 'ok' : 'warn'}
-                        label={nfsData?.observed.state === 'read' ? t('states.verified') : nfsData?.observed.reason ?? t('states.hostGated')}
+                        label={nfsData?.observed.state === 'read' ? t('states.verified') : reasonLabel(locale, nfsData?.observed.reason) ?? t('states.hostGated')}
                       />
                       <span className="text-text-2">
                         {translate(locale, 'xwhmServer.fileSharing.foreignExports')} {formatCount(nfsData?.observed.foreignExports.length ?? 0, locale)}

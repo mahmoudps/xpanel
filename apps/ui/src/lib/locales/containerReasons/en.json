@@ -1,6 +1,6 @@
 {
-  "not-installed": "Podman is not installed on this server",
-  "engine-absent": "Podman is not installed on this server",
+  "not-installed": "{engine} is not installed on this server",
+  "engine-absent": "{engine} is not installed on this server",
   "no-engine": "No container engine is installed",
   "engine-unavailable": "The container engine is not available for this account",
   "engine-unreachable": "The container engine did not answer",

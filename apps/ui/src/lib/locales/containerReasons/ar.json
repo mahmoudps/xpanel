@@ -1,6 +1,6 @@
 {
-  "not-installed": "Podman غير مثبّت على هذا الخادم",
-  "engine-absent": "Podman غير مثبّت على هذا الخادم",
+  "not-installed": "لم يُثبَّت {engine} على هذا الخادم",
+  "engine-absent": "لم يُثبَّت {engine} على هذا الخادم",
   "no-engine": "لا يوجد محرك حاويات مثبّت",
   "engine-unavailable": "محرك الحاويات غير متاح لهذا الحساب",
   "engine-unreachable": "محرك الحاويات لم يستجب",
