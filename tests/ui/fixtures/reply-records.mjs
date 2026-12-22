@@ -354,6 +354,10 @@ const RECORDS = [
   ['GET', /^\/api\/account\/web-stats$/, webStats],
   ['GET', /^\/api\/mail\/quarantine$/, quarantine],
   ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/assistant$/, reply => ({
+    history: reply.history.map((item, i) => ({ ...item, run: { ...item.run, status: pick(['done', 'failed', 'stopped'], i) } })),
+  })],
+  ['GET', /^\/api\/server\/host-tools\/hosts-file$/, () => ({ other: ['127.0.0.1 localhost', `127.0.1.1 ${HOST.hostname} server1`, '::1 localhost ip6-localhost ip6-loopback'] })],
   ['GET', /^\/api\/server\/terminal$/, () => ({ execution: { state: 'available', idleTimeoutSeconds: 900, absoluteTimeoutSeconds: 28_800, maxInputBytes: 65_536 } })],
   ['GET', /^\/api\/(?:account\/)?alerting\/channels$/, channels],
   ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
