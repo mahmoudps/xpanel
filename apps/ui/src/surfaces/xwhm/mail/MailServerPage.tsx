@@ -59,7 +59,7 @@ interface ObservedServiceRow {
 
 interface MailServerObservedResponse {
   host: string;
-  observedAt: string;
+  observedAt: string | null;
   sources: {
     postfix: string;
     master: string;
@@ -529,7 +529,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                     <CardHeader
                       title={translate(locale, 'xwhmMail.mailServer.postfixMasterCfListeners')}
                       subtitle={
-                        observed
+                        observed?.observedAt
                           ? translate(locale, 'xwhmMail.common.observedObservedat', { observedAt: formatTimestamp(observed.observedAt, locale) })
                           : undefined
                       }

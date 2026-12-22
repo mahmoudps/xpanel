@@ -46,11 +46,10 @@ interface SignInPolicy {
     readonly default: number
     readonly perService: {
       readonly panel: number | null
-      readonly mail: number | null
+      readonly ssh: number | null
+      readonly email: number | null
       readonly ftp: number | null
       readonly database: number | null
-      readonly webdisk: number | null
-      readonly directory: number | null
     }
   }
   readonly session: {

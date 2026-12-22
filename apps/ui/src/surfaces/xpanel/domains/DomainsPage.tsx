@@ -776,7 +776,7 @@ export function DomainsPage(props: WorkspacePageProps) {
                 </h3>
                 {certLoading ? (
                   <StatusBadge tone="info" label={t('common.loading')} />
-                ) : certView?.covered ? (
+                ) : certView?.certificate ? (
                   <StatusBadge tone="ok" label={t('xpanelDomains.domains.tlsCovered')} />
                 ) : (
                   <StatusBadge tone="neutral" label={t('xpanelDomains.domains.tlsUncovered')} />
@@ -786,8 +786,8 @@ export function DomainsPage(props: WorkspacePageProps) {
               {certView?.certificate && (
                 <dl className="space-y-2 text-[13px] leading-[20px]">
                   <div className="flex items-center justify-between gap-4">
-                    <dt className="text-muted">{t('xpanelDomains.domains.tlsIssuer')}</dt>
-                    <dd className="font-medium text-text">{certView.certificate.issuer ?? '—'}</dd>
+                    <dt className="text-muted">{t('xpanelDomains.domains.tlsSource')}</dt>
+                    <dd className="font-medium text-text"><Bdi>{certView.certificate.source.toUpperCase()}</Bdi></dd>
                   </div>
                   <div className="flex items-center justify-between gap-4">
                     <dt className="text-muted">{t('xpanelDomains.domains.tlsExpires')}</dt>

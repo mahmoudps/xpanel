@@ -89,7 +89,7 @@ interface OutboundServerSetting {
 
 interface OutboundServerResponse {
   host: string;
-  observedAt: string;
+  observedAt: string | null;
   settings: OutboundServerSetting[];
 }
 
@@ -572,7 +572,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                   <CardHeader
                     title={translate(locale, 'xwhmMail.outboundSpam.postfixOutboundRateParameters')}
                     subtitle={
-                      serverData
+                      serverData?.observedAt
                         ? translate(locale, 'xwhmMail.common.observedObservedat', { observedAt: formatTimestamp(serverData.observedAt, locale) })
                         : undefined
                     }

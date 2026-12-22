@@ -113,18 +113,8 @@ export interface DomainWorkspaceResponse {
 }
 
 export interface DomainCertificateView {
-  readonly domainId: string
-  readonly domainName: string
-  readonly forceHttps: boolean
-  readonly covered: boolean
-  readonly certificate: {
-    readonly id: string
-    readonly source: string
-    readonly issuer: string | null
-    readonly names: readonly string[]
-    readonly notBefore: string
-    readonly notAfter: string
-  } | null
+  /** The certificate assigned to the domain, which covers its name. */
+  readonly certificate: { readonly source: string; readonly notAfter: string } | null
 }
 
 export interface DomainCustomConfig {
