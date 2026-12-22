@@ -912,6 +912,18 @@ body {
   outline-offset: -2px;
 }
 
+/* A switch ends where the fields of its column end. A row wider than 60% of the page (and than 45rem) has a card to
+   itself: there the switch stops near its label, or under the first of two fields side by side. */
+@layer components {
+  .ds-switch {
+    max-inline-size: max(28rem, (max(60cqi, 45rem) - 100%) * 999);
+  }
+
+  .ds-card:has(.ds-field) .ds-switch {
+    max-inline-size: max(50% - var(--ds-space-8), (max(60cqi, 45rem) - 100%) * 999);
+  }
+}
+
 .ds-form {
   display: flex;
   flex-direction: column;
