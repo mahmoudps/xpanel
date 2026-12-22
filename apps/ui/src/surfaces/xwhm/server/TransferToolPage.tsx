@@ -896,7 +896,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       content: (
         <div className="space-y-6">
           <div className="ds-form">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2">
               <Field label={<IsolatedText text={translate(locale, 'xwhmServer.transferTool.archiveFileTarTarGz')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
                 {({ id }) => (
                   <input
@@ -951,7 +951,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             <h3 className="text-[15px] font-semibold text-text">
               {translate(locale, 'xwhmServer.transferTool.fetchOverSsh')}
             </h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[84rem]/wizard:grid-cols-3">
               <Field label={translate(locale, 'xwhmServer.transferTool.remoteHost')}>
                 {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
               </Field>
@@ -977,7 +977,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={translate(locale, 'xwhmServer.transferTool.hostKeyFingerprint')}>
+              <Field className="@min-[32rem]/wizard:col-span-2 @min-[84rem]/wizard:col-span-1" label={translate(locale, 'xwhmServer.transferTool.hostKeyFingerprint')}>
                 {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
               </Field>
             </div>

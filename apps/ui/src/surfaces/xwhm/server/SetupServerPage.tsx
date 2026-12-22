@@ -7,6 +7,8 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Column,
+  Columns,
   ErrorState,
   Field,
   Input,
@@ -285,8 +287,8 @@ export default function SetupServerPage(props: WorkspacePageProps) {
             ]}
           />
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <Card className="lg:col-span-7">
+          <Columns split="7:5">
+            <Card>
               <CardHeader
                 title={translate(locale, 'xwhmServer.setupServer.hostnameNameserversContact')}
               />
@@ -344,7 +346,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               </CardFooter>
             </Card>
 
-            <div className="lg:col-span-5 space-y-6">
+            <Column>
               <Card>
                 <CardHeader title={translate(locale, 'xwhmServer.setupServer.dnsResolversEtcResolvConf')} />
                 <CardBody className="ds-form">
@@ -385,7 +387,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
 
               <Card>
                 <CardHeader title={translate(locale, 'xwhmServer.setupServer.filesystemQuotasTitle')} />
-                <CardBody className="space-y-3">
+                <CardBody>
                   {wizardError ? (
                     <ErrorState
                       tone="warn"
@@ -395,16 +397,14 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                       onRetry={() => void loadAll()}
                     />
                   ) : (
-                    <>
-                      <div className="flex items-center justify-between text-[14px]">
-                        <span className="text-text-2">{translate(locale, 'xwhmServer.setupServer.mountPoint')}</span>
-                        <span className="font-mono"><Bdi>{wizardInfo?.quotaInitialization?.filesystem ?? '/home'}</Bdi></span>
-                      </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[14px]">
+                      <span className="text-text-2">{translate(locale, 'xwhmServer.setupServer.mountPoint')}</span>
+                      <Bdi className="me-2 font-mono">{wizardInfo?.quotaInitialization?.filesystem ?? '/home'}</Bdi>
                       <StatusBadge
                         tone={wizardInfo?.quotaInitialized ? 'ok' : 'warn'}
                         label={wizardInfo?.quotaInitialized ? translate(locale, 'xwhmServer.setupServer.quotasEnforced') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? translate(locale, 'xwhmServer.setupServer.needsInitialization')}
                       />
-                    </>
+                    </div>
                   )}
                 </CardBody>
                 <CardFooter>
@@ -413,12 +413,12 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   </Button>
                 </CardFooter>
               </Card>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            </Column>
+          </Columns>
+          <Columns>
             <TimeZoneCard />
             <SwapCard />
-          </div>
+          </Columns>
           <Tabs
             defaultValue="hosts-file"
             items={[

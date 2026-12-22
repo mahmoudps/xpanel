@@ -1,6 +1,6 @@
 import { Download, FileText } from 'lucide-react'
 import { useState } from 'react'
-import { Bdi, Button, StatusBadge, useToast } from '../../../components/index.ts'
+import { Bdi, Button, Columns, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { UnitStatus, type UnitObservation } from './DaemonList.tsx'
@@ -66,7 +66,7 @@ export function FrpTab() {
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-6 lg:grid-cols-2 items-start">
+      <Columns>
         <PolicyCard<FrpView>
           endpoint={`${BASE}/frp-server`}
           title={translate(locale, 'xwhmServer.frpTab.publicSideFrpServer')}
@@ -94,7 +94,7 @@ export function FrpTab() {
             token(view),
           ]}
         />
-      </div>
+      </Columns>
       <RecordList<Tunnel, RecordsView<Tunnel>>
         endpoint={`${BASE}/frp-tunnels`}
         nameOf={(row) => row.name}

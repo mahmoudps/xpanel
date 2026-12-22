@@ -319,22 +319,23 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={panelForm} />
-                    <Switch
-                      checked={offlineMode}
-                      onCheckedChange={setOfflineMode}
-                      label={translate(locale, 'xwhmServer.panelSettings.offlineMaintenanceMode')}
-                      description={translate(locale, 'xwhmServer.panelSettings.displayMaintenanceNoticeUserWebmail')}
-                    />
-
-                    <Field label={translate(locale, 'xwhmServer.panelSettings.maintenanceNoticeMessage')}>
-                      {({ id }) => (
-                        <Input
-                          id={id}
-                          value={offlineMessage}
-                          onChange={(e) => setOfflineMessage(e.target.value)}
-                        />
-                      )}
-                    </Field>
+                    <div className="grid grid-cols-1 items-start gap-4 @min-[50rem]/page:grid-cols-2">
+                      <Switch
+                        checked={offlineMode}
+                        onCheckedChange={setOfflineMode}
+                        label={translate(locale, 'xwhmServer.panelSettings.offlineMaintenanceMode')}
+                        description={translate(locale, 'xwhmServer.panelSettings.displayMaintenanceNoticeUserWebmail')}
+                      />
+                      <Field label={translate(locale, 'xwhmServer.panelSettings.maintenanceNoticeMessage')}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            value={offlineMessage}
+                            onChange={(e) => setOfflineMessage(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                    </div>
 
                     <Switch
                       checked={developerMode}
@@ -393,16 +394,18 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                       />
                     ) : (
                       <>
-                        <Switch
-                          checked={tls12}
-                          onCheckedChange={setTls12}
-                          label="TLSv1.2"
-                        />
-                        <Switch
-                          checked={tls13}
-                          onCheckedChange={setTls13}
-                          label="TLSv1.3"
-                        />
+                        <div className="grid grid-cols-2 gap-x-8 gap-y-4 @min-[60rem]/page:grid-cols-3">
+                          <Switch
+                            checked={tls12}
+                            onCheckedChange={setTls12}
+                            label="TLSv1.2"
+                          />
+                          <Switch
+                            checked={tls13}
+                            onCheckedChange={setTls13}
+                            label="TLSv1.3"
+                          />
+                        </div>
                         <Field
                           label={translate(locale, 'xwhmServer.panelSettings.opensslCipherList')}
                           hint={translate(locale, 'xwhmServer.panelSettings.exampleHighAnullMd5')}
@@ -442,7 +445,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     title={translate(locale, 'xwhmServer.panelSettings.serverPanelTweakParameters')}
                     subtitle={translate(locale, 'xwhmServer.panelSettings.tunePanelSessionLimitsMailbox')}
                   />
-                  <CardBody className="ds-form">
+                  <CardBody className="space-y-4">
                     <LiveFormNotice form={tweakForm} />
                     {tweakError ? (
                       <ErrorState
@@ -457,40 +460,42 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                         {translate(locale, 'xwhmServer.panelSettings.noAdjustableTweakEntriesReturned')}
                       </p>
                     ) : (
-                      tweakEntries.map(([key, val]) => {
-                        if (typeof val === 'boolean') {
-                          return (
-                            <Switch
-                              key={key}
-                              checked={val}
-                              onCheckedChange={(checked) =>
-                                setTweakValues((prev) => ({ ...prev, [key]: checked }))
-                              }
-                              label={tweakText(key).label}
-                              description={tweakText(key).description}
-                            />
-                          )
-                        }
-                        return (
-                          <Field key={key} label={tweakText(key).label} hint={tweakText(key).description}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                technicalLtr
-                                type={typeof val === 'number' ? 'number' : 'text'}
-                                value={String(val ?? '')}
-                                onChange={(e) => {
-                                  const raw = e.target.value
-                                  setTweakValues((prev) => ({
-                                    ...prev,
-                                    [key]: typeof val === 'number' ? Number(raw || 0) : raw,
-                                  }))
-                                }}
+                      <div className="grid grid-cols-1 items-start gap-x-8 gap-y-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
+                        {tweakEntries.map(([key, val]) => {
+                          if (typeof val === 'boolean') {
+                            return (
+                              <Switch
+                                key={key}
+                                checked={val}
+                                onCheckedChange={(checked) =>
+                                  setTweakValues((prev) => ({ ...prev, [key]: checked }))
+                                }
+                                label={tweakText(key).label}
+                                description={tweakText(key).description}
                               />
-                            )}
-                          </Field>
-                        )
-                      })
+                            )
+                          }
+                          return (
+                            <Field key={key} label={tweakText(key).label} hint={tweakText(key).description}>
+                              {({ id }) => (
+                                <Input
+                                  id={id}
+                                  technicalLtr
+                                  type={typeof val === 'number' ? 'number' : 'text'}
+                                  value={String(val ?? '')}
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                    setTweakValues((prev) => ({
+                                      ...prev,
+                                      [key]: typeof val === 'number' ? Number(raw || 0) : raw,
+                                    }))
+                                  }}
+                                />
+                              )}
+                            </Field>
+                          )
+                        })}
+                      </div>
                     )}
                   </CardBody>
                   <CardFooter>

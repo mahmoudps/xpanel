@@ -313,13 +313,13 @@ export default function TerminalPage(props: WorkspacePageProps) {
               />
               <CardBody>
                 <Form
-                  className="ds-form max-w-md"
+                  className="flex flex-wrap items-end gap-4"
                   onSubmit={(e) => {
                     e.preventDefault()
                     void handleOpenTerminal()
                   }}
                 >
-                  <Field label={t('auth.passwordLabel')} required>
+                  <Field className="max-w-md grow basis-64" label={t('auth.passwordLabel')} required>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -333,7 +333,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                   </Field>
 
                   {status?.capability.secondFactor === 'required' && (
-                    <Field label={t('auth.totpLabel')} required>
+                    <Field className="max-w-md grow basis-64" label={t('auth.totpLabel')} required>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -386,7 +386,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 </div>
               }
             />
-            <div className="bg-code text-code-text p-3 min-h-[380px]">
+            <div className="bg-code text-code-text p-3">
               <div
                 ref={containerRef}
                 role="region"

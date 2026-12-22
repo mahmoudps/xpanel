@@ -497,12 +497,7 @@ const UNCONVERTED = {
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
     /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
     /whm/security/sign-in`,
-  'xwhm/server': `/whm/backups /whm/backups/destinations /whm/backups/restore /whm/backups/files /whm/transfers
-    /whm/transfers/convert-addon /whm/transfers/server /whm/server/terminal /whm/server/file-sharing
-    /whm/server/setup /whm/server/networking /whm/server/ips /whm/server/trusted-proxies /whm/server/cron
-    /whm/server/nodes /whm/server/role /whm/server/tuning /whm/server/assistant /whm/server/upgrade
-    /whm/panel/settings /whm/panel/branding /whm/panel/data /whm/panel/languages /whm/panel/notifications /whm/panel/integrations
-    /whm/panel/whmcs /whm/panel/api-tokens /whm/panel/developer /whm/preferences`,
+  'xwhm/server': `/whm/panel/api-tokens`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview

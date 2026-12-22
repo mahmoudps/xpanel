@@ -22,6 +22,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -251,12 +252,12 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       cell: row => <span className="font-mono"><Bdi>{row.ip}</Bdi></span>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const forwardActions: readonly RowAction<DomainForwardRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'delete',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -268,7 +269,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   return (
     <div className="space-y-6">
@@ -348,6 +349,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={forwards.items}
                     columns={forwardColumns}
+                    rowActions={forwardActions}
                     getRowId={r => r.domain}
                     getRowLabel={r => r.domain}
                     emptyTitle={translate(locale, 'xwhmServer.networking.noDomainForwards')}
@@ -413,7 +415,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
               {
                 id: 'observedAt',
                 label: translate(locale, 'xwhmServer.networking.observed'),
-                value: <span data-ds-ts="true" className="text-[16px]"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
+                value: <span data-ds-ts="true"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
               },
             ]}
           />

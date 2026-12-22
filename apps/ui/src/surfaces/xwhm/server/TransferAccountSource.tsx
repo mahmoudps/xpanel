@@ -239,7 +239,7 @@ function AccountSource({ target, busy, enabled, onBusy, onFetch }: Props) {
       <p className="text-sm text-muted">
         {translate(locale, 'xwhmServer.transferAccountSource.hostingCustomerWithoutRootSource')}
       </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2">
         <Field required label={translate(locale, 'xwhmServer.transferAccountSource.cpanelServerAddress')}>
           {({ id }) => (
             <Input
@@ -291,7 +291,7 @@ function AccountSource({ target, busy, enabled, onBusy, onFetch }: Props) {
             {translate(locale, 'xwhmServer.transferAccountSource.openCpanelAddressBrowserCompare')}
           </p>
           <Facts
-            columns="lg:grid-cols-3"
+            columns="@min-[68rem]/wizard:grid-cols-3"
             items={[
               [translate(locale, 'xwhmServer.transferAccountSource.sha256Fingerprint'), <Bdi className="font-mono">{certificate.fingerprint}</Bdi>, 'col-span-2'],
               [translate(locale, 'xwhmServer.transferAccountSource.expires'), <span data-ds-ts="true"><Bdi>{expiry ? formatDateTime(expiry, locale) : certificate.notAfter ?? '—'}</Bdi></span>],
@@ -314,7 +314,7 @@ function AccountSource({ target, busy, enabled, onBusy, onFetch }: Props) {
           </div>
         </div>
       )}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[84rem]/wizard:grid-cols-3">
         <Field required label={translate(locale, 'xwhmServer.transferAccountSource.cpanelUsername')}>
           {({ id }) => (
             <Input
@@ -350,7 +350,7 @@ function AccountSource({ target, busy, enabled, onBusy, onFetch }: Props) {
       {inventory && (
         <div className="grid min-w-0 gap-6" aria-live="polite">
           <Facts
-            columns="lg:grid-cols-4"
+            columns="@min-[68rem]/wizard:grid-cols-4"
             items={[
               [translate(locale, 'xwhmServer.transferAccountSource.primaryDomain'), <Bdi className="font-mono">{inventory.account.mainDomain ?? '—'}</Bdi>],
               [translate(locale, 'xwhmServer.transferAccountSource.addonDomains'), count(inventory.account.addonDomains.length)],
@@ -364,7 +364,7 @@ function AccountSource({ target, busy, enabled, onBusy, onFetch }: Props) {
           />
           <fieldset disabled={busy} className="min-w-0">
             <legend className="mb-2 font-semibold">{translate(locale, 'xwhmServer.transferAccountSource.howFetchAccount')}</legend>
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid gap-4 @min-[32rem]/wizard:grid-cols-2">
               {modes.map(([choice, title, description]) => (
                 <label key={choice} className="flex min-h-[44px] items-start gap-2">
                   <input type="radio" name={modeName} className="mt-1" checked={mode === choice} onChange={() => setMode(choice)} />

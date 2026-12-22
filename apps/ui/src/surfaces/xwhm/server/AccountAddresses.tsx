@@ -11,6 +11,7 @@ import {
   Skeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -146,18 +147,18 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
       sortValue: row => row.ipv6 ?? '',
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const rowActions: readonly RowAction<SiteAccount>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'change',
+      action: row => (
         <Button size="sm" variant="secondary" onClick={() => open([row])} aria-label={`${translate(locale, 'xwhmServer.accountAddresses.changeAddress')}: ${row.username}`}>
           {translate(locale, 'xwhmServer.accountAddresses.changeAddress')}
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   if (error && !data) {
     const info = extractErrorInfo(error, locale)
@@ -170,6 +171,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
       <DataTable
         rows={data?.accounts ?? []}
         columns={columns}
+        rowActions={rowActions}
         getRowId={row => row.id}
         getRowLabel={row => row.username}
         searchMatcher={(row, q) => [row.username, row.primaryDomain, row.ipv4, row.ipv6 ?? ''].some(text => text.toLowerCase().includes(q))}
