@@ -3,6 +3,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -186,7 +187,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                     />
                   )}
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <Columns peers>
                     <Card>
                       <CardHeader
                         title={translate(locale, 'xmailSettings.connectDevices.connectionCredentials')}
@@ -253,7 +254,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                         ))}
                       </CardBody>
                     </Card>
-                  </div>
+                  </Columns>
 
                   <Card>
                     <CardHeader

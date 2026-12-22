@@ -353,7 +353,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
       ) : loadError ? (
         <SettingsLoadError error={loadError} onRetry={() => { void loadUsage() }} />
       ) : view ? (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <StatStrip items={stats} />
           <DataTable
             rows={view.folders}

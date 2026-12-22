@@ -484,15 +484,7 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 // Pages whose bands are not laid out yet, by the folder of their source. Their dead space is recorded and does not
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
-const UNCONVERTED = {
-  'xwhm/monitoring': `/whm/monitoring/processes`,
-  'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
-  'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
-  'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview
-    /mail/tools/disk-usage /mail/tools/connect-devices /mail/tools/track-delivery /mail/tools/mailing-lists
-    /mail/settings/preferences /mail/settings/identities /mail/settings/security`,
-  'router': `/account/password`,
-}
+const UNCONVERTED = {}
 // Gaps that a page keeps on purpose, each with the largest size it was measured at: a larger one, or another signal on
 // the same page, still fails. The run names every one it meets.
 const KEPT = [
