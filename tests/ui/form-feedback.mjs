@@ -188,6 +188,35 @@ async function pageToastLeavesTheButton(browser, language, width) {
   await context.close()
 }
 
+/** A button partly under a toast: the pointer's click arrives, and the keyboard's focus brings the button out. */
+async function buttonUnderToastTakesTheClick(browser, language, width) {
+  const text = TEXT[language]
+  const { context, page, replies } = await open(browser, language, width)
+  replies['PUT /api/server/mailx/relay'] = () => problem(400, 'refused relay')
+  await page.goto(`${origin}/whm/email/relay`)
+  await page.getByRole('button', { name: text.save, exact: true }).click()
+  await expect(alerts(page)).toContainText('refused relay')
+  const edge = await alerts(page).first().evaluate(toast => {
+    const over = toast.getBoundingClientRect()
+    const button = document.createElement('button')
+    button.id = 'under-toast'
+    button.style.cssText = `position:absolute;left:${over.left + scrollX}px;top:${over.top + scrollY - 36}px;width:120px;height:44px`
+    button.addEventListener('click', () => { button.dataset.pressed = 'true' })
+    document.body.append(button)
+    return { x: over.left + 60, y: over.top - 6 }
+  })
+  const button = page.locator('#under-toast')
+  await page.mouse.move(edge.x, edge.y)
+  await page.mouse.down()
+  await page.mouse.up()
+  await expect(button).toHaveAttribute('data-pressed', 'true')
+  await button.evaluate(item => item.blur())
+  await page.keyboard.press('Shift')
+  await button.focus()
+  await expectClear(page, button)
+  await context.close()
+}
+
 async function savedRowShowsAtOnce(browser, language, width) {
   const text = TEXT[language]
   const { context, page, replies } = await open(browser, language, width)
@@ -217,7 +246,7 @@ const failures = []
 try {
   for (const language of ['en', 'ar']) {
     for (const width of [1280, 390, 320]) {
-      for (const check of [brokenTabKeepsThePage, formIsCheckedThenRefused, pageToastLeavesTheButton, savedRowShowsAtOnce]) {
+      for (const check of [brokenTabKeepsThePage, formIsCheckedThenRefused, pageToastLeavesTheButton, buttonUnderToastTakesTheClick, savedRowShowsAtOnce]) {
         try {
           await check(browser, language, width)
         } catch (error) {
@@ -230,4 +259,4 @@ try {
   await browser.close()
 }
 if (failures.length) throw new AggregateError(failures, `${failures.length} checks failed`)
-console.log(JSON.stringify({ passed: true, checks: 24 }))
+console.log(JSON.stringify({ passed: true, checks: 30 }))
