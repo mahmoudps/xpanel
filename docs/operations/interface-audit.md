@@ -80,18 +80,16 @@ answer for 120 seconds ends the run with its address.
 | `uneven-peers` | Cards of a `peers` band or a number strip that differ by more than 1 pixel in width or height, or other neighbouring cards that differ by 2 to 48 pixels in height. A wizard's step beside its summary and a form beside its code preview are not cards of one kind. |
 | `crowding` | Less than 8 pixels between two cards. |
 | `header-edge` | A table column whose header and cells share no edge within 2 pixels: neither the start, nor the end, nor the middle of what they show. A label for screen readers only does not count, and the actions of a table count with the places of all rows. It fails on every page. |
-| `action-edge` | The same action of a table starts more than 2 pixels apart in two rows. Pages with it are listed at the end of the run and do not fail until every table declares its `rowActions`. |
+| `action-edge` | The same action of a table starts more than 2 pixels apart in two rows. A table that declares its `rowActions` passes. |
 | `broken-word` | A badge, a cell or a button breaks a word across two lines. |
 | `nested-scroll` | On a phone, an area inside the page scrolls. |
 | `content-width`, `navigation-height` | The content fills up to 1680 pixels and is centred; the navigation colour reaches the end of the page. |
 
 The `space` field holds the numbers with the element they belong to, and
-`bands` lists the components in reading order with their natural heights. The
-`UNCONVERTED` list in the audit names the pages whose dead space is known. It is
-recorded and does not fail the run. Take a page off the list when you convert it
-and never add one. A page that shows its error state under a data mode fails as
-`render`, with the exception in `thrown`: either the generated reply is unlike a
-real one, which is fixed in the generator, or the page has a defect.
+`bands` lists the components in reading order with their natural heights. A page
+that shows its error state under a data mode fails as `render`, with the
+exception in `thrown`: either the generated reply is unlike a real one, which is
+fixed in the generator, or the page has a defect.
 
 The `KEPT` list names the gaps that a page keeps on purpose: its route, the signal, the largest size measured and the
 reason. A larger gap, or another signal on the same page, still fails. The run prints every kept gap it meets.
