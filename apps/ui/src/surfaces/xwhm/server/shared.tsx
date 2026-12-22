@@ -12,10 +12,6 @@ export interface WorkspacePageProps {
   readonly page: RoutePageDef
 }
 
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
-
 /** A built-in theme has no package name; installed packages carry their own. */
 export function builtInThemeLabel(id: string, locale: LocaleCode): string {
   if (id === 'standard') return translate(locale, 'xwhmServer.shared.standardInterface')

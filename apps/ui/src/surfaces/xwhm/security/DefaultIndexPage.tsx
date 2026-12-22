@@ -18,6 +18,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface DefaultIndexDomainRow {
   readonly name: string
@@ -52,7 +53,7 @@ interface DomainIndexDetail {
 }
 
 export function DefaultIndexPage(props: WorkspacePageProps) {
-  const { locale, text } = useSecurityText()
+  const { locale, t } = useSecurityText()
   const { pushToast } = useToast()
 
   const { data, loading, error, reload: loadList } = useLiveResource((signal) =>
@@ -81,7 +82,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Could not read domain index settings', 'تعذر قراءة إعدادات الفهرس للنطاق'),
+        title: t('xwhmSecurity.defaultIndex.couldNotReadDomainIndex'),
         description: describeApiError(err, locale).message,
       })
       setActiveDomain(null)
@@ -104,7 +105,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Preview failed', 'فشلت المعاينة'),
+        title: t('xwhmSecurity.common.previewFailed'),
         description: describeApiError(err, locale).message,
       })
     }
@@ -124,7 +125,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     }
     pushToast({
       tone: 'ok',
-      title: text('Default index files saved', 'تم حفظ ملفات الفهرس الافتراضية'),
+      title: t('xwhmSecurity.defaultIndex.defaultIndexFilesSaved'),
       description: domain,
     })
   }
@@ -133,7 +134,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     const info = describeApiError(err, locale)
     pushToast({
       tone: info.unknownOutcome ? 'warn' : 'bad',
-      title: text('Could not update the index files', 'تعذر تحديث ملفات الفهرس'),
+      title: t('xwhmSecurity.defaultIndex.couldNotUpdateIndexFiles'),
       description: info.message,
     })
   }
@@ -165,7 +166,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
       setPreviewLines(null)
       pushToast({
         tone: 'ok',
-        title: text('Reset to default index order', 'تمت إعادة الترتيب الافتراضي للفهرس'),
+        title: t('xwhmSecurity.defaultIndex.resetDefaultIndexOrder'),
         description: domain,
         onUndo: () => saveIndexFiles(domain, res.configuration.revision, previous),
       })
@@ -180,7 +181,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'name',
-        header: text('Domain', 'النطاق'),
+        header: t('xwhmSecurity.common.domain'),
         sortValue: (row) => row.name,
         mobileRole: 'primary',
         cell: (row) => (
@@ -191,21 +192,21 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
       },
       {
         id: 'kind',
-        header: text('Kind', 'النوع'),
+        header: t('xwhmSecurity.common.kind'),
         sortValue: (row) => row.kind,
         mobileRole: 'secondary',
         cell: (row) => <StatusBadge tone="info" label={stateLabel(locale, row.kind)} />,
       },
       {
         id: 'siteType',
-        header: text('Site runtime', 'بيئة الموقع'),
+        header: t('xwhmSecurity.defaultIndex.siteRuntime'),
         sortValue: (row) => row.siteType,
         mobileRole: 'metric',
         cell: (row) => <StatusBadge tone="neutral" label={stateLabel(locale, row.siteType)} />,
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -216,13 +217,13 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
               leadingIcon={<FileCode2 className="size-3.5" aria-hidden="true" />}
               onClick={() => void openDomain(row.name)}
             >
-              {text('Configure', 'ضبط')}
+              {t('xwhmSecurity.defaultIndex.configure')}
             </Button>
           </div>
         ),
       },
     ],
-    [locale, text],
+    [locale, t],
   )
 
   return (
@@ -232,7 +233,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadList()}
       primaryAction={{
-        label: text('Refresh', 'تحديث'),
+        label: t('common.refresh'),
         icon: <RefreshCw className="size-4" aria-hidden="true" />,
         onClick: () => void loadList(),
       }}
@@ -242,13 +243,10 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
         columns={columns}
         getRowId={(row) => row.name}
         getRowLabel={(row) => row.name}
-        searchPlaceholder={text('Search domains...', 'ابحث في النطاقات...')}
+        searchPlaceholder={t('xwhmSecurity.common.searchDomains')}
         searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
-        emptyTitle={text('No domains available', 'لا توجد نطاقات متاحة')}
-        emptyDescription={text(
-          'Create an account with a static or PHP domain to customize DirectoryIndex priorities.',
-          'أنشئ حسابًا بنطاق ثابت أو PHP لتخصيص أولويات ملفات الفهرس.',
-        )}
+        emptyTitle={t('xwhmSecurity.defaultIndex.noDomainsAvailable')}
+        emptyDescription={t('xwhmSecurity.defaultIndex.createAccountStaticPhpDomain')}
       />
 
       <Drawer
@@ -256,7 +254,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setActiveDomain(null)
         }}
-        title={text('Default index files', 'ملفات الفهرس الافتراضية')}
+        title={t('xwhmSecurity.defaultIndex.defaultIndexFiles')}
         description={activeDomain ?? undefined}
         footer={
           detail && (
@@ -268,7 +266,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
                 disabled={!detail.actions.reset || busy !== null}
                 onClick={() => void handleReset()}
               >
-                {text('Reset defaults', 'إعادة الافتراضي')}
+                {t('xwhmSecurity.defaultIndex.resetDefaults')}
               </Button>
               <Button
                 variant="secondary"
@@ -276,7 +274,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
                 disabled={!detail.actions.preview}
                 onClick={() => void handlePreview()}
               >
-                {text('Preview directives', 'معاينة التوجيهات')}
+                {t('xwhmSecurity.defaultIndex.previewDirectives')}
               </Button>
               <Button
                 variant="primary"
@@ -284,14 +282,14 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
                 disabled={!detail.actions.save || busy !== null}
                 onClick={() => void handleSave()}
               >
-                {text('Save index order', 'حفظ ترتيب الفهرس')}
+                {t('xwhmSecurity.defaultIndex.saveIndexOrder')}
               </Button>
             </>
           )
         }
       >
         {detailLoading ? (
-          <p className="text-[14px] text-muted">{text('Loading domain configuration...', 'جارٍ تحميل إعدادات النطاق...')}</p>
+          <p className="text-[14px] text-muted">{t('xwhmSecurity.defaultIndex.loadingDomainConfiguration')}</p>
         ) : detail ? (
           <div className="ds-form">
             <div className="flex flex-wrap items-center gap-2">
@@ -300,18 +298,18 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
                 tone={detail.configuration.explicit ? 'ok' : 'neutral'}
                 label={
                   detail.configuration.explicit
-                    ? text('Custom override', 'تخصيص مخصص')
-                    : text('Default order', 'الترتيب الافتراضي')
+                    ? t('xwhmSecurity.defaultIndex.customOverride')
+                    : t('xwhmSecurity.defaultIndex.defaultOrder')
                 }
               />
               {!detail.actions.save && (
-                <StatusBadge tone="warn" label={text('Host-gated write', 'الكتابة مقيدة بالمضيف')} />
+                <StatusBadge tone="warn" label={t('xwhmSecurity.defaultIndex.hostgatedWrite')} />
               )}
             </div>
 
             <Field
-              label={text('Ordered index filenames (comma-separated)', 'أسماء ملفات الفهرس مرتبة (مفصولة بفاصلة)')}
-              hint={text('Example: index.php, index.html, index.htm', 'مثال: index.php, index.html, index.htm')}
+              label={t('xwhmSecurity.defaultIndex.orderedIndexFilenamesCommaseparated')}
+              hint={t('xwhmSecurity.defaultIndex.exampleIndexPhpIndexHtml')}
             >
               {({ id }) => (
                 <Input
@@ -325,7 +323,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
 
             {previewLines && previewLines.length > 0 && (
               <CodeBlock
-                title={text('Preview directives', 'معاينة التوجيهات')}
+                title={t('xwhmSecurity.defaultIndex.previewDirectives')}
                 language={detail.configuration.engine === 'apache' ? 'Apache' : 'OpenLiteSpeed'}
                 code={previewLines.join('\n')}
               />

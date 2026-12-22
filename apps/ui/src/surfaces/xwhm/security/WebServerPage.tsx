@@ -21,6 +21,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ServerWebSettings {
   readonly timeoutSec: number
@@ -132,7 +133,7 @@ const DEFAULT_WEB: ServerWebSettings = {
 }
 
 export function WebServerPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'engine' | 'directives' | 'stack'>('engine')
@@ -274,7 +275,7 @@ export function WebServerPage(props: WorkspacePageProps) {
     if (protocols.length === 0) {
       pushToast({
         tone: 'bad',
-        title: text('Select at least one TLS protocol', 'اختر بروتوكول TLS واحدًا على الأقل'),
+        title: t('xwhmSecurity.common.selectLeastOneTlsProtocol'),
       })
       return
     }
@@ -322,14 +323,14 @@ export function WebServerPage(props: WorkspacePageProps) {
       const rec = describeReconcile(res?.reconcile?.status ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
-        title: text('Web server configuration saved', 'تم حفظ إعدادات خادم الويب'),
+        title: t('xwhmSecurity.webServer.webServerConfigurationSaved'),
         description: rec.label,
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save refused', 'تم رفض الحفظ'),
+        title: t('xwhmSecurity.common.saveRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -357,7 +358,7 @@ export function WebServerPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Preview failed', 'فشلت المعاينة'),
+        title: t('xwhmSecurity.common.previewFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -373,14 +374,14 @@ export function WebServerPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         // The agent queues a host job that installs and verifies the stack; nothing is applied yet.
-        title: text('Web stack build queued', 'أُضيف بناء حزمة الويب إلى قائمة المهام'),
+        title: t('xwhmSecurity.webServer.webStackBuildQueued'),
       })
       setPreviewResult(null)
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Apply failed', 'فشل التطبيق'),
+        title: t('xwhmSecurity.webServer.applyFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -394,14 +395,14 @@ export function WebServerPage(props: WorkspacePageProps) {
       await apiPost('/api/server/services/openlitespeed/action', { action })
       pushToast({
         tone: 'ok',
-        title: text('OpenLiteSpeed updated', 'تم تحديث OpenLiteSpeed'),
+        title: t('xwhmSecurity.webServer.openlitespeedUpdated'),
         description: action,
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Action failed', 'فشل الإجراء'),
+        title: t('xwhmSecurity.webServer.actionFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -420,7 +421,7 @@ export function WebServerPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !s,
         onClick: () => void handleSaveSettings(),
@@ -428,7 +429,7 @@ export function WebServerPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -436,11 +437,8 @@ export function WebServerPage(props: WorkspacePageProps) {
     >
       {!s ? (
         <HostNoticeCard
-          title={text('Server setup incomplete', 'إعداد الخادم غير مكتمل')}
-          message={text(
-            'Complete initial server setup before tuning web server MPM and TLS directives.',
-            'أكمل الإعداد الأولي للخادم قبل ضبط معالجات خادم الويب وإعدادات TLS.',
-          )}
+          title={t('xwhmSecurity.webServer.serverSetupIncomplete')}
+          message={t('xwhmSecurity.webServer.completeInitialServerSetupBefore')}
           onRefresh={() => void loadData()}
         />
       ) : (
@@ -450,7 +448,7 @@ export function WebServerPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'engine',
-              label: text('Engine & workers', 'المحرك والعمليات'),
+              label: t('xwhmSecurity.webServer.engineWorkers'),
               content: (
                 <div className="space-y-6">
                   <FactGrid
@@ -458,32 +456,32 @@ export function WebServerPage(props: WorkspacePageProps) {
                     items={[
                       {
                         id: 'edge',
-                        label: text('Edge reverse proxy', 'الوكيل العكسي'),
+                        label: t('xwhmSecurity.webServer.edgeReverseProxy'),
                         value: 'NGINX',
-                        badge: { tone: 'ok', label: text('Active edge', 'نشط') },
+                        badge: { tone: 'ok', label: t('xwhmSecurity.webServer.activeEdge') },
                       },
                       {
                         id: 'backend',
-                        label: text('Backend engine', 'محرك الخلفية'),
+                        label: t('xwhmSecurity.webServer.backendEngine'),
                         value: engine === 'openlitespeed' ? 'OpenLiteSpeed' : `Apache (${apacheMpm})`,
                       },
                       {
                         id: 'ports',
-                        label: text('Loopback backend ports', 'منافذ الخلفية المحلية'),
+                        label: t('xwhmSecurity.webServer.loopbackBackendPorts'),
                         value: `${formatNum(s.backendPort)} / ${formatNum(s.backendTlsPort)}`,
                         technical: true,
                       },
                       {
                         id: 'ols-state',
-                        label: text('OpenLiteSpeed daemon', 'خدمة OpenLiteSpeed'),
+                        label: t('xwhmSecurity.webServer.openlitespeedDaemon'),
                         value: ols?.installed
                           ? ols.active
-                            ? text('Active', 'نشط')
-                            : text('Inactive', 'متوقف')
-                          : text('Not installed', 'غير مثبّت'),
+                            ? t('common.active')
+                            : t('xwhmSecurity.common.inactive')
+                          : t('xwhmSecurity.common.notInstalled'),
                         badge: ols?.installed
                           ? { tone: ols.active ? 'ok' : 'warn', label: ols.state }
-                          : { tone: 'neutral', label: text('Optional', 'اختياري') },
+                          : { tone: 'neutral', label: t('common.optional') },
                       },
                     ]}
                   />
@@ -491,22 +489,16 @@ export function WebServerPage(props: WorkspacePageProps) {
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <Card>
                       <CardHeader
-                        title={text('Web backend & Apache MPM', 'محرك الويب ومعالج Apache MPM')}
-                        subtitle={text(
-                          'Configure the origin web engine and worker concurrency behind NGINX.',
-                          'تهيئة محرك الويب الخلفي ومعالجة الطلبات خلف NGINX.',
-                        )}
+                        title={t('xwhmSecurity.webServer.webBackendApacheMpm')}
+                        subtitle={t('xwhmSecurity.webServer.configureOriginWebEngineWorker')}
                       />
                       <CardBody>
                         <div className="ds-form">
                           <LiveFormNotice form={settingsForm} />
                           <Field
-                            label={text('Origin web engine', 'محرك الويب الخلفي')}
+                            label={t('xwhmSecurity.webServer.originWebEngine')}
                             hint={olsSwitchBlocked
-                              ? text(
-                                'OpenLiteSpeed is not installed on this server. Build the OpenLiteSpeed stack on the Web Stack tab first.',
-                                'OpenLiteSpeed غير مثبّت على هذا الخادم. ابنِ حزمة OpenLiteSpeed من تبويب حزمة الويب أولًا.',
-                              )
+                              ? t('xwhmSecurity.webServer.openlitespeedNotInstalledServerBuild')
                               : undefined}
                           >
                             {({ id }) => (
@@ -522,8 +514,8 @@ export function WebServerPage(props: WorkspacePageProps) {
                             )}
                           </Field>
                           <Field
-                            label={text('Apache MPM', 'معالج Apache MPM')}
-                            hint={text('mpm_itk enforces per-account Linux UID isolation.', 'يوفر mpm_itk عزلًا لكل حساب على مستوى النظام.')}
+                            label={t('xwhmSecurity.webServer.apacheMpm')}
+                            hint={t('xwhmSecurity.webServer.mpmItkEnforcesPeraccountLinux')}
                           >
                             {({ id }) => (
                               <Select
@@ -532,7 +524,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 onValueChange={(v) => setApacheMpm(v as 'itk' | 'prefork' | 'event' | 'worker')}
                                 disabled={engine !== 'apache'}
                                 options={[
-                                  { value: 'itk', label: text('mpm_itk (per-account isolation)', 'mpm_itk (عزل لكل حساب)') },
+                                  { value: 'itk', label: t('xwhmSecurity.webServer.mpmItkPeraccountIsolation') },
                                   { value: 'event', label: 'mpm_event' },
                                   { value: 'worker', label: 'mpm_worker' },
                                   { value: 'prefork', label: 'mpm_prefork' },
@@ -541,7 +533,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                             )}
                           </Field>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <Field label={text('Max request workers', 'الحد الأقصى للعمليات')}>
+                            <Field label={t('xwhmSecurity.webServer.maxRequestWorkers')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -552,7 +544,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 />
                               )}
                             </Field>
-                            <Field label={text('Server limit', 'حد الخادم')}>
+                            <Field label={t('xwhmSecurity.webServer.serverLimit')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -569,7 +561,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       {ols?.installed && (
                         <CardFooter>
                           <Button variant="secondary" size="sm" onClick={() => void handleOlsAction('restart')} disabled={saving}>
-                            {text('Restart OpenLiteSpeed', 'إعادة تشغيل OpenLiteSpeed')}
+                            {t('xwhmSecurity.webServer.restartOpenlitespeed')}
                           </Button>
                         </CardFooter>
                       )}
@@ -577,15 +569,12 @@ export function WebServerPage(props: WorkspacePageProps) {
 
                     <Card>
                       <CardHeader
-                        title={text('NGINX edge tuning', 'ضبط حافة NGINX')}
-                        subtitle={text(
-                          'Edge worker processes, connections, and keepalive timeouts.',
-                          'عمليات NGINX واتصالات الحافة ومهلة الإبقاء حيًا.',
-                        )}
+                        title={t('xwhmSecurity.webServer.nginxEdgeTuning')}
+                        subtitle={t('xwhmSecurity.webServer.edgeWorkerProcessesConnectionsKeepalive')}
                       />
                       <CardBody>
                         <div className="ds-form">
-                          <Field label={text('Worker processes', 'عمليات المعالجة')}>
+                          <Field label={t('xwhmSecurity.webServer.workerProcesses')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -597,7 +586,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                             )}
                           </Field>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <Field label={text('Worker connections', 'اتصالات كل عملية')}>
+                            <Field label={t('xwhmSecurity.webServer.workerConnections')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -608,7 +597,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 />
                               )}
                             </Field>
-                            <Field label={text('Keepalive timeout (s)', 'مهلة الإبقاء (ثانية)')}>
+                            <Field label={t('xwhmSecurity.webServer.keepaliveTimeoutS')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -623,11 +612,8 @@ export function WebServerPage(props: WorkspacePageProps) {
                           <Switch
                             checked={multiAccept}
                             onCheckedChange={setMultiAccept}
-                            label={text('Multi-accept connections', 'قبول الاتصالات المتعدد')}
-                            description={text(
-                              'Accept all queued new connections at once per worker event loop.',
-                              'قبول جميع الاتصالات المنتظرة دفعة واحدة في كل دورة.',
-                            )}
+                            label={t('xwhmSecurity.webServer.multiacceptConnections')}
+                            description={t('xwhmSecurity.webServer.acceptAllQueuedNewConnections')}
                           />
                         </div>
                       </CardBody>
@@ -638,21 +624,18 @@ export function WebServerPage(props: WorkspacePageProps) {
             },
             {
               value: 'directives',
-              label: text('HTTP, TLS & compression', 'بروتوكول HTTP وTLS والضغط'),
+              label: t('xwhmSecurity.webServer.httpTlsCompression'),
               content: (
                 <Card>
                   <CardHeader
-                    title={text('Global HTTP & TLS directives', 'توجيهات HTTP وTLS العامة')}
-                    subtitle={text(
-                      'Validated against nginx -t and apachectl -t before applying.',
-                      'يتم التحقق من سلامة الصياغة عبر nginx -t وapachectl -t قبل التطبيق.',
-                    )}
+                    title={t('xwhmSecurity.webServer.globalHttpTlsDirectives')}
+                    subtitle={t('xwhmSecurity.webServer.validatedAgainstNginxTApachectl')}
                   />
                   <CardBody>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="ds-form">
                         <LiveFormNotice form={settingsForm} />
-                        <Field label={text('Request timeout (seconds)', 'مهلة الطلب (بالثواني)')}>
+                        <Field label={t('xwhmSecurity.webServer.requestTimeoutSeconds')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -663,7 +646,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Maximum upload body (MiB)', 'الحد الأقصى لحجم الطلب (MiB)')}>
+                        <Field label={t('xwhmSecurity.webServer.maximumUploadBodyMib')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -675,26 +658,26 @@ export function WebServerPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={text('RLimit memory (MiB)', 'حد الذاكرة (MiB)')}>
+                          <Field label={t('xwhmSecurity.webServer.rlimitMemoryMib')}>
                             {({ id }) => (
                               <Input
                                 id={id}
                                 type="number"
                                 value={rlimitMemMb}
                                 onChange={(e) => setRlimitMemMb(e.target.value)}
-                                placeholder={text('Unset', 'غير محدد')}
+                                placeholder={t('xwhmSecurity.webServer.unset')}
                                 technicalLtr
                               />
                             )}
                           </Field>
-                          <Field label={text('RLimit CPU (seconds)', 'حد المعالج (ثانية)')}>
+                          <Field label={t('xwhmSecurity.webServer.rlimitCpuSeconds')}>
                             {({ id }) => (
                               <Input
                                 id={id}
                                 type="number"
                                 value={rlimitCpuSec}
                                 onChange={(e) => setRlimitCpuSec(e.target.value)}
-                                placeholder={text('Unset', 'غير محدد')}
+                                placeholder={t('xwhmSecurity.webServer.unset')}
                                 technicalLtr
                               />
                             )}
@@ -707,15 +690,15 @@ export function WebServerPage(props: WorkspacePageProps) {
                           checked={tls12}
                           onCheckedChange={setTls12}
                           label="TLS 1.2"
-                          description={text('Standard compatibility with modern AEAD ciphers.', 'توافق قياسي مع خوارزميات التشفير الحديثة.')}
+                          description={t('xwhmSecurity.webServer.standardCompatibilityModernAeadCiphers')}
                         />
                         <Switch
                           checked={tls13}
                           onCheckedChange={setTls13}
                           label="TLS 1.3"
-                          description={text('Low-latency modern TLS handshake.', 'مصافحة TLS حديثة منخفضة الكمون.')}
+                          description={t('xwhmSecurity.webServer.lowlatencyModernTlsHandshake')}
                         />
-                        <Field label={text('TLS cipher suite', 'مجموعة تشفير TLS')}>
+                        <Field label={t('xwhmSecurity.common.tlsCipherSuite')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -729,9 +712,9 @@ export function WebServerPage(props: WorkspacePageProps) {
                           <Switch
                             checked={gzipEnabled}
                             onCheckedChange={setGzipEnabled}
-                            label={text('Gzip compression', 'ضغط Gzip')}
+                            label={t('xwhmSecurity.webServer.gzipCompression')}
                           />
-                          <Field label={text('Compression level (1-9)', 'مستوى الضغط (1-9)')}>
+                          <Field label={t('xwhmSecurity.webServer.compressionLevel19')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -755,7 +738,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       loading={saving}
                       onClick={() => void handleSaveSettings()}
                     >
-                      {text('Review & apply', 'مراجعة وتطبيق')}
+                      {t('xwhmSecurity.common.reviewApply')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -763,23 +746,23 @@ export function WebServerPage(props: WorkspacePageProps) {
             },
             {
               value: 'stack',
-              label: text('Stack builder', 'منشئ حزمة الويب'),
+              label: t('xwhmSecurity.webServer.stackBuilder'),
               content: (
                 <Card>
                   <CardHeader
-                    title={text('Web stack profile & modules', 'ملف حزمة الويب والوحدات')}
+                    title={t('xwhmSecurity.webServer.webStackProfileModules')}
                     subtitle={
                       webStack?.hostConnected
-                        ? text('Connected to host package manager.', 'متصل بمدير حزم المضيف.')
-                        : text('Preview mode (host agent disconnected).', 'وضع المعاينة (وكيل المضيف غير متصل).')
+                        ? t('xwhmSecurity.webServer.connectedHostPackageManager')
+                        : t('xwhmSecurity.webServer.previewModeHostAgentDisconnected')
                     }
                     actions={
                       <StatusBadge
                         tone={webStack?.hostConnected ? 'ok' : 'warn'}
                         label={
                           webStack?.hostConnected
-                            ? text('Host connected', 'المضيف متصل')
-                            : text('Local preview', 'معاينة محلية')
+                            ? t('xwhmSecurity.webServer.hostConnected')
+                            : t('xwhmSecurity.webServer.localPreview')
                         }
                       />
                     }
@@ -787,7 +770,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                   <CardBody>
                     <div className="ds-form">
                       <LiveFormNotice form={stackForm} />
-                      <Field label={text('Stack profile', 'ملف الحزمة')}>
+                      <Field label={t('xwhmSecurity.webServer.stackProfile')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -815,7 +798,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       {webStack?.availablePhpVersions && (
                         <div className="space-y-2">
                           <span className="block text-[14px] leading-[22px] font-medium text-text">
-                            {text('PHP versions', 'إصدارات PHP')}
+                            {t('xwhmSecurity.webServer.phpVersions')}
                           </span>
                           <div className="flex flex-wrap gap-2">
                             {webStack.availablePhpVersions.map((ver) => {
@@ -846,7 +829,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       {webStack?.availableModules && (
                         <div className="space-y-2">
                           <span className="block text-[14px] leading-[22px] font-medium text-text">
-                            {text('Apache modules', 'وحدات Apache')}
+                            {t('xwhmSecurity.webServer.apacheModules')}
                           </span>
                           <div className="flex flex-wrap gap-2">
                             {webStack.availableModules.map((mod) => {
@@ -874,7 +857,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                         <div className="rounded-control border border-line bg-subtle p-4 space-y-2">
                           <div className="flex items-center gap-2 font-semibold text-text">
                             <CheckCircle2 className="size-4 text-ok" aria-hidden="true" />
-                            <span>{text('Stack plan preview', 'معاينة خطة الحزمة')}</span>
+                            <span>{t('xwhmSecurity.webServer.stackPlanPreview')}</span>
                           </div>
                           {previewResult.summary && (
                             <p className="text-[13px] text-text-2">{previewResult.summary}</p>
@@ -891,7 +874,7 @@ export function WebServerPage(props: WorkspacePageProps) {
 
                       {ols?.observedAt && (
                         <p className="text-[12px] text-muted" data-ds-ts="true">
-                          {text('Last observed:', 'آخر رصد:')} <Bdi>{formatTs(ols.observedAt)}</Bdi>
+                          {t('xwhmSecurity.webServer.lastObserved')} <Bdi>{formatTs(ols.observedAt)}</Bdi>
                         </p>
                       )}
                     </div>
@@ -903,7 +886,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       loading={previewPending}
                       onClick={() => void handlePreviewStack()}
                     >
-                      {text('Preview plan', 'معاينة الخطة')}
+                      {t('xwhmSecurity.webServer.previewPlan')}
                     </Button>
                     <Button
                       variant="primary"
@@ -911,7 +894,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       disabled={!webStack?.hostConnected}
                       onClick={() => void handleApplyStack()}
                     >
-                      {text('Apply stack', 'تطبيق الحزمة')}
+                      {t('xwhmSecurity.webServer.applyStack')}
                     </Button>
                   </CardFooter>
                 </Card>

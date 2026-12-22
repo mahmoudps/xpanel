@@ -25,6 +25,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface DnsZoneRow {
   readonly zone: string
@@ -78,7 +79,7 @@ interface ServerSettingsResp {
 }
 
 export function DnsServerPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'zones' | 'settings' | 'delegation'>('zones')
@@ -138,13 +139,13 @@ export function DnsServerPage(props: WorkspacePageProps) {
       settingsForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('DNS server defaults saved', 'تم حفظ إعدادات خادم DNS'),
+        title: t('xwhmSecurity.dnsServer.dnsServerDefaultsSaved'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -162,7 +163,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Zone check failed', 'فشل فحص المنطقة'),
+        title: t('xwhmSecurity.dnsServer.zoneCheckFailed'),
         description: describeApiError(err, locale).message,
       })
       setCheckZoneName(null)
@@ -175,7 +176,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'zone',
-        header: text('Zone', 'المنطقة'),
+        header: t('xwhmSecurity.dnsServer.zone'),
         sortValue: (row) => row.zone,
         mobileRole: 'primary',
         cell: (row) => (
@@ -186,7 +187,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'serial',
-        header: text('SOA serial (saved / file)', 'الرقم التسلسلي (محفوظ / ملف)'),
+        header: t('xwhmSecurity.dnsServer.soaSerialSavedFile'),
         sortValue: (row) => row.stateSerial ?? 0,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -197,14 +198,14 @@ export function DnsServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'size',
-        header: text('Size', 'الحجم'),
+        header: t('xwhmSecurity.dnsServer.size'),
         numeric: true,
         sortValue: (row) => row.sizeBytes ?? 0,
         cell: (row) => (row.sizeBytes !== null ? formatBytes(row.sizeBytes, locale) : '—'),
       },
       {
         id: 'file',
-        header: text('Zone file state', 'حالة ملف المنطقة'),
+        header: t('xwhmSecurity.dnsServer.zoneFileState'),
         sortValue: (row) => row.file,
         mobileRole: 'metric',
         cell: (row) => {
@@ -221,7 +222,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -232,20 +233,20 @@ export function DnsServerPage(props: WorkspacePageProps) {
               leadingIcon={<SearchCheck className="size-3.5" aria-hidden="true" />}
               onClick={() => void runZoneCheck(row.zone)}
             >
-              {text('Check zone', 'فحص المنطقة')}
+              {t('xwhmSecurity.dnsServer.checkZone')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, locale],
+    [t, locale],
   )
 
   const reportColumns = useMemo<DataTableColumn<NameserverReportZone>[]>(
     () => [
       {
         id: 'zone',
-        header: text('Zone', 'المنطقة'),
+        header: t('xwhmSecurity.dnsServer.zone'),
         sortValue: (row) => row.zone,
         mobileRole: 'primary',
         cell: (row) => (
@@ -256,7 +257,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'nameservers',
-        header: text('Zone NS records', 'سجلات NS للمنطقة'),
+        header: t('xwhmSecurity.dnsServer.zoneNsRecords'),
         mobileRole: 'secondary',
         cell: (row) => (
           <span className="font-mono text-[13px] text-text-2">
@@ -266,17 +267,17 @@ export function DnsServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'status',
-        header: text('Delegation', 'التفويض'),
+        header: t('xwhmSecurity.dnsServer.delegation'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={row.mismatches && row.mismatches.length > 0 ? 'warn' : 'ok'}
-            label={row.status ?? (row.mismatches?.length ? text('Mismatch', 'عدم تطابق') : text('Aligned', 'متوافق'))}
+            label={row.status ?? (row.mismatches?.length ? t('xwhmSecurity.dnsServer.mismatch') : t('xwhmSecurity.dnsServer.aligned'))}
           />
         ),
       },
     ],
-    [text],
+    [t],
   )
 
   return (
@@ -286,7 +287,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !serverSettings,
         onClick: () => void handleSaveSettings(),
@@ -294,7 +295,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -306,7 +307,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'zones',
-            label: text('PowerDNS & zone files ({count})', 'PowerDNS وملفات المناطق ({count})', {
+            label: t('xwhmSecurity.dnsServer.powerdnsZoneFilesCount', {
               count: formatNum(dnsDetail?.zones.length ?? 0),
             }),
             content: dnsDetail ? (
@@ -316,7 +317,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
                   columns={zoneColumns}
                   getRowId={(row) => row.zone}
                   getRowLabel={(row) => row.zone}
-                  searchPlaceholder={text('Search zones...', 'ابحث في المناطق...')}
+                  searchPlaceholder={t('xwhmSecurity.dnsServer.searchZones')}
                   searchMatcher={(row, q) => row.zone.toLowerCase().includes(q)}
                 />
                 <FactGrid
@@ -324,7 +325,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
                   items={[
                     {
                       id: 'pdns-svc',
-                      label: text('PowerDNS daemon', 'خدمة PowerDNS'),
+                      label: t('xwhmSecurity.dnsServer.powerdnsDaemon'),
                       value: stateLabel(locale, dnsDetail.service?.state ?? 'unavailable'),
                       badge: {
                         tone: dnsDetail.service?.state === 'active' ? 'ok' : 'warn',
@@ -333,19 +334,19 @@ export function DnsServerPage(props: WorkspacePageProps) {
                     },
                     {
                       id: 'pdns-ctrl',
-                      label: text('Control channel', 'قناة التحكم'),
+                      label: t('xwhmSecurity.dnsServer.controlChannel'),
                       value: dnsDetail.control.version ? `PowerDNS ${dnsDetail.control.version}` : stateLabel(locale, dnsDetail.control.state),
                       technical: Boolean(dnsDetail.control.version),
                     },
                     {
                       id: 'zoneDir',
-                      label: text('Zone directory', 'مجلد المناطق'),
+                      label: t('xwhmSecurity.dnsServer.zoneDirectory'),
                       value: dnsDetail.zoneDir,
                       technical: true,
                     },
                     {
                       id: 'observedAt',
-                      label: text('Last observed', 'آخر رصد'),
+                      label: t('xwhmSecurity.common.lastObserved'),
                       value: (
                         <span data-ds-ts="true">
                           <Bdi>{formatTs(dnsDetail.observedAt)}</Bdi>
@@ -357,40 +358,34 @@ export function DnsServerPage(props: WorkspacePageProps) {
               </div>
             ) : (
               <HostNoticeCard
-                title={text('PowerDNS host observation unavailable', 'ملاحظة PowerDNS من المضيف غير متاحة')}
-                message={text(
-                  'Connect the host agent to inspect live PowerDNS zone files and run pdnsutil checks.',
-                  'قم بتوصيل وكيل المضيف لفحص ملفات مناطق PowerDNS وتشغيل فحوصات pdnsutil.',
-                )}
+                title={t('xwhmSecurity.dnsServer.powerdnsHostObservationUnavailable')}
+                message={t('xwhmSecurity.dnsServer.connectHostAgentInspectLive')}
                 onRefresh={() => void loadData()}
               />
             ),
           },
           {
             value: 'settings',
-            label: text('Nameservers & default TTL', 'خوادم الأسماء وTTL الافتراضي'),
+            label: t('xwhmSecurity.dnsServer.nameserversDefaultTtl'),
             content: (
               <Card>
                 <CardHeader
-                  title={text('Authoritative DNS defaults', 'الإعدادات الافتراضية لخادم DNS')}
-                  subtitle={text(
-                    'Default nameservers and record TTL applied to newly provisioned DNS zones.',
-                    'خوادم الأسماء الافتراضية ومدة TTL المطبقة على مناطق DNS الجديدة.',
-                  )}
+                  title={t('xwhmSecurity.dnsServer.authoritativeDnsDefaults')}
+                  subtitle={t('xwhmSecurity.dnsServer.defaultNameserversRecordTtlApplied')}
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
                     <LiveFormNotice form={settingsForm} />
                     <ListTextareaField
-                      label={text('Default nameservers (one hostname per line)', 'خوادم الأسماء الافتراضية (اسم مضيف واحد في كل سطر)')}
+                      label={t('xwhmSecurity.dnsServer.defaultNameserversOneHostnamePer')}
                       value={nameserversText}
                       onChange={setNameserversText}
                       placeholder={'ns1.example.com\nns2.example.com'}
                       rows={4}
                     />
                     <Field
-                      label={text('Default record TTL (seconds)', 'مدة TTL الافتراضية للسجلات (بالثواني)')}
-                      hint={text('Range: 60 to 86400 seconds.', 'النطاق: من 60 إلى 86400 ثانية.')}
+                      label={t('xwhmSecurity.dnsServer.defaultRecordTtlSeconds')}
+                      hint={t('xwhmSecurity.dnsServer.range6086400Seconds')}
                     >
                       {({ id }) => (
                         <Input
@@ -406,7 +401,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSaveSettings()}>
-                    {text('Review & apply', 'مراجعة وتطبيق')}
+                    {t('xwhmSecurity.common.reviewApply')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -414,20 +409,17 @@ export function DnsServerPage(props: WorkspacePageProps) {
           },
           {
             value: 'delegation',
-            label: text('Nameserver report', 'تقرير خوادم الأسماء'),
+            label: t('xwhmSecurity.dnsServer.nameserverReport'),
             content: (
               <DataTable
                 rows={report?.zones ?? []}
                 columns={reportColumns}
                 getRowId={(row) => row.zone}
                 getRowLabel={(row) => row.zone}
-                searchPlaceholder={text('Search zones...', 'ابحث في المناطق...')}
+                searchPlaceholder={t('xwhmSecurity.dnsServer.searchZones')}
                 searchMatcher={(row, q) => row.zone.toLowerCase().includes(q)}
-                emptyTitle={text('No delegation report rows', 'لا توجد بيانات لتقرير التفويض')}
-                emptyDescription={text(
-                  'Provision DNS zones to inspect nameserver delegation consistency.',
-                  'أنشئ مناطق DNS لعرض تناسق تفويض خوادم الأسماء.',
-                )}
+                emptyTitle={t('xwhmSecurity.dnsServer.noDelegationReportRows')}
+                emptyDescription={t('xwhmSecurity.dnsServer.provisionDnsZonesInspectNameserver')}
               />
             ),
           },
@@ -439,16 +431,16 @@ export function DnsServerPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setCheckZoneName(null)
         }}
-        title={text('Zone syntax check', 'فحص صياغة المنطقة')}
+        title={t('xwhmSecurity.dnsServer.zoneSyntaxCheck')}
         description={checkZoneName ?? undefined}
         footer={
           <Button variant="secondary" onClick={() => setCheckZoneName(null)}>
-            {text('Close', 'إغلاق')}
+            {t('common.close')}
           </Button>
         }
       >
         {checkLoading ? (
-          <p className="text-[14px] text-muted">{text('Running pdnsutil check-zone...', 'جارٍ تشغيل pdnsutil check-zone...')}</p>
+          <p className="text-[14px] text-muted">{t('xwhmSecurity.dnsServer.runningPdnsutilCheckzone')}</p>
         ) : checkResult ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -459,7 +451,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
               />
               {checkResult.records !== null && (
                 <span className="text-[13px] text-text-2 tabular-nums">
-                  {text('{records} records, {errors} errors, {warnings} warnings', '{records} سجل، {errors} خطأ، {warnings} تحذير', {
+                  {t('xwhmSecurity.dnsServer.recordsRecordsErrorsErrorsWarnings', {
                     records: formatNum(checkResult.records),
                     errors: formatNum(checkResult.errors ?? 0),
                     warnings: formatNum(checkResult.warnings ?? 0),

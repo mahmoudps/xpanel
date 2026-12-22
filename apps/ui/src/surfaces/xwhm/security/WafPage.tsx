@@ -26,6 +26,7 @@ import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import { WafVendors } from './WafVendors.tsx'
+import './messages.ts'
 
 interface SecWafPolicy {
   readonly requestsPerSecond: number | null
@@ -72,7 +73,7 @@ interface WafRulesResponse {
 }
 
 export function WafPage(props: WorkspacePageProps) {
-  const { locale, text, formatNum } = useSecurityText()
+  const { locale, t, formatNum } = useSecurityText()
   const { pushToast } = useToast()
   const navigate = useNavigate()
 
@@ -174,14 +175,14 @@ export function WafPage(props: WorkspacePageProps) {
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
-        title: text('WAF policy saved', 'تم حفظ سياسة جدار حماية الويب'),
+        title: t('xwhmSecurity.waf.wafPolicySaved'),
         description: rec.label,
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -216,12 +217,12 @@ export function WafPage(props: WorkspacePageProps) {
       setNewRuleNote('')
       pushToast({
         tone: 'ok',
-        title: text('Rule staged — deploy to activate', 'تم تجهيز القاعدة — انشرها للتفعيل'),
+        title: t('xwhmSecurity.waf.ruleStagedDeployActivate'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Rule invalid', 'القاعدة غير صالحة'),
+        title: t('xwhmSecurity.waf.ruleInvalid'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -244,18 +245,18 @@ export function WafPage(props: WorkspacePageProps) {
         })
         markEngineSaved()
         await loadData()
-        pushToast({ tone: 'ok', title: text('Rule removed from staged set', 'تمت إزالة القاعدة من المسودة') })
+        pushToast({ tone: 'ok', title: t('xwhmSecurity.waf.ruleRemovedStagedSet') })
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Remove failed', 'فشلت الإزالة'),
+          title: t('xwhmSecurity.common.removeFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [rulesResp, ruleEngine, markEngineSaved, locale, text, pushToast, loadData],
+    [rulesResp, ruleEngine, markEngineSaved, locale, t, pushToast, loadData],
   )
 
   const handleDeployRules = async () => {
@@ -274,13 +275,13 @@ export function WafPage(props: WorkspacePageProps) {
       await loadData()
       pushToast({
         tone: 'ok',
-        title: text('WAF rules deployed', 'تم نشر قواعد جدار حماية الويب'),
+        title: t('xwhmSecurity.waf.wafRulesDeployed'),
         description: describeReconcile(res.reconcile ?? 'requested', locale).label,
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Deployment refused', 'تم رفض النشر'),
+        title: t('xwhmSecurity.waf.deploymentRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -292,7 +293,7 @@ export function WafPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'id',
-        header: text('Rule ID', 'معرّف القاعدة'),
+        header: t('xwhmSecurity.waf.ruleId'),
         numeric: true,
         sortValue: (row) => row.id,
         mobileRole: 'primary',
@@ -304,7 +305,7 @@ export function WafPage(props: WorkspacePageProps) {
       },
       {
         id: 'note',
-        header: text('Rule note & directive', 'الوصف والتوجيه'),
+        header: t('xwhmSecurity.waf.ruleNoteDirective'),
         mobileRole: 'secondary',
         cell: (row) => (
           <div className="flex flex-col gap-0.5">
@@ -317,18 +318,18 @@ export function WafPage(props: WorkspacePageProps) {
       },
       {
         id: 'enabled',
-        header: text('State', 'الحالة'),
+        header: t('xwhmSecurity.common.state'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={row.enabled ? 'ok' : 'neutral'}
-            label={row.enabled ? text('Enabled', 'مفعّل') : text('Disabled', 'معطّل')}
+            label={row.enabled ? t('common.enabled') : t('common.disabled')}
           />
         ),
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -337,7 +338,7 @@ export function WafPage(props: WorkspacePageProps) {
               variant="ghost"
               size="sm"
               disabled={saving}
-              aria-label={text('Remove rule', 'إزالة القاعدة')}
+              aria-label={t('xwhmSecurity.common.removeRule')}
               onClick={() => void handleRemoveRule(row.id)}
             >
               <Trash2 className="size-4 text-bad" aria-hidden="true" />
@@ -346,7 +347,7 @@ export function WafPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [text, formatNum, saving, handleRemoveRule],
+    [t, formatNum, saving, handleRemoveRule],
   )
 
   const obs = wafResp?.observation
@@ -360,8 +361,8 @@ export function WafPage(props: WorkspacePageProps) {
             tone={wafResp.policy.modsecurity ? 'ok' : 'warn'}
             label={
               wafResp.policy.modsecurity
-                ? text('ModSecurity active', 'ModSecurity نشط')
-                : text('ModSecurity off', 'ModSecurity معطّل')
+                ? t('xwhmSecurity.waf.modsecurityActive')
+                : t('xwhmSecurity.waf.modsecurityOff')
             }
           />
         ) : undefined
@@ -370,7 +371,7 @@ export function WafPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !wafResp,
         onClick: () => void handleSaveWaf(),
@@ -378,7 +379,7 @@ export function WafPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -390,7 +391,7 @@ export function WafPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'policy',
-            label: text('WAF & rate limits', 'سياسة WAF والحدود'),
+            label: t('xwhmSecurity.waf.wafRateLimits'),
             content: (
               <div className="space-y-6">
                 {obs && (
@@ -405,29 +406,29 @@ export function WafPage(props: WorkspacePageProps) {
                               <span className="flex flex-wrap items-center gap-2">
                                 {obs.modsecurity.message}
                                 <Button size="sm" variant="secondary" onClick={() => navigate('/whm/software/catalog')}>
-                                  {text('Install', 'تثبيت')}
+                                  {t('xwhmSecurity.common.install')}
                                 </Button>
                               </span>
                             )
-                          : obs.active.modsecurity ? text('Running', 'يعمل') : text('Off', 'متوقف'),
+                          : obs.active.modsecurity ? t('xwhmSecurity.waf.running') : t('xwhmSecurity.common.off'),
                       },
                       {
                         id: 'mode',
-                        label: text('Mode', 'الوضع'),
+                        label: t('xwhmSecurity.waf.mode'),
                         value: !obs.active.modsecurity || obs.active.engine === null
                           ? '—'
-                          : obs.active.engine === 'On' ? text('Blocks requests', 'يحظر الطلبات') : text('Detects only', 'يرصد فقط'),
+                          : obs.active.engine === 'On' ? t('xwhmSecurity.waf.blocksRequests') : t('xwhmSecurity.waf.detectsOnly'),
                       },
                       {
                         id: 'crs',
-                        label: text('OWASP rules version', 'إصدار قواعد OWASP'),
+                        label: t('xwhmSecurity.waf.owaspRulesVersion'),
                         value: obs.crs.version ?? '—',
                         technical: true,
                       },
                       {
                         id: 'lists',
-                        label: text('Blocklists', 'قوائم الحظر'),
-                        value: obs.active.lists ? text('Active', 'نشطة') : text('Not applied', 'غير مطبّقة'),
+                        label: t('xwhmSecurity.waf.blocklists'),
+                        value: obs.active.lists ? t('xwhmSecurity.waf.active') : t('xwhmSecurity.waf.notApplied'),
                       },
                     ]}
                   />
@@ -435,11 +436,8 @@ export function WafPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={text('Edge WAF & request filtering', 'جدار حماية الويب وتصفية الطلبات')}
-                    subtitle={text(
-                      'Configure ModSecurity enforcement, per-IP request limits, and edge blocklists.',
-                      'ضبط تفعيل ModSecurity وحدود الطلبات لكل IP وقوائم الحظر على الحافة.',
-                    )}
+                    title={t('xwhmSecurity.waf.edgeWafRequestFiltering')}
+                    subtitle={t('xwhmSecurity.waf.configureModsecurityEnforcementPeripRequest')}
                   />
                   <CardBody>
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -448,22 +446,22 @@ export function WafPage(props: WorkspacePageProps) {
                         <Switch
                           checked={modsecurity}
                           onCheckedChange={setModsecurity}
-                          label={text('Enable ModSecurity WAF engine', 'تفعيل محرك ModSecurity WAF')}
+                          label={t('xwhmSecurity.waf.enableModsecurityWafEngine')}
                         />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={text('Requests / second per IP', 'الطلبات / ثانية لكل IP')}>
+                          <Field label={t('xwhmSecurity.waf.requestsSecondPerIp')}>
                             {({ id }) => (
                               <Input
                                 id={id}
                                 type="number"
                                 value={reqPerSec}
                                 onChange={(e) => setReqPerSec(e.target.value)}
-                                placeholder={text('Unlimited', 'غير محدود')}
+                                placeholder={t('xwhmSecurity.waf.unlimited')}
                                 technicalLtr
                               />
                             )}
                           </Field>
-                          <Field label={text('Burst queue', 'حد الاندفاع')}>
+                          <Field label={t('xwhmSecurity.waf.burstQueue')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -475,7 +473,7 @@ export function WafPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Max request body (MiB)', 'أقصى حجم جسم الطلب (MiB)')}>
+                          <Field label={t('xwhmSecurity.waf.maxRequestBodyMib')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -486,15 +484,15 @@ export function WafPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Denied HTTP status', 'رمز الرفض HTTP')}>
+                          <Field label={t('xwhmSecurity.waf.deniedHttpStatus')}>
                             {({ id }) => (
                               <Select
                                 id={id}
                                 value={deniedResponse}
                                 onValueChange={(v) => setDeniedResponse(v as '403' | '444')}
                                 options={[
-                                  { value: '403', label: text('403 Forbidden', '403 Forbidden (وصول ممنوع)') },
-                                  { value: '444', label: text('444 Drop connection', '444 (قطع الاتصال)') },
+                                  { value: '403', label: t('xwhmSecurity.common.403Forbidden') },
+                                  { value: '444', label: t('xwhmSecurity.waf.444DropConnection') },
                                 ]}
                               />
                             )}
@@ -504,19 +502,19 @@ export function WafPage(props: WorkspacePageProps) {
 
                       <div className="ds-form">
                         <ListTextareaField
-                          label={text('Denied IP addresses / CIDRs (one per line)', 'عناوين IP / CIDR المحظورة')}
+                          label={t('xwhmSecurity.waf.deniedIpAddressesCidrsOne')}
                           value={denyIpsText}
                           onChange={setDenyIpsText}
                           rows={3}
                         />
                         <ListTextareaField
-                          label={text('Denied path patterns (one per line)', 'أنماط المسارات المحظورة')}
+                          label={t('xwhmSecurity.waf.deniedPathPatternsOnePer')}
                           value={denyPathsText}
                           onChange={setDenyPathsText}
                           rows={3}
                         />
                         <ListTextareaField
-                          label={text('Denied User-Agent patterns (one per line)', 'أنماط وكلاء المستخدم المحظورة')}
+                          label={t('xwhmSecurity.waf.deniedUseragentPatternsOnePer')}
                           value={denyUaText}
                           onChange={setDenyUaText}
                           rows={3}
@@ -526,7 +524,7 @@ export function WafPage(props: WorkspacePageProps) {
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={() => void handleSaveWaf()}>
-                      {text('Review & apply', 'مراجعة وتطبيق')}
+                      {t('xwhmSecurity.common.reviewApply')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -535,7 +533,7 @@ export function WafPage(props: WorkspacePageProps) {
           },
           {
             value: 'rules',
-            label: text('Custom ModSecurity rules ({count})', 'القواعد المخصصة ({count})', {
+            label: t('xwhmSecurity.waf.customModsecurityRulesCount', {
               count: formatNum(rulesResp?.policy?.staged.length ?? 0),
             }),
             content: (
@@ -544,7 +542,7 @@ export function WafPage(props: WorkspacePageProps) {
                 columns={ruleColumns}
                 getRowId={(row) => String(row.id)}
                 getRowLabel={(row) => `${row.id} ${row.note}`}
-                searchPlaceholder={text('Search rules...', 'ابحث في القواعد...')}
+                searchPlaceholder={t('xwhmSecurity.waf.searchRules')}
                 searchMatcher={(row, q) =>
                   String(row.id).includes(q) || row.note.toLowerCase().includes(q)
                 }
@@ -553,10 +551,10 @@ export function WafPage(props: WorkspacePageProps) {
                     <Select
                       value={ruleEngine}
                       onValueChange={(v) => setRuleEngine(v as RuleEngine)}
-                      ariaLabel={text('Rule engine mode', 'وضع محرك القواعد')}
+                      ariaLabel={t('xwhmSecurity.waf.ruleEngineMode')}
                       options={[
-                        { value: 'DetectionOnly', label: text('Detect only', 'رصد فقط') },
-                        { value: 'On', label: text('Block requests', 'حظر الطلبات') },
+                        { value: 'DetectionOnly', label: t('xwhmSecurity.waf.detectOnly') },
+                        { value: 'On', label: t('xwhmSecurity.waf.blockRequests') },
                       ]}
                     />
                     <Button
@@ -565,7 +563,7 @@ export function WafPage(props: WorkspacePageProps) {
                       leadingIcon={<Plus className="size-3.5" aria-hidden="true" />}
                       onClick={() => setAddRuleOpen(true)}
                     >
-                      {text('Stage rule', 'إضافة للمسودة')}
+                      {t('xwhmSecurity.waf.stageRule')}
                     </Button>
                     <Button
                       variant="primary"
@@ -574,21 +572,18 @@ export function WafPage(props: WorkspacePageProps) {
                       loading={saving}
                       onClick={() => void handleDeployRules()}
                     >
-                      {text('Deploy rules', 'نشر القواعد')}
+                      {t('xwhmSecurity.waf.deployRules')}
                     </Button>
                   </div>
                 }
-                emptyTitle={text('No custom ModSecurity rules staged', 'لا توجد قواعد ModSecurity مخصصة')}
-                emptyDescription={text(
-                  'Stage custom SecRule directives and validate against nginx -t before deploying.',
-                  'أضف توجيهات SecRule مخصصة وتحقق منها عبر nginx -t قبل النشر.',
-                )}
+                emptyTitle={t('xwhmSecurity.waf.noCustomModsecurityRulesStaged')}
+                emptyDescription={t('xwhmSecurity.waf.stageCustomSecruleDirectivesValidate')}
               />
             ),
           },
           {
             value: 'vendors',
-            label: text('Rule vendors', 'مزوّدو القواعد'),
+            label: t('xwhmSecurity.waf.ruleVendors'),
             content: <WafVendors />,
           },
         ]}
@@ -597,20 +592,20 @@ export function WafPage(props: WorkspacePageProps) {
       <Drawer
         open={addRuleOpen}
         onOpenChange={setAddRuleOpen}
-        title={text('Stage custom ModSecurity rule', 'تجهيز قاعدة ModSecurity مخصصة')}
+        title={t('xwhmSecurity.waf.stageCustomModsecurityRule')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddRuleOpen(false)} disabled={saving}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void handleAddRule()}>
-              {text('Stage rule', 'حفظ في المسودة')}
+              {t('xwhmSecurity.waf.stageRuleButton')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={text('Rule ID (1-99999)', 'معرّف القاعدة (1-99999)')}>
+          <Field label={t('xwhmSecurity.waf.ruleId199999')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -621,17 +616,17 @@ export function WafPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Description note', 'وصف القاعدة')}>
+          <Field label={t('xwhmSecurity.waf.descriptionNote')}>
             {({ id }) => (
               <Input
                 id={id}
                 value={newRuleNote}
                 onChange={(e) => setNewRuleNote(e.target.value)}
-                placeholder={text('Block XSS query pattern', 'منع نمط XSS في الاستعلام')}
+                placeholder={t('xwhmSecurity.waf.blockXssQueryPattern')}
               />
             )}
           </Field>
-          <Field label={text('SecRule directive', 'توجيه SecRule')}>
+          <Field label={t('xwhmSecurity.waf.secruleDirective')}>
             {({ id }) => (
               <textarea
                 id={id}

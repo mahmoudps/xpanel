@@ -25,6 +25,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface ScanFinding {
   readonly path: string
@@ -87,7 +88,7 @@ interface AntivirusScopeResponse {
 }
 
 export function AntivirusPage(props: WorkspacePageProps) {
-  const { locale, t, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'scans' | 'quarantine' | 'scope'>('scans')
@@ -146,14 +147,14 @@ export function AntivirusPage(props: WorkspacePageProps) {
       setScanOpen(false)
       pushToast({
         tone: 'ok',
-        title: text('ClamAV scan queued', 'تمت جدولة فحص ClamAV'),
+        title: t('xwhmSecurity.antivirus.clamavScanQueued'),
         description: scanAccount,
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Scan could not start', 'تعذر بدء الفحص'),
+        title: t('xwhmSecurity.antivirus.scanCouldNotStart'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -167,13 +168,13 @@ export function AntivirusPage(props: WorkspacePageProps) {
       await apiPost('/api/server/security-tools/antivirus/update', {})
       pushToast({
         tone: 'ok',
-        title: text('Signature update queued', 'تمت جدولة تحديث التوقيعات'),
+        title: t('xwhmSecurity.antivirus.signatureUpdateQueued'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Signature update failed', 'فشل تحديث التوقيعات'),
+        title: t('xwhmSecurity.antivirus.signatureUpdateFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -189,8 +190,8 @@ export function AntivirusPage(props: WorkspacePageProps) {
         tone: 'ok',
         title:
           action === 'quarantine'
-            ? text('File moved to quarantine', 'تم نقل الملف إلى الحجر')
-            : text('Infected file deleted', 'تم حذف الملف المصاب'),
+            ? t('xwhmSecurity.antivirus.fileMovedQuarantine')
+            : t('xwhmSecurity.antivirus.infectedFileDeleted'),
         description: path,
       })
       setSelectedScan(null)
@@ -198,7 +199,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Remediation failed', 'فشلت المعالجة'),
+        title: t('xwhmSecurity.antivirus.remediationFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -214,8 +215,8 @@ export function AntivirusPage(props: WorkspacePageProps) {
         tone: 'ok',
         title:
           action === 'restore'
-            ? text('File restored to its original path', 'أُعيد الملف إلى مساره الأصلي')
-            : text('Quarantined file deleted', 'حُذف الملف المحجور'),
+            ? t('xwhmSecurity.antivirus.fileRestoredOriginalPath')
+            : t('xwhmSecurity.antivirus.quarantinedFileDeleted'),
         description: entry.path,
       })
       await loadData()
@@ -224,14 +225,14 @@ export function AntivirusPage(props: WorkspacePageProps) {
         tone: 'bad',
         title:
           action === 'restore'
-            ? text('Restore failed', 'تعذّرت الاستعادة')
-            : text('Delete failed', 'تعذّر الحذف'),
+            ? t('xwhmSecurity.antivirus.restoreFailed')
+            : t('xwhmSecurity.antivirus.deleteFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
       setSaving(false)
     }
-  }, [loadData, locale, pushToast, text])
+  }, [loadData, locale, pushToast, t])
 
   const handleSaveScope = async () => {
     if (!scopeResp?.policy) return
@@ -252,13 +253,13 @@ export function AntivirusPage(props: WorkspacePageProps) {
       scopeForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('Antivirus scan scope saved', 'تم حفظ نطاق فحص مكافح الفيروسات'),
+        title: t('xwhmSecurity.antivirus.antivirusScanScopeSaved'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -270,7 +271,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'account',
-        header: text('Account', 'الحساب'),
+        header: t('xwhmSecurity.common.account'),
         sortValue: (row) => row.account ?? '',
         mobileRole: 'primary',
         cell: (row) => (
@@ -288,7 +289,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'createdAt',
-        header: text('Started', 'البدء'),
+        header: t('xwhmSecurity.antivirus.started'),
         sortValue: (row) => row.createdAt,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -299,7 +300,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'files',
-        header: text('Scanned / infected', 'المفحوص / المصاب'),
+        header: t('xwhmSecurity.antivirus.scannedInfected'),
         numeric: true,
         cell: (row) =>
           row.summary ? (
@@ -312,7 +313,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'result',
-        header: text('Result', 'النتيجة'),
+        header: t('xwhmSecurity.common.result'),
         sortValue: (row) => row.result,
         mobileRole: 'metric',
         cell: (row) => {
@@ -329,27 +330,27 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Details', 'التفاصيل'),
+        header: t('common.details'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) =>
           row.infected.length > 0 ? (
             <div className="flex justify-end">
               <Button variant="secondary" size="sm" onClick={() => setSelectedScan(row)}>
-                {text('Review findings', 'مراجعة الإصابات')}
+                {t('xwhmSecurity.antivirus.reviewFindings')}
               </Button>
             </div>
           ) : null,
       },
     ],
-    [text, formatTs, formatNum],
+    [t, formatTs, formatNum],
   )
 
   const quarantineColumns = useMemo<DataTableColumn<QuarantineEntry>[]>(
     () => [
       {
         id: 'path',
-        header: text('File', 'الملف'),
+        header: t('xwhmSecurity.antivirus.file'),
         sortValue: (row) => row.path,
         mobileRole: 'primary',
         cell: (row) => (
@@ -365,7 +366,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'account',
-        header: text('Account', 'الحساب'),
+        header: t('xwhmSecurity.common.account'),
         sortValue: (row) => row.account,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -376,7 +377,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'quarantinedAt',
-        header: text('Quarantined', 'تاريخ الحجر'),
+        header: t('xwhmSecurity.antivirus.quarantined'),
         sortValue: (row) => row.quarantinedAt,
         mobileRole: 'metric',
         cell: (row) => (
@@ -387,7 +388,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -397,26 +398,26 @@ export function AntivirusPage(props: WorkspacePageProps) {
               size="sm"
               leadingIcon={<RotateCcw className="size-3.5" aria-hidden="true" />}
               disabled={saving}
-              aria-label={text('Restore {path}', 'استعادة {path}', { path: row.path })}
+              aria-label={t('xwhmSecurity.antivirus.restorePath', { path: row.path })}
               onClick={() => void handleQuarantined('restore', row)}
             >
-              {text('Restore', 'استعادة')}
+              {t('xwhmSecurity.antivirus.restore')}
             </Button>
             <Button
               variant="danger"
               size="sm"
               leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
               disabled={saving}
-              aria-label={text('Delete {path}', 'حذف {path}', { path: row.path })}
+              aria-label={t('xwhmSecurity.antivirus.deletePath', { path: row.path })}
               onClick={() => void handleQuarantined('delete', row)}
             >
-              {text('Delete', 'حذف')}
+              {t('common.delete')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, formatTs, saving, handleQuarantined],
+    [t, formatTs, saving, handleQuarantined],
   )
 
   return (
@@ -430,8 +431,8 @@ export function AntivirusPage(props: WorkspacePageProps) {
               av.engine.state === 'read'
                 ? `ClamAV ${av.engine.version ?? ''}`
                 : av.engine.state === 'not_installed'
-                  ? text('ClamAV not installed', 'ClamAV غير مثبّت')
-                  : text('Unavailable', 'غير متاح')
+                  ? t('xwhmSecurity.antivirus.clamavNotInstalled')
+                  : t('common.unavailable')
             }
           />
         ) : undefined
@@ -440,7 +441,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Start scan', 'بدء الفحص'),
+        label: t('xwhmSecurity.antivirus.startScan'),
         icon: <Play className="size-4" aria-hidden="true" />,
         disabled: !av || av.engine.state !== 'read' || av.accounts.length === 0,
         onClick: () => setScanOpen(true),
@@ -448,14 +449,14 @@ export function AntivirusPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'update',
-          label: text('Update signatures (freshclam)', 'تحديث التوقيعات (freshclam)'),
+          label: t('xwhmSecurity.antivirus.updateSignaturesFreshclam'),
           icon: <Download className="size-4" aria-hidden="true" />,
           disabled: !av?.updater.present,
           onSelect: () => void handleUpdateSignatures(),
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -467,7 +468,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'scans',
-            label: text('Scan history ({count})', 'سجل الفحوصات ({count})', {
+            label: t('xwhmSecurity.antivirus.scanHistoryCount', {
               count: formatNum(av?.scans.length ?? 0),
             }),
             content: av ? (
@@ -477,20 +478,17 @@ export function AntivirusPage(props: WorkspacePageProps) {
                   columns={scanColumns}
                   getRowId={(row) => row.jobId}
                   getRowLabel={(row) => row.account ?? row.jobId}
-                  searchPlaceholder={text('Search scans by account...', 'ابحث بالحساب...')}
+                  searchPlaceholder={t('xwhmSecurity.antivirus.searchScansAccount')}
                   searchMatcher={(row, q) => (row.account?.toLowerCase().includes(q) ?? false)}
-                  emptyTitle={text('No antivirus scans recorded', 'لا توجد فحوصات مسجلة')}
-                  emptyDescription={text(
-                    'Run an on-demand ClamAV scan on any hosted account.',
-                    'شغّل فحص ClamAV عند الطلب لأي حساب مستضاف.',
-                  )}
+                  emptyTitle={t('xwhmSecurity.antivirus.noAntivirusScansRecorded')}
+                  emptyDescription={t('xwhmSecurity.antivirus.runOndemandClamavScanAny')}
                 />
                 <FactGrid
                   columns={4}
                   items={[
                     {
                       id: 'engine',
-                      label: text('ClamAV engine', 'محرك ClamAV'),
+                      label: t('xwhmSecurity.antivirus.clamavEngine'),
                       value: av.engine.version ?? (av.engine.state === 'read'
                         ? t('common.unknown')
                         : av.engine.state === 'not_installed'
@@ -500,37 +498,34 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     },
                     {
                       id: 'sigVer',
-                      label: text('Signature database', 'قاعدة التوقيعات'),
+                      label: t('xwhmSecurity.antivirus.signatureDatabase'),
                       value: av.engine.signatureVersion !== null ? `#${formatNum(av.engine.signatureVersion)}` : '—',
                       technical: true,
                     },
                     {
                       id: 'sigDate',
-                      label: text('Signature date', 'تاريخ التوقيعات'),
+                      label: t('xwhmSecurity.antivirus.signatureDate'),
                       value: av.engine.signatureDate ?? '—',
                     },
                     {
                       id: 'updater',
-                      label: text('Freshclam updater', 'محدّث freshclam'),
-                      value: av.updater.present ? text('Available', 'متاح') : text('Unavailable', 'غير متاح'),
+                      label: t('xwhmSecurity.antivirus.freshclamUpdater'),
+                      value: av.updater.present ? t('xwhmSecurity.antivirus.available') : t('common.unavailable'),
                     },
                   ]}
                 />
               </div>
             ) : (
               <HostNoticeCard
-                title={text('ClamAV observation unavailable', 'ملاحظة ClamAV غير متاحة')}
-                message={text(
-                  'Connect the host agent to inspect ClamAV engine status and run account scans.',
-                  'قم بتوصيل وكيل المضيف لفحص حالة محرك ClamAV وتشغيل فحوصات الحسابات.',
-                )}
+                title={t('xwhmSecurity.antivirus.clamavObservationUnavailable')}
+                message={t('xwhmSecurity.antivirus.connectHostAgentInspectClamav')}
                 onRefresh={() => void loadData()}
               />
             ),
           },
           {
             value: 'quarantine',
-            label: text('Quarantine ({count})', 'الحجر ({count})', {
+            label: t('xwhmSecurity.antivirus.quarantineCount', {
               count: formatNum(av?.quarantine.length ?? 0),
             }),
             content: (
@@ -539,29 +534,23 @@ export function AntivirusPage(props: WorkspacePageProps) {
                 columns={quarantineColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.path}
-                searchPlaceholder={text('Search by file or account...', 'ابحث بالملف أو الحساب...')}
+                searchPlaceholder={t('xwhmSecurity.antivirus.searchFileAccount')}
                 searchMatcher={(row, q) =>
                   row.path.toLowerCase().includes(q) || row.account.toLowerCase().includes(q)
                 }
-                emptyTitle={text('No files in quarantine', 'لا توجد ملفات محجورة')}
-                emptyDescription={text(
-                  'Files you quarantine from scan findings appear here until you restore or delete them.',
-                  'تظهر هنا الملفات التي تحجرها من نتائج الفحص حتى تستعيدها أو تحذفها.',
-                )}
+                emptyTitle={t('xwhmSecurity.antivirus.noFilesQuarantine')}
+                emptyDescription={t('xwhmSecurity.antivirus.filesQuarantineScanFindingsAppear')}
               />
             ),
           },
           {
             value: 'scope',
-            label: text('Scan scope policy', 'نطاق الفحص'),
+            label: t('xwhmSecurity.antivirus.scanScopePolicy'),
             content: (
               <Card>
                 <CardHeader
-                  title={text('Default scan directories', 'المجلدات المشمولة في الفحص الافتراضي')}
-                  subtitle={text(
-                    'Select which directories inside each account home are scanned by ClamAV.',
-                    'حدد المجلدات داخل كل حساب التي يشملها فحص ClamAV.',
-                  )}
+                  title={t('xwhmSecurity.antivirus.defaultScanDirectories')}
+                  subtitle={t('xwhmSecurity.antivirus.selectWhichDirectoriesInsideEach')}
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
@@ -569,22 +558,22 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     <Switch
                       checked={scopeHome}
                       onCheckedChange={setScopeHome}
-                      label={text('Entire account home directory', 'مجلد الحساب الرئيسي بالكامل')}
+                      label={t('xwhmSecurity.antivirus.entireAccountHomeDirectory')}
                     />
                     <Switch
                       checked={scopeMail}
                       onCheckedChange={setScopeMail}
-                      label={text('Mailboxes and mail storage', 'صناديق البريد وملفاتها')}
+                      label={t('xwhmSecurity.antivirus.mailboxesMailStorage')}
                     />
                     <Switch
                       checked={scopeFtp}
                       onCheckedChange={setScopeFtp}
-                      label={text('Public FTP directories', 'مجلدات FTP العامة')}
+                      label={t('xwhmSecurity.antivirus.publicFtpDirectories')}
                     />
                     <Switch
                       checked={scopeWeb}
                       onCheckedChange={setScopeWeb}
-                      label={text('Public web roots', 'مجلدات الويب العامة')}
+                      label={t('xwhmSecurity.antivirus.publicWebRoots')}
                     />
                   </div>
                 </CardBody>
@@ -595,7 +584,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     loading={saving}
                     onClick={() => void handleSaveScope()}
                   >
-                    {text('Save scan scope', 'حفظ نطاق الفحص')}
+                    {t('xwhmSecurity.antivirus.saveScanScope')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -607,23 +596,20 @@ export function AntivirusPage(props: WorkspacePageProps) {
       <Dialog
         open={scanOpen}
         onOpenChange={setScanOpen}
-        title={text('Start ClamAV scan', 'بدء فحص ClamAV')}
-        description={text(
-          'Select a hosted account to scan using the configured directory scope.',
-          'اختر حسابًا مستضافًا لفحصه وفق نطاق المجلدات المحدد.',
-        )}
+        title={t('xwhmSecurity.antivirus.startClamavScan')}
+        description={t('xwhmSecurity.antivirus.selectHostedAccountScanUsing')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setScanOpen(false)} disabled={saving}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void handleStartScan()}>
-              {text('Start scan', 'بدء الفحص')}
+              {t('xwhmSecurity.antivirus.startScan')}
             </Button>
           </>
         }
       >
-        <Field label={text('Target account', 'الحساب المستهدف')}>
+        <Field label={t('xwhmSecurity.antivirus.targetAccount')}>
           {({ id }) => (
             <Select
               id={id}
@@ -640,11 +626,11 @@ export function AntivirusPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setSelectedScan(null)
         }}
-        title={text('Infected file findings', 'الملفات المصابة المرصودة')}
+        title={t('xwhmSecurity.antivirus.infectedFileFindings')}
         description={selectedScan?.account ?? undefined}
         footer={
           <Button variant="secondary" onClick={() => setSelectedScan(null)}>
-            {text('Close', 'إغلاق')}
+            {t('common.close')}
           </Button>
         }
       >
@@ -672,7 +658,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                       disabled={saving}
                       onClick={() => void handleRemediate('quarantine', selectedScan.account!, finding.path)}
                     >
-                      {text('Quarantine', 'حجر')}
+                      {t('xwhmSecurity.antivirus.quarantine')}
                     </Button>
                     <Button
                       variant="danger"
@@ -681,7 +667,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                       disabled={saving}
                       onClick={() => void handleRemediate('delete', selectedScan.account!, finding.path)}
                     >
-                      {text('Delete', 'حذف')}
+                      {t('common.delete')}
                     </Button>
                   </div>
                 )}

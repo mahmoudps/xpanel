@@ -29,6 +29,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface FirewallRule {
   readonly id: string
@@ -71,7 +72,7 @@ interface FirewallBansResponse {
 }
 
 export function FirewallPage(props: WorkspacePageProps) {
-  const { locale, t, text, formatNum, formatDur } = useSecurityText()
+  const { locale, t, formatNum, formatDur } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'rules' | 'bans' | 'policy'>('rules')
@@ -84,7 +85,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     ])
     if (fwRes.status === 'rejected') throw fwRes.reason
     if (!Array.isArray(fwRes.value?.rules) || !fwRes.value.revision || !hasPendingState(fwRes.value.pending)) {
-      throw new Error(text('Could not verify the firewall rules.', 'تعذّر التحقق من قواعد الجدار الناري.'))
+      throw new Error(t('xwhmSecurity.firewall.couldNotVerifyFirewallRules'))
     }
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
   })
@@ -146,16 +147,16 @@ export function FirewallPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       if (!await confirmChange(pending, 'rules')) {
-        throw new Error(text('Refresh to verify the current rules.', 'حدّث الصفحة للتحقق من القواعد الحالية.'))
+        throw new Error(t('xwhmSecurity.firewall.refreshVerifyCurrentRules'))
       }
       pushToast({
         tone: 'ok',
-        title: text('Firewall change confirmed', 'تم تأكيد تغيير جدار الحماية'),
+        title: t('xwhmSecurity.firewall.firewallChangeConfirmed'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Confirmation could not be verified', 'تعذّر التحقّق من التأكيد'),
+        title: t('xwhmSecurity.firewall.confirmationCouldNotVerified'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -177,14 +178,14 @@ export function FirewallPage(props: WorkspacePageProps) {
       await loadData()
       pushToast({
         tone: 'warn',
-        title: text('Firewall policy applied — confirm within {dur}', 'تم تطبيق سياسة جدار الحماية — أكّد خلال {dur}', {
+        title: t('xwhmSecurity.firewall.firewallPolicyAppliedConfirmWithin', {
           dur: formatDur(res.confirmWindowSeconds),
         }),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Policy update refused', 'تم رفض تحديث السياسة'),
+        title: t('xwhmSecurity.firewall.policyUpdateRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -215,12 +216,12 @@ export function FirewallPage(props: WorkspacePageProps) {
       setRuleComment('')
       pushToast({
         tone: 'warn',
-        title: text('Rule added — confirm to keep active', 'تمت إضافة القاعدة — أكّد للإبقاء عليها نشطة'),
+        title: t('xwhmSecurity.firewall.ruleAddedConfirmKeepActive'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Rule refused', 'تم رفض القاعدة'),
+        title: t('xwhmSecurity.common.ruleRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -236,7 +237,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     await loadData()
     pushToast({
       tone: 'warn',
-      title: text('Rule removed — confirm change', 'تمت إزالة القاعدة — أكّد التغيير'),
+      title: t('xwhmSecurity.firewall.ruleRemovedConfirmChange'),
     })
   }
 
@@ -249,9 +250,9 @@ export function FirewallPage(props: WorkspacePageProps) {
         expectedRevision: fw.revision,
       })
       await loadData()
-      pushToast({ tone: 'warn', title: text('Rule moved — confirm change', 'نُقلت القاعدة — أكّد التغيير') })
+      pushToast({ tone: 'warn', title: t('xwhmSecurity.firewall.ruleMovedConfirmChange') })
     } catch (err) {
-      pushToast({ tone: 'bad', title: text('Move refused', 'رُفض النقل'), description: describeApiError(err, locale).message })
+      pushToast({ tone: 'bad', title: t('xwhmSecurity.firewall.moveRefused'), description: describeApiError(err, locale).message })
     } finally {
       setSaving(false)
     }
@@ -264,14 +265,14 @@ export function FirewallPage(props: WorkspacePageProps) {
       await apiPost('/api/firewall/bans/unban', { addresses })
       pushToast({
         tone: 'ok',
-        title: text('Unban submitted', 'تم إرسال فك الحظر'),
+        title: t('xwhmSecurity.firewall.unbanSubmitted'),
         description: addresses.join(', '),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Unban failed', 'فشل فك الحظر'),
+        title: t('xwhmSecurity.firewall.unbanFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -295,12 +296,12 @@ export function FirewallPage(props: WorkspacePageProps) {
       await loadData()
       pushToast({
         tone: 'ok',
-        title: text('Prefix list updated', 'تم تحديث قائمة البادئات'),
+        title: t('xwhmSecurity.firewall.prefixListUpdated'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Prefix list failed', 'فشل تحديث قائمة البادئات'),
+        title: t('xwhmSecurity.firewall.prefixListFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -312,7 +313,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'match',
-        header: text('Rule / Port', 'القاعدة / المنفذ'),
+        header: t('xwhmSecurity.firewall.rulePort'),
         sortValue: (row) => `${row.kind}-${row.port ?? ''}`,
         mobileRole: 'primary',
         cell: (row) => {
@@ -323,7 +324,7 @@ export function FirewallPage(props: WorkspacePageProps) {
               : row.kind === 'ip'
                 ? row.port
                   ? `IP (${row.port})`
-                  : text('All ports', 'كل المنافذ')
+                  : t('xwhmSecurity.firewall.allPorts')
                 : row.kind === 'prefix-list'
                   ? `@${row.list ?? ''}`
                   : row.kind.toUpperCase()
@@ -333,7 +334,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                 <span className="font-mono font-semibold text-text">
                   <Bdi>{label}</Bdi>
                 </span>
-                {isSystem && <StatusBadge tone="info" label={text('System', 'نظامي')} />}
+                {isSystem && <StatusBadge tone="info" label={t('xwhmSecurity.firewall.system')} />}
               </div>
               {row.comment && <span className="text-[12px] text-muted">{row.comment}</span>}
             </div>
@@ -342,18 +343,18 @@ export function FirewallPage(props: WorkspacePageProps) {
       },
       {
         id: 'source',
-        header: text('Source', 'المصدر'),
+        header: t('xwhmSecurity.firewall.source'),
         sortValue: (row) => row.source ?? '*',
         mobileRole: 'secondary',
         cell: (row) => (
           <span className="font-mono text-[13px] text-text-2">
-            <Bdi>{row.source ?? text('Any', 'أي مصدر')}</Bdi>
+            <Bdi>{row.source ?? t('xwhmSecurity.firewall.any')}</Bdi>
           </span>
         ),
       },
       {
         id: 'action',
-        header: text('Action', 'الإجراء'),
+        header: t('xwhmSecurity.firewall.action'),
         sortValue: (row) => row.action,
         mobileRole: 'metric',
         cell: (row) => {
@@ -368,7 +369,7 @@ export function FirewallPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Controls', 'التحكم'),
+        header: t('xwhmSecurity.firewall.controls'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => {
@@ -380,7 +381,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 disabled={rulesLocked || position <= 0}
-                aria-label={text('Move rule up', 'نقل القاعدة لأعلى')}
+                aria-label={t('xwhmSecurity.firewall.moveRuleUp')}
                 onClick={() => void handleMoveRule(row, position - 1)}
               >
                 <ArrowUp className="size-4" aria-hidden="true" />
@@ -389,7 +390,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 disabled={rulesLocked || position >= fw.rules.length - 1}
-                aria-label={text('Move rule down', 'نقل القاعدة لأسفل')}
+                aria-label={t('xwhmSecurity.firewall.moveRuleDown')}
                 onClick={() => void handleMoveRule(row, position + 1)}
               >
                 <ArrowDown className="size-4" aria-hidden="true" />
@@ -398,7 +399,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 disabled={isSystem || rulesLocked}
-                aria-label={text('Delete rule', 'حذف القاعدة')}
+                aria-label={t('xwhmSecurity.firewall.deleteRule')}
                 onClick={() => setDeleteTarget(row)}
               >
                 <Trash2 className={`size-4 ${isSystem ? 'text-muted' : 'text-bad'}`} aria-hidden="true" />
@@ -408,14 +409,14 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
       },
     ],
-    [text, rulesLocked, fw],
+    [t, rulesLocked, fw],
   )
 
   const banColumns = useMemo<DataTableColumn<FirewallBanEntry>[]>(
     () => [
       {
         id: 'address',
-        header: text('Blocked IP address', 'عنوان IP المحظور'),
+        header: t('xwhmSecurity.common.blockedIpAddress'),
         sortValue: (row) => row.address,
         mobileRole: 'primary',
         cell: (row) => (
@@ -426,19 +427,19 @@ export function FirewallPage(props: WorkspacePageProps) {
       },
       {
         id: 'timeout',
-        header: text('Remaining duration', 'المدة المتبقية'),
+        header: t('xwhmSecurity.firewall.remainingDuration'),
         sortValue: (row) => row.timeoutSec ?? 0,
         mobileRole: 'metric',
         cell: (row) =>
           row.timeoutSec !== undefined ? (
             <span className="tabular-nums text-text-2">{formatDur(row.timeoutSec)}</span>
           ) : (
-            <span className="text-muted">{text('Permanent', 'دائم')}</span>
+            <span className="text-muted">{t('xwhmSecurity.firewall.permanent')}</span>
           ),
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -450,13 +451,13 @@ export function FirewallPage(props: WorkspacePageProps) {
               leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
               onClick={() => void handleUnban([row.address])}
             >
-              {text('Unban', 'إلغاء الحظر')}
+              {t('xwhmSecurity.common.unban')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, formatDur, saving],
+    [t, formatDur, saving],
   )
 
   return (
@@ -466,15 +467,15 @@ export function FirewallPage(props: WorkspacePageProps) {
         fw && !stale ? (
           <StatusBadge
             tone={fw.enabled ? 'ok' : 'warn'}
-            label={fw.enabled ? text('Active (nftables)', 'نشط (nftables)') : text('Disabled', 'معطّل')}
+            label={fw.enabled ? t('xwhmSecurity.firewall.activeNftables') : t('common.disabled')}
           />
-        ) : <StatusBadge tone="warn" label={text('Unverified', 'لم يُتحقق منها')} />
+        ) : <StatusBadge tone="warn" label={t('xwhmSecurity.common.unverified')} />
       }
       loading={loading}
-      error={error ?? (stale ? new Error(text('Refresh to verify the current rules.', 'حدّث الصفحة للتحقق من القواعد الحالية.')) : null)}
+      error={error ?? (stale ? new Error(t('xwhmSecurity.firewall.refreshVerifyCurrentRules')) : null)}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Add rule', 'إضافة قاعدة'),
+        label: t('xwhmSecurity.common.addRule'),
         icon: <Plus className="size-4" aria-hidden="true" />,
         disabled: rulesLocked,
         onClick: () => setAddOpen(true),
@@ -482,14 +483,14 @@ export function FirewallPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'import',
-          label: text('Import ruleset JSON', 'استيراد القواعد JSON'),
+          label: t('xwhmSecurity.firewall.importRulesetJson'),
           icon: <Upload className="size-4" aria-hidden="true" />,
           disabled: rulesLocked,
           onSelect: () => setImportOpen(true),
         },
         {
           id: 'export',
-          label: text('Export ruleset JSON', 'تصدير القواعد JSON'),
+          label: t('xwhmSecurity.firewall.exportRulesetJson'),
           icon: <Download className="size-4" aria-hidden="true" />,
           onSelect: () => {
             window.open('/api/firewall/export', '_blank', 'noopener')
@@ -497,7 +498,7 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -507,23 +508,23 @@ export function FirewallPage(props: WorkspacePageProps) {
         <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center gap-4">
           <div className="min-w-0 grow basis-64 flex flex-col gap-2" role="status">
             <span className="text-[14px] font-semibold text-text">
-              {text('Firewall confirmation required', 'مطلوب تأكيد تغيير جدار الحماية')}
+              {t('xwhmSecurity.firewall.firewallConfirmationRequired')}
             </span>
             <span className="text-[13px] text-text-2" data-ds-ts="true">
-              {text('Automatic rollback unless confirmed by', 'تُستعاد الإعدادات السابقة تلقائيًا إذا لم تؤكّد التغيير قبل')}{' '}
+              {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')}{' '}
               <Bdi>{formatDeadline(pending.deadline)}</Bdi>
             </span>
             {pending.kind === 'rules' && (
               <span className="text-sm">
                 {canConfirm
-                  ? text('Check connectivity and confirm manually in the same xWHM session that made the change.', 'تحقّق من الاتصال وأكّد التغيير يدويًا من جلسة xWHM التي أجرت التغيير.')
+                  ? t('xwhmSecurity.firewall.checkConnectivityConfirmManuallySame')
                   : notice}
               </span>
             )}
           </div>
           {pending.kind === 'flood' ? (
             <a className="ds-btn ds-btn--primary" href="/whm/security/flood">
-              {text('Review flood limits', 'مراجعة حدود الحماية من الإغراق')}
+              {t('xwhmSecurity.firewall.reviewFloodLimits')}
             </a>
           ) : canConfirm && (
             <Button
@@ -533,7 +534,7 @@ export function FirewallPage(props: WorkspacePageProps) {
               loading={saving}
               onClick={() => void handleConfirmPending()}
             >
-              {text('Confirm connectivity', 'تأكيد استمرار الاتصال')}
+              {t('xwhmSecurity.common.confirmConnectivity')}
             </Button>
           )}
         </div>
@@ -550,7 +551,7 @@ export function FirewallPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'rules',
-            label: text('Firewall rules ({count})', 'قواعد جدار الحماية ({count})', {
+            label: t('xwhmSecurity.firewall.firewallRulesCount', {
               count: formatNum(fw.rules.length),
             }),
             content: (
@@ -558,13 +559,13 @@ export function FirewallPage(props: WorkspacePageProps) {
                 rows={fw.rules}
                 toolbarExtra={
                   <a className="ds-btn ds-btn--secondary ds-btn--sm" href="/whm/security/flood">
-                    {text('Flood protection', 'الحماية من الإغراق')}
+                    {t('xwhmSecurity.firewall.floodProtection')}
                   </a>
                 }
                 columns={ruleColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => `${row.kind} ${row.port ?? row.source ?? row.id}`}
-                searchPlaceholder={text('Search ports, CIDRs, or comments...', 'ابحث بالمنافذ أو العناوين أو التعليقات...')}
+                searchPlaceholder={t('xwhmSecurity.firewall.searchPortsCidrsComments')}
                 searchMatcher={(row, q) =>
                   (row.port?.toLowerCase().includes(q) ?? false) ||
                   (row.source?.toLowerCase().includes(q) ?? false) ||
@@ -577,8 +578,8 @@ export function FirewallPage(props: WorkspacePageProps) {
           {
             value: 'bans',
             label: bans?.state === 'read' && Array.isArray(bans.bans)
-              ? text('Temporary bans ({count})', 'الحظر المؤقت ({count})', { count: formatNum(bans.bans.length) })
-              : text('Temporary bans unavailable', 'تعذّر عرض الحظر المؤقت'),
+              ? t('xwhmSecurity.firewall.temporaryBansCount', { count: formatNum(bans.bans.length) })
+              : t('xwhmSecurity.firewall.temporaryBansUnavailable'),
             content:
               bans?.state === 'read' && Array.isArray(bans.bans) ? (
                 <DataTable
@@ -590,40 +591,34 @@ export function FirewallPage(props: WorkspacePageProps) {
                   bulkActions={[
                     {
                       id: 'unban-selected',
-                      label: text('Unban selected', 'إلغاء حظر المحدد'),
+                      label: t('xwhmSecurity.firewall.unbanSelected'),
                       onAction: (rows) => void handleUnban(rows.map((r) => r.address)),
                     },
                   ]}
-                  searchPlaceholder={text('Search banned IPs...', 'ابحث في العناوين المحظورة...')}
+                  searchPlaceholder={t('xwhmSecurity.firewall.searchBannedIps')}
                   searchMatcher={(row, q) => row.address.toLowerCase().includes(q)}
-                  emptyTitle={text('No active firewall bans', 'لا توجد عناوين محظورة حاليًا')}
-                  emptyDescription={text(
-                    'Temporary kernel nftables blocks appear here.',
-                    'تظهر عناوين الحظر المؤقت على مستوى نواة nftables هنا.',
-                  )}
+                  emptyTitle={t('xwhmSecurity.firewall.noActiveFirewallBans')}
+                  emptyDescription={t('xwhmSecurity.firewall.temporaryKernelNftablesBlocksAppear')}
                 />
               ) : (
                 <HostNoticeCard
-                  title={text('Kernel ban list unavailable', 'قائمة الحظر من النواة غير متاحة')}
-                  message={text(
-                    'Connect the host agent to inspect and unban live nftables block sets.',
-                    'قم بتوصيل وكيل المضيف لفحص وإزالة الحظر الحي في nftables.',
-                  )}
+                  title={t('xwhmSecurity.firewall.kernelBanListUnavailable')}
+                  message={t('xwhmSecurity.firewall.connectHostAgentInspectUnban')}
                   onRefresh={() => void loadData()}
                 />
               ),
           },
           {
             value: 'policy',
-            label: text('Policy & prefix lists', 'السياسة وقوائم البادئات'),
+            label: t('xwhmSecurity.firewall.policyPrefixLists'),
             content: (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <Card>
                   <CardHeader
-                    title={text('Firewall engine policy', 'سياسة محرك جدار الحماية')}
+                    title={t('xwhmSecurity.firewall.firewallEnginePolicy')}
                     subtitle={
                       fw?.session.ip
-                        ? text('Current session IP: {ip}', 'عنوان الجلسة الحالية: {ip}', { ip: fw.session.ip })
+                        ? t('xwhmSecurity.firewall.currentSessionIpIp', { ip: fw.session.ip })
                         : undefined
                     }
                   />
@@ -633,38 +628,32 @@ export function FirewallPage(props: WorkspacePageProps) {
                       <Switch
                         checked={enabled}
                         onCheckedChange={setEnabled}
-                        label={text('Enable host firewall (nftables)', 'تفعيل جدار الحماية (nftables)')}
-                        description={text(
-                          'Self-lockout guard preserves your current panel and SSH ports.',
-                          'حماية الإغلاق الذاتي تحافظ على منافذ اللوحة وSSH الحالية.',
-                        )}
+                        label={t('xwhmSecurity.firewall.enableHostFirewallNftables')}
+                        description={t('xwhmSecurity.firewall.selflockoutGuardPreservesCurrentPanel')}
                       />
                       <Switch
                         checked={blockPing}
                         onCheckedChange={setBlockPing}
-                        label={text('Drop inbound ICMP echo (ping)', 'رفض طلبات ICMP echo (ping) الواردة')}
+                        label={t('xwhmSecurity.firewall.dropInboundIcmpEchoPing')}
                       />
                     </div>
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePolicy()}>
-                      {text('Apply policy', 'تطبيق السياسة')}
+                      {t('xwhmSecurity.firewall.applyPolicy')}
                     </Button>
                   </CardFooter>
                 </Card>
 
                 <Card>
                   <CardHeader
-                    title={text('IP prefix list rule', 'قاعدة قائمة بادئات IP')}
-                    subtitle={text(
-                      'Upload a named CIDR list (allow or deny) applied to nftables sets.',
-                      'رفع قائمة عناوين CIDR مسمّاة (سماح أو رفض) وتطبيقها على nftables.',
-                    )}
+                    title={t('xwhmSecurity.firewall.ipPrefixListRule')}
+                    subtitle={t('xwhmSecurity.firewall.uploadNamedCidrListAllow')}
                   />
                   <CardBody>
                     <div className="ds-form">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={text('List name', 'اسم القائمة')}>
+                        <Field label={t('xwhmSecurity.firewall.listName')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -674,22 +663,22 @@ export function FirewallPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Rule action', 'إجراء القائمة')}>
+                        <Field label={t('xwhmSecurity.firewall.ruleAction')}>
                           {({ id }) => (
                             <Select
                               id={id}
                               value={listAction}
                               onValueChange={(v) => setListAction(v as 'allow' | 'deny')}
                               options={[
-                                { value: 'allow', label: text('Allow', 'سماح') },
-                                { value: 'deny', label: text('Deny', 'رفض') },
+                                { value: 'allow', label: t('xwhmSecurity.firewall.allow') },
+                                { value: 'deny', label: t('xwhmSecurity.firewall.deny') },
                               ]}
                             />
                           )}
                         </Field>
                       </div>
                       <ListTextareaField
-                        label={text('IPv4 / IPv6 addresses or CIDRs (one per line)', 'عناوين IPv4/IPv6 أو CIDR (واحد لكل سطر)')}
+                        label={t('xwhmSecurity.firewall.ipv4Ipv6AddressesCidrsOne')}
                         value={listEntriesText}
                         onChange={setListEntriesText}
                         placeholder={joinLineList(['203.0.113.0/24', '2001:db8::/32'])}
@@ -699,7 +688,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                   </CardBody>
                   <CardFooter>
                     <Button variant="secondary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePrefixList()}>
-                      {text('Save prefix list', 'حفظ قائمة البادئات')}
+                      {t('xwhmSecurity.firewall.savePrefixList')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -712,51 +701,48 @@ export function FirewallPage(props: WorkspacePageProps) {
       <Drawer
         open={addOpen}
         onOpenChange={setAddOpen}
-        title={text('Add firewall rule', 'إضافة قاعدة جدار حماية')}
-        description={text(
-          'Self-lockout checks verify your current admin session stays reachable.',
-          'تتحقق فحوصات الإغلاق الذاتي من بقاء جلستك الحالية متصلة.',
-        )}
+        title={t('xwhmSecurity.firewall.addFirewallRule')}
+        description={t('xwhmSecurity.firewall.selflockoutChecksVerifyCurrentAdmin')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={saving}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleAddRule()}>
-              {text('Add rule', 'إضافة القاعدة')}
+              {t('xwhmSecurity.firewall.addRule')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={text('Rule kind', 'نوع القاعدة')}>
+          <Field label={t('xwhmSecurity.firewall.ruleKind')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={ruleKind}
                 onValueChange={(v) => setRuleKind(v as 'port' | 'ip')}
                 options={[
-                  { value: 'port', label: text('Port rule', 'قاعدة منفذ') },
-                  { value: 'ip', label: text('IP address / CIDR rule', 'قاعدة عنوان IP / CIDR') },
+                  { value: 'port', label: t('xwhmSecurity.firewall.portRule') },
+                  { value: 'ip', label: t('xwhmSecurity.firewall.ipAddressCidrRule') },
                 ]}
               />
             )}
           </Field>
-          <Field label={text('Action', 'الإجراء')}>
+          <Field label={t('xwhmSecurity.firewall.action')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={ruleAction}
                 onValueChange={(v) => setRuleAction(v as 'allow' | 'deny')}
                 options={[
-                  { value: 'allow', label: text('Allow', 'سماح') },
-                  { value: 'deny', label: text('Deny', 'رفض') },
+                  { value: 'allow', label: t('xwhmSecurity.firewall.allow') },
+                  { value: 'deny', label: t('xwhmSecurity.firewall.deny') },
                 ]}
               />
             )}
           </Field>
           {ruleKind === 'port' && (
-            <Field label={text('Protocol', 'البروتوكول')}>
+            <Field label={t('xwhmSecurity.firewall.protocol')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -771,18 +757,18 @@ export function FirewallPage(props: WorkspacePageProps) {
               )}
             </Field>
           )}
-          <Field label={text('Port or range', 'المنفذ أو النطاق')} hint={text('Example: 443 or 8000-8100', 'مثال: 443 أو 8000-8100')}>
+          <Field label={t('xwhmSecurity.firewall.portRange')} hint={t('xwhmSecurity.firewall.example44380008100')}>
             {({ id }) => (
               <Input
                 id={id}
                 value={rulePort}
                 onChange={(e) => setRulePort(e.target.value)}
-                placeholder={ruleKind === 'port' ? '8080' : text('Optional', 'اختياري')}
+                placeholder={ruleKind === 'port' ? '8080' : t('common.optional')}
                 technicalLtr
               />
             )}
           </Field>
-          <Field label={text('Source IP / CIDR', 'عنوان المصدر IP / CIDR')} hint={text('Leave empty for any source.', 'اتركه فارغًا لأي مصدر.')}>
+          <Field label={t('xwhmSecurity.firewall.sourceIpCidr')} hint={t('xwhmSecurity.firewall.leaveEmptyAnySource')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -793,7 +779,7 @@ export function FirewallPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Comment', 'ملاحظة')}>
+          <Field label={t('xwhmSecurity.firewall.comment')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -810,14 +796,11 @@ export function FirewallPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={text('Delete firewall rule', 'حذف قاعدة جدار الحماية')}
-        description={text(
-          'The firewall changes at once. The rule comes back by itself unless you confirm the connection in time.',
-          'يتغير جدار الحماية فورًا. تعود القاعدة تلقائيًا ما لم تؤكّد الاتصال في الوقت المحدد.',
-        )}
+        title={t('xwhmSecurity.firewall.deleteFirewallRule')}
+        description={t('xwhmSecurity.firewall.firewallChangesOnceRuleComes')}
         targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : undefined}
         destructive
-        confirmLabel={text('Delete', 'حذف')}
+        confirmLabel={t('common.delete')}
         onConfirm={handleDeleteRule}
       />
     </SecurityPageShell>

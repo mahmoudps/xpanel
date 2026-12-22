@@ -28,6 +28,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import { RootPasswordDialog } from './RootPasswordDialog.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 type SshRootLogin = 'yes' | 'prohibit-password' | 'forced-commands-only' | 'no'
 
@@ -89,7 +90,7 @@ interface SecuritySshResponse {
 }
 
 export function SshPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
   const { me } = useAuth()
   const [rootPasswordOpen, setRootPasswordOpen] = useState(false)
@@ -159,14 +160,14 @@ export function SshPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         title: res.application.changed
-          ? text('SSH policy verified & applied', 'تم التحقق من سياسة SSH وتطبيقها')
-          : text('No changes to apply', 'لا توجد تغييرات لتطبيقها'),
+          ? t('xwhmSecurity.ssh.sshPolicyVerifiedApplied')
+          : t('xwhmSecurity.ssh.noChangesApply'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('SSH policy refused', 'تم رفض سياسة SSH'),
+        title: t('xwhmSecurity.ssh.sshPolicyRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -182,13 +183,13 @@ export function SshPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         title: next
-          ? text('SSH login alarm enabled', 'تم تفعيل تنبيه تسجيل الدخول عبر SSH')
-          : text('SSH login alarm disabled', 'تم تعطيل تنبيه تسجيل الدخول عبر SSH'),
+          ? t('xwhmSecurity.ssh.sshLoginAlarmEnabled')
+          : t('xwhmSecurity.ssh.sshLoginAlarmDisabled'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Alarm update failed', 'فشل تحديث التنبيه'),
+        title: t('xwhmSecurity.ssh.alarmUpdateFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -204,19 +205,19 @@ export function SshPage(props: WorkspacePageProps) {
         res.verified
           ? {
               tone: 'ok',
-              title: action === 'start' ? text('SSH daemon started', 'تم تشغيل خدمة SSH') : text('SSH daemon stopped', 'تم إيقاف خدمة SSH'),
+              title: action === 'start' ? t('xwhmSecurity.ssh.sshDaemonStarted') : t('xwhmSecurity.ssh.sshDaemonStopped'),
             }
           : {
               tone: 'warn',
-              title: text('SSH daemon state not confirmed', 'لم يتم التأكد من حالة خدمة SSH'),
-              description: text('The command ran, but the port did not answer as expected. Check the status below.', 'نُفّذ الأمر، لكن المنفذ لم يستجب كما هو متوقع. راجع الحالة أدناه.'),
+              title: t('xwhmSecurity.ssh.sshDaemonStateNotConfirmed'),
+              description: t('xwhmSecurity.ssh.commandRanButPortDid'),
             },
       )
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Service action failed', 'فشل إجراء الخدمة'),
+        title: t('xwhmSecurity.ssh.serviceActionFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -236,13 +237,13 @@ export function SshPage(props: WorkspacePageProps) {
       setPublicKeyText('')
       pushToast({
         tone: 'ok',
-        title: text('Root SSH key added', 'تمت إضافة مفتاح SSH لحساب root'),
+        title: t('xwhmSecurity.ssh.rootSshKeyAdded'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Add key failed', 'فشلت إضافة المفتاح'),
+        title: t('xwhmSecurity.ssh.addKeyFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -258,7 +259,7 @@ export function SshPage(props: WorkspacePageProps) {
     })
     pushToast({
       tone: 'ok',
-      title: text('Root SSH key removed', 'تمت إزالة مفتاح SSH لحساب root'),
+      title: t('xwhmSecurity.ssh.rootSshKeyRemoved'),
     })
     await loadData()
   }
@@ -267,12 +268,12 @@ export function SshPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'comment',
-        header: text('Key comment / fingerprint', 'التعليق / البصمة'),
+        header: t('xwhmSecurity.ssh.keyCommentFingerprint'),
         sortValue: (row) => row.comment || row.fingerprint,
         mobileRole: 'primary',
         cell: (row) => (
           <div className="flex flex-col gap-0.5">
-            <span className="font-semibold text-text">{row.comment || text('Unnamed key', 'مفتاح بدون اسم')}</span>
+            <span className="font-semibold text-text">{row.comment || t('xwhmSecurity.ssh.unnamedKey')}</span>
             <span className="font-mono text-[12px] text-muted">
               <Bdi>{row.fingerprint}</Bdi>
             </span>
@@ -281,7 +282,7 @@ export function SshPage(props: WorkspacePageProps) {
       },
       {
         id: 'type',
-        header: text('Algorithm', 'الخوارزمية'),
+        header: t('xwhmSecurity.ssh.algorithm'),
         sortValue: (row) => row.keyType,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -292,24 +293,24 @@ export function SshPage(props: WorkspacePageProps) {
       },
       {
         id: 'origin',
-        header: text('Management', 'الإدارة'),
+        header: t('xwhmSecurity.ssh.management'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={row.protected ? 'info' : row.managed ? 'ok' : 'neutral'}
             label={
               row.protected
-                ? text('Protected', 'محمي')
+                ? t('xwhmSecurity.common.protected')
                 : row.managed
-                  ? text('Managed', 'مُدار')
-                  : text('Unmanaged', 'غير مُدار')
+                  ? t('xwhmSecurity.ssh.managed')
+                  : t('xwhmSecurity.ssh.unmanaged')
             }
           />
         ),
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => {
@@ -320,7 +321,7 @@ export function SshPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 disabled={!canRemove}
-                aria-label={text('Remove key', 'إزالة المفتاح')}
+                aria-label={t('xwhmSecurity.ssh.removeKey')}
                 onClick={() => setRemoveKeyTarget(row)}
               >
                 <Trash2 className={`size-4 ${canRemove ? 'text-bad' : 'text-muted'}`} aria-hidden="true" />
@@ -330,14 +331,14 @@ export function SshPage(props: WorkspacePageProps) {
         },
       },
     ],
-    [text, secSsh?.keyActions.remove],
+    [t, secSsh?.keyActions.remove],
   )
 
   const failureColumns = useMemo<DataTableColumn<FailedLoginItem>[]>(
     () => [
       {
         id: 'at',
-        header: text('Time', 'الوقت'),
+        header: t('xwhmSecurity.ssh.time'),
         sortValue: (row) => row.at,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -348,7 +349,7 @@ export function SshPage(props: WorkspacePageProps) {
       },
       {
         id: 'address',
-        header: text('Source IP', 'عنوان المصدر'),
+        header: t('xwhmSecurity.ssh.sourceIp'),
         sortValue: (row) => row.address,
         mobileRole: 'primary',
         cell: (row) => (
@@ -359,7 +360,7 @@ export function SshPage(props: WorkspacePageProps) {
       },
       {
         id: 'username',
-        header: text('Username', 'اسم المستخدم'),
+        header: t('xwhmSecurity.common.username'),
         sortValue: (row) => row.username,
         cell: (row) => (
           <span className="font-mono text-text-2">
@@ -369,13 +370,13 @@ export function SshPage(props: WorkspacePageProps) {
       },
       {
         id: 'method',
-        header: text('Method', 'الطريقة'),
+        header: t('xwhmSecurity.ssh.method'),
         sortValue: (row) => row.method,
         mobileRole: 'metric',
         cell: (row) => <StatusBadge tone="warn" label={row.method} />,
       },
     ],
-    [text, formatTs],
+    [t, formatTs],
   )
 
   const sshActive = sshData?.host?.service.active === 'active'
@@ -387,7 +388,7 @@ export function SshPage(props: WorkspacePageProps) {
         sshData?.host ? (
           <StatusBadge
             tone={sshActive ? 'ok' : 'bad'}
-            label={sshActive ? text('sshd active', 'sshd نشط') : sshData.host.service.active ?? text('Stopped', 'متوقف')}
+            label={sshActive ? t('xwhmSecurity.ssh.sshdActive') : sshData.host.service.active ?? t('xwhmSecurity.ssh.stopped')}
           />
         ) : undefined
       }
@@ -395,7 +396,7 @@ export function SshPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !sshData,
         onClick: () => void handleSavePolicy(),
@@ -403,28 +404,28 @@ export function SshPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'add-key',
-          label: text('Add root SSH key', 'إضافة مفتاح SSH لـ root'),
+          label: t('xwhmSecurity.ssh.addRootSshKey'),
           icon: <KeyRound className="size-4" aria-hidden="true" />,
           disabled: !secSsh?.keyActions.add,
           onSelect: () => setAddKeyOpen(true),
         },
         {
           id: 'root-password',
-          label: text('Change root password', 'تغيير كلمة مرور root'),
+          label: t('xwhmSecurity.common.changeRootPassword'),
           icon: <LockKeyhole className="size-4" aria-hidden="true" />,
           disabled: Boolean(me?.impersonation),
           onSelect: () => setRootPasswordOpen(true),
         },
         {
           id: 'toggle-sshd',
-          label: sshActive ? text('Stop sshd', 'إيقاف sshd') : text('Start sshd', 'تشغيل sshd'),
+          label: sshActive ? t('xwhmSecurity.ssh.stopSshd') : t('xwhmSecurity.ssh.startSshd'),
           icon: <Power className="size-4" aria-hidden="true" />,
           destructive: sshActive,
           onSelect: () => void handleServiceAction(sshActive ? 'stop' : 'start'),
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -436,7 +437,7 @@ export function SshPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'policy',
-            label: text('Daemon & authentication policy', 'سياسة الخدمة والمصادقة'),
+            label: t('xwhmSecurity.ssh.daemonAuthenticationPolicy'),
             content: (
               <div className="space-y-6">
                 {sshData?.host && (
@@ -445,17 +446,17 @@ export function SshPage(props: WorkspacePageProps) {
                     items={[
                       {
                         id: 'today-acc',
-                        label: text('Today accepted logins', 'الدخول المقبول اليوم'),
+                        label: t('xwhmSecurity.ssh.todayAcceptedLogins'),
                         value: formatNum(sshData.host.today.accepted),
                       },
                       {
                         id: 'today-fail',
-                        label: text('Today failed attempts', 'المحاولات الفاشلة اليوم'),
+                        label: t('xwhmSecurity.ssh.todayFailedAttempts'),
                         value: formatNum(sshData.host.today.failed),
                       },
                       {
                         id: 'open-sessions',
-                        label: text('Open SSH sessions', 'جلسات SSH المفتوحة'),
+                        label: t('xwhmSecurity.ssh.openSshSessions'),
                         value:
                           sshData.host.openSessions?.state === 'read' && sshData.host.openSessions.count !== null
                             ? formatNum(sshData.host.openSessions.count)
@@ -463,7 +464,7 @@ export function SshPage(props: WorkspacePageProps) {
                       },
                       {
                         id: 'observedAt',
-                        label: text('Last observed', 'آخر رصد'),
+                        label: t('xwhmSecurity.common.lastObserved'),
                         value: (
                           <span data-ds-ts="true">
                             <Bdi>{formatTs(sshData.host.observedAt)}</Bdi>
@@ -476,17 +477,14 @@ export function SshPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={text('sshd configuration & port transition', 'إعدادات sshd وانتقال المنفذ')}
-                    subtitle={text(
-                      'Port changes open the new firewall port and verify an SSH banner before closing the previous port.',
-                      'تغييرات المنفذ تفتح المنفذ الجديد في جدار الحماية وتتحقق من استجابة SSH قبل إغلاق المنفذ القديم.',
-                    )}
+                    title={t('xwhmSecurity.ssh.sshdConfigurationPortTransition')}
+                    subtitle={t('xwhmSecurity.ssh.portChangesOpenNewFirewall')}
                   />
                   <CardBody>
                     <LiveFormNotice form={policyForm} className="mb-4" />
                     <div className="ds-form max-w-xl">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={text('SSH port', 'منفذ SSH')}>
+                        <Field label={t('xwhmSecurity.ssh.sshPort')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -499,15 +497,15 @@ export function SshPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Root login policy', 'سياسة دخول root')}>
+                        <Field label={t('xwhmSecurity.ssh.rootLoginPolicy')}>
                           {({ id }) => (
                             <Select
                               id={id}
                               value={rootLogin}
                               onValueChange={(v) => setRootLogin(v as SshRootLogin)}
                               options={[
-                                { value: 'prohibit-password', label: text('prohibit-password (keys only)', 'prohibit-password (بالمفاتيح فقط)') },
-                                { value: 'no', label: text('no (disable root SSH)', 'no (تعطيل دخول root عبر SSH)') },
+                                { value: 'prohibit-password', label: t('xwhmSecurity.ssh.prohibitpasswordKeysOnly') },
+                                { value: 'no', label: t('xwhmSecurity.ssh.noDisableRootSsh') },
                                 { value: 'forced-commands-only', label: 'forced-commands-only' },
                                 { value: 'yes', label: 'yes' },
                               ]}
@@ -519,34 +517,31 @@ export function SshPage(props: WorkspacePageProps) {
                       <Switch
                         checked={pubkeyAuth}
                         onCheckedChange={setPubkeyAuth}
-                        label={text('Public key authentication', 'المصادقة بالمفتاح العام')}
+                        label={t('xwhmSecurity.ssh.publicKeyAuthentication')}
                       />
                       <Switch
                         checked={passwordAuth}
                         onCheckedChange={setPasswordAuth}
-                        label={text('Password authentication', 'المصادقة بكلمة المرور')}
-                        description={text(
-                          'Recommended off when SSH keys are enrolled.',
-                          'يُوصى بتعطيله عند الاعتماد على مفاتيح SSH.',
-                        )}
+                        label={t('xwhmSecurity.ssh.passwordAuthentication')}
+                        description={t('xwhmSecurity.ssh.recommendedOffWhenSshKeys')}
                       />
                       <Switch
                         checked={loginAlarm}
                         onCheckedChange={(checked) => void handleToggleAlarm(checked)}
-                        label={text('Alert on interactive root SSH sign-in', 'تنبيه عند دخول root التفاعلي عبر SSH')}
+                        label={t('xwhmSecurity.ssh.alertInteractiveRootSshSignin')}
                         description={
                           sshData?.alarmChannels.length
-                            ? text('Active channels: {channels}', 'القنوات النشطة: {channels}', {
+                            ? t('xwhmSecurity.ssh.activeChannelsChannels', {
                                 channels: sshData.alarmChannels.join(', '),
                               })
-                            : text('Configure an alert channel in Monitoring -> Alerts first.', 'أضف قناة تنبيه في المراقبة -> التنبيهات أولًا.')
+                            : t('xwhmSecurity.ssh.configureAlertChannelMonitoringAlerts')
                         }
                       />
                     </div>
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={() => void handleSavePolicy()}>
-                      {text('Review & apply', 'مراجعة وتطبيق')}
+                      {t('xwhmSecurity.common.reviewApply')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -555,7 +550,7 @@ export function SshPage(props: WorkspacePageProps) {
           },
           {
             value: 'keys',
-            label: text('Root authorized keys ({count})', 'مفاتيح root المصرح بها ({count})', {
+            label: t('xwhmSecurity.ssh.rootAuthorizedKeysCount', {
               count: formatNum(secSsh?.ssh?.keys.items.length ?? 0),
             }),
             content: secSsh?.ssh ? (
@@ -564,7 +559,7 @@ export function SshPage(props: WorkspacePageProps) {
                 columns={keyColumns}
                 getRowId={(row) => row.fingerprint}
                 getRowLabel={(row) => row.comment || row.fingerprint}
-                searchPlaceholder={text('Search fingerprints or comments...', 'ابحث بالبصمة أو التعليق...')}
+                searchPlaceholder={t('xwhmSecurity.ssh.searchFingerprintsComments')}
                 searchMatcher={(row, q) =>
                   row.fingerprint.toLowerCase().includes(q) || row.comment.toLowerCase().includes(q)
                 }
@@ -576,24 +571,21 @@ export function SshPage(props: WorkspacePageProps) {
                     disabled={!secSsh.keyActions.add}
                     onClick={() => setAddKeyOpen(true)}
                   >
-                    {text('Add key', 'إضافة مفتاح')}
+                    {t('xwhmSecurity.ssh.addKey')}
                   </Button>
                 }
               />
             ) : (
               <HostNoticeCard
-                title={text('SSH authorized_keys observation unavailable', 'ملاحظة مفاتيح SSH غير متاحة')}
-                message={text(
-                  'Connect the host agent to inspect and manage root SSH authorized keys.',
-                  'قم بتوصيل وكيل المضيف لفحص وإدارة مفاتيح SSH المصرح بها لحساب root.',
-                )}
+                title={t('xwhmSecurity.ssh.sshAuthorizedKeysObservationUnavailable')}
+                message={t('xwhmSecurity.ssh.connectHostAgentInspectManage')}
                 onRefresh={() => void loadData()}
               />
             ),
           },
           {
             value: 'failures',
-            label: text('Failed attempts ({count})', 'المحاولات الفاشلة ({count})', {
+            label: t('xwhmSecurity.ssh.failedAttemptsCount', {
               count: formatNum(secSsh?.ssh?.failedLogins.items.length ?? 0),
             }),
             content: secSsh?.ssh ? (
@@ -602,25 +594,22 @@ export function SshPage(props: WorkspacePageProps) {
                 columns={failureColumns}
                 getRowId={(row, ) => `${row.at}-${row.address}-${row.username}-${row.method}`}
                 getRowLabel={(row) => row.address}
-                searchPlaceholder={text('Search IP or username...', 'ابحث بعنوان IP أو اسم المستخدم...')}
+                searchPlaceholder={t('xwhmSecurity.ssh.searchIpUsername')}
                 searchMatcher={(row, q) =>
                   row.address.toLowerCase().includes(q) || row.username.toLowerCase().includes(q)
                 }
               />
             ) : (
               <HostNoticeCard
-                title={text('SSH journal unavailable', 'سجل SSH غير متاح')}
-                message={text(
-                  'Connect the host agent to inspect recent SSH authentication failures.',
-                  'قم بتوصيل وكيل المضيف لعرض محاولات الدخول الفاشلة الأخيرة عبر SSH.',
-                )}
+                title={t('xwhmSecurity.ssh.sshJournalUnavailable')}
+                message={t('xwhmSecurity.ssh.connectHostAgentInspectRecent')}
                 onRefresh={() => void loadData()}
               />
             ),
           },
           {
             value: 'administrators',
-            label: text('Administrators', 'المديرون'),
+            label: t('xwhmSecurity.ssh.administrators'),
             content: <AdminGroup />,
           },
         ]}
@@ -629,21 +618,21 @@ export function SshPage(props: WorkspacePageProps) {
       <Drawer
         open={addKeyOpen}
         onOpenChange={setAddKeyOpen}
-        title={text('Add root SSH public key', 'إضافة مفتاح SSH عام لحساب root')}
+        title={t('xwhmSecurity.ssh.addRootSshPublicKey')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddKeyOpen(false)} disabled={saving}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void handleAddKey()}>
-              {text('Add key', 'إضافة المفتاح')}
+              {t('xwhmSecurity.ssh.addKeyButton')}
             </Button>
           </>
         }
       >
         <Field
-          label={text('OpenSSH public key', 'مفتاح OpenSSH العام')}
-          hint={text('Starts with ssh-ed25519 or ssh-rsa.', 'يبدأ بـ ssh-ed25519 أو ssh-rsa.')}
+          label={t('xwhmSecurity.ssh.opensshPublicKey')}
+          hint={t('xwhmSecurity.ssh.startsSshed25519Sshrsa')}
         >
           {({ id }) => (
             <textarea
@@ -664,14 +653,11 @@ export function SshPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRemoveKeyTarget(null)
         }}
-        title={text('Remove root SSH key', 'إزالة مفتاح SSH لحساب root')}
-        description={text(
-          'Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again.',
-          'لن يتمكن من يستخدم هذا المفتاح من الدخول بحساب root. أبقِ مفتاحًا آخر يعمل. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.',
-        )}
+        title={t('xwhmSecurity.ssh.removeRootSshKey')}
+        description={t('xwhmSecurity.ssh.whoeverUsesKeyNoLonger')}
         targetLabel={removeKeyTarget?.fingerprint}
         destructive
-        confirmLabel={text('Remove', 'إزالة')}
+        confirmLabel={t('xwhmSecurity.common.remove')}
         onConfirm={handleRemoveKey}
       />
       {rootPasswordOpen && <RootPasswordDialog onClose={() => setRootPasswordOpen(false)} />}
