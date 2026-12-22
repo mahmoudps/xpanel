@@ -1,5 +1,5 @@
 import { Download, Globe, HardDrive, Lock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -17,6 +17,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   CopyValueButton,
   downloadTextFile,
@@ -125,6 +126,29 @@ function buildAppleWebDavProfile(domain: string, port: number, login: string): s
     '</dict>',
     '</plist>',
   ].join('\n') + '\n'
+}
+
+/** What is true of every address: the port and sign-in, and the domains without an address. */
+function endpointFacts(view: WebDiskView, locale: LocaleCode): readonly { readonly label: string; readonly value: ReactNode }[] {
+  return [
+    {
+      label: translate(locale, 'xpanelFiles.webDisk.serverPortAuthentication'),
+      value: (
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.webDisk.basicOverTlsHttps')} icon={<Lock className="size-3.5" />} />
+          <Bdi className="font-mono text-[13px]">{`:${String(view.port)}`}</Bdi>
+        </span>
+      ),
+    },
+    ...(view.addresses.length === 0 ? [{
+      label: translate(locale, 'xpanelFiles.webDisk.servedWebdavEndpoints'),
+      value: <span className="text-warn text-[13px]">{translate(locale, 'xpanelFiles.webDisk.noDomainHasActiveSsl')}</span>,
+    }] : []),
+    ...(view.unsecuredDomains.length > 0 ? [{
+      label: translate(locale, 'xpanelFiles.webDisk.domainsWithoutSslCertificateNot'),
+      value: <Bdi className="font-mono text-[12px] text-muted">{view.unsecuredDomains.join(', ')}</Bdi>,
+    }] : []),
+  ]
 }
 
 export function WebDiskPage(props: WorkspacePageProps) {
@@ -423,56 +447,13 @@ export function WebDiskPage(props: WorkspacePageProps) {
           />
 
           {view && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <Card className="lg:col-span-7">
-                <CardHeader
-                  title={translate(locale, 'xpanelFiles.webDisk.webdavEndpointsTlsConnection')}
-                  subtitle={translate(locale, 'xpanelFiles.webDisk.connectOperatingSystemFileBrowser')}
-                />
-                <CardBody className="space-y-1">
-                  <FactRow
-                    label={translate(locale, 'xpanelFiles.webDisk.serverPortAuthentication')}
-                    value={
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.webDisk.basicOverTlsHttps')} icon={<Lock className="size-3.5" />} />
-                        <Bdi className="font-mono text-[13px]">{`:${String(view.port)}`}</Bdi>
-                      </span>
-                    }
-                  />
-                  {view.addresses.length === 0 ? (
-                    <FactRow
-                      label={translate(locale, 'xpanelFiles.webDisk.servedWebdavEndpoints')}
-                      value={
-                        <span className="text-warn text-[13px]">
-                          {translate(locale, 'xpanelFiles.webDisk.noDomainHasActiveSsl')}
-                        </span>
-                      }
-                    />
-                  ) : (
-                    view.addresses.map(addr => (
-                      <FactRow
-                        key={addr.domain}
-                        label={addr.domain}
-                        value={<Bdi className="font-mono text-[13px]">{addr.url}</Bdi>}
-                        actions={<CopyValueButton value={addr.url} locale={locale} />}
-                      />
-                    ))
-                  )}
-                  {view.unsecuredDomains.length > 0 && (
-                    <FactRow
-                      label={translate(locale, 'xpanelFiles.webDisk.domainsWithoutSslCertificateNot')}
-                      value={<Bdi className="font-mono text-[12px] text-muted">{view.unsecuredDomains.join(', ')}</Bdi>}
-                    />
-                  )}
-                </CardBody>
-              </Card>
-
-              <Card className="lg:col-span-5">
+            <>
+              <Card>
                 <CardHeader
                   title={translate(locale, 'xpanelFiles.webDisk.quickClientScriptsProfiles')}
                   subtitle={translate(locale, 'xpanelFiles.webDisk.downloadOsConnectionHelpersPrimary')}
                 />
-                <CardBody className="space-y-3">
+                <CardBody className="grid grid-cols-1 items-start gap-4 @min-[50rem]/page:grid-cols-2">
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="secondary"
@@ -530,7 +511,37 @@ export function WebDiskPage(props: WorkspacePageProps) {
                   </div>
                 </CardBody>
               </Card>
-            </div>
+
+              <Card>
+                <CardHeader
+                  title={translate(locale, 'xpanelFiles.webDisk.webdavEndpointsTlsConnection')}
+                  subtitle={translate(locale, 'xpanelFiles.webDisk.connectOperatingSystemFileBrowser')}
+                />
+                <CardBody className="space-y-4">
+                  <dl className="grid grid-cols-1 gap-4 @min-[50rem]/page:auto-cols-fr @min-[50rem]/page:grid-flow-col">
+                    {endpointFacts(view, locale).map(fact => (
+                      <div key={fact.label} className="min-w-0 space-y-2 wrap-anywhere">
+                        <dt className="text-[13px] leading-(--ds-lh-13) font-medium text-text-2">{fact.label}</dt>
+                        <dd className="text-[14px] leading-(--ds-lh-14) text-text">{fact.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {view.addresses.length > 0 && (
+                    <ul className={`grid grid-cols-1 gap-x-4 gap-y-3 @min-[40rem]/page:grid-cols-2 ${view.addresses.length > 2 ? '@min-[64rem]/page:grid-cols-3' : ''}`.trim()}>
+                      {view.addresses.map(addr => (
+                        <li key={addr.domain} className="min-w-0 space-y-1 rounded-control border border-line bg-subtle px-3 py-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="min-w-0 wrap-anywhere text-[13px] leading-(--ds-lh-13) font-medium text-text-2"><Bdi>{addr.domain}</Bdi></span>
+                            <span className="shrink-0"><CopyValueButton value={addr.url} locale={locale} /></span>
+                          </div>
+                          <Bdi className="block wrap-anywhere font-mono text-[13px] leading-(--ds-lh-13) text-text">{addr.url}</Bdi>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </CardBody>
+              </Card>
+            </>
           )}
         </>
       )}

@@ -400,6 +400,8 @@
     "sshDeployKeys": "مفاتيح نشر SSH",
     "accountSshKeys": "مفاتيح SSH للحساب",
     "publicSshKeysAuthorizedHosting": "مفاتيح SSH العامة المصرح بها لهذا الحساب.",
+    "key": "المفتاح",
+    "type": "النوع",
     "noSshKeysAuthorizedYet": "لا توجد مفاتيح SSH مضافة بعد.",
     "addPublicSshKey": "إضافة مفتاح SSH عام",
     "addSshKey": "إضافة مفتاح SSH",
