@@ -260,9 +260,12 @@ fn dnf_step(text: &str) -> Option<(u32, u32)> {
 }
 
 /// How well a line says why a run failed: the certificate authority's own words first, then the
-/// installer's, the package manager's and a program's error code.
+/// installer's, the package manager's and a program's error code. Failing all, the last line.
 fn explains(text: &str) -> Option<u8> {
     let line = text.trim();
+    if line.is_empty() {
+        return None;
+    }
     if line.starts_with("Detail: ") {
         return Some(4);
     }
@@ -273,11 +276,11 @@ fn explains(text: &str) -> Option<u8> {
         return Some(2);
     }
     let code = line.split(": ").next()?;
-    (code.len() > 5
+    let named = code.len() > 5
         && code.contains('_')
         && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
-        && !code.ends_with("_OK"))
-    .then_some(1)
+        && !code.ends_with("_OK");
+    Some(u8::from(named))
 }
 
 #[cfg(test)]
@@ -368,6 +371,17 @@ mod tests {
         run.end(Some(100), at(5));
         assert_eq!(run.error.as_deref(), Some("ERROR: apt-get failed"));
         assert!(!run.certificate_missing);
+        let mut unknown = Run::new(2, Kind::Install, true, 0);
+        feed(
+            &mut unknown,
+            &[
+                "Traceback (most recent call last):",
+                "AttributeError: no x",
+                "",
+            ],
+        );
+        unknown.end(Some(1), at(1));
+        assert_eq!(unknown.error.as_deref(), Some("AttributeError: no x"));
         assert_eq!(run.stages[1].state, StageState::Failed);
         assert_eq!(run.stages[2].state, StageState::Waiting);
     }

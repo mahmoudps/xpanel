@@ -90,6 +90,12 @@ impl Survey {
     }
 }
 
+/// The filesystem that holds `/home`, and whether it counts what each account uses.
+pub struct Home {
+    pub kind: String,
+    pub quota: bool,
+}
+
 /// What the measurements read, apart from judging it, so the judgement is tested without a server.
 pub struct Facts {
     pub release: String,
@@ -102,7 +108,7 @@ pub struct Facts {
     pub processors: usize,
     pub memory_bytes: u64,
     pub disk_free_bytes: u64,
-    pub home_filesystem: String,
+    pub home: Home,
     pub missing_controllers: Vec<&'static str>,
     pub ports: Vec<PortUse>,
     pub assigned: Vec<IpAddr>,
@@ -163,14 +169,14 @@ pub fn judge(facts: Facts) -> Survey {
         d if d < DISK_COMFORTABLE => check("disk", State::Warn, "small", disk),
         _ => check("disk", State::Ok, "enough", disk),
     });
-    let home = json!({ "name": facts.home_filesystem });
-    checks.push(
-        if matches!(facts.home_filesystem.as_str(), "ext4" | "xfs") {
-            check("home", State::Ok, "ready", home)
-        } else {
-            check("home", State::Bad, "unsupported", home)
-        },
-    );
+    let home = json!({ "name": facts.home.kind });
+    checks.push(match facts.home.kind.as_str() {
+        "ext4" => check("home", State::Ok, "ready", home),
+        "xfs" if facts.home.quota => check("home", State::Ok, "ready", home),
+        // The installer turns the limits on for ext4. XFS takes them only as it is mounted.
+        "xfs" => check("home", State::Warn, "unmounted", home),
+        _ => check("home", State::Bad, "unsupported", home),
+    });
     checks.push(if facts.missing_controllers.is_empty() {
         check("cgroups", State::Ok, "ready", json!({}))
     } else {
@@ -318,7 +324,7 @@ pub fn measure(release: &str, reached: Option<IpAddr>) -> Survey {
         processors: std::thread::available_parallelism().map_or(1, usize::from),
         memory_bytes: memory_total(&fs::read_to_string("/proc/meminfo").unwrap_or_default()),
         disk_free_bytes: free_bytes("/"),
-        home_filesystem: filesystem_of(
+        home: filesystem_of(
             &fs::read_to_string("/proc/mounts").unwrap_or_default(),
             "/home",
         ),
@@ -359,16 +365,27 @@ fn free_bytes(path: &str) -> u64 {
 }
 
 /// The type of the filesystem that holds `path`: the longest mount point above it, the last one mounted there.
-fn filesystem_of(mounts: &str, path: &str) -> String {
+fn filesystem_of(mounts: &str, path: &str) -> Home {
     mounts
         .lines()
         .filter_map(|line| {
             let mut cols = line.split_whitespace().skip(1);
-            Some((cols.next()?, cols.next()?))
+            Some((cols.next()?, cols.next()?, cols.next()?))
         })
-        .filter(|(at, _)| Path::new(path).starts_with(at))
-        .max_by_key(|(at, _)| at.len())
-        .map_or_else(|| "unknown".to_owned(), |(_, kind)| kind.to_owned())
+        .filter(|(at, ..)| Path::new(path).starts_with(at))
+        .max_by_key(|(at, ..)| at.len())
+        .map_or_else(
+            || Home {
+                kind: "unknown".to_owned(),
+                quota: false,
+            },
+            |(_, kind, options)| Home {
+                kind: kind.to_owned(),
+                quota: options
+                    .split(',')
+                    .any(|o| matches!(o, "usrquota" | "uquota" | "quota")),
+            },
+        )
 }
 
 fn missing_controllers(offered: &str) -> Vec<&'static str> {
@@ -538,7 +555,10 @@ pub mod tests {
             processors: 4,
             memory_bytes: 8 * GIB,
             disk_free_bytes: 100 * GIB,
-            home_filesystem: "ext4".to_owned(),
+            home: Home {
+                kind: "ext4".to_owned(),
+                quota: false,
+            },
             missing_controllers: Vec::new(),
             ports: Vec::new(),
             assigned: vec![
@@ -602,9 +622,7 @@ pub mod tests {
             }),
             ("memory", "tooSmall", |f| f.memory_bytes = 512 * MIB),
             ("disk", "full", |f| f.disk_free_bytes = GIB),
-            ("home", "unsupported", |f| {
-                f.home_filesystem = "btrfs".to_owned()
-            }),
+            ("home", "unsupported", |f| f.home.kind = "btrfs".to_owned()),
             ("cgroups", "missing", |f| f.missing_controllers = vec!["io"]),
             ("address", "translated", |f| f.assigned.clear()),
             ("address", "none", |f| {
@@ -632,6 +650,24 @@ pub mod tests {
     }
 
     #[test]
+    fn xfs_needs_its_mount_option_before_accounts_can_be_limited() {
+        let home = |quota| Home {
+            kind: "xfs".to_owned(),
+            quota,
+        };
+        let bare = judge(Facts {
+            home: home(false),
+            ..facts()
+        });
+        assert_eq!(reason(&bare, "home"), (State::Warn, "unmounted"));
+        let mounted = judge(Facts {
+            home: home(true),
+            ..facts()
+        });
+        assert_eq!(reason(&mounted, "home"), (State::Ok, "ready"));
+    }
+
+    #[test]
     fn the_system_files_are_read_as_the_kernel_writes_them() {
         assert_eq!(
             memory_total("MemTotal:        3038992 kB\nMemFree: 1 kB\n"),
@@ -639,8 +675,19 @@ pub mod tests {
         );
         let mounts =
             "/dev/sda1 / ext4 rw 0 0\n/dev/sdb /home xfs rw 0 0\ntmpfs /homer tmpfs rw 0 0\n";
-        assert_eq!(filesystem_of(mounts, "/home"), "xfs");
-        assert_eq!(filesystem_of("/dev/sda1 / ext4 rw 0 0\n", "/home"), "ext4");
+        let home = filesystem_of(mounts, "/home");
+        assert_eq!((home.kind.as_str(), home.quota), ("xfs", false));
+        assert!(
+            filesystem_of(
+                "/dev/sdb /home xfs rw,relatime,usrquota,noquota 0 0\n",
+                "/home"
+            )
+            .quota
+        );
+        assert_eq!(
+            filesystem_of("/dev/sda1 / ext4 rw 0 0\n", "/home").kind,
+            "ext4"
+        );
         assert_eq!(
             missing_controllers("cpuset cpu io memory hugetlb pids rdma\n"),
             Vec::<&str>::new()

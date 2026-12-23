@@ -81,7 +81,8 @@
     "home": {
       "title": "Disk limits per account",
       "ready": "/home is on {name}, which can limit each account's space.",
-      "unsupported": "/home is on {name}, which cannot limit each account's space. Put it on ext4 or XFS."
+      "unsupported": "/home is on {name}, which cannot limit each account's space. Put it on ext4 or XFS.",
+      "unmounted": "/home is on {name} without user quotas. The install works, but no account can be created until you mount it with uquota and restart the server."
     },
     "ports": {
       "title": "Ports",

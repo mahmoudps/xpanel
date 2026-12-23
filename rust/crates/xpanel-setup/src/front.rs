@@ -73,6 +73,8 @@ fn begin(args: &[String]) -> Result<(), String> {
             "--property=RuntimeDirectoryMode=0700",
             "--property=KillMode=mixed",
         ])
+        // SELinux lets systemd start no program from below /root, where the release lies, but a shell may.
+        .args(["/bin/bash", "-c", "exec \"$0\" \"$@\""])
         .arg(program)
         .arg("serve")
         .args(args)
