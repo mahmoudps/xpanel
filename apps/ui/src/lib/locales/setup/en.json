@@ -1,0 +1,260 @@
+{
+  "title": "Install xPanel on this server",
+  "product": "Server setup",
+  "measuring": "Measuring your server…",
+  "linked": "Connected to",
+  "linking": "Reconnecting to",
+  "progress": "Setup steps",
+  "stepOf": "Step {current} of {total}:",
+  "nodeStates": {
+    "done": "done",
+    "current": "current step",
+    "running": "in progress",
+    "waiting": "not started",
+    "failed": "failed",
+    "warned": "needs attention",
+    "skipped": "not needed"
+  },
+  "checkStates": {
+    "ok": "good",
+    "warn": "needs attention",
+    "bad": "blocks the install"
+  },
+  "steps": {
+    "server": "Server",
+    "name": "Name and certificate",
+    "services": "Services",
+    "review": "Review",
+    "install": "Install"
+  },
+  "pair": {
+    "title": "Enter the code from your terminal",
+    "text": "The command you ran on the server shows a code. It proves that you control this server, and it works once.",
+    "code": "Setup code",
+    "hint": "Eight letters and digits, shown under the address in the terminal.",
+    "open": "Open the setup",
+    "missing": "Enter the code shown in the terminal.",
+    "wrong": "This is not the code in the terminal. Check it and try again."
+  },
+  "gone": {
+    "title": "The setup page has closed",
+    "text": "The setup on the server ended, or the connection was lost. If the install finished, open the panel at its own address. Otherwise run the command on the server again."
+  },
+  "server": {
+    "ready": "Your server is ready",
+    "readyText": "Everything below was measured on the server. The next steps start with values that suit it.",
+    "warned": "Your server can take xPanel",
+    "warnedText": "The marked points do not stop the install. Read them first.",
+    "refused": "xPanel cannot be installed here yet",
+    "refusedText": "Fix the marked points on the server, then measure again. Nothing was changed.",
+    "again": "Measure again"
+  },
+  "checks": {
+    "system": {
+      "title": "Operating system",
+      "supported": "{system}, supported.",
+      "unsupported": "{system} is not supported. Use Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, or AlmaLinux, Rocky Linux or CentOS Stream 9 or 10."
+    },
+    "panel": {
+      "title": "Clean server",
+      "clean": "No control panel is installed.",
+      "xpanel": "xPanel {name} is already installed here.",
+      "other": "{name} runs on this server. Install xPanel on a new server, then move the accounts to it."
+    },
+    "cgroups": {
+      "title": "Account isolation",
+      "ready": "The kernel can limit CPU, memory, disk speed and processes per account.",
+      "missing": "The kernel does not offer the controls that isolate accounts: {name}."
+    },
+    "memory": {
+      "title": "Memory",
+      "enough": "{totalBytes} of memory. Enough for every service.",
+      "small": "{totalBytes} of memory. Enough for websites; mail and databases need 2 GB.",
+      "tooSmall": "{totalBytes} of memory. xPanel needs at least 1 GB."
+    },
+    "disk": {
+      "title": "Free space",
+      "enough": "{freeBytes} free.",
+      "small": "{freeBytes} free. The install takes about 4 GB, so little is left for accounts.",
+      "full": "{freeBytes} free. The install needs about 4 GB."
+    },
+    "home": {
+      "title": "Disk limits per account",
+      "ready": "/home is on {name}, which can limit each account's space.",
+      "unsupported": "/home is on {name}, which cannot limit each account's space. Put it on ext4 or XFS."
+    },
+    "ports": {
+      "title": "Ports",
+      "free": "Every port xPanel needs is free.",
+      "taken": "Another program uses port {ports}: {name}. Stop it before the install.",
+      "known": "{name} already runs on port {ports}. xPanel takes it over, so use a server with no sites of its own."
+    },
+    "address": {
+      "title": "Public address",
+      "assigned": "{address} is assigned to this server.",
+      "translated": "You reached this server at {address}, which its provider forwards to it.",
+      "none": "No public address was found. The panel would only open inside this network."
+    }
+  },
+  "name": {
+    "title": "Name your panel",
+    "text": "The panel opens at this name in the browser. Point it at the server before you ask for the certificate.",
+    "hostname": "Panel name",
+    "hint": "A name of your own domain, such as panel.example.com.",
+    "from": {
+      "server": "Taken from the server's own host name. Change it if you want another.",
+      "reverse-dns": "Taken from the name your provider gave this address. Change it if you want another."
+    },
+    "invalid": "Use lowercase letters, digits, hyphens and dots, such as panel.example.com.",
+    "records": "The three names of the panel",
+    "check": "Check again",
+    "record": "Add the record",
+    "opens": {
+      "xpanel": "xPanel, for hosting accounts",
+      "xwhm": "xWHM, for you as the administrator",
+      "xmail": "xMail, for mailboxes"
+    },
+    "states": {
+      "asking": "Checking…",
+      "here": "Points here",
+      "elsewhere": "Points to {address}",
+      "missing": "No record yet"
+    },
+    "certificate": "Get a free certificate during the install",
+    "certificateText": "Let's Encrypt issues it, and it renews by itself. The panel then opens with no browser warning.",
+    "email": "Contact email",
+    "emailHint": "Let's Encrypt keeps it with the certificate.",
+    "terms": "I accept the Let's Encrypt terms of service.",
+    "readTerms": "Read the terms",
+    "termsMissing": "Accept the terms to get the certificate, or turn the certificate off.",
+    "notPointed": "The names do not all point at this server yet, so the certificate would be refused. Add the records and check again, or install now and add the certificate later.",
+    "later": "Add the certificate later"
+  },
+  "services": {
+    "title": "Choose the services",
+    "text": "The selected ones suit this server. You can add the others later in xWHM.",
+    "suggested": "Suggested for this server",
+    "missing": "Not available on this system.",
+    "always": "nginx, Apache, PHP, PostgreSQL, Redis, the firewall and statistics are always installed.",
+    "php": "PHP version",
+    "phpHint": "The first version for new sites. Add more later in xWHM.",
+    "dnsAddress": "Name server address",
+    "dnsAddressHint": "The address your name servers answer on.",
+    "mail": {
+      "name": "Email",
+      "text": "Mailboxes, webmail, spam filters and mail signing."
+    },
+    "mariadb": {
+      "name": "MariaDB",
+      "text": "MySQL databases for WordPress and most applications."
+    },
+    "dns": {
+      "name": "Name server",
+      "text": "Runs the DNS of your domains on this server."
+    },
+    "ftp": {
+      "name": "FTP",
+      "text": "File upload with accounts of its own, encrypted."
+    },
+    "modsecurity": {
+      "name": "Web application firewall",
+      "text": "Blocks known attacks before they reach a site. Uses more memory."
+    }
+  },
+  "summary": {
+    "title": "Your server",
+    "system": "System",
+    "size": "Size",
+    "sizeValue": "{count, plural, one {{cpus} CPU} other {{cpus} CPUs}}, {memory}",
+    "disk": "Free space",
+    "address": "Address",
+    "name": "Panel name",
+    "certificate": "Certificate",
+    "certificateNow": "During the install",
+    "certificateLater": "Added later",
+    "services": "Services",
+    "php": "PHP version",
+    "xpanel": "xPanel",
+    "xwhm": "xWHM",
+    "xmail": "xMail"
+  },
+  "review": {
+    "title": "Review your choices",
+    "text": "Nothing has changed on the server yet. Try the install first if you like: it checks every choice and changes nothing.",
+    "install": "Install now",
+    "try": "Try without changes",
+    "trying": "Trying…",
+    "installed": "Will be installed",
+    "left": "Left out",
+    "unread": "The server did not answer. Try again.",
+    "command": "The same install as one command",
+    "commandText": "Installs the same choices on another server without this page",
+    "trial": {
+      "running": "Trying the install",
+      "runningText": "The installer goes through every step and changes nothing.",
+      "succeeded": "The trial passed",
+      "succeededText": "Every choice was accepted in {time}, and nothing changed on the server. You can install now.",
+      "failed": "The trial found a problem"
+    }
+  },
+  "stages": {
+    "prepare": {
+      "name": "Prepare",
+      "now": "Preparing the server"
+    },
+    "packages": {
+      "name": "Packages",
+      "now": "Installing the packages"
+    },
+    "programs": {
+      "name": "xPanel",
+      "now": "Installing xPanel"
+    },
+    "services": {
+      "name": "Start",
+      "now": "Starting the panel"
+    },
+    "certificate": {
+      "name": "Certificate",
+      "now": "Getting the certificate"
+    },
+    "skipped": "Later"
+  },
+  "install": {
+    "stages": "Install stages",
+    "elapsed": "Time",
+    "done": "Done",
+    "packages": "{count, plural, one {{done} of {total} package handled.} other {{done} of {total} packages handled.}}",
+    "running": "Installing xPanel",
+    "runningText": "This takes a few minutes. The log below shows every step.",
+    "leave": "You can close this page or lose the connection: the install goes on. Open the same address to come back.",
+    "doneText": "The panel is installed and running.",
+    "certificate": "xPanel is installed, without a certificate",
+    "certificateText": "The panel runs. Only its certificate is missing, so it does not open in the browser yet.",
+    "failed": "The install stopped",
+    "failedText": "The log below shows where it stopped.",
+    "again": "Try again",
+    "change": "Change the choices",
+    "finished": "xPanel is ready"
+  },
+  "finish": {
+    "open": "Open your panel",
+    "openText": "Signs you in to xWHM once, as the administrator. You set your own password there.",
+    "openButton": "Open xWHM",
+    "refused": "The one-time sign-in did not work. Sign in with the password at",
+    "certificate": "Add the certificate",
+    "certificateText": "Point the three names at this server, open port 80, then ask for the certificate.",
+    "certificateButton": "Get the certificate",
+    "password": "The administrator's password",
+    "passwordText": "The user is root. The password is kept on the server only. Read it in the terminal, then replace it.",
+    "passwordCommand": "Shows the first password"
+  },
+  "log": {
+    "title": "Install log",
+    "count": "{count, plural, one {{shown} line} other {{shown} lines}}",
+    "follow": "Go to the last line",
+    "copy": "Copy the log",
+    "copied": "Copied",
+    "empty": "Waiting for the first line…"
+  }
+}

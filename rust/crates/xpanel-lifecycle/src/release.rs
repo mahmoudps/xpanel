@@ -64,6 +64,10 @@ pub const REQUIRED_RUST_BINARIES: &[&str] = &[
     "rust/bin/xpanel-terminal-pty",
 ];
 
+/// The setup page of a new server and the program that serves it. Every new release carries them, and
+/// an installed one runs without them, so a rollback to a release from before them stays possible.
+pub const SETUP_FILES: [&str; 2] = ["rust/bin/xpanel-setup", "apps/ui/dist/setup.html"];
+
 pub const REQUIRED_SYSTEMD_UNITS: &[&str] = &[
     "deploy/systemd/xpanel-agent.service",
     "deploy/systemd/xpanel-api.service",
@@ -911,7 +915,7 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
     let mut files: BTreeMap<String, (Vec<u8>, u32)> = BTreeMap::new();
 
     // 1. Required Rust binaries (`rust/bin/xpanel-*`).
-    for rel in REQUIRED_RUST_BINARIES {
+    for rel in REQUIRED_RUST_BINARIES.iter().chain(&SETUP_FILES[..1]) {
         let bytes = load_binary_bytes(&source_root, rel)?;
         files.insert((*rel).to_string(), (bytes, 0o755));
     }
@@ -921,6 +925,15 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
         return Err(LifecycleError::prerequisite(
             "MISSING_ENTRYPOINT",
             "apps/ui/dist/index.html is required for rust-native release",
+        ));
+    }
+    if !source_root.join(SETUP_FILES[1]).is_file() {
+        return Err(LifecycleError::prerequisite(
+            "MISSING_ENTRYPOINT",
+            format!(
+                "{} is required: a new server is set up with it",
+                SETUP_FILES[1]
+            ),
         ));
     }
     let mut ui_paths = Vec::new();

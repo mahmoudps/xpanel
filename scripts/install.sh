@@ -1742,6 +1742,7 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" && -n "$KEY_ID" ]]; then
     --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
   systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
   if management_tls_planned; then
+    echo "[6b/6] Getting the certificate for $MANAGEMENT_NAME..."
     if "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null; then certificate=issued; else certificate=refused; fi
   fi
 fi

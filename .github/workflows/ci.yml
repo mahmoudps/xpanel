@@ -68,6 +68,7 @@ jobs:
             xpanel-ctl \
             xpanel-cli \
             xpanel-mcp \
+            xpanel-setup \
             xpanel-boxtrapper \
             xpanel-list-gate \
             xpanel-host-task \

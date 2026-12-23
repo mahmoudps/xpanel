@@ -16,6 +16,7 @@ members = [
   "rust/crates/xpanel-mcp",
   "rust/crates/xpanel-lifecycle",
   "rust/crates/xpanel-assistant",
+  "rust/crates/xpanel-setup",
 ]
 
 [workspace.package]
@@ -51,6 +52,9 @@ axum = { version = "0.8.9", features = ["ws"] }
 hyper = { version = "1.13.1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["client-legacy", "server", "server-auto", "http1", "tokio"] }
 tower = "0.5.3"
+# TLS of the setup page alone, before the server has nginx (Apache-2.0 OR ISC OR MIT)
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
 bytes = "1.12.2"
 futures = "0.3.34"
 

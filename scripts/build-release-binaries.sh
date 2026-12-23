@@ -7,7 +7,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 GLIBC_FLOOR=2.34
 TARGET=x86_64-unknown-linux-gnu
-BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-mcp xpanel-ctl
+BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-mcp xpanel-setup xpanel-ctl
   xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-terminal-pty)
 
 zig_version="$(tr -d '[:space:]' < .zig-version)"

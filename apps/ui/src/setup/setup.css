@@ -1,0 +1,38 @@
+/* The setup page's own pieces; everything else is the panel's design system (tokens/tokens.css). */
+
+/* A step's connector fills from the inline start as the step before it ends. */
+.setup-link { block-size: 3px; border-radius: var(--radius-pill-val); background: var(--line); overflow: hidden; }
+.setup-link::before { content: ''; display: block; block-size: 100%; background: var(--ok); transform: scaleX(0); transform-origin: left; transition: transform 480ms var(--ease-out); }
+[dir='rtl'] .setup-link::before { transform-origin: right; }
+.setup-link[data-filled='true']::before { transform: scaleX(1); }
+
+.setup-node { transition: background-color 240ms, border-color 240ms, color 240ms, box-shadow 240ms; }
+.setup-node[data-state='current'] { box-shadow: 0 0 0 4px var(--accent-soft); }
+.setup-node[data-state='running'] { box-shadow: 0 0 0 4px var(--accent-soft); }
+
+/* The native bar fills from the inline start in both directions. */
+.setup-bar { --fill: var(--accent-fill); appearance: none; display: block; inline-size: 100%; block-size: 10px; border: 0; border-radius: var(--radius-pill-val); background: var(--sunken); overflow: hidden; }
+.setup-bar[data-tone='ok'] { --fill: var(--ok); }
+.setup-bar[data-tone='bad'] { --fill: var(--bad-fill); }
+.setup-bar::-webkit-progress-bar { background: var(--sunken); }
+.setup-bar::-webkit-progress-value { border-radius: var(--radius-pill-val); background: var(--fill); transition: inline-size 600ms var(--ease-out), background-color 240ms; }
+.setup-bar::-moz-progress-bar { border-radius: var(--radius-pill-val); background: var(--fill); }
+
+.setup-terminal { background: var(--code); color: var(--code-text); font-family: var(--font-mono-stack); font-size: 13px; line-height: 20px; }
+.setup-terminal__line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.setup-terminal__line[data-kind='stage'] { color: color-mix(in oklab, var(--accent-fill) 32%, var(--code-text)); font-weight: 600; }
+.setup-terminal__line[data-kind='bad'] { color: color-mix(in oklab, var(--bad-fill) 40%, var(--code-text)); }
+.setup-terminal__line[data-kind='warn'] { color: color-mix(in oklab, var(--warn) 45%, var(--code-text)); }
+.setup-terminal__number { color: var(--code-muted); user-select: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .setup-node[data-state='running'] { animation: setup-pulse 1.8s ease-in-out infinite; }
+  .setup-bar[data-busy='true']::-webkit-progress-value { background-image: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / 0.28) 50%, transparent 70%); background-size: 240px 100%; background-repeat: no-repeat; animation: setup-sheen 1.8s linear infinite; }
+  .setup-enter { animation: setup-enter 240ms var(--ease-out); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .setup-link::before, .setup-node, .setup-bar::-webkit-progress-value { transition: none; }
+}
+@keyframes setup-pulse { 50% { box-shadow: 0 0 0 8px var(--accent-soft); } }
+@keyframes setup-sheen { from { background-position: -240px 0; } to { background-position: calc(100% + 240px) 0; } }
+@keyframes setup-enter { from { opacity: 0; transform: translateY(8px); } }

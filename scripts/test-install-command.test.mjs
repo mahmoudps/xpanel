@@ -27,7 +27,8 @@ test('every option of install.sh is offered, supplied by xpanel-install.sh or le
 
 test('xpanel-install.sh refuses exactly the options it supplies, and the page offers its own', () => {
   const passed = ['--migrate-in-place', '--resume-prepared']
-  assert.deepEqual([...SUPPLIED, ...BOOTSTRAP_OFFERED, '--help', ...passed].sort(), model.bootstrapOptions)
+  // The setup page asks for its choices itself; only its port is an option.
+  assert.deepEqual([...SUPPLIED, ...BOOTSTRAP_OFFERED, '--help', '--setup-port=', ...passed].sort(), model.bootstrapOptions)
 })
 
 const full = [

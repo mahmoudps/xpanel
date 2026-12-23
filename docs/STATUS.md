@@ -4,7 +4,7 @@ Status: **prelaunch; NO-GO for production**. No accepted completion percentage i
 
 ## Implemented architecture
 
-- **Pure-Rust workspace (`Cargo.toml`):** 15 crates under `rust/crates/` (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`, `xpanel-api`, `xpanel-agent`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), built with Rust `1.100.1` (Edition `2024`). Production hosts run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+- **Pure-Rust workspace (`Cargo.toml`):** 16 crates under `rust/crates/` (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`, `xpanel-api`, `xpanel-agent`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), built with Rust `1.100.1` (Edition `2024`). Production hosts run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 - **Static SPA frontend (`apps/ui/`):** React + TypeScript + Tailwind CSS v4 SPA compiled at build time into `apps/ui/dist/` and served directly by nginx behind `auth_request /_xpanel_gate`, following [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md).
 - **Socket-activated lifecycle coordinator (`xpanel-lifecycle`):** Listens on `xpanel-lifecycle.socket` (`LISTEN_FDS=2` for `/run/xpanel-lifecycle/{upgrade,operator}.sock`), validates `SO_PEERCRED` (`uid == 0, gid == 0`) and Ed25519-signed IPC, and exits cleanly (`0`) after `15s` idle grace (`0 MB` idle RSS).
 - **Storage & authority:** File-based desired hosting state (`xpanel-state` under `/var/lib/xpanel/state`, cross-process `flock(2)` locks, fencing tokens, generation snapshots) paired with bundled SQLite (`xpanel-db` / `rusqlite` at `/var/lib/xpanel/control.db`) for principals, Argon2id password hashes, sessions, optional TOTP MFA, scoped API tokens, jobs, hash-chained audit logs, and derived indexes.
@@ -20,7 +20,7 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 | Source | Count | Notes / Admission consequence |
 |---|---:|---|
 | Rust workspace crates (`rust/crates/*`) | 15 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
-| Production Rust executables (`rust/bin/*`) | 12 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`) |
+| Production Rust executables (`rust/bin/*`) | 13 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`); `xpanel-setup` serves the setup page of a new server |
 | Catalog tool definitions (`catalog_manifest.json`) | 602 | 538 in-scope (516 `0.1.69`-sealed single-server + 22 `researched`), 64 `out-of-scope` |
 | Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 204 | 69 xPanel, 116 xWHM, 19 xMail |
 

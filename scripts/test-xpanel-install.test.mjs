@@ -31,10 +31,13 @@ function release(t, { signer = publisher('test-publisher'), version = VERSION, a
   mkdirSync(join(source, 'scripts'), { recursive: true })
   writeFileSync(join(source, 'scripts/install.sh'), `#!/bin/bash\nprintf '%s\\n' "$@" > '${record}'\n`)
   chmodSync(join(source, 'scripts/install.sh'), 0o755)
+  mkdirSync(join(source, 'rust/bin'), { recursive: true })
+  writeFileSync(join(source, 'rust/bin/xpanel-setup'), `#!/bin/bash\nprintf '%s\\n' setup "$@" > '${record}'\n`)
+  chmodSync(join(source, 'rust/bin/xpanel-setup'), 0o755)
   const assets = join(dir, 'releases/download', `v${VERSION}`)
   mkdirSync(assets, { recursive: true })
   const archive = join(assets, `xpanel-release-${VERSION}.tar.gz`)
-  assert.equal(spawnSync('tar', ['-czf', archive, '-C', source, 'scripts']).status, 0)
+  assert.equal(spawnSync('tar', ['-czf', archive, '-C', source, 'scripts', 'rust']).status, 0)
   const sha256 = createHash('sha256').update(readFileSync(archive)).digest('hex')
   const bytes = 40960
   const payload = `xpanel-release-v1:${version}:2:${sha256}:${bytes}`
@@ -91,6 +94,24 @@ test('a verified release runs its installer with the release inputs and the opti
   assert.ok(verify(null, Buffer.from(payload), keyring.keys[0].publicKey, Buffer.from(manifest.signature, 'hex')))
   assert.equal(readFileSync(join(target, 'archive.key')).length, 32)
   assert.ok(!existsSync(join(served.releaseDir, `.${VERSION}.download`)))
+})
+
+test('without options the verified release opens its setup page', linux, (t) => {
+  const signer = publisher('test-publisher')
+  const served = release(t, { signer })
+  const result = run(served, [`--version=${VERSION}`, '--setup-port=2100'], { pinned: [signer.pinned] })
+  assert.equal(result.status, 0, result.stderr)
+  const target = join(served.releaseDir, VERSION)
+  assert.deepEqual(result.handed, [
+    'setup', `--release=${VERSION}`, `--source=${target}/source`, '--port=2100', '--',
+    `--artifact=${target}/xpanel-release-${VERSION}.tar.gz`,
+    `--artifact-sha256=${served.sha256}`,
+    `--release-keys-file=${target}/release-keys.json`,
+    `--signing-key=${target}/archive.key`,
+    '--key-id=test-publisher',
+  ])
+  const refused = run(served, [`--version=${VERSION}`, '--setup-port=80'], { pinned: [signer.pinned] })
+  assert.match(refused.stderr, /--setup-port takes a port/)
 })
 
 test('a conversion in place or a resumed run gets no --new-install', linux, (t) => {

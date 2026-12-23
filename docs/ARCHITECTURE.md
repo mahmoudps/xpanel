@@ -22,6 +22,7 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 15 crates under 
 | `xpanel-contract` | The API contract: the route catalog joined with the route policy (scope, roles, reseller ACL, effect), and the OpenAPI 3.1 documents of both surfaces; see [API platform](API-PLATFORM.md) |
 | `xpanel-assistant` | Provider adapters, approval policy, cost accounting and the server investigation loop. See [server assistant](decisions/ai-server-assistant.md). |
 | `xpanel-mcp` | Model Context Protocol server over the contract: `/api/mcp` (streamable HTTP, API tokens) and the `xpanel-mcp` stdio binary (local socket) |
+| `xpanel-setup` | The [setup page](INSTALL.md#the-setup-page) of a new server: serves it over its own TLS on port 2085, measures the server and runs `scripts/install.sh`. It ships in every release and is not part of a running installation |
 | `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas and upgrades |
 | `apps/ui/` | React + TypeScript + Tailwind CSS v4 frontend compiled at build time into static `apps/ui/dist/` and served directly by nginx |
 

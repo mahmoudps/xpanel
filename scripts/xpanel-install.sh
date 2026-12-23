@@ -36,9 +36,13 @@ usage() {
 Usage: curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- [options]
        sudo bash xpanel-install.sh [options]
 
+Without options it opens the setup page: the terminal shows an address and a one-time code, and the rest
+happens in your browser. With options it installs here in the terminal.
+
 Options of this script:
   --version=X.Y.Z      Install this release instead of the latest one.
   --archive-key=FILE   The archive key from the publisher, when the release publishes none.
+  --setup-port=N       The port of the setup page instead of 2085.
   --help               Show this text.
 
 Every other option goes to the release's scripts/install.sh, for example --dry-run, --migrate-in-place --dry-run,
@@ -58,6 +62,7 @@ parse_options() {
   ARCHIVE_KEY=""
   INSTALL_ARGS=()
   INSTALL_MODE=(--new-install)
+  SETUP_PORT=2085
   local arg
   for arg in "$@"; do
     case "$arg" in
@@ -66,6 +71,10 @@ parse_options() {
         ;;
       --archive-key=*)
         ARCHIVE_KEY="${arg#*=}"
+        ;;
+      --setup-port=*)
+        SETUP_PORT="${arg#*=}"
+        [[ "$SETUP_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || die "--setup-port takes a port from 1024 to 65535."
         ;;
       --help|-h)
         usage
@@ -263,11 +272,14 @@ install_release() {
   rm -rf -- "$target"
   mv -T -- "$stage" "$target"
 
+  local inputs=("--artifact=$target/$name.tar.gz" "--artifact-sha256=$RELEASE_SHA256"
+    "--release-keys-file=$target/release-keys.json" "--signing-key=$target/archive.key" "--key-id=$RELEASE_KEY_ID")
+  if ((${#INSTALL_ARGS[@]} == 0)); then
+    say "Opening the setup page of xPanel $VERSION"
+    exec "$target/source/rust/bin/xpanel-setup" "--release=$VERSION" "--source=$target/source" "--port=$SETUP_PORT" -- "${inputs[@]}"
+  fi
   say "Running the installer of xPanel $VERSION"
-  exec bash "$target/source/scripts/install.sh" "${INSTALL_MODE[@]}" \
-    "--artifact=$target/$name.tar.gz" "--artifact-sha256=$RELEASE_SHA256" \
-    "--release-keys-file=$target/release-keys.json" "--signing-key=$target/archive.key" \
-    "--key-id=$RELEASE_KEY_ID" "${INSTALL_ARGS[@]}"
+  exec bash "$target/source/scripts/install.sh" "${INSTALL_MODE[@]}" "${inputs[@]}" "${INSTALL_ARGS[@]}"
 }
 
 main() {

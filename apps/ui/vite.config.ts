@@ -74,6 +74,8 @@ export default defineConfig({
     target: 'es2024',
     cssCodeSplit: false,
     rollupOptions: {
+      // The panel, and the page a new server serves while xPanel is installed on it.
+      input: ['index.html', 'setup.html'],
       output: {
         manualChunks(id) {
           if (id.includes('/node_modules/@xterm/')) {

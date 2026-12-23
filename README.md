@@ -116,10 +116,12 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 Run as root on a fresh server dedicated to xPanel, after its DNS names point at it:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-Replace `--dry-run` with `--management-hostname=NAME` to install: the panel needs the name it answers on. Add the management certificate options so it opens in the browser at once, and options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb` and `--php=8.3`; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.
+The terminal then shows an address and a one-time code. Open the address in your browser: the **setup page** measures the server, fills every field with a value that suits it, lets you review the choices and try the install without changes, and shows the install as it happens. It works in English and Arabic, on a phone too.
+
+To install in the terminal instead, give the command options (`| sudo bash -s -- OPTIONS`). `--dry-run` alone shows the plan. An install needs `--management-hostname=NAME`, the name the panel answers on. Add the management certificate options so it opens in the browser at once, and options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb` and `--php=8.3`; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.
 
 `xpanel-install.sh` downloads one release, checks its SHA-256 and the publisher's Ed25519 signature against the keys pinned in the script, and only then runs that release's `scripts/install.sh`. The [releases page](https://github.com/mahmoudps/xpanel/releases) lists what is published.
 

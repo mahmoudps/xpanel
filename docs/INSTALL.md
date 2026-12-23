@@ -9,17 +9,17 @@ This guide describes the Pure-Rust installer contract of this source revision: `
 Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it ([step 2](#2-plan-dns-and-the-firewall)). Then run, as root on the server:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-Replace `--dry-run` with `--management-hostname=NAME` to install, and add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
+It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
 
 `xpanel-install.sh` stops at the first problem. It:
 
 1. refuses unless it runs as root on x86_64 with a supported system;
 2. resolves the release once (the newest, or `--version=X.Y.Z`) and downloads it over HTTPS from that release's own address into `/root/xpanel-release/X.Y.Z`;
 3. checks the archive's SHA-256 against the signed publisher manifest and the manifest's Ed25519 signature against the publisher keys pinned in the script, before it extracts or runs anything;
-4. runs that release's `scripts/install.sh` with `--new-install`, the verified release inputs of [step 3](#3-prepare-the-release-inputs) and your options. The installer verifies the release again before it changes the host.
+4. without options, starts that release's setup page; with options, runs its `scripts/install.sh` with `--new-install`, the verified release inputs of [step 3](#3-prepare-the-release-inputs) and your options. The installer verifies the release again before it changes the host.
 
 When a release publishes no archive key, pass the key file you received from the publisher with `--archive-key=/root/xpanel-trust/archive.key`.
 
@@ -31,6 +31,24 @@ curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/relea
 sha256sum --check --ignore-missing SHA256SUMS
 sudo bash xpanel-install.sh --dry-run
 ```
+
+### The setup page
+
+`rust/bin/xpanel-setup` of the verified release serves the page as the transient unit `xpanel-setup.service`, so neither a closed browser nor a dropped SSH session ends an install. The terminal shows:
+
+- the address, `https://<server address>:2085/#code=XXXX-XXXX` (`--setup-port=N` picks another port), and the code by itself;
+- the SHA-256 of the page's certificate. A new server has no public certificate yet, so the browser warns once: compare that line with the certificate the browser shows, then continue;
+- the way round a closed port: `ssh -L 2085:127.0.0.1:2085 root@<server address>`, then `https://127.0.0.1:2085/`.
+
+The steps are:
+
+1. **Server**: the system, memory, free space, account isolation, disk limits, ports and public address, measured. A point that would stop the install is named here, and nothing can be started until it is repaired.
+2. **Name and certificate**: the panel's name, taken from the server's own name when it has a public one, and whether its three names point here, looked up again until they do. The Let's Encrypt terms are never accepted for you.
+3. **Services** and the PHP version, chosen by the measured memory and system.
+4. **Review**: every choice with a way back, the same install as one command, and an optional trial that runs the installer's dry run and changes nothing.
+5. **Install**: the stages, the share done by finished stages and handled packages, and the installer's own output. `/var/log/xpanel-setup.log` keeps it. At the end the page opens xWHM once, signed in as root; if only the certificate is missing, it asks for it again.
+
+A code opens one browser and is then replaced; the terminal shows the next one. The port is opened in a running firewalld or ufw while the page is there and closed after it. The page ends an hour after its last use, 15 minutes after a finished install, or with Ctrl+C in the terminal while nothing is being installed.
 
 Steps 3 to 5 below describe the same installation by hand, from release files you already hold.
 
