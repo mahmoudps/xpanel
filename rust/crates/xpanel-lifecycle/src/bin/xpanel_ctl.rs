@@ -595,6 +595,8 @@ fn inplace_command(args: &[String]) -> Result<(LifecycleOutcome, String)> {
             "xpanel-ctl inplace requires root on Linux",
         ));
     }
+    let trial = std::env::var(inplace::cli::TRIAL_ENV).ok();
+    inplace::cli::trial_only(args, trial.as_deref())?;
     let parts = inplace::parts::live_parts()?;
     inplace::cli::run(args, &inplace::system::SystemHost, parts.as_ref())
 }

@@ -15,8 +15,13 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
 > **Qualification state.** `survey` ran on lab servers of all four panels, and `capture` of one account on each.
 > `convert` runs in automated tests against fixture trees, with stand-ins for the package manager, the installer and
 > xPanel's API: the checks, the question, the freeze, the retire order, the install, the imports, the comparison and
-> `forget`. A whole conversion on a lab server of each panel is the next qualification step. Convert a server of your
-> own only from a machine snapshot until that is recorded here.
+> `forget`. A whole conversion on a lab server of each panel is the next qualification step.
+>
+> **Until that is recorded here, this release only plans a conversion.** `convert --dry-run` and
+> `scripts/install.sh --migrate-in-place --dry-run` show what would happen and change nothing; without `--dry-run`
+> both refuse. On a test machine you can lose, `XPANEL_CONVERSION_TRIAL=1` in the environment opens the real run
+> (`sudo` drops it: set it in root's own shell). To move accounts today, install xPanel on another server and
+> transfer them from xWHM → Transfers.
 
 ## 1. Before you start
 

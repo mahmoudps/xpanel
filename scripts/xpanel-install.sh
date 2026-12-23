@@ -41,7 +41,7 @@ Options of this script:
   --archive-key=FILE   The archive key from the publisher, when the release publishes none.
   --help               Show this text.
 
-Every other option goes to the release's scripts/install.sh, for example --dry-run, --migrate-in-place,
+Every other option goes to the release's scripts/install.sh, for example --dry-run, --migrate-in-place --dry-run,
 --php=8.3, --with-mail, --with-dns --dns-address=IP, --with-ftp, --with-mariadb, --with-modsecurity and
 --management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms.
 This script supplies the release inputs (--new-install, --artifact, --artifact-sha256, --release-keys-file,

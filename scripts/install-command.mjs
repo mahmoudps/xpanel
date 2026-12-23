@@ -140,7 +140,8 @@ export function buildCommand(model, choices) {
     if (choices.cleanupAfterVerify) args.push('--cleanup-after-verify')
     if (choices.noAutoRollback) args.push('--no-auto-rollback')
   }
-  if (choices.dryRun) args.push('--dry-run')
+  // A conversion is planned only: the release refuses a real one.
+  if (choices.dryRun || choices.mode === 'convert') args.push('--dry-run')
   if (!model.engines.some((e) => e.engine === choices.engine)) errors.push('engine')
   else if (choices.engine !== model.defaultEngine) args.push(`--engine=${choices.engine}`)
   if (!model.phpVersions.some((p) => p.version === choices.php)) errors.push('php')

@@ -88,19 +88,8 @@ footer p { margin: 0; max-inline-size: 72ch; }
         </div>
         <div class="choice">
           <input type="radio" name="mode" id="mode-convert" value="convert" aria-describedby="mode-convert-hint">
-          <label for="mode-convert" data-i18n="mode.convert">Convert this server in place</label>
-          <p class="hint" id="mode-convert-hint" data-i18n="mode.convertHint">A server running another panel, or none, becomes an xPanel server.</p>
-        </div>
-        <div class="nested" id="convert-options" hidden>
-          <div class="choice">
-            <input type="checkbox" id="cleanupAfterVerify">
-            <label for="cleanupAfterVerify" data-i18n="mode.cleanup">Remove the old panel after the checks pass</label>
-          </div>
-          <div class="choice">
-            <input type="checkbox" id="noAutoRollback" aria-describedby="noAutoRollback-hint">
-            <label for="noAutoRollback" data-i18n="mode.noRollback">Keep the result when a critical check fails</label>
-            <p class="hint" id="noAutoRollback-hint" data-i18n="mode.noRollbackHint">Without this, a failed critical check puts the server back.</p>
-          </div>
+          <label for="mode-convert" data-i18n="mode.convert">Plan the conversion of this server</label>
+          <p class="hint" id="mode-convert-hint" data-i18n="mode.convertHint">Shows what a conversion would do and changes nothing. A real conversion is not open yet.</p>
         </div>
         <div class="choice">
           <input type="checkbox" id="dryRun" aria-describedby="dryRun-hint">

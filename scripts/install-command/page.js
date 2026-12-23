@@ -1,6 +1,6 @@
 // The browser half of docs/install/index.html. `PAGE` (the installer model, the default choices and
 // both catalogs) and `buildCommand` come before this script, from scripts/install-command.mjs.
-const CHECKBOXES = ['dryRun', 'cleanupAfterVerify', 'noAutoRollback', 'mail', 'dns', 'ftp', 'mariadb', 'modsecurity', 'tls', 'acceptAcmeTerms']
+const CHECKBOXES = ['dryRun', 'mail', 'dns', 'ftp', 'mariadb', 'modsecurity', 'tls', 'acceptAcmeTerms']
 const TEXTS = ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'version', 'archiveKey']
 const SELECTS = ['engine', 'php']
 const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
@@ -63,7 +63,7 @@ function readChoices() {
 
 function update() {
   const choices = readChoices()
-  byId('convert-options').hidden = choices.mode !== 'convert'
+  byId('dryRun').disabled = choices.mode === 'convert'
   byId('dns-field').hidden = !choices.dns
   byId('tls-fields').hidden = !choices.tls
   const { errors, oneLine, steps } = buildCommand(PAGE.model, choices)

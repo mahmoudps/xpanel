@@ -122,6 +122,25 @@ fn parse(args: &[String]) -> Result<Args> {
     Ok(a)
 }
 
+/// Names, set to `1`, a machine that may be lost.
+pub const TRIAL_ENV: &str = "XPANEL_CONVERSION_TRIAL";
+
+/// A real conversion runs on a machine that may be lost only, until a whole one and its way back
+/// have passed on a real server. The plan, the dry run and every command about an existing run
+/// stay open.
+pub fn trial_only(args: &[String], trial: Option<&str>) -> Result<()> {
+    let converts = parse(args).is_ok_and(|a| a.command == "apply" && !a.dry_run);
+    if converts && trial != Some("1") {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_TRIAL_ONLY",
+            format!(
+                "converting a server in place has not passed on a real server yet, so this release only plans it: add --dry-run. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a command needs root: every one but `help`. A command that does not parse is answered
 /// with its usage error first.
 pub fn needs_root(args: &[String]) -> bool {
@@ -637,6 +656,26 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_real_conversion_runs_on_a_test_machine_only() {
+        for closed in [None, Some(""), Some("0"), Some("yes")] {
+            let refused = trial_only(&args(&["apply", "--", "--with-mail"]), closed).unwrap_err();
+            assert_eq!(refused.code(), "INPLACE_TRIAL_ONLY");
+        }
+        assert!(trial_only(&args(&["apply"]), Some("1")).is_ok());
+        let id = "0b9e0d3c-2f57-4c7e-9d4e-6f2f1c1b1a10";
+        for open in [
+            &["plan"][..],
+            &["apply", "--dry-run"],
+            &["status"],
+            &["verify", id],
+            &["rollback", id],
+            &["cleanup", id],
+        ] {
+            assert!(trial_only(&args(open), None).is_ok(), "{open:?}");
+        }
     }
 
     #[test]

@@ -127,7 +127,7 @@ function server(t, { os = 'ID=ubuntu\nVERSION_ID="22.04"\nPRETTY_NAME="Ubuntu 22
     grep -q bad "$2" && { echo "the archive is not a panel backup" >&2; exit 1; }
     echo '{"bytes":3,"plan":{"account":{"username":"u"},"domains":[{"name":"alice.test","phpVersion":"8.2"},{"name":"old.alice.test","phpVersion":"5.5"}],"databases":[{}],"mailboxes":[{}],"cleanup":[{},{}],"mail":[]},"unmapped":[{"tag":"reset","code":"password-not-kept","message":"the password of alice was not kept"}]}'`)
   const env = { PATH: process.env.PATH, XPANEL_CONVERT_ROOT: root, XPANEL_CONVERT_READER: join(root, 'reader'),
-    XPANEL_CONVERT_INSTALLER: join(root, 'release/install.sh'), TMUX: 'fixture' }
+    XPANEL_CONVERT_INSTALLER: join(root, 'release/install.sh'), TMUX: 'fixture', XPANEL_CONVERSION_TRIAL: '1' }
   const runWith = (more, ...args) => spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...env, ...more } })
   const run = (...args) => runWith({}, ...args)
   // Functions of the converter, called in a shell that has read it.
@@ -533,6 +533,13 @@ test('what stands in the way is found before anything changes, and a dry run rep
 
 test('convert asks on a terminal, inside a session that survives a dropped connection', linux, t => {
   const { root, run, runWith, env, work } = hestia(t, ['alice'])
+  // A real conversion runs on a machine that may be lost only; the plan is open to every server.
+  for (const closed of ['', '0', 'yes']) {
+    const refused = runWith({ XPANEL_CONVERSION_TRIAL: closed }, 'convert', '--yes')
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /has not passed on a real server yet, so this release only plans it: add --dry-run/)
+    assert.doesNotMatch(runWith({ XPANEL_CONVERSION_TRIAL: closed }, 'convert', '--dry-run').stderr, /only plans it/)
+  }
   assert.match(runWith({ TMUX: '' }, 'convert', '--yes').stderr, /run this inside tmux, screen or a systemd unit/)
   assert.match(run('convert').stderr, /there is no terminal to ask on: run this in one, or add --yes/)
   assert.ok(!existsSync(work))

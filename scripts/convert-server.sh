@@ -1399,6 +1399,9 @@ convert() {
   done
   [[ -f "$INSTALLER" ]] || die "scripts/install.sh is missing beside this script: run it from an extracted xPanel release"
   if ((!DRY)); then
+    # Until a whole conversion has passed on a real server, one runs on a machine that may be lost only.
+    [[ "${XPANEL_CONVERSION_TRIAL:-}" == 1 ]] \
+      || die "converting a server has not passed on a real server yet, so this release only plans it: add --dry-run. Set XPANEL_CONVERSION_TRIAL=1 on a test machine you can lose. Nothing was changed"
     # A fixture tree is converted with its own stand-ins only: never with a tool of this machine.
     for tool in ${ROOT:+systemctl apt-get dnf userdel pkill crontab umount nft}; do
       [[ "$(command -v "$tool" || true)" == "$ROOT"/* ]] || die "the fixture tree has no $tool of its own"

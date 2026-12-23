@@ -8,11 +8,8 @@
     "legend": "Server",
     "fresh": "A new server",
     "freshHint": "A fresh server dedicated to xPanel.",
-    "convert": "Convert this server in place",
-    "convertHint": "A server running cPanel, DirectAdmin, Plesk, HestiaCP, CyberPanel or no panel becomes an xPanel server; its sites, mail and databases stay where they are. Start with a dry run.",
-    "cleanup": "Remove the old panel after the checks pass",
-    "noRollback": "Keep the result when a critical check fails",
-    "noRollbackHint": "Without this, a failed critical check puts the server back as it was.",
+    "convert": "Plan the conversion of this server",
+    "convertHint": "For a server running cPanel, Plesk, HestiaCP, CyberPanel or no panel. Shows what a conversion in place would do and changes nothing. A real conversion is not open yet: it has to pass on real servers first.",
     "dryRun": "Dry run",
     "dryRunHint": "Shows the plan and changes nothing."
   },
