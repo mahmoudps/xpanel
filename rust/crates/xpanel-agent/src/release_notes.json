@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.265",
+    "notes": [
+      "A change on a server with many accounts is much faster: adding a site took 28 seconds with 31 accounts and takes 7 seconds with 360. Only what the change touches is written, tested and restarted; until now it was everything of every account.",
+      "An account that moves between two xPanel servers takes its PostgreSQL databases and their users along, with owners and passwords. Until now they stayed on the old server without a word. The check before a move stops when PostgreSQL does not run on the new server, and warns when the old server's version cannot say whether an account has such databases.",
+      "Server, Upgrade, Rollback generations works: the button was always off, and a rollback brought back plans and accounts without all of their settings. A generation saved by an earlier version without them is refused with the reason.",
+      "`xwhmapi server upgrade_start` waits for the panel to come back after the update and reports how the update ended.",
+      "A change the server refused is reported as refused everywhere, with the reason of the service that refused it.",
+      "A PostgreSQL database restored from a backup is emptied first, its own schemas and large objects included, so nothing of the old content stays or stops the restore.",
+      "The certificate pages say in words that a certificate has expired, and an account imported from another panel keeps the expired certificate it was served with until AutoSSL renews it."
+    ]
+  },
+  {
     "version": "0.1.264",
     "notes": [
       "A moved site that sent its visitors from HTTP to HTTPS on the old server does so here too, once it has a certificate. Until now the setting was left behind without a word in the report. It is read from cPanel, HestiaCP, Plesk and DirectAdmin.",
