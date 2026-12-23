@@ -113,7 +113,7 @@ type Child = Node | string
  * What an Arabic line shows out of order: a path or command after its last colon, and a word that
  * begins with a digit or a sign, such as `404.shtml` or `*.example.com`.
  */
-const TECHNICAL = /((?<=: )[^\p{Script=Arabic}]+$|(?<=\s)[*/.~@[\d][^\s()؛،:;,]*[A-Za-z][^\s()؛،:;,]*)/u
+const TECHNICAL = /((?<=: )[^\p{Script=Arabic}]+$|(?<=\s)[*/.~@[\d][^\s()\u061B\u060C:;,]*[A-Za-z][^\s()\u061B\u060C:;,]*)/u
 
 /**
  * The report as one page that opens in any browser, prints, and needs no server. Names and messages
