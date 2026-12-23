@@ -4293,18 +4293,6 @@ pub(crate) fn web_backend_actions(
         .collect()
 }
 
-/// Whether systemd has a unit file for `unit` on this host.
-pub(crate) fn unit_installed(unit: &str) -> bool {
-    !unit.is_empty()
-        && [
-            "/etc/systemd/system",
-            "/usr/lib/systemd/system",
-            "/lib/systemd/system",
-        ]
-        .iter()
-        .any(|d| Path::new(d).join(format!("{unit}.service")).exists())
-}
-
 pub fn compile_full_generation(
     snapshot: &StateSnapshot,
     os: &SupportedOs,
@@ -5552,7 +5540,7 @@ server {{\n\
     }
     // A saved server profile starts or stops PowerDNS; FTP follows it in compile_ftp_stack.
     let dns_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Powerdns);
-    if network.roles.is_some() && unit_installed(dns_unit) {
+    if network.roles.is_some() && crate::mail_policy::service_installed(dns_unit) {
         let verbs = if role_on("dns") {
             ["enable", "start"]
         } else {
@@ -5583,7 +5571,7 @@ server {{\n\
         post_actions.extend(web_backend_actions(
             settings.engine,
             &os_prof,
-            unit_installed,
+            crate::mail_policy::service_installed,
         ));
         // A graceful reload reuses the parent process's existing scoreboard.
         if settings.engine == Engine::Apache {

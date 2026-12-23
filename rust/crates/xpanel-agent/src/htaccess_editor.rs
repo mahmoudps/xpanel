@@ -884,6 +884,18 @@ mod tests {
         apache_ok: bool,
     }
 
+    /// The check runs a plain file only, and Debian and Ubuntu ship `apachectl` as a link.
+    #[test]
+    fn the_program_that_checks_a_file_is_no_link_on_debian_and_ubuntu() {
+        for release in [
+            "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+            "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+        ] {
+            let profile = xpanel_os::profile_for_raw(release).unwrap();
+            assert_eq!(profile.paths.apache_ctl, "/usr/sbin/apache2ctl");
+        }
+    }
+
     impl EditorHost for Mem {
         async fn read(&self, path: &str) -> Result<Option<Text>> {
             Ok(self.files.borrow().get(path).map(|c| Text {

@@ -251,7 +251,8 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             apache_vhost_dir: "/etc/apache2/sites-enabled".to_string(),
             apache_modules_conf: "/etc/apache2/mods-enabled".to_string(),
             apache_user: "www-data".to_string(),
-            apache_ctl: "/usr/sbin/apachectl".to_string(),
+            // The program itself: `apachectl` is a link to it, and the .htaccess check runs no link.
+            apache_ctl: "/usr/sbin/apache2ctl".to_string(),
             nginx_root: "/etc/nginx".to_string(),
             nginx_vhost_dir: "/etc/nginx/conf.d".to_string(),
             nginx_user: "nginx".to_string(),

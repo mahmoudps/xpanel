@@ -1435,7 +1435,7 @@ impl HostReconciler {
         crate::compiler::skip_absent_ftp(
             &mut compiled.post_actions,
             &self.os,
-            crate::compiler::unit_installed,
+            crate::mail_policy::service_installed,
         )?;
         let files_checksum = compute_files_checksum(&compiled.files);
         let all_actions: Vec<&HostAction> = compiled

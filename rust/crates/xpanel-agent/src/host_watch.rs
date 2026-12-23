@@ -601,7 +601,7 @@ fn revision<T: Serialize>(tag: &str, value: &T) -> String {
 
 /// A watched service that is not on this host is neither probed nor reported as down.
 fn installed(id: &str) -> bool {
-    crate::mail_policy::unit_installed(&format!("{id}.service"))
+    crate::mail_policy::service_installed(id)
 }
 
 /// `GET /host/watchdog`: the saved settings, every watchable service with its live probe state,

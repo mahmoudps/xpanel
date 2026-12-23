@@ -134,17 +134,27 @@ pub fn admit_archives(policy: &mut MailPolicy, snapshot: &StateSnapshot) {
 }
 
 const SYSTEMD_DIRS: [&str; 4] = [
-    "/etc/systemd/system",
-    "/usr/lib/systemd/system",
-    "/lib/systemd/system",
-    // Units systemd makes from the init scripts a package still ships.
-    "/run/systemd/generator.late",
+    "etc/systemd/system",
+    "usr/lib/systemd/system",
+    "lib/systemd/system",
+    // Units systemd makes from the init scripts a package still ships, as pure-ftpd's on Ubuntu.
+    "run/systemd/generator.late",
 ];
 
+/// Whether systemd has a unit file named `unit` on this host.
 pub(crate) fn unit_installed(unit: &str) -> bool {
+    unit_under(Path::new("/"), unit)
+}
+
+/// Whether this host has the service `name`, given without its suffix.
+pub(crate) fn service_installed(name: &str) -> bool {
+    unit_installed(&format!("{name}.service"))
+}
+
+fn unit_under(root: &Path, unit: &str) -> bool {
     SYSTEMD_DIRS
         .iter()
-        .any(|d| Path::new(&format!("{d}/{unit}")).exists())
+        .any(|d| root.join(d).join(unit).exists())
 }
 
 /// rspamd when its configuration is installed; otherwise SpamAssassin with its site directory.
@@ -955,6 +965,18 @@ pub async fn mailbox_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ubuntu 22.04 and 24.04 ship pure-ftpd with an init script and no unit file.
+    #[test]
+    fn a_unit_made_from_an_init_script_is_installed() {
+        let dir = crate::test_dir::TestDir::new("xpanel-units");
+        assert!(!unit_under(&dir.join(""), "pure-ftpd.service"));
+        let made = dir.join("run/systemd/generator.late");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("pure-ftpd.service"), "").unwrap();
+        assert!(unit_under(&dir.join(""), "pure-ftpd.service"));
+        assert!(!unit_under(&dir.join(""), ".service"));
+    }
 
     #[test]
     fn blocked_countries_become_the_postfix_cidr_table_from_the_installed_database() {
