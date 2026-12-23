@@ -4000,6 +4000,7 @@ async fn account_certificate_install_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
@@ -4016,6 +4017,8 @@ async fn account_certificate_install_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
+    // Set by the in-place import alone: the API builds the path, a caller gives only the body.
+    let carried = query.get("carried").is_some_and(|v| v == "true");
     let store = crate::autossl::open_store(&state);
     let account_id = acc.account.id.clone();
     let out = run_blocking(&uri, move || {
@@ -4024,6 +4027,7 @@ async fn account_certificate_install_handler(
             std::path::Path::new(XP_SSL_DIR),
             &account_id,
             &payload,
+            carried,
         )
     })
     .await?;

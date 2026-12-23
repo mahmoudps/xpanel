@@ -347,6 +347,8 @@ fn inplace_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, 
         "run": summary,
         "options": {"keepQuarantineDays": 7},
         "plan": {"panel": "cpanel", "accounts": []},
+        "warnings": [{"code": "home-base", "subject": "alice",
+            "message": "the home of alice stays on its own filesystem, below /home2"}],
         "steps": [{"seq": 1, "phase": "preflight", "name": "read the server", "state": "done",
             "startedAt": "2026-12-21T08:00:00Z", "endedAt": "2026-12-21T08:01:00Z",
             "detail": null, "error": null, "undo": null}],
@@ -1419,7 +1421,8 @@ async fn ssl_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
     let path = parts.next()?.to_owned();
     let rest = path.strip_prefix("/accounts/")?;
     let (username, tail) = rest.split_once('/')?;
-    let install = tail == "certificates/install";
+    let carried = tail == "certificates/install?carried=true";
+    let install = carried || tail == "certificates/install";
     if !install && tail != "ssl" && !tail.starts_with("ssl/") {
         return None;
     }
@@ -1442,7 +1445,13 @@ async fn ssl_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
         })?;
         let ssl_dir = root.join("ssl");
         if install {
-            return ssl_store::prepare_domain_certificate(&store, &ssl_dir, &account.id, &body);
+            return ssl_store::prepare_domain_certificate(
+                &store,
+                &ssl_dir,
+                &account.id,
+                &body,
+                carried,
+            );
         }
         let mut segments = tail.splitn(3, '/').skip(1);
         let kind = segments.next();
@@ -8625,13 +8634,45 @@ async fn cli_request(
     )
 }
 
+/// A key and its self-signed certificate for `name`, valid for 30 days, as the old panel kept them.
+fn self_signed_pair(dir: &std::path::Path, name: &str) -> (String, String) {
+    let (key, cert) = (dir.join("pair.key"), dir.join("pair.crt"));
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+        ])
+        .args(["-nodes", "-days", "30", "-subj", &format!("/CN={name}")])
+        .args(["-addext", &format!("subjectAltName=DNS:{name}")])
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let pair = (
+        std::fs::read_to_string(&key).unwrap(),
+        std::fs::read_to_string(&cert).unwrap(),
+    );
+    std::fs::remove_file(key).unwrap();
+    std::fs::remove_file(cert).unwrap();
+    pair
+}
+
 #[tokio::test]
 async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_as_root() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let store = test_store(&fix);
     let path = format!("/api/server/inplace/runs/{INPLACE_RUN}/accounts/carol");
-    // No system user holds this number on a test machine.
+    let (key, cert) = self_signed_pair(&fix._sandbox.root, "carol.example.test");
+    // No system user holds this number on a test machine. The host runs PHP-FPM 8.2 and 8.3 and
+    // builds no 8.1: the site that ran on it is a notice, never a refusal.
     let body = json!({
         "uid": 47_321, "home": "/srv/home/carol",
         "read": { "unmapped": [], "plan": {
@@ -8642,20 +8683,41 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
                 "shell": "none", "suspended": false,
             },
             "domains": [
-                { "name": "carol.example.test", "docRoot": "public_html", "forceHttps": true },
+                {
+                    "name": "carol.example.test", "docRoot": "public_html", "phpVersion": "8.3",
+                    "forceHttps": true,
+                },
                 {
                     "name": "shop.carol.example.test", "kind": "subdomain", "parent": "carol.example.test",
                     "docRoot": "public_html/shop", "forceHttps": true,
                 },
                 {
                     "name": "old.carol.example.test", "kind": "subdomain", "parent": "carol.example.test",
-                    "docRoot": "public_html/old", "forceHttps": false,
+                    "docRoot": "public_html/old", "phpVersion": "8.1", "forceHttps": false,
                 },
             ],
             "databases": [{ "name": "carol_wp", "sourceName": "carol_wp" }],
             "dbUsers": [], "mailboxes": [], "dnsZones": [],
-        } },
+            "certificates": [
+                { "domain": "carol.example.test", "names": ["carol.example.test"], "hasKey": true, "acme": false },
+                { "domain": "old.carol.example.test", "names": ["old.carol.example.test"], "hasKey": true, "acme": false },
+            ],
+            "certificatesLeft": [{
+                "domain": "blog.carol.example.test", "notAfter": "2025-12-01T00:00:00.000Z",
+                "reason": "ssl-cert-expired: it expired on 2025-12-01T00:00:00.000Z; AutoSSL issues one",
+            }],
+        }, "certificates": [
+            { "domain": "carol.example.test", "fullchainPem": cert, "privateKeyPem": key },
+            // Not its own: refused by the host, named not carried.
+            { "domain": "old.carol.example.test", "fullchainPem": cert, "privateKeyPem": key },
+        ] },
     });
+    // A key in any other shape is refused before anything.
+    let mut odd = body.clone();
+    odd["read"]["certificates"][0]["note"] = json!("x");
+    let (st, _) = cli_request(&router, 0, Method::PUT, &path, Some(odd)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(store.get_account("carol").unwrap().is_none());
 
     // A signed-in root session, and a user's own command line, are refused before anything.
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
@@ -8712,6 +8774,60 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
     let reached = agent_log(&fix)[before.len()..].to_owned();
     assert!(!reached.contains("/restore"), "{reached}");
     assert!(!reached.contains("/databases/"), "{reached}");
+    assert!(reached.contains("GET /host/php/manage "), "{reached}");
+    assert!(!reached.contains("/host/php/manage/apply"), "{reached}");
+    // The site's certificate is installed by the agent's own code and bound; the one the host
+    // refused (its names are not the domain's) is named.
+    let domains = store.list_domains(Some(&carol.id)).unwrap();
+    let bound = |name: &str| {
+        domains
+            .iter()
+            .find(|d| d.name == name)
+            .is_some_and(|d| d.certificate_id.is_some())
+    };
+    assert!(bound("carol.example.test"));
+    assert!(!bound("old.carol.example.test"));
+    let mapping = rec["result"]["mapping"].as_array().unwrap();
+    let certificate = |subject: &str| {
+        mapping
+            .iter()
+            .find(|m| m["kind"] == "certificate" && m["subject"] == subject)
+            .map(|m| m["state"].clone())
+    };
+    assert_eq!(
+        certificate("carol.example.test"),
+        Some(json!("same")),
+        "{out}"
+    );
+    assert_eq!(
+        certificate("old.carol.example.test"),
+        Some(json!("not-carried")),
+        "{out}"
+    );
+    // The expired one the reader left out is named with its end date.
+    assert!(
+        mapping.iter().any(|m| m["kind"] == "certificate"
+            && m["subject"] == "blog.carol.example.test"
+            && m["state"] == "not-carried"
+            && m["source"] == "2025-12-01T00:00:00.000Z"
+            && m["note"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("ssl-cert-expired: "))),
+        "{out}"
+    );
+    assert_eq!(
+        rec["result"]["phpFallback"],
+        json!({ "8.1": ["old.carol.example.test"] }),
+        "{out}"
+    );
+    assert_eq!(rec["result"]["certificates"], 1, "{out}");
+    // No key reaches the record or the audit.
+    let db = fix.base_state.db.as_ref().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    let kept = format!("{out} {}", serde_json::to_string(&audit).unwrap());
+    assert!(!kept.contains("PRIVATE KEY"));
+    let saved = saved_json(&fix, "server/transfers/cpanel-imports.json").to_string();
+    assert!(saved.contains("carol.example.test") && !saved.contains("PRIVATE KEY"));
     // Again: answered as it is, nothing saved twice.
     let (st, again) = cli_request(&router, 0, Method::PUT, &path, Some(body)).await;
     assert_eq!(st, StatusCode::OK, "{again}");
@@ -20936,9 +21052,9 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
         .map(|e| e.host)
         .collect();
     assert_eq!(hosts, ["203.0.113.7".to_owned(), acc.ipv4.clone()]);
-    assert_eq!(code(&row("database-user", "%")), "remote-mysql-any-host");
+    assert_eq!(code(&row("remote-access", "%")), "remote-mysql-any-host");
     assert_eq!(
-        code(&row("database-user", "db.example.test")),
+        code(&row("remote-access", "db.example.test")),
         "remote-mysql-host-unusable"
     );
     // Certificate: an ACME one renews here.

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
@@ -43,7 +45,7 @@ test('the package install holds back the port-80 daemons that do not run yet', {
   // A resumed install: the running apache2 stays free, so a package upgrade restarts it.
   assert.deepEqual(heldDaemons(['apache2.service']), ['lighttpd.service'])
   // The mask is lifted before a failed install stops the script.
-  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*apt_get install -y --no-install-recommends "\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
+  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*apt_get install -y --no-install-recommends (?:-o Dpkg::Options::=--force-conf(?:def|old|miss) ){3}\\\n\s*"\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
 })
 
 const bootstrap = readFileSync(fileURLToPath(new URL('./xpanel-install.sh', import.meta.url)), 'utf8')
@@ -126,6 +128,48 @@ test('both installers start dnf only when no other package job runs', () => {
 
 test('the module built on Enterprise Linux brings its compiler, whatever services are chosen', () => {
   assert.match(source, /"rhel" && "\$APACHE_MPM" == "itk" \]\]; then\n\s*PACKAGES\+=\([^)]*\bgcc\b[^)]*\bmake\b[^)]*\)/)
+})
+
+test('a server that stays gets the settings of its own package back, and one that is not installed is left out', { skip: process.platform !== 'linux' }, () => {
+  const restore = source.match(/^restore_server_settings\(\) \{\n[\s\S]*?^\}\n/m)?.[0]
+  assert.ok(restore, 'restore_server_settings is missing from install.sh')
+  const root = mkdtempSync(join(tmpdir(), 'xpanel-server-settings-'))
+  try {
+    const script = `set -euo pipefail
+OS_FAMILY=debian
+mkdir -p ${root}/etc/postfix ${root}/etc/dovecot/private ${root}/etc/powerdns ${root}/usr/share/postfix
+touch ${root}/etc/powerdns/pdns.conf ${root}/etc/dovecot/private/dovecot.pem; echo dist > ${root}/usr/share/postfix/master.cf.dist
+die() { echo "die $*"; exit 1; }
+install() { cp -- "\${@: -2:1}" "\${@: -1}"; }
+debconf-set-selections() { cat > /dev/null; }
+dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nrc  dovecot-lmtpd\\nii  dovecot-imapd\\n' ;; *pure-ftpd*) echo 'rc  pure-ftpd' ;; *) echo 'ii  postfix' ;; esac; }
+apt_get() { echo "\${UCF_FORCE_CONFFMISS:-} $*"; touch ${root}/etc/dovecot/dovecot.conf; }
+package_command() { echo "$* with $(cat ${root}/etc/postfix/master.cf)"; touch ${root}/etc/postfix/main.cf; }
+${restore.replaceAll(/(?<=[\s'"])\/(etc|usr)\//g, `${root}/$1/`)}
+restore_server_settings
+restore_server_settings`
+    const run = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+    assert.deepEqual(run.stdout.trim().split('\n'), [
+      '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold dovecot-core dovecot-imapd',
+      'dpkg-reconfigure --frontend=noninteractive postfix with dist'
+    ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('the package install leaves out what is held at its version, and gives Pure-FTPd the program its scripts call', () => {
+  assert.match(source, /PACKAGES\+=\(pure-ftpd update-inetd\)/)
+  const leave = source.match(/^ {2}mapfile -t kept_packages[\s\S]*?^ {2}done\n/m)?.[0]
+  assert.ok(leave, 'install.sh does not read the held packages')
+  const left = (rows) => spawnSync('bash', ['-c', `set -euo pipefail
+PACKAGES=(nginx mariadb-server acl)
+dpkg-query() { printf '${rows}'; }
+${leave}
+echo "\${PACKAGES[*]}"`], { encoding: 'utf8' }).stdout.trim()
+  assert.equal(left('ii  nginx\\nhi  mariadb-server\\nhn  acl\\n'), 'nginx acl')
+  assert.equal(left('ii  nginx\\n'), 'nginx mariadb-server acl')
 })
 
 test('the DNS address check accepts an address the server holds, however much ip prints after it', { skip: process.platform !== 'linux' }, () => {

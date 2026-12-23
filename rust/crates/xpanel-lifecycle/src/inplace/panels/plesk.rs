@@ -3,7 +3,7 @@
 
 use super::{exists, list_dir, read_text, run, valid_package};
 use crate::error::{LifecycleError, Result};
-use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts};
+use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
 
 pub const FACTS: PanelFacts = PanelFacts {
     panel: Panel::Plesk,
@@ -35,6 +35,13 @@ pub const FACTS: PanelFacts = PanelFacts {
         "libplesk*",
         "pum",
         "fail2ban",
+        "app-version-detector",
+        // Its builds of Apache's and PAM's modules.
+        "lib*-plesk",
+        "lib*-psa",
+        "mod-security-v3",
+        "passenger",
+        "passenger-*",
     ],
     package_sources: &[
         "/etc/apt/sources.list.d/plesk.list",
@@ -63,6 +70,23 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/var/lib/plesk/mail",
         // Its `mailnames` folder holds the mailboxes: adopted, the rest of it goes.
         "/var/qmail",
+        // Its nginx is a build of its own (`sw-nginx`). Apache stays, without its sites and the
+        // links that turn its modules on.
+        "/etc/nginx",
+        "/etc/apache2/plesk.conf.d",
+        "/etc/apache2/modsecurity.d",
+        "/etc/apache2/conf-enabled/*_psa_httpd.conf",
+        "/etc/apache2/mods-enabled/aclr.*",
+        "/etc/apache2/mods-enabled/fcgid.*",
+        "/etc/apache2/mods-enabled/passenger.*",
+        "/etc/apache2/mods-enabled/proxy_lock.*",
+        "/etc/apache2/mods-enabled/security2.*",
+        "/etc/apache2/mods-enabled/sysenv.*",
+        "/etc/apache2/apache2.conf.saved_by_psa*",
+        "/etc/postfix/postfix.pem",
+        "/etc/postfix/postfix_default.pem",
+        "/var/spool/postfix/plesk",
+        "/var/spool/postfix/plesk-pop",
         "/etc/fail2ban",
         "/opt/imunify360",
         "/var/imunify360",
@@ -149,6 +173,33 @@ fn plesk_db(host: &dyn Host, statement: &str) -> Result<Vec<Vec<String>>> {
         .filter(|l| !l.is_empty())
         .map(|l| l.split('\t').map(str::to_owned).collect())
         .collect())
+}
+
+/// The host name Plesk serves under, its administrator's email and the nameservers of its DNS
+/// template. A template that names `ns1.<domain>.`, as Plesk sets it, gives every domain its own
+/// and the server none.
+pub(super) fn identity(host: &dyn Host) -> ServerFacts {
+    let column = |statement: &str| -> Vec<String> {
+        plesk_db(host, statement)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.into_iter().next())
+            .filter(|v| !v.is_empty())
+            .collect()
+    };
+    let first = |statement: &str| column(statement).into_iter().next();
+    ServerFacts {
+        hostname: first("SELECT val FROM misc WHERE param = 'FullHostName'"),
+        nameservers: Some(
+            column("SELECT val FROM dns_recs_t WHERE type = 'NS' ORDER BY id")
+                .iter()
+                .filter(|n| !n.contains('<'))
+                .map(|n| n.trim_end_matches('.').to_owned())
+                .collect(),
+        ),
+        admin_email: first("SELECT email FROM clients WHERE type = 'admin' ORDER BY id LIMIT 1"),
+        upload_mb: None,
+    }
 }
 
 /// Every subscription, named by its domain as the reader and the transfer name it.

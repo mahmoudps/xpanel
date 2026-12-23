@@ -7,7 +7,7 @@
 //! for every panel and for the engine; read on the lab servers of IN-PLACE-RESTRUCTURE.md.
 
 use super::{Installed, glob_match};
-use crate::inplace::model::{Panel, Stack};
+use crate::inplace::model::Stack;
 
 /// The units of the servers xPanel replaces on every server (`.service` left out).
 pub const REPLACED_UNITS: &[&str] = &[
@@ -31,6 +31,10 @@ pub const REPLACED_PACKAGES_DEBIAN: &[&str] = &[
     "proftpd-*",
     "qmail",
     "qmail-*",
+    // Installing Pure-FTPd takes its other builds away.
+    "pure-ftpd-ldap",
+    "pure-ftpd-mysql",
+    "pure-ftpd-postgresql",
 ];
 
 /// Their packages on Enterprise Linux. `bind-utils` and `bind-libs` stay.
@@ -44,8 +48,16 @@ pub const REPLACED_PACKAGES_RHEL: &[&str] = &[
     "qmail",
 ];
 
-/// Their settings, quarantined with them.
+/// Their settings, quarantined with them, and those of the servers xPanel runs too. A package of
+/// these that stays lays its own settings back (`restore_server_settings` in `install.sh`): the old
+/// panel's would hand mail to its own programs and open the ports xPanel's services open.
 pub const REPLACED_CONFIG: &[&str] = &[
+    "/etc/dovecot",
+    "/etc/postfix/main.cf",
+    "/etc/postfix/master.cf",
+    "/etc/powerdns",
+    "/etc/pdns",
+    "/etc/pure-ftpd",
     "/etc/exim4",
     "/etc/bind",
     "/etc/named.conf",
@@ -110,49 +122,10 @@ pub const OPENLITESPEED_PATHS: &[&str] = &[
     "/etc/yum.repos.d/litespeed.repo",
 ];
 
-/// Plesk's mail servers stay with their settings replaced.
-const PLESK_KEPT: &[&str] = &["*postfix*", "*dovecot*"];
-
-/// Whether a package stays on a server of `panel`.
-pub fn kept(panel: Panel, package: &str) -> bool {
-    let panel_kept: &[&str] = if panel == Panel::Plesk {
-        PLESK_KEPT
-    } else {
-        &[]
-    };
-    KEPT_PACKAGES
-        .iter()
-        .chain(panel_kept)
-        .any(|g| glob_match(g, package))
+/// Whether a package stays whatever the old panel brought.
+pub fn kept(package: &str) -> bool {
+    KEPT_PACKAGES.iter().any(|g| glob_match(g, package))
 }
-
-/// Settings of the servers kept in the snapshot.
-pub const CONFIG: &[&str] = &[
-    "/etc/apache2",
-    "/etc/httpd",
-    "/etc/nginx",
-    "/etc/php",
-    "/etc/php.d",
-    "/etc/php-fpm.d",
-    "/etc/php.ini",
-    "/etc/mysql",
-    "/etc/my.cnf",
-    "/etc/my.cnf.d",
-    "/etc/exim4",
-    "/etc/postfix",
-    "/etc/dovecot",
-    "/etc/bind",
-    "/etc/named.conf",
-    "/etc/powerdns",
-    "/etc/pdns",
-    "/etc/vsftpd.conf",
-    "/etc/pure-ftpd",
-    "/etc/proftpd",
-    "/etc/opendkim",
-    "/etc/opendkim.conf",
-    "/etc/roundcube",
-    "/etc/phpmyadmin",
-];
 
 /// What serves or changes an account: stopped before the cutover moves anything.
 pub const FREEZE_SERVICES: &[&str] = &[
@@ -172,37 +145,6 @@ pub const FREEZE_SERVICES: &[&str] = &[
     "proftpd",
     "cron",
     "crond",
-];
-
-/// Server settings every snapshot keeps, beside the panel's own. Certbot's certificates are
-/// here, not among any server's settings: they stay where they are.
-pub const COMMON_SETTINGS: &[&str] = &[
-    "/etc/letsencrypt",
-    "/etc/hostname",
-    "/etc/hosts",
-    "/etc/resolv.conf",
-    "/etc/timezone",
-    "/etc/sysctl.conf",
-    "/etc/sysctl.d",
-    "/etc/security/limits.conf",
-    "/etc/security/limits.d",
-    "/etc/iptables.rules",
-    "/etc/iptables",
-    "/etc/nftables.conf",
-    "/etc/sysconfig/nftables.conf",
-    "/etc/ufw",
-    "/etc/firewalld",
-    "/etc/fail2ban/jail.local",
-    "/etc/fail2ban/jail.d",
-];
-
-/// The identity files and schedules every snapshot keeps.
-pub const IDENTITY: &[&str] = &[
-    "/etc/passwd",
-    "/etc/group",
-    "/etc/shadow",
-    "/etc/gshadow",
-    "/var/spool/cron",
 ];
 
 /// Schemas that belong to a panel or to the database server, never to an account.
@@ -467,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn the_database_server_and_plesk_mail_servers_are_never_retired() {
+    fn the_database_server_is_never_retired() {
         for package in [
             "mariadb-server",
             "MariaDB-server",
@@ -475,10 +417,9 @@ mod tests {
             "galera-4",
             "mysql-common",
         ] {
-            assert!(kept(Panel::Cpanel, package), "{package}");
+            assert!(kept(package), "{package}");
         }
-        assert!(kept(Panel::Plesk, "plesk-dovecot-imapd") && kept(Panel::Plesk, "postfix"));
-        assert!(!kept(Panel::Cpanel, "cpanel-dovecot") && !kept(Panel::Hestia, "exim4"));
+        assert!(!kept("cpanel-dovecot") && !kept("exim4"));
         assert!(
             REPLACED_UNITS
                 .iter()

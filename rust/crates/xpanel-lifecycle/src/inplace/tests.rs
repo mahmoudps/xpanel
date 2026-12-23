@@ -15,7 +15,7 @@ use super::model::Pass;
 use super::model::*;
 use super::parts::{Adoption, AdoptionJob, AdoptionList, Parts, RunCtx};
 use super::system::{QUARANTINE_BASE, SNAPSHOT_BASE, expand};
-use crate::error::{EXIT_LOCK_BUSY, Result};
+use crate::error::{EXIT_LOCK_BUSY, LifecycleError, Result};
 use crate::test_dir::TestDir;
 
 #[derive(Clone)]
@@ -33,6 +33,8 @@ struct Fixture {
     /// Masked units: `masked` or `masked-runtime`.
     masks: RefCell<BTreeMap<String, &'static str>>,
     installed: RefCell<BTreeMap<String, String>>,
+    /// The database server's users: name, host and the statements that make each.
+    database_users: RefCell<Vec<(String, String, Vec<String>)>>,
     /// The change whose first run by the adoption program stops the process.
     adoption_stops_at: RefCell<Option<String>>,
 }
@@ -73,9 +75,14 @@ impl Fixture {
             units: RefCell::new(BTreeMap::new()),
             masks: RefCell::new(BTreeMap::new()),
             installed: RefCell::new(BTreeMap::new()),
+            database_users: RefCell::new(Vec::new()),
             adoption_stops_at: RefCell::new(None),
         };
         fs::create_dir_all(f.root.join("usr/sbin")).unwrap();
+        // As on every current system.
+        fs::create_dir_all(f.root.join("usr/lib")).unwrap();
+        std::os::unix::fs::symlink("usr/lib", f.root.join("lib")).unwrap();
+        f.write("proc/mounts", "/dev/md2 / ext4 rw 0 0\n");
         // bob is the user that runs the tests, so the files of the fixture are his.
         let uid = fs::metadata(&*f.root).unwrap().uid();
         f.write(
@@ -130,6 +137,7 @@ impl Fixture {
                 "deb https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/ubuntu noble main\n",
             ),
             ("var/lib/mysql/bob_wp/t.ibd", "rows\n"),
+            ("var/lib/apache2/module/enabled_by_maint/mpm_event", ""),
         ] {
             f.write(path, body);
         }
@@ -139,7 +147,13 @@ impl Fixture {
             "usr/local/bin",
             "home/bob/mail/a.test",
             "run",
+            "root",
+            "usr/bin",
+            "usr/local/sbin",
+            "usr/share",
             "var/backups",
+            "var/cache",
+            "var/log/nginx",
         ] {
             fs::create_dir_all(f.root.join(dir)).unwrap();
         }
@@ -152,6 +166,7 @@ impl Fixture {
             "cron.service",
             "mariadb.service",
             "php8.1-fpm.service",
+            "apt-daily.timer",
         ] {
             f.units.borrow_mut().insert(
                 unit.into(),
@@ -172,11 +187,27 @@ impl Fixture {
         );
         f.write("etc/fstab", "/dev/md2 / ext4 defaults 0 1\n");
         f.write("etc/shells", "/bin/sh\n/bin/bash\n");
+        // The administrator's own copy, older than any run: a rollback keeps it.
+        f.write(
+            "etc/fstab.bak.20250101T000000Z",
+            "/dev/md2 / ext4 defaults 0 1\n",
+        );
+        fs::create_dir_all(f.root.join("etc/tmpfiles.d")).unwrap();
         f.write(
             "etc/sysctl.d/10-network-security.conf",
             "net.ipv4.tcp_syncookies=1\n",
         );
-        fs::set_permissions(f.root.join("home"), fs::Permissions::from_mode(0o755)).unwrap();
+        f.write(
+            "etc/cloud/templates/hosts.debian.tmpl",
+            "127.0.0.1 localhost\n",
+        );
+        for (dir, mode) in [
+            ("home", 0o755),
+            ("home/bob", 0o751),
+            ("home/bob/mail", 0o751),
+        ] {
+            fs::set_permissions(f.root.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+        }
         f.installed.borrow_mut().extend([
             ("cpanel-perl".to_owned(), "5.36-1".to_owned()),
             ("bsd-mailx".to_owned(), "8.1.2-2".to_owned()),
@@ -208,6 +239,40 @@ impl Fixture {
                     "schema\tbob_wp\nschema\tbob_site\ntable\t{at}\twp_posts\ntable\t{at}\twp_users\n"
                 ))
             }
+            [_, _, "--batch", "--skip-column-names"]
+                if input.starts_with("SELECT User, Host FROM mysql.user") =>
+            {
+                ok(self
+                    .database_users
+                    .borrow()
+                    .iter()
+                    .map(|(name, from, _)| format!("{name}\t{from}\n"))
+                    .collect::<String>())
+            }
+            // The client's batch mode writes a backslash twice.
+            [_, _, "--batch", "--skip-column-names"] if input.contains("SHOW CREATE USER") => {
+                ok(self
+                    .database_users
+                    .borrow()
+                    .iter()
+                    .flat_map(|(_, _, made)| made)
+                    .map(|s| format!("{}\n", s.replace('\\', "\\\\")))
+                    .collect::<String>())
+            }
+            // systemd refuses a template's name: only its instances are units.
+            ["systemctl", "show", _, unit] if unit.contains("@.") => Output {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: format!("Unit name {unit} is neither a valid invocation ID nor unit name.")
+                    .into_bytes(),
+            },
+            ["systemctl", "list-units", .., "xpanel*"] => ok(self
+                .units
+                .borrow()
+                .iter()
+                .filter(|(n, u)| n.starts_with("xpanel") && u.active)
+                .map(|(n, _)| format!("{n} loaded active running xPanel\n"))
+                .collect::<String>()),
             ["systemctl", "show", _, unit] => {
                 let units = self.units.borrow();
                 let u = units.get(*unit);
@@ -248,6 +313,9 @@ impl Fixture {
                 self.adoption_program(command, job, rest)
             }
             ["systemctl", "daemon-reload"] => ok(""),
+            ["ss", "-ltnp"] => {
+                ok(fs::read_to_string(self.root.join("run/listening")).unwrap_or_default())
+            }
             // Removing cpanel-perl takes bsd-mailx with it.
             ["apt-get", "-s", "-q", "remove", names @ ..] => ok(names
                 .iter()
@@ -278,11 +346,20 @@ impl Fixture {
                 }
             }
             ["apt-get", "-y", "-q", "install", names @ ..] => {
+                let mut installed = self.installed.borrow_mut();
                 for n in names {
-                    self.installed.borrow_mut().insert((*n).into(), "1".into());
+                    installed.insert((*n).into(), "1".into());
+                }
+                // xPanel's PHP source brings a newer one of a package that is there, with one the
+                // older cannot be beside and one only the newer needs.
+                if let Some(version) = installed.get_mut("php-common") {
+                    *version = "101".into();
+                    installed.insert("php8.0-common".into(), "1".into());
+                    installed.insert("libnewer".into(), "1".into());
                 }
                 ok("")
             }
+            ["systemctl", "try-reload-or-restart", "ssh.service"] => ok(""),
             ["systemctl", verb, unit] => {
                 let mut units = self.units.borrow_mut();
                 let u = units.entry((*unit).to_owned()).or_insert(Unit {
@@ -297,7 +374,16 @@ impl Fixture {
                         u.loaded = true;
                         u.enabled = true;
                     }
-                    "disable" => u.enabled = false,
+                    "disable" => {
+                        u.enabled = false;
+                        // The links that give the unit other names go with it.
+                        let folder = self.root.join("etc/systemd/system");
+                        for link in fs::read_dir(folder).into_iter().flatten().flatten() {
+                            if fs::read_link(link.path()).is_ok_and(|to| to.ends_with(unit)) {
+                                fs::remove_file(link.path()).unwrap();
+                            }
+                        }
+                    }
                     _ => {
                         return Output {
                             status: 5,
@@ -308,11 +394,26 @@ impl Fixture {
                 }
                 ok("")
             }
+            ["apt-mark", "showhold"] => ok("cpanel-perl\n"),
+            // As util-linux 2.39 on Ubuntu 24.04 answers.
+            ["mount", "-o", "remount,usrjquota=", _] => Output {
+                status: 32,
+                ..Output::default()
+            },
             ["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"] => ok(self
                 .installed
                 .borrow()
                 .keys()
                 .map(|n| format!("ii \t{n}\n"))
+                .collect::<String>()),
+            ["dpkg-query", "-W", format] if format.contains("${Depends}") => ok(self
+                .installed
+                .borrow()
+                .iter()
+                .map(|(n, v)| {
+                    let needs = if v == "101" { "libnewer" } else { "" };
+                    format!("ii \t{n}\t, {needs}\t{v}\n")
+                })
                 .collect::<String>()),
             // `bind9.service` is an alias of `named.service`, as BIND's package makes it.
             ["systemctl", "show", "--property=Id", "--value", unit] => ok(format!(
@@ -346,10 +447,22 @@ impl Fixture {
             [
                 "env",
                 _,
+                _,
                 "apt-get",
                 "-y",
                 "-q",
-                "remove" | "purge",
+                "--allow-change-held-packages",
+                "remove",
+                names @ ..,
+            ]
+            | [
+                "env",
+                _,
+                _,
+                "dpkg",
+                "--force-depends",
+                "--force-remove-reinstreq",
+                "--purge" | "--remove",
                 names @ ..,
             ] => {
                 self.assert_no_service_changes();
@@ -360,6 +473,7 @@ impl Fixture {
             }
             [
                 "env",
+                _,
                 _,
                 "dpkg",
                 "-i",
@@ -376,10 +490,37 @@ impl Fixture {
                         .into_owned();
                     let mut parts = name.split('_');
                     let (n, v) = (parts.next().unwrap(), parts.next().unwrap());
-                    self.installed.borrow_mut().insert(n.into(), v.into());
+                    let mut installed = self.installed.borrow_mut();
+                    if n == "php-common" && installed.contains_key("php8.0-common") {
+                        return Output {
+                            status: 1,
+                            stdout: Vec::new(),
+                            stderr: b"installing php-common would break php8.0-common".to_vec(),
+                        };
+                    }
+                    installed.insert(n.into(), v.into());
                 }
                 ok("")
             }
+            ["/usr/local/bin/xwhmapi", "PUT", "/api/server/settings", ..] => {
+                ok(r#"{"status":200,"data":{"setupComplete":true}}"#)
+            }
+            ["umount", path] => {
+                let text = fs::read_to_string(self.root.join("proc/mounts")).unwrap();
+                let left = text.lines().filter(|l| l.split(' ').nth(1) != Some(*path));
+                self.write(
+                    "proc/mounts",
+                    &left.map(|l| format!("{l}\n")).collect::<String>(),
+                );
+                ok("")
+            }
+            ["/opt/xpanel/bin/xpanel-ctl", "tls", "apply", name, ..] => Output {
+                status: if name.contains("elsewhere") { 3 } else { 0 },
+                stdout: Vec::new(),
+                stderr: b"ACME_FAILED: the name does not point here\n".to_vec(),
+            },
+            ["dpkg-statoverride", "--list"] => ok("root mailnull 2755 /usr/sbin/exim\n"),
+            ["sysctl", "-a"] => ok("fs.protected_symlinks = 0\nvm.swappiness = 60\n"),
             _ => ok(""),
         }
     }
@@ -475,6 +616,7 @@ impl Fixture {
             "var/lib/xpanel-inplace",
             "var/backups/xpanel-inplace",
             "run",
+            "proc",
         ];
         let mut stack = vec![PathBuf::new()];
         while let Some(rel) = stack.pop() {
@@ -506,7 +648,7 @@ static FACTS: PanelFacts = PanelFacts {
     markers: &["/usr/local/cpanel/cpanel"],
     version_file: None,
     monitor_units: &["tailwatchd.service"],
-    units: &["cpanel.service"],
+    units: &["cpanel.service", "ea-php*-php-fpm"],
     packages: &[],
     package_sources: &[],
     paths: &[],
@@ -519,7 +661,7 @@ static FACTS: PanelFacts = PanelFacts {
     backups: &[],
     logs: &[],
     webmail: &[],
-    unmount: None,
+    unmount: Some("/home/virtfs"),
 };
 
 fn plan() -> Plan {
@@ -559,7 +701,7 @@ fn plan() -> Plan {
         zones: vec!["a.test".into()],
         certificates: vec![Certificate {
             domain: "a.test".into(),
-            path: "/var/cpanel/ssl/installed/certs/a_test.crt".into(),
+            path: Some("/var/cpanel/ssl/installed/certs/a_test.crt".into()),
             not_after: None,
         }],
         cron_jobs: Vec::new(),
@@ -625,18 +767,32 @@ fn plan() -> Plan {
             "/var/mail".into(),
         ],
         backups: vec!["/backup".into()],
+        server: ServerFacts {
+            hostname: Some("host.example.test".into()),
+            nameservers: Some(vec!["ns1.example.test".into(), "ns2.example.test".into()]),
+            admin_email: Some("root@example.test".into()),
+            upload_mb: Some(256),
+        },
     }
 }
+
+/// An instance of the template unit the install writes, and the unit the run itself is in.
+const APP_RESTART: &str = "xpanel-app-restart@bob.service";
+const ROLLBACK_TERMINAL: &str = "xpanel-terminal-1.service";
 
 struct Fake {
     plan: Plan,
     log: RefCell<Vec<String>>,
     /// The site's answer after the cutover.
     after: Cell<&'static str>,
+    /// Its answer after a rollback.
+    again: Cell<&'static str>,
     /// The change whose first adoption stops the process.
     crash_at: RefCell<Option<String>>,
     /// More changes for bob's adoption.
     extra: RefCell<Vec<Adoption>>,
+    /// The import of the account into xPanel's state fails.
+    state_fails: Cell<bool>,
 }
 
 impl Fake {
@@ -645,8 +801,10 @@ impl Fake {
             plan,
             log: RefCell::new(Vec::new()),
             after: Cell::new("200"),
+            again: Cell::new("200"),
             crash_at: RefCell::new(None),
             extra: RefCell::new(Vec::new()),
+            state_fails: Cell::new(false),
         }
     }
 
@@ -693,10 +851,10 @@ impl Parts for Fake {
         self.log
             .borrow_mut()
             .push(format!("probe {}", pass.as_str()));
-        let answer = if pass == Pass::After {
-            self.after.get()
-        } else {
-            "200"
+        let answer = match pass {
+            Pass::After => self.after.get(),
+            Pass::BeforeAgain => self.again.get(),
+            Pass::Before | Pass::Final => "200",
         };
         Ok(site(pass, answer))
     }
@@ -720,9 +878,25 @@ impl Parts for Fake {
                 state: MappingState::Converted,
                 note: Some("2 contacts".into()),
             },
+            // A limit that is not carried is named in the report and fails nothing.
+            Mapping {
+                account: "bob".into(),
+                kind: "limit".into(),
+                subject: "BACKUPS".into(),
+                source: Some("3".into()),
+                xpanel: None,
+                state: MappingState::NotCarried,
+                note: Some("the account's plan has no backups".into()),
+            },
         ])
     }
-    fn install(&self, host: &dyn Host, _: &RunCtx, _: &Plan, args: &[String]) -> Result<()> {
+    fn install(
+        &self,
+        host: &dyn Host,
+        _: &RunCtx,
+        _: &Plan,
+        args: &[String],
+    ) -> Result<Vec<Notice>> {
         self.log
             .borrow_mut()
             .push(format!("install {}", args.join(" ")));
@@ -746,6 +920,10 @@ impl Parts for Fake {
             "etc/systemd/system/xpanel-php-fpm-bob-8.3.service",
             "[Service]\n",
         );
+        w(
+            "etc/systemd/system/xpanel-app-restart@.service",
+            "[Service]\n",
+        );
         w("etc/nginx/conf.d/xpanel.conf", "server { listen 2083; }\n");
         w("etc/nginx/nginx.conf", "events {} # xpanel\n");
         // What the installer and the agent change beyond their own folders.
@@ -757,16 +935,73 @@ impl Parts for Fake {
             "etc/shells",
             "/bin/sh\n/bin/bash\n/usr/local/bin/xpanel-jailshell\n",
         );
+        // Its copies of the system files it changes, its own boot-time folders and a file left
+        // in a folder the server lacked once its package goes.
+        w(
+            "etc/fstab.bak.20261222T201756Z",
+            "/dev/md2 / ext4 defaults 0 1\n",
+        );
+        w(
+            "etc/shells.bak.20261222T201349Z.97064",
+            "/bin/sh\n/bin/bash\n",
+        );
+        w(
+            "etc/tmpfiles.d/xpanel.conf",
+            "d /run/xpanel 0755 root root -\n",
+        );
+        w("etc/powerdns/named.conf.xpanel-zones", "");
+        w("etc/opendkim/signing.json", "{}");
+        w("var/lib/redis/dump.rdb", "");
+        w("usr/bin/webalizer", "binary");
+        w("etc/opendkim.conf.bak.1797986162", "Syslog yes\n");
         w(
             "etc/sysctl.d/99-xpanel-symlink-protection.conf",
             "fs.protected_symlinks=1\n",
         );
         w("etc/aliases.db", "postfix\n");
+        // What the installer, the agent and the packages put outside the settings.
+        for own in [
+            "aquota.user",
+            "root/xpanel-root-password",
+            "usr/local/libexec/xpanel/hooks/after",
+            "usr/local/sbin/xpanel-host-task",
+            "usr/share/xpanel/default/index.html",
+            "var/cache/xpanel/nginx/a",
+            "var/lib/powerdns/zones/a.test.zone",
+            "var/lib/xpanel-stats/geoip/country.db",
+            "var/log/nginx/xpanel-dav.access.log",
+            "var/spool/powerdns/queue",
+        ] {
+            w(own, "xpanel");
+        }
+        fs::rename(
+            root.join("var/lib/apache2/module/enabled_by_maint/mpm_event"),
+            root.join("var/lib/apache2/module/enabled_by_maint/mpm_prefork"),
+        )
+        .unwrap();
         w(
             "etc/apt/sources.list.d/ondrej-ubuntu-php-jammy.list",
             "deb http://ppa\n",
         );
-        fs::set_permissions(root.join("home"), fs::Permissions::from_mode(0o711)).unwrap();
+        // Settings no server's folder holds: a package's schedule, the web server's drop-in and a
+        // system file it rewrites.
+        w("etc/cron.d/awstats", "*/10 * * * * www-data true\n");
+        w(
+            "etc/systemd/system/nginx.service.d/90-xpanel-limits.conf",
+            "[Service]\nLimitNOFILE=65535\n",
+        );
+        w("etc/cloud/templates/hosts.debian.tmpl", "127.0.1.1 host\n");
+        // The folders the agent makes in a home, and the modes it sets.
+        for dir in ["home/bob/logs", "home/bob/tmp", "home/bob/.xpanel-probe"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        for (dir, mode) in [
+            ("home", 0o711),
+            ("home/bob", 0o750),
+            ("home/bob/mail", 0o700),
+        ] {
+            fs::set_permissions(root.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+        }
         host.run(&["systemctl", "enable", "nftables.service"], None)
             .unwrap();
         host.run(&["systemctl", "start", "nftables.service"], None)
@@ -790,7 +1025,19 @@ impl Parts for Fake {
         ] {
             host.run(&["systemctl", "enable", unit], None).unwrap();
         }
-        Ok(())
+        for unit in [APP_RESTART, ROLLBACK_TERMINAL] {
+            host.run(&["systemctl", "enable", unit], None).unwrap();
+            host.run(&["systemctl", "start", unit], None).unwrap();
+        }
+        w(
+            "proc/self/cgroup",
+            &format!("0::/system.slice/{ROLLBACK_TERMINAL}\n"),
+        );
+        Ok(vec![Notice {
+            code: "installer-warning".into(),
+            message: "Webalizer statistics could not be built".into(),
+            subject: None,
+        }])
     }
     fn adoption(&self, _: &dyn Host, _: &RunCtx, _: &Plan, a: &Account) -> Result<AdoptionList> {
         let mut changes = vec![
@@ -846,6 +1093,10 @@ impl Parts for Fake {
         }
         Ok(Vec::new())
     }
+    fn rehearse(&self, _: &dyn Host, _: &RunCtx, _: &Plan) -> Result<()> {
+        self.log.borrow_mut().push("rehearse".to_owned());
+        Ok(())
+    }
     fn unadopt(&self, _: &dyn Host, _: &RunCtx, account: &str, change: &str) -> Result<()> {
         self.log
             .borrow_mut()
@@ -856,11 +1107,24 @@ impl Parts for Fake {
         self.log
             .borrow_mut()
             .push(format!("state {}", account.user));
+        if self.state_fails.get() {
+            return Err(LifecycleError::attention(
+                "INPLACE_IMPORT_FAILED",
+                "the import refused the account",
+            ));
+        }
         Ok(imported_rows())
     }
     fn unstate(&self, _: &dyn Host, _: &RunCtx, account: &str) -> Result<()> {
         self.log.borrow_mut().push(format!("unstate {account}"));
         Ok(())
+    }
+    /// Marks its place among the host's commands, where the live parts call `xwhmapi`.
+    fn compile(&self, host: &dyn Host) -> Result<()> {
+        super::system::run_ok(host, &["xwhmapi", "POST", "/api/server/reconcile"]).map(|_| ())
+    }
+    fn settings(&self, host: &dyn Host, plan: &Plan, args: &[String]) -> Result<()> {
+        super::live::save_settings(host, plan, args)
     }
 }
 
@@ -914,7 +1178,13 @@ impl Parts for Program {
     fn mapping(&self, host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>> {
         self.fake.mapping(host, plan)
     }
-    fn install(&self, h: &dyn Host, run: &RunCtx, plan: &Plan, a: &[String]) -> Result<()> {
+    fn install(
+        &self,
+        h: &dyn Host,
+        run: &RunCtx,
+        plan: &Plan,
+        a: &[String],
+    ) -> Result<Vec<Notice>> {
         self.fake.install(h, run, plan, a)
     }
     fn adoption(&self, h: &dyn Host, run: &RunCtx, p: &Plan, a: &Account) -> Result<AdoptionList> {
@@ -930,6 +1200,9 @@ impl Parts for Program {
     ) -> Result<Vec<Notice>> {
         self.live.adopt(host, run, plan, account, change)
     }
+    fn rehearse(&self, host: &dyn Host, run: &RunCtx, plan: &Plan) -> Result<()> {
+        self.fake.rehearse(host, run, plan)
+    }
     fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()> {
         self.live.unadopt(host, run, account, change)
     }
@@ -938,6 +1211,12 @@ impl Parts for Program {
     }
     fn unstate(&self, host: &dyn Host, run: &RunCtx, account: &str) -> Result<()> {
         self.fake.unstate(host, run, account)
+    }
+    fn compile(&self, host: &dyn Host) -> Result<()> {
+        self.fake.compile(host)
+    }
+    fn settings(&self, host: &dyn Host, plan: &Plan, args: &[String]) -> Result<()> {
+        self.fake.settings(host, plan, args)
     }
 }
 
@@ -991,7 +1270,10 @@ fn a_dry_run_changes_nothing_and_lists_every_step_in_order() {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .as_slice(),
-            ["systemctl", "show", ..] | ["dpkg-query", ..] | ["apt-get", "-s", ..]
+            ["systemctl", "show", ..]
+                | ["dpkg-query", ..]
+                | ["dpkg-statoverride", "--list"]
+                | ["apt-get", "-s", ..]
         );
         assert!(read, "a dry run ran {call:?}");
     }
@@ -1052,7 +1334,9 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     assert_eq!(state(&host, &id), RunState::Verified);
 
     let download = format!("{SNAPSHOT_BASE}/{id}/packages");
-    let order: [&[&str]; 21] = [
+    let order: [&[&str]; 25] = [
+        // The system's own updates pause for the whole run, the snapshot included.
+        &["systemctl", "stop", "apt-daily.timer"],
         &[
             "env",
             "-C",
@@ -1074,23 +1358,37 @@ fn a_run_ends_verified_with_its_commands_in_order() {
         &[
             "env",
             "DEBIAN_FRONTEND=noninteractive",
+            "LC_ALL=C",
             "apt-get",
             "-y",
             "-q",
+            "--allow-change-held-packages",
             "remove",
             "cpanel-perl",
         ],
         &["systemctl", "enable", "xpanel-api.service"],
         &["systemctl", "daemon-reload"],
         &["systemctl", "start", "pdns.service"],
-        &["systemctl", "start", "opendkim.service"],
         &["systemctl", "start", "postfix.service"],
         &["systemctl", "start", "dovecot.service"],
-        &["systemctl", "start", "xpanel-php-fpm-bob-8.3.service"],
-        &["systemctl", "start", "nginx.service"],
-        &["systemctl", "start", "cron.service"],
         &["systemctl", "start", "xpanel-lifecycle.socket"],
         &["systemctl", "start", "xpanel-api.service"],
+        // The web servers start after xPanel's agent wrote their base files from the settings.
+        &[
+            "/usr/local/bin/xwhmapi",
+            "PUT",
+            "/api/server/settings",
+            "hostname=host.example.test",
+            r#"nameservers:=["ns1.example.test","ns2.example.test"]"#,
+            "adminEmail=@-",
+            r#"web:={"clientMaxBodyMb":256}"#,
+        ],
+        &["xwhmapi", "POST", "/api/server/reconcile"],
+        &["systemctl", "start", "xpanel-php-fpm-bob-8.3.service"],
+        &["systemctl", "start", "opendkim.service"],
+        &["systemctl", "start", "nginx.service"],
+        &["systemctl", "start", "cron.service"],
+        &["systemctl", "start", "apt-daily.timer"],
     ];
     let at: Vec<usize> = order.iter().map(|argv| host.index(argv)).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
@@ -1126,7 +1424,8 @@ fn a_run_ends_verified_with_its_commands_in_order() {
         "manifest.sha256",
         "packages/cpanel-perl_5.36-1_amd64.deb",
         "packages/bsd-mailx_8.1.2-2_amd64.deb",
-        "modes.tsv",
+        "folders.tsv",
+        "database-users.json",
         "installed.tsv",
     ] {
         assert_eq!(host.mode(&snapshot(&id, f)), 0o600, "{f}");
@@ -1172,7 +1471,7 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     assert_eq!(summary["checks"]["passed"], 1);
     let (one, text) = cli::run(&strings(&["status", &id]), &host, &parts).unwrap();
     for key in [
-        "run", "options", "plan", "steps", "checks", "mapping", "cleanup", "rollback",
+        "run", "options", "plan", "warnings", "steps", "checks", "mapping", "cleanup", "rollback",
     ] {
         assert!(one.details.get(key).is_some(), "{key}");
     }
@@ -1183,6 +1482,14 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     assert_eq!(one.details["cleanup"]["possible"], true);
     assert_eq!(one.details["rollback"]["possible"], true);
     assert!(text.contains("quarantine /usr/local/cpanel"));
+    // What a step went on without stands with the run's warnings, not in the step.
+    assert_eq!(one.details["warnings"][0]["code"], "installer-warning");
+    let steps = one.details["steps"].as_array().unwrap();
+    let listed = |s: &serde_json::Value| s["detail"].as_str().is_some_and(|d| d.starts_with('['));
+    assert!(!steps.iter().any(listed));
+    let (_, warnings) = text.split_once("Warnings (they stop nothing):").unwrap();
+    assert!(warnings.contains("installer-warning  Webalizer statistics could not be built"));
+    assert!(warnings.contains("limit BACKUPS of bob  the account's plan has no backups"));
 }
 
 #[test]
@@ -1324,6 +1631,7 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
     host.index(&[
         "env",
         "DEBIAN_FRONTEND=noninteractive",
+        "LC_ALL=C",
         "dpkg",
         "-i",
         "--force-confold",
@@ -1339,6 +1647,7 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
         "cron.service",
         "php8.1-fpm.service",
         "mariadb.service",
+        "apt-daily.timer",
     ] {
         assert_eq!(host.unit(unit), (true, true), "{unit}");
     }
@@ -1372,15 +1681,18 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
             .map(String::as_str),
         Some("5.36-1")
     );
+    assert_eq!(host.count(&["apt-mark", "hold", "cpanel-perl"]), 1);
     // The install's own package goes with its settings files before the old panel's comes back;
     // the database server's stays.
     let purge = host.index(&[
         "env",
         "DEBIAN_FRONTEND=noninteractive",
-        "apt-get",
-        "-y",
-        "-q",
-        "purge",
+        "LC_ALL=C",
+        // apt would refuse it after an install that stopped half-way.
+        "dpkg",
+        "--force-depends",
+        "--force-remove-reinstreq",
+        "--purge",
         "postfix",
     ]);
     assert!(
@@ -1388,6 +1700,7 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
             < host.index(&[
                 "env",
                 "DEBIAN_FRONTEND=noninteractive",
+                "LC_ALL=C",
                 "dpkg",
                 "-i",
                 "--force-confold",
@@ -1398,6 +1711,9 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
     );
     assert!(!host.installed.borrow().contains_key("postfix"));
     assert!(host.installed.borrow().contains_key("MariaDB-server"));
+    // A server the install added stops before the purge takes its unit file: one its package's
+    // scripts leave running would hold its ports against the old panel's.
+    assert!(host.index(&["systemctl", "stop", "pdns.service"]) < purge);
 
     // The moved database is put back under its old name as the adoption's own put-back does it
     // (G5): its character set, each definition under its SQL mode, the grants off the new name.
@@ -1501,6 +1817,59 @@ fn the_package_list_never_reads_as_empty() {
 }
 
 #[test]
+fn each_signing_key_rpm_imported_is_a_package_of_its_own() {
+    struct Rpm;
+    impl Host for Rpm {
+        fn root(&self) -> &Path {
+            Path::new("/")
+        }
+        fn run(&self, argv: &[&str], _: Option<&[u8]>) -> std::io::Result<Output> {
+            assert_eq!(argv[..2], ["rpm", "-qa"]);
+            Ok(Output {
+                stdout: b"ii \tgpg-pubkey\t3228467c-613798eb\nii \tbash\t5.1.8-9.el9\n\
+                          ii \tgpg-pubkey\t478f8947-5ff329c5\n"
+                    .to_vec(),
+                ..Output::default()
+            })
+        }
+    }
+    assert_eq!(
+        super::system::Packager::Dnf.records(&Rpm).unwrap(),
+        [
+            ("bash".to_owned(), true),
+            ("gpg-pubkey-3228467c-613798eb".to_owned(), true),
+            ("gpg-pubkey-478f8947-5ff329c5".to_owned(), true),
+        ]
+    );
+}
+
+#[test]
+fn a_port_xpanel_needs_that_stays_held_ends_the_cutover_before_the_install() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    host.write(
+        "run/listening",
+        "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n\
+         LISTEN 0 511 0.0.0.0:2087 0.0.0.0:* users:((\"node\",pid=7,fd=9))\n\
+         LISTEN 0 511 127.0.0.53:53 0.0.0.0:* users:((\"systemd-resolve\",pid=8,fd=9))\n",
+    );
+    let before = host.tree();
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    let journal = Journal::open(&host).unwrap();
+    let failed = journal
+        .steps(&id)
+        .unwrap()
+        .into_iter()
+        .find_map(|s| s.error)
+        .unwrap();
+    assert!(failed.contains("2087 by node;"), "{failed}");
+    assert!(journal.step(&id, "install").unwrap().is_none());
+    assert_eq!(host.tree(), before);
+    assert_eq!(host.unit("nginx.service"), (true, true));
+}
+
+#[test]
 fn without_auto_rollback_a_failed_run_waits_for_the_rollback_command() {
     let host = Fixture::new();
     let parts = Fake::new(plan());
@@ -1521,6 +1890,190 @@ fn without_auto_rollback_a_failed_run_waits_for_the_rollback_command() {
     assert_eq!(state(&host, &id), RunState::RolledBack);
     assert_eq!(host.tree(), before);
     assert!(cli::run(&strings(&["rollback", &id]), &host, &parts).is_err());
+}
+
+/// The disk quotas the quota setup turned on and the kernel settings xPanel's files name would
+/// last until the next restart; the quotas and settings the server had are its own.
+#[test]
+fn a_rollback_sets_back_the_quotas_settings_and_data_the_run_added_and_no_others() {
+    for had in [false, true] {
+        let host = Fixture::new();
+        let parts = Fake::new(plan());
+        parts.after.set("500");
+        if had {
+            host.write("aquota.user", "the server's own");
+            host.write("var/lib/redis/dump.rdb", "the server's own");
+        }
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), RunState::RolledBack);
+        let off: [&[&str]; 2] = [
+            &["quotaoff", "--user", "/"],
+            &["mount", "-o", "remount,usrjquota=", "/"],
+        ];
+        for call in off {
+            assert_eq!(host.count(call), usize::from(!had), "{call:?}");
+        }
+        assert_eq!(host.exists("aquota.user"), had);
+        assert_eq!(host.exists("var/lib/redis/dump.rdb"), had);
+        assert!(!host.exists("usr/bin/webalizer"), "built by the install");
+        // The command's own temporary folder is no part of xPanel: its programs use it to the end.
+        let aside = format!("{}/{id}.replaced", &super::system::QUARANTINE_BASE[1..]);
+        assert!(host.exists(&format!("{aside}/usr/bin/webalizer")));
+        assert!(!host.exists(&format!("{aside}{}", super::system::TEMP_DIR)));
+        let set = ["sysctl", "-q", "-w", "fs.protected_symlinks=0"];
+        assert_eq!(host.count(&set), 1);
+        assert_eq!(host.count(&["sysctl", "-q", "-w", "vm.swappiness=60"]), 0);
+    }
+}
+
+/// A rollback that could not finish still sets every other unit back and starts the system's own
+/// updates again.
+#[test]
+fn a_failed_rollback_leaves_no_other_unit_down_and_no_update_paused() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    let req = ApplyRequest {
+        no_auto_rollback: true,
+        ..request()
+    };
+    let id = run_id(apply(&host, &parts, &req).unwrap());
+    assert_eq!(state(&host, &id), RunState::Running);
+    assert_eq!(host.unit("apt-daily.timer"), (true, true));
+    // Its package did not come back: systemd knows no such unit.
+    host.units
+        .borrow_mut()
+        .get_mut("nginx.service")
+        .unwrap()
+        .loaded = false;
+    cli::run(&strings(&["rollback", &id]), &host, &parts).unwrap();
+    assert_eq!(state(&host, &id), RunState::RollbackFailed);
+    let pause = ["systemctl", "stop", "apt-daily.timer"];
+    assert_eq!(host.count(&pause), 2);
+    for unit in [
+        "php8.1-fpm.service",
+        "cpanel.service",
+        "tailwatchd.service",
+        "apt-daily.timer",
+    ] {
+        assert_eq!(host.unit(unit), (true, true), "{unit}");
+    }
+}
+
+/// The older version of a package cannot be beside one the install brought, and what only the
+/// newer one needs stays until it is gone.
+#[test]
+fn a_rollback_leaves_the_packages_and_the_versions_the_server_had() {
+    let host = Fixture::new();
+    host.installed
+        .borrow_mut()
+        .insert("php-common".into(), "92".into());
+    let before = host.installed.borrow().clone();
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    assert_eq!(*host.installed.borrow(), before);
+}
+
+/// Installing a server takes away one it conflicts with. Where the snapshot does not hold that
+/// package, the rollback names it.
+#[test]
+fn a_rollback_names_each_package_it_could_not_bring_back() {
+    let host = Fixture::new();
+    let installed = |name: &str| host.installed.borrow_mut().insert(name.into(), "1".into());
+    installed("old-module");
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    let req = ApplyRequest {
+        no_auto_rollback: true,
+        ..request()
+    };
+    let id = run_id(apply(&host, &parts, &req).unwrap());
+    host.installed.borrow_mut().remove("old-module");
+    cli::run(&strings(&["rollback", &id]), &host, &parts).unwrap();
+    assert_eq!(state(&host, &id), RunState::RollbackFailed);
+    let steps = Journal::open(&host).unwrap().steps(&id).unwrap();
+    let errors: Vec<String> = steps.into_iter().filter_map(|s| s.error).collect();
+    let named = "INPLACE_PACKAGES_LOST: not installed again: old-module";
+    assert!(errors.iter().any(|e| e.ends_with(named)), "{errors:?}");
+}
+
+/// A rollback begins after the servers start, after the accounts are in xPanel's state or after
+/// the verification passed: each puts the server back as it was, and what was made meanwhile where
+/// an original goes back is set aside and named.
+#[test]
+fn a_rollback_puts_the_server_back_from_each_state_after_the_cutover() {
+    for from in ["start-units", "certificate", "verify"] {
+        let host = Fixture::new();
+        // Ubuntu's own folder, where the agent puts the FTP server's certificate.
+        host.write("etc/ssl/private/ssl-cert-snakeoil.key", "the system's\n");
+        // Another name of the old panel's unit, which goes when that is disabled.
+        let alias = "/etc/systemd/system/whm.service";
+        symlink(
+            "/etc/systemd/system/cpanel.service",
+            host.root.join(&alias[1..]),
+        )
+        .unwrap();
+        let mut old = plan();
+        old.retired.paths.push(alias.into());
+        let parts = Fake::new(old);
+        parts.state_fails.set(from == "start-units");
+        parts
+            .after
+            .set(if from == "certificate" { "500" } else { "200" });
+        let before = host.tree();
+        let req = ApplyRequest {
+            no_auto_rollback: true,
+            ..request()
+        };
+        let id = run_id(apply(&host, &parts, &req).unwrap());
+        let journal = Journal::open(&host).unwrap();
+        let last_done = journal
+            .steps(&id)
+            .unwrap()
+            .into_iter()
+            .rfind(|s| s.state == StepState::Done)
+            .unwrap();
+        assert!(
+            last_done.name.starts_with(from),
+            "{from}: {}",
+            last_done.name
+        );
+        drop(journal);
+        // Dovecot makes its folder again where the old Maildir lay.
+        let remade = "var/vmail/a.test/info/Maildir";
+        host.write(&format!("{remade}/dovecot.index.log"), "new\n");
+        host.write("etc/ssl/private/pure-ftpd.pem", "pair\n");
+        // A unit that runs on, enabled, though its file went.
+        let orphan = "xpanel-phpmyadmin-fpm.service";
+        host.units.borrow_mut().insert(
+            orphan.to_owned(),
+            Unit {
+                loaded: false,
+                active: true,
+                enabled: false,
+            },
+        );
+        let wants = host.root.join("etc/systemd/system/multi-user.target.wants");
+        fs::create_dir_all(&wants).unwrap();
+        symlink(format!("/etc/systemd/system/{orphan}"), wants.join(orphan)).unwrap();
+
+        let (out, text) = cli::run(&strings(&["rollback", &id]), &host, &parts).unwrap();
+
+        assert_eq!(out.code, "INPLACE_ROLLED_BACK", "{from}: {text}");
+        assert_eq!(host.tree(), before, "{from}");
+        assert!(!host.unit(orphan).0, "{from}");
+        assert_eq!(host.unit(APP_RESTART), (false, false), "{from}");
+        assert_eq!(host.unit(ROLLBACK_TERMINAL), (true, true), "{from}");
+        let aside = out.details["setAside"].as_array().unwrap();
+        assert!(aside.contains(&format!("/{remade}").into()), "{aside:?}");
+        assert!(text.contains(&format!("  /{remade}\n")), "{text}");
+        assert!(host.exists(&quarantine(
+            &format!("{id}.replaced"),
+            &format!("{remade}/dovecot.index.log")
+        )));
+    }
 }
 
 #[test]
@@ -1634,20 +2187,238 @@ fn a_folder_retired_after_its_logs_or_webmail_goes_only_once_they_moved() {
     assert!(!host.exists("var/www/vhosts/system"));
 }
 
+/// A unit file is one file below both `/lib` and `/usr/lib`; a user goes without its home, which
+/// is an account's folder, and stays while dpkg's file settings name it.
+#[test]
+fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
+    let host = Fixture::new();
+    host.write("usr/lib/systemd/system/cpanel.service", "[Service]\n");
+    let link = "etc/systemd/system/local-fs.target.requires/cpanel.service";
+    host.write(link, "");
+    let mut passwd = fs::read_to_string(host.root.join("etc/passwd")).unwrap();
+    passwd.push_str("bob_docs:x:1001:1001::/home/bob/public_html:/usr/sbin/nologin\n");
+    passwd.push_str("mailnull:x:47:47::/var/spool/mqueue:/usr/sbin/nologin\n");
+    host.write("etc/passwd", &passwd);
+    let mut p = plan();
+    p.retired.system_users = ["bob_docs", "gone", "mailnull"].map(String::from).into();
+    let parts = Fake::new(p);
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    let (out, _) = cli::run(&strings(&["cleanup", &id, "--dry-run"]), &host, &parts).unwrap();
+    let users = |key: &str| -> Vec<String> {
+        out.details[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["user"].as_str().map(String::from))
+            .collect()
+    };
+    assert_eq!(users("removals"), ["bob_docs"]);
+    assert_eq!(users("kept"), ["mailnull"]);
+    cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
+    assert_eq!(state(&host, &id), RunState::Cleaned);
+    assert!(!host.exists("usr/lib/systemd/system/cpanel.service"));
+    assert!(!host.exists(link));
+    let removed: Vec<_> = host
+        .calls()
+        .into_iter()
+        .filter(|c| c[0] == "userdel")
+        .collect();
+    assert_eq!(removed, [["userdel", "bob_docs"]]);
+}
+
+/// A bind mount shows the home's own files on the home's own filesystem: removing the folder it
+/// lies in would remove them.
+#[test]
+fn a_home_mounted_below_the_old_panel_is_unmounted_and_never_removed_with_it() {
+    let host = Fixture::new();
+    host.write(
+        "proc/mounts",
+        "/dev/md2 / ext4 rw 0 0\n/dev/md2 /home/virtfs/bob ext4 rw 0 0\n/dev/md2 /home/virtfs/bob/home/bob ext4 rw 0 0\n",
+    );
+    let parts = Fake::new(plan());
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    let unmounted: Vec<_> = host
+        .calls()
+        .into_iter()
+        .filter(|c| c[0] == "umount")
+        .map(|c| c[1].clone())
+        .collect();
+    assert_eq!(unmounted, ["/home/virtfs/bob/home/bob", "/home/virtfs/bob"]);
+
+    let below = quarantine(&id, "usr/local/cpanel/jail");
+    host.write(&format!("{below}/index.html"), "bob's own");
+    for (mounts, code) in [
+        (
+            format!("/dev/md2 / ext4 rw 0 0\n/dev/md2 /{below} ext4 rw 0 0\n"),
+            "INPLACE_MOUNT_BELOW",
+        ),
+        (String::new(), "INPLACE_MOUNTS_UNKNOWN"),
+    ] {
+        host.write("proc/mounts", &mounts);
+        let refused = cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap_err();
+        assert_eq!(refused.code(), code);
+        assert!(host.exists(&format!("{below}/index.html")));
+    }
+}
+
+#[test]
+fn hestias_sftp_jail_leaves_the_ssh_settings_and_a_rollback_returns_it() {
+    let jailed = "PasswordAuthentication no\n\n# Hestia SFTP Chroot\nMatch User bob\n    ChrootDirectory /srv/jail/%u\n";
+    let free = "PasswordAuthentication no\n\n";
+    for (after, end, left) in [
+        ("200", RunState::Verified, free),
+        ("500", RunState::RolledBack, jailed),
+    ] {
+        let host = Fixture::new();
+        host.write("etc/ssh/sshd_config", jailed);
+        let mut p = plan();
+        p.detection.panel = Panel::Hestia;
+        let parts = Fake::new(p);
+        parts.after.set(after);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), end);
+        let text = fs::read_to_string(host.root.join("etc/ssh/sshd_config")).unwrap();
+        assert_eq!(text, left);
+        let reload = ["systemctl", "try-reload-or-restart", "ssh.service"];
+        assert_eq!(host.count(&reload), 1);
+    }
+}
+
+#[test]
+fn what_keeps_xpanels_packages_out_leaves_and_a_rollback_returns_it() {
+    let settings = "[main]\nexclude=dovecot* php*\nbest=True\n";
+    let login =
+        "auth required pam_env.so\nauth\trequired\tpam_hulk.so\nauth sufficient pam_unix.so\n";
+    let source = "etc/apt/sources.list.d/cpanel.list";
+    for (after, end) in [("200", RunState::Verified), ("500", RunState::RolledBack)] {
+        let host = Fixture::new();
+        host.write("etc/dnf/dnf.conf", settings);
+        host.write("etc/pam.d/system-auth", login);
+        let parts = Fake::new(plan());
+        parts.after.set(after);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), end);
+        let back = end == RunState::RolledBack;
+        assert_eq!(host.exists(source), back);
+        let text = fs::read_to_string(host.root.join("etc/dnf/dnf.conf")).unwrap();
+        assert_eq!(text == settings, back, "{text}");
+        let text = fs::read_to_string(host.root.join("etc/pam.d/system-auth")).unwrap();
+        let without = "auth required pam_env.so\nauth sufficient pam_unix.so\n";
+        assert_eq!(text, if back { login } else { without });
+    }
+}
+
+#[test]
+fn a_package_source_the_server_keeps_stops_the_run_before_it_changes_anything() {
+    for (code, source) in [
+        (
+            "INPLACE_PROTECTED_PATH",
+            "/home/bob/public_html/cpanel.list",
+        ),
+        (
+            "INPLACE_PROTECTED_SOURCE",
+            "/etc/apt/sources.list.d/mariadb.list",
+        ),
+    ] {
+        let host = Fixture::new();
+        host.write("home/bob/public_html/cpanel.list", "deb x\n");
+        let mut p = plan();
+        p.retired.package_sources.push(source.into());
+        let parts = Fake::new(p);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), RunState::Failed);
+        let (_, text) = cli::run(&strings(&["status", &id]), &host, &parts).unwrap();
+        assert!(text.contains(code), "{text}");
+        assert!(host.exists(source.trim_start_matches('/')));
+    }
+}
+
+/// systemd starts a stopped service again through its socket, and refuses to restart a socket
+/// whose service runs.
+#[test]
+fn a_socket_stops_before_the_services_and_comes_back_before_them() {
+    let host = Fixture::new();
+    let on = |name: &str| {
+        (
+            name.to_owned(),
+            Unit {
+                loaded: true,
+                active: true,
+                enabled: true,
+            },
+        )
+    };
+    host.units.borrow_mut().extend([on("cpanel.socket")]);
+    let mut p = plan();
+    p.retired.units.push("cpanel.socket".into());
+    let parts = Fake::new(p);
+    parts.after.set("500");
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    let calls = host.calls();
+    let at = |verb: &str, unit: &str| {
+        calls
+            .iter()
+            .position(|c| *c == strings(&["systemctl", verb, unit]))
+    };
+    let order = |verbs: [&str; 2]| {
+        let (socket, service) = (
+            at(verbs[0], "cpanel.socket"),
+            at(verbs[1], "cpanel.service"),
+        );
+        assert!(
+            socket.is_some() && socket < service,
+            "{verbs:?} {socket:?} {service:?}"
+        );
+    };
+    order(["stop", "stop"]);
+    order(["start", "restart"]);
+    assert_eq!(at("restart", "cpanel.socket"), None);
+}
+
+/// The panel's certificate comes after the accounts, from the options that ask for one; without
+/// it the conversion stands and says why.
+#[test]
+fn a_refused_panel_certificate_is_named_and_does_not_undo_the_run() {
+    for (name, asked, refused) in [
+        ("panel.example.test", true, false),
+        ("elsewhere.example.test", true, true),
+        ("elsewhere.example.test", false, false),
+    ] {
+        let host = Fixture::new();
+        let parts = Fake::new(plan());
+        let mut req = request();
+        req.installer_args
+            .push(format!("--management-hostname={name}"));
+        if asked {
+            req.installer_args.extend(strings(&[
+                "--management-address=203.0.113.7",
+                "--acme-email=root@example.test",
+                "--accept-acme-terms",
+            ]));
+        }
+        let id = run_id(apply(&host, &parts, &req).unwrap());
+        assert_eq!(state(&host, &id), RunState::Verified);
+        let calls = host.calls();
+        let tls: Vec<_> = calls
+            .iter()
+            .filter(|c| c[1..].starts_with(&strings(&["tls"])))
+            .collect();
+        assert_eq!(tls.len(), usize::from(asked));
+        // The other installer options are not for it.
+        assert!(tls.iter().all(|c| c.len() == 7), "{tls:?}");
+        let (_, text) = cli::run(&strings(&["status", &id]), &host, &parts).unwrap();
+        assert_eq!(text.contains("ACME_FAILED"), refused, "{text}");
+    }
+}
+
 type PlanChange = fn(&mut Plan);
 
 #[test]
 fn cleanup_refuses_what_the_migration_keeps_and_removes_nothing() {
-    let cases: [(&str, PlanChange); 3] = [
-        ("INPLACE_PROTECTED_PATH", |p| {
-            p.retired
-                .package_sources
-                .push("/home/bob/public_html/cpanel.list".into())
-        }),
-        ("INPLACE_PROTECTED_SOURCE", |p| {
-            p.retired
-                .package_sources
-                .push("/etc/apt/sources.list.d/mariadb.list".into())
+    let cases: [(&str, PlanChange); 2] = [
+        ("INPLACE_PROTECTED_USER", |p| {
+            p.retired.system_users.push("bob".into())
         }),
         ("INPLACE_PROTECTED_DATABASE", |p| {
             p.retired.databases.push("bob_wp".into())
@@ -1655,7 +2426,6 @@ fn cleanup_refuses_what_the_migration_keeps_and_removes_nothing() {
     ];
     for (code, change) in cases {
         let host = Fixture::new();
-        host.write("home/bob/public_html/cpanel.list", "deb x\n");
         let mut p = plan();
         change(&mut p);
         let parts = Fake::new(p);
@@ -1705,7 +2475,6 @@ fn a_cleanup_dry_run_lists_its_removals_and_what_it_keeps() {
         [
             "unit cpanel.service".to_owned(),
             "cron-lines /var/spool/cron/crontabs/root".to_owned(),
-            "package-source /etc/apt/sources.list.d/cpanel.list".to_owned(),
             "database cphulkd".to_owned(),
             "database roundcube".to_owned(),
             format!("package-cache {SNAPSHOT_BASE}/{id}/packages"),
@@ -1746,7 +2515,15 @@ fn a_cleanup_dry_run_lists_its_removals_and_what_it_keeps() {
 fn a_second_command_refuses_while_one_holds_the_lock() {
     let host = Fixture::new();
     let parts = Fake::new(plan());
+    // What a killed command left in the temporary folder goes, and the folder goes with the lock.
+    let temp = host.root().join("var/lib/xpanel-inplace-tmp");
+    fs::create_dir_all(temp.join("left")).unwrap();
     let held = super::lock::acquire(&host).unwrap();
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    assert_eq!(
+        fs::metadata(&temp).unwrap().permissions().mode() & 0o7777,
+        0o1777
+    );
     let err = match apply(&host, &parts, &request()) {
         Err(e) => e,
         Ok(_) => panic!("ran beside the lock"),
@@ -1754,6 +2531,7 @@ fn a_second_command_refuses_while_one_holds_the_lock() {
     assert_eq!(err.exit_code(), EXIT_LOCK_BUSY);
     assert!(parts.log.borrow().is_empty());
     drop(held);
+    assert!(!temp.exists());
     assert!(super::lock::acquire(&host).is_ok());
 }
 
@@ -1977,6 +2755,239 @@ fn a_file_given_back_to_its_owner_keeps_its_set_user_id_bit() {
     let meta = fs::metadata(&file).unwrap();
     assert_eq!((meta.uid(), meta.gid()), (uid, gid));
     assert_eq!(meta.mode() & 0o7777, 0o4755);
+}
+
+#[test]
+fn a_rollback_after_which_a_site_answers_worse_has_failed() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    parts.again.set("403");
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::RollbackFailed);
+    let steps = Journal::open(&host).unwrap().steps(&id).unwrap();
+    assert!(
+        steps
+            .iter()
+            .filter(|s| s.undo != Undo::None)
+            .all(|s| s.state == StepState::Undone),
+        "every step was undone: the site's answer alone fails it"
+    );
+}
+
+#[test]
+fn an_entry_made_after_the_snapshot_goes_to_its_folder_s_owner() {
+    let host = Fixture::new();
+    let gid = nix::unistd::getgid().as_raw();
+    let Some(other) = nix::unistd::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.as_raw())
+        .find(|g| *g != gid)
+    else {
+        eprintln!("the runner belongs to one group only: nothing to change the group to");
+        return;
+    };
+    let group = |rel: &str, group: u32| {
+        std::os::unix::fs::lchown(host.root.join(rel), None, Some(group)).unwrap();
+    };
+    host.write("home/bob/mail/a.test/panel.conf", "the panel's\n");
+    host.write("home/bob/mail/a.test/1.msg", "Subject: one\n");
+    for rel in ["home/bob/mail/a.test", "home/bob/mail/a.test/1.msg"] {
+        group(rel, other);
+    }
+    let (dir, home) = (
+        Path::new("/var/backups/xpanel-inplace/run"),
+        Path::new("/home/bob"),
+    );
+    fs::create_dir_all(host.path(dir)).unwrap();
+    super::snapshot::record_owners(&host, dir, &[home.to_path_buf()], &[], &[]).unwrap();
+
+    for rel in ["home/bob/mail/a.test", "home/bob/mail/a.test/1.msg"] {
+        group(rel, gid);
+    }
+    host.write("home/bob/mail/a.test/new/2.msg", "Subject: two\n");
+    host.write("home/bob/public_html/new.html", "new\n");
+    super::snapshot::restore_owners(&host, dir, home, home).unwrap();
+
+    for (rel, want) in [
+        ("home/bob/mail/a.test", other),
+        ("home/bob/mail/a.test/1.msg", other),
+        ("home/bob/mail/a.test/panel.conf", gid),
+        ("home/bob/mail/a.test/new", other),
+        ("home/bob/mail/a.test/new/2.msg", other),
+        ("home/bob/public_html/new.html", gid),
+    ] {
+        assert_eq!(
+            fs::metadata(host.root.join(rel)).unwrap().gid(),
+            want,
+            "{rel}"
+        );
+    }
+}
+
+#[test]
+fn a_restore_touches_only_what_differs_from_the_archive() {
+    let host = Fixture::new();
+    host.write("etc/app/same.conf", "same\n");
+    host.write("etc/app/mode.conf", "mode\n");
+    host.write("etc/app/changed.conf", "old\n");
+    host.write("etc/app/became-a-folder", "file\n");
+    host.write("etc/ld.so.cache", "old\n");
+    symlink("same.conf", host.root.join("etc/app/link")).unwrap();
+    fs::create_dir(host.root.join("etc/app/empty")).unwrap();
+    let (dir, etc) = (
+        Path::new("/var/backups/xpanel-inplace/run"),
+        PathBuf::from("/etc"),
+    );
+    fs::create_dir_all(host.path(dir)).unwrap();
+    let before = host.tree();
+    super::snapshot::archive(&host, dir, std::slice::from_ref(&etc)).unwrap();
+    let made = fs::metadata(host.root.join("etc/app/same.conf")).unwrap();
+
+    let app = host.root.join("etc/app");
+    fs::set_permissions(app.join("mode.conf"), fs::Permissions::from_mode(0o600)).unwrap();
+    host.write("etc/app/changed.conf", "new\n");
+    fs::remove_file(app.join("became-a-folder")).unwrap();
+    host.write("etc/app/became-a-folder/inside", "new\n");
+    fs::remove_file(app.join("link")).unwrap();
+    symlink("changed.conf", app.join("link")).unwrap();
+    fs::remove_dir(app.join("empty")).unwrap();
+    host.write("etc/added/one.conf", "new\n");
+    host.write("etc/ld.so.cache", "new\n");
+    super::snapshot::restore(&host, dir, "run", &[etc]).unwrap();
+
+    let mut after = host.tree();
+    // The system makes it from the libraries it has.
+    let cache = after.insert("etc/ld.so.cache".into(), before["etc/ld.so.cache"].clone());
+    assert!(cache.unwrap().ends_with("new\n"));
+    assert_eq!(after, before);
+    let kept = fs::metadata(host.root.join("etc/app/same.conf")).unwrap();
+    assert_eq!(
+        (kept.ino(), kept.ctime_nsec()),
+        (made.ino(), made.ctime_nsec())
+    );
+    assert_eq!(
+        super::system::set_aside_paths(&host, "run"),
+        [
+            "/etc/app/became-a-folder",
+            "/etc/app/changed.conf",
+            "/etc/app/link",
+            "/etc/added",
+        ]
+    );
+    let aside = quarantine("run.replaced", "etc/app/changed.conf");
+    assert_eq!(fs::read_to_string(host.root.join(aside)).unwrap(), "new\n");
+}
+
+#[test]
+fn a_folder_the_run_made_in_a_home_goes_only_when_it_is_empty() {
+    let host = Fixture::new();
+    let mut accounts = plan().inventory.accounts;
+    accounts[0].domains.push(Domain {
+        name: "b.test".into(),
+        kind: "addon".into(),
+        parent: None,
+        doc_root: Some("/home/bob/web/b.test/public_html".into()),
+        wildcard: false,
+        php: None,
+        dkim_selector: None,
+    });
+    let dir = Path::new("/var/backups/xpanel-inplace/run");
+    fs::create_dir_all(host.path(dir)).unwrap();
+    super::snapshot::record_folders(&host, dir, &accounts).unwrap();
+
+    let home = host.root.join("home/bob");
+    host.write("home/bob/logs/a.test.log", "a visit\n");
+    for made in ["tmp", ".xpanel-probe", "web/b.test/public_html", "uploads"] {
+        fs::create_dir_all(home.join(made)).unwrap();
+    }
+    // The account put a link where its mail folder was: what it points to keeps its mode.
+    fs::set_permissions(home.join("public_html"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(home.join("mail"), home.join("mail.old")).unwrap();
+    symlink("/etc", home.join("mail")).unwrap();
+    let etc = host.mode("etc");
+    super::snapshot::restore_folders(&host, dir).unwrap();
+
+    for gone in ["tmp", ".xpanel-probe", "web"] {
+        assert!(!home.join(gone).exists(), "{gone}");
+    }
+    assert!(host.exists("home/bob/logs/a.test.log"));
+    assert!(host.exists("home/bob/uploads"), "the account's own stays");
+    assert_ne!(host.mode("home/bob/public_html"), 0o700);
+    assert_eq!(host.mode("etc"), etc);
+}
+
+/// xPanel drops the hosts it does not know of an account's database user, changes its grants and
+/// makes a user under its xPanel name.
+#[test]
+fn the_accounts_database_users_are_set_back_as_the_snapshot_recorded_them() {
+    let host = Fixture::new();
+    let made = |name: &str, from: &str, rights: &str| {
+        let who = format!("`{name}`@`{from}`");
+        (
+            name.to_owned(),
+            from.to_owned(),
+            vec![
+                format!("CREATE USER {who} IDENTIFIED BY PASSWORD '*AB'"),
+                format!("GRANT USAGE ON *.* TO {who} IDENTIFIED BY PASSWORD '*AB'"),
+                format!("GRANT {rights} ON `bob\\_wp`.* TO {who}"),
+            ],
+        )
+    };
+    let mut accounts = plan().inventory.accounts;
+    accounts[0].database_users.push(DatabaseUser {
+        name: "Bob-app".into(),
+        xpanel_name: Some("bob_app".into()),
+        host: "localhost".into(),
+        plugin: "mysql_native_password".into(),
+        grants: Vec::new(),
+    });
+    let dir = Path::new("/var/backups/xpanel-inplace/run");
+    fs::create_dir_all(host.path(dir)).unwrap();
+    *host.database_users.borrow_mut() = vec![
+        made("Bob-app", "%", "ALL PRIVILEGES"),
+        made("Bob-app", "10.0.0.5", "SELECT"),
+        made("Bob-app", "localhost", "ALL PRIVILEGES"),
+    ];
+    let count = super::snapshot::record_database_users(&host, dir, &accounts).unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(
+        host.mode("var/backups/xpanel-inplace/run/database-users.json"),
+        0o600
+    );
+    assert!(
+        host.statements()[0].contains("WHERE User IN ('Bob-app', 'bob_app')"),
+        "{:?}",
+        host.statements()
+    );
+
+    *host.database_users.borrow_mut() = vec![
+        made("Bob-app", "10.0.0.5", "SELECT"),
+        made("Bob-app", "localhost", "INSERT"),
+        made("bob_app", "localhost", "ALL PRIVILEGES"),
+    ];
+    let read = host.statements().len() + 2;
+    super::snapshot::restore_database_users(&host, dir).unwrap();
+    let who = "`Bob-app`@`%`";
+    let here = "`Bob-app`@`localhost`";
+    assert_eq!(
+        host.statements()[read..],
+        [
+            "DROP USER 'bob_app'@'localhost';\n".to_owned(),
+            format!(
+                "CREATE USER {who} IDENTIFIED BY PASSWORD '*AB';\n\
+                 GRANT USAGE ON *.* TO {who} IDENTIFIED BY PASSWORD '*AB';\n\
+                 GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO {who};\n"
+            ),
+            format!(
+                "ALTER USER {here} IDENTIFIED BY PASSWORD '*AB';\n\
+                 REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'Bob-app'@'localhost';\n\
+                 GRANT USAGE ON *.* TO {here} IDENTIFIED BY PASSWORD '*AB';\n\
+                 GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO {here};\n"
+            ),
+        ]
+    );
 }
 
 #[test]

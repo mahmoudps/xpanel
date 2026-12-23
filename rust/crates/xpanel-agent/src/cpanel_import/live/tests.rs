@@ -17,6 +17,8 @@ struct Server {
     dir: TestDir,
     answers: Vec<(&'static str, String)>,
     stream: Option<Stream>,
+    /// The time the reader reads at: NOW, or the clock's for a certificate made by the test.
+    now: String,
 }
 
 impl Server {
@@ -26,6 +28,7 @@ impl Server {
             dir: TestDir::new("xp-inplace-read"),
             answers: Vec::new(),
             stream: None,
+            now: NOW.to_owned(),
         };
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -64,7 +67,7 @@ impl Server {
                 account: account.into(),
                 out: out.clone(),
             },
-            NOW,
+            &self.now,
         )
         .unwrap();
         assert_eq!(mode_of(&out), 0o600, "the plan file is private");
@@ -650,11 +653,14 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     // The home belongs to whoever runs the test, so the login's ids are ones no such user has.
     let passwd = PASSWD.replace(":1001:1001:", ":40917:40917:");
     assert_ne!(passwd, PASSWD);
+    let (key, cert) = crate::ssl_store::test_pair(&["bob.example", "www.bob.example"]);
     let records = [
         Item::Dir("./"),
         Item::File("./pam/passwd", b"bob:x:40917:40917::/home/bob:/bin/bash\n"),
         Item::File("./hestia/user.conf", b"NAME='Bob'\nPACKAGE='default'\nCONTACT='bob@bob.example'\nSUSPENDED='no'\nWEB_DOMAINS='3'\nDISK_QUOTA='2048'\n"),
         Item::File("./web/bob.example/hestia/web.conf", b"DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example' CUSTOM_DOCROOT='' BACKEND='PHP-8_2' SUSPENDED='no'\n"),
+        Item::File("./web/bob.example/hestia/bob.example.crt", cert.as_bytes()),
+        Item::File("./web/bob.example/hestia/bob.example.key", key.as_bytes()),
         Item::File("./mail/bob.example/hestia/mail.conf", b"DOMAIN='bob.example' DKIM='no' CATCHALL=''\n"),
         Item::File("./mail/bob.example/hestia/bob.example.conf", b"ACCOUNT='info' ALIAS='' FWD='' FWD_ONLY='' MD5='{SHA512-CRYPT}$6$x$y' QUOTA='100' SUSPENDED='no'\n"),
         Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4' SUSPENDED='no'\n"),
@@ -670,6 +676,8 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     stream.push(Item::File("./db/bob_wp/bob_wp.mysql.sql.gz", &dump));
     stream.extend(home.iter().zip(&paths).map(|((_, b), p)| Item::File(p, b)));
     let mut server = Server::new();
+    // The test's certificate is valid from the moment it was made.
+    server.now = crate::cpanel_import::now_iso();
     server.file("/etc/passwd", passwd.as_bytes());
     for (rel, bytes) in home {
         server.file(&format!("/home/bob/{rel}"), bytes);
@@ -693,6 +701,15 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     let (_, file) = server.read(Panel::Hestia, "bob");
     assert_eq!(snapshot(server.root()), before);
     let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    // The pair the in-place import installs lies beside the plan, never in it.
+    let pairs = file["certificatePairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 1, "{}", plan["warnings"]);
+    assert_eq!(pairs[0]["domain"], "bob.example");
+    let pem = |k: &str| pairs[0][k].as_str().unwrap_or_default().to_owned();
+    assert!(pem("fullchainPem").contains(cert.trim()));
+    assert!(pem("privateKeyPem").contains(key.trim()));
+    assert_eq!(plan["certificates"][0]["hasKey"], true);
+    assert!(!plan.to_string().contains("PRIVATE KEY"));
     let expected = plan_of(&gz(&tar_of(&stream))).unwrap().plan;
     for part in ["domains", "dbUsers", "mailboxes", "mail"] {
         assert_eq!(plan[part], expected[part], "{part}");
@@ -875,6 +892,10 @@ fn a_plesk_subscription_reads_live_where_its_folders_lie_and_its_home_moves_besi
     stream.extend([
         Item::File("mail/shop.example/info/.qmail", b"| true"),
         Item::File("mail/shop.example/info/Maildir/cur/1", b"Subject: one\n"),
+        Item::File(
+            "mail/shop.example/info/Maildir/subscriptions",
+            "مرحبا\n".as_bytes(),
+        ),
     ]);
     let mut server = Server::new();
     for (rel, bytes) in home {
@@ -883,7 +904,7 @@ fn a_plesk_subscription_reads_live_where_its_folders_lie_and_its_home_moves_besi
     server
         .file(
             "/etc/passwd",
-            b"shopuser:x:10001:1003::/var/www/vhosts/shop.example:/bin/false\n",
+            b"uploads:x:10001:1003::/var/www/vhosts/shop.example/httpdocs:/bin/false\nshopuser:x:10001:1003::/var/www/vhosts/shop.example:/bin/false\n",
         )
         .file("/var/www/vhosts/shop.example/logs/access_log", b"x")
         .file("/var/www/vhosts/shop.example/conf/httpd.conf", b"panel")
@@ -891,6 +912,10 @@ fn a_plesk_subscription_reads_live_where_its_folders_lie_and_its_home_moves_besi
         .file(
             "/var/qmail/mailnames/shop.example/info/Maildir/cur/1",
             b"Subject: one\n",
+        )
+        .file(
+            "/var/qmail/mailnames/shop.example/info/Maildir/subscriptions",
+            "مرحبا\n".as_bytes(),
         );
     let members = "var/www/vhosts/shop.example/httpdocs\0var/www/vhosts/shop.example/blog.shop.example\0var/www/vhosts/shop.example/logs\0var/qmail/mailnames/shop.example\0";
     server.stream = Some((
@@ -919,6 +944,9 @@ fn a_plesk_subscription_reads_live_where_its_folders_lie_and_its_home_moves_besi
     );
     let user = plan["account"]["username"].as_str().unwrap();
     assert_eq!(adopt["home"], "/var/www/vhosts/shop.example");
+    // The login's own ids, not those of the folder, which has the web server's group on Plesk.
+    assert_eq!(adopt["owners"]["uid"], 10001);
+    assert_eq!(adopt["owners"]["gid"], 1003);
     assert_eq!(adopt["homeTarget"], format!("/home/{user}"));
     assert_eq!(
         adopt["maildirs"],
@@ -984,7 +1012,13 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
         );
     server.stream = Some((
         gz(&tar_of(&records)),
-        vec![("databases", "shope_wp\n".into())],
+        vec![
+            ("databases", "shope_wp\n".into()),
+            (
+                "certificates",
+                "/etc/letsencrypt/live/blog.shop.example/fullchain.pem\n".into(),
+            ),
+        ],
     ));
     server.answers = vec![(
         "SCHEMA_NAME = 'shope_wp'",
@@ -1001,10 +1035,16 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     }
     let user = plan["account"]["username"].as_str().unwrap();
     assert_eq!(adopt["home"], "/home/shop.example");
+    assert_eq!(adopt["owners"]["uid"], 5001);
+    assert_eq!(adopt["owners"]["gid"], 5001);
     assert_eq!(adopt["homeTarget"], format!("/home/{user}"));
     assert_eq!(
         adopt["maildirs"][0]["path"],
         "/home/vmail/shop.example/info/Maildir"
+    );
+    assert_eq!(
+        adopt["certificates"],
+        json!(["/etc/letsencrypt/live/blog.shop.example/fullchain.pem"])
     );
     assert_eq!(
         adopt["textRewrites"][0],
@@ -1116,4 +1156,25 @@ fn a_batch_field_is_read_back_as_the_server_holds_it() {
     assert_eq!(unbatch("a\\tb\\nc\\0d"), "a\tb\nc\0d");
     assert_eq!(unbatch("plain"), "plain");
     assert_eq!(unbatch("end\\"), "end\\");
+}
+
+#[test]
+fn a_database_whose_name_the_plan_settled_is_adopted_under_the_settled_name() {
+    let plan = json!({ "databases": [
+        { "sourceName": "hEdge-Long_Login-0123456789-Zz_db", "name": "hedgelonglogin01_db" },
+        { "sourceName": "bob_wp", "name": "bob_wp" },
+    ] });
+    let names = [
+        "bob_wp".to_owned(),
+        "hEdge-Long_Login-0123456789-Zz_db".to_owned(),
+        "bob_unplanned".to_owned(),
+    ];
+    assert_eq!(
+        super::adopted_databases(&names, &plan),
+        json!([
+            { "name": "bob_wp", "engine": "mariadb" },
+            { "name": "hEdge-Long_Login-0123456789-Zz_db", "engine": "mariadb", "newName": "hedgelonglogin01_db" },
+            { "name": "bob_unplanned", "engine": "mariadb" },
+        ])
+    );
 }

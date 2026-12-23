@@ -4569,14 +4569,13 @@ kernel.kptr_restrict = 2\n",
                 run_as_user: None,
             });
         }
-        if let Ok(nginx_main) = render_nginx_main(
+        let nginx_main = render_nginx_main(
             settings,
             &os_prof,
             network.trusted_proxies.as_ref(),
             edge_extras,
-        ) {
-            push_rendered(&mut files, nginx_main, "root", "root");
-        }
+        )?;
+        push_rendered(&mut files, nginx_main, "root", "root");
         if let Ok(limits) = nginx_limits_dropin(settings) {
             pre_actions.push(HostAction::EnsureDir {
                 path: "/etc/systemd/system/nginx.service.d".to_string(),
@@ -4622,9 +4621,14 @@ kernel.kptr_restrict = 2\n",
                 0o644,
             ));
         }
-        if let Ok(def_site) =
-            default_site_file(&os_prof, Some(settings), None, &management_hosts, None)
-        {
+        // A name an account hosts is its site's, the server's own name included: nginx gives a
+        // name to the first server block that has it, and this one comes first.
+        let hosted = snapshot
+            .domains
+            .iter()
+            .flat_map(|d| [d.name.clone(), format!("www.{}", d.name)]);
+        let taken: Vec<String> = management_hosts.iter().cloned().chain(hosted).collect();
+        if let Ok(def_site) = default_site_file(&os_prof, Some(settings), None, &taken, None) {
             push_rendered(&mut files, def_site, "root", "root");
         }
         files.push(root_file(
@@ -4675,12 +4679,11 @@ server {{\n\
             let mpm_opts = itk_mpm_options(xpanel_state::lookup_passwd_owner(
                 &os_prof.paths.apache_user,
             ));
-            if let Ok(mpm) = apache_mpm_file(settings, &os_prof, &mpm_opts) {
-                push_rendered(&mut files, mpm, "root", "root");
-            }
-            if let Ok(base) = render_apache_base(settings, &os_prof) {
-                push_rendered(&mut files, base, "root", "root");
-            }
+            let mpm = apache_mpm_file(settings, &os_prof, &mpm_opts)?;
+            push_rendered(&mut files, mpm, "root", "root");
+            // Apache's only Listen line is in it: without it Apache does not start.
+            let base = render_apache_base(settings, &os_prof)?;
+            push_rendered(&mut files, base, "root", "root");
             if let Some(userdir) = xpanel_os::apache_userdir_file(&os_prof)? {
                 push_rendered(&mut files, userdir, "root", "root");
             }
@@ -4690,7 +4693,7 @@ server {{\n\
                 "root",
                 "root",
             );
-            if let Ok(Some(post_inc)) = render_apache_post_vhost_include(settings, &os_prof) {
+            if let Some(post_inc) = render_apache_post_vhost_include(settings, &os_prof)? {
                 push_rendered(&mut files, post_inc, "root", "root");
             }
             if let Ok(t) = apache_config_test(&os_prof) {

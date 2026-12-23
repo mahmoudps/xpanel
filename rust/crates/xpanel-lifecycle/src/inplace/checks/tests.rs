@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::inplace::model::{
     Certificate, Database, DatabaseUser, Detection, Domain, Feature, Forwarder, FtpUser, Grant,
-    Inventory, Limit, Mailbox, OsFacts, Output, Panel, Retired, Stack,
+    Inventory, Limit, Mailbox, OsFacts, Output, Panel, Retired, ServerFacts, Stack,
 };
 use crate::inplace::panels::fixture::{Fixture, account};
 
@@ -98,6 +98,7 @@ fn plan_of(accounts: Vec<Account>, notices: Vec<Notice>) -> Plan {
         needed_bytes: 0,
         mail_roots: Vec::new(),
         backups: Vec::new(),
+        server: ServerFacts::default(),
     }
 }
 
@@ -211,6 +212,8 @@ fn mapped_plan() -> Plan {
             Some("/home/bob/gone"),
         ),
     ];
+    bob.domains[0].php = Some("8.2".to_owned());
+    bob.domains[1].php = Some("5.6".to_owned());
     bob.mailboxes = vec![
         mailbox(
             "info@example.test",
@@ -281,6 +284,14 @@ fn mapped_plan() -> Plan {
             &[("bob_old", &["SELECT"])],
         ),
         db_user("bob_gone", None, "%", "mysql_native_password", &[]),
+        // Two hosts of one user, as CyberPanel makes them: here both sign in at `localhost`.
+        db_user(
+            "bob_wp",
+            None,
+            "127.0.0.1",
+            "mysql_native_password",
+            &[("bob_wp", &["ALL"])],
+        ),
     ];
     bob.ftp_users = vec![
         FtpUser {
@@ -313,17 +324,17 @@ fn mapped_plan() -> Plan {
     bob.certificates = vec![
         Certificate {
             domain: "example.test".to_owned(),
-            path: PathBuf::new(),
+            path: None,
             not_after: Some("2027-03-01T12:00:00Z".to_owned()),
         },
         Certificate {
             domain: "blog.example.test".to_owned(),
-            path: PathBuf::new(),
+            path: None,
             not_after: Some("2026-12-30T00:00:00Z".to_owned()),
         },
         Certificate {
             domain: "gone.test".to_owned(),
-            path: PathBuf::new(),
+            path: None,
             not_after: None,
         },
     ];
@@ -364,8 +375,8 @@ fn xpanel_server() -> Fixture {
         .answer(&["xwhmapi", "GET", "/api/accounts/bob"], &data(json!({
             "account": {"id": "a1", "username": "bob", "ownerId": "r1", "shell": "jailed", "planId": "p1"},
             "domains": [
-                {"id": "d1", "name": "example.test", "kind": "primary", "parentId": null, "docRoot": "public_html", "redirect": null},
-                {"id": "d2", "name": "shop.test", "kind": "addon", "parentId": "d1", "docRoot": "/home/bob/shop", "redirect": null},
+                {"id": "d1", "name": "example.test", "kind": "primary", "parentId": null, "docRoot": "public_html", "redirect": null, "php": {"version": "8.2"}},
+                {"id": "d2", "name": "shop.test", "kind": "addon", "parentId": "d1", "docRoot": "/home/bob/shop", "redirect": null, "php": {"version": "8.1"}},
                 {"id": "d3", "name": "old.test", "kind": "addon", "parentId": "d1", "docRoot": null, "redirect": {"to": "https://example.test/"}}]})))
         .answer(&["xwhmapi", "GET", "/api/accounts/webuser"], &data(json!({
             "account": {"id": "a2", "username": "webuser", "ownerId": "r1", "shell": "none", "planId": null}, "domains": []})))
@@ -374,7 +385,7 @@ fn xpanel_server() -> Fixture {
             stdout: json!({"status": 404, "error": {"code": "not_found", "message": "no such account"}}).to_string().into_bytes(),
             stderr: Vec::new(),
         })
-        .answer(&["xwhmapi", "GET", "/api/accounts/bob/ssl"], &data(json!({"certificates": [
+        .answer(&["xwhmapi", "GET", "/api/accounts/bob/certificates"], &data(json!({"certificates": [
             {"names": ["example.test", "www.example.test"], "notAfter": "2027-03-01T12:00:00Z"},
             {"names": ["*.example.test"], "notAfter": "2027-06-01T00:00:00Z"}]})))
         .answer(&["xwhmapi", "GET", "/api/service-users", "accountId=a1"], &data(json!({"serviceUsers": [
@@ -399,6 +410,7 @@ fn xpanel_server() -> Fixture {
                 return answer;
             }
             match statement {
+                "SELECT @@skip_name_resolve" => ok("0\n"),
                 s if s.contains("FROM mysql.user") => ok(row("bob_wp", "localhost", "mysql_native_password") + &row("bob_ro", "localhost", "mysql_native_password")),
                 "SHOW GRANTS FOR 'bob_wp'@'localhost'" => ok("GRANT USAGE ON *.* TO `bob_wp`@`localhost`\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`\nGRANT SELECT, INSERT ON `bob\\_shop`.* TO `bob_wp`@`localhost`\n"),
                 "SHOW GRANTS FOR 'bob_ro'@'localhost'" => ok("GRANT USAGE ON *.* TO `bob_ro`@`localhost`\nGRANT SELECT ON `bob\\_shop`.* TO `bob_ro`@`localhost`\n"),
@@ -452,6 +464,8 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         ("bob", "domain", "shop.test", C),
         ("bob", "domain", "old.test", S),
         ("bob", "domain", "gone.test", N),
+        ("bob", "php", "example.test", S),
+        ("bob", "php", "shop.test", C),
         ("gone", "domain", "gone-site.test", N),
         ("bob", "mailbox", "info@example.test", S),
         ("bob", "mailbox", "sales@example.test", N),
@@ -469,6 +483,8 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         ("bob", "database-user", "bob_wp@localhost", S),
         ("bob", "database-user", "bob-ro@localhost", C),
         ("bob", "database-user", "bob_gone@%", N),
+        ("bob", "database-user", "bob_wp@127.0.0.1", C),
+        ("bob", "grant", "bob_wp@127.0.0.1 on bob_wp", S),
         ("bob", "grant", "bob_wp@localhost on bob_wp", S),
         ("bob", "grant", "bob_wp@localhost on bob-shop", C),
         ("bob", "grant", "bob-ro@localhost on bob_old", N),
@@ -525,6 +541,11 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         (sales.source.as_deref(), sales.xpanel.as_deref()),
         (Some("5 messages"), Some("2 messages"))
     );
+    let php = row("bob", "php", "shop.test");
+    assert_eq!(
+        php.note.as_deref(),
+        Some("PHP 5.6 is not installed here; the site runs on PHP 8.1")
+    );
     let renamed = row("bob", "database", "bob-shop");
     assert_eq!(renamed.xpanel.as_deref(), Some("bob_shop"));
     let grant = row("bob", "grant", "bob_wp@localhost on bob_wp");
@@ -570,12 +591,8 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         .filter(|r| is_critical(r))
         .map(|r| (r.kind.as_str(), r.subject.as_str()))
         .collect();
-    assert!(critical.contains(&("limit", "MAXFTP")));
-    assert!(
-        !critical.contains(&("limit", "MAXLST")),
-        "a limit xPanel has no field for is named, not failed"
-    );
     for kind in [
+        "limit",
         "feature",
         "forwarder",
         "ftp",
@@ -623,22 +640,39 @@ fn probed_server(fx: &mut Fixture, xpanel: bool) {
     fx.answer(&["hostname", "-I"], "192.0.2.10 2001:db8::10\n")
         .answer_with(&["curl"], |args, _| {
             let url = args.last().map(String::as_str).unwrap_or("");
+            let resolve_tls = args.iter().find(|a| a.contains(":443:")).cloned().unwrap_or_default();
             let resolve = args.iter().filter(|a| a.contains(":80:")).cloned().collect::<Vec<_>>().join(" ");
             match url {
                 "http://example.test/" if resolve.ends_with("127.0.0.1") => ok("301 after 1 redirects"),
                 "http://example.test/" => ok("000 after 0 redirects"),
+                "https://example.test/" if resolve_tls.ends_with("127.0.0.1") => ok("200 after 0 redirects"),
                 "http://blog.example.test/" => ok("200 after 0 redirects"),
+                "http://127.0.0.1:12087/api/health" => ok("{\"ok\":false}\n503"),
+                u if u.starts_with("http://127.0.0.1:12") => ok("{\"ok\":true}\n200"),
                 u if u.starts_with("https://192.0.2.10:2083/") => ok("{\"ok\": true}\n200"),
-                u if u.starts_with("https://192.0.2.10:2087/") => ok("{\"ok\":false}\n503"),
                 u if u.starts_with("https://") => ok("\n000"),
                 "smtp://192.0.2.10:25/" => Output { status: 0, stdout: Vec::new(), stderr: b"* Connected\n< 220 host ESMTP ready\n".to_vec() },
                 _ => Output { status: 7, stdout: Vec::new(), stderr: b"* Failed to connect\n".to_vec() },
             }
         })
-        .answer(&["openssl", "s_client"], "-----BEGIN CERTIFICATE-----\nnot a real one\n-----END CERTIFICATE-----\n")
-        .answer_with(&["openssl", "x509"], |_, input| {
-            let given = input.is_some_and(|i| i.starts_with(b"-----BEGIN"));
-            assert!(given, "the certificate s_client gave is read");
+        .answer_with(&["openssl", "s_client"], |args, _| match arg_after(args, "-servername") {
+            // other.test is served on the loopback address only, and its certificate expired.
+            Some("other.test") if args.iter().any(|a| a == "192.0.2.10:443") => failed(),
+            Some("other.test") => ok("-----BEGIN CERTIFICATE-----\nan expired one\n-----END CERTIFICATE-----\n"),
+            Some("unknown.invalid") => ok("session 1\n-----BEGIN CERTIFICATE-----\nthe panel's own\n-----END CERTIFICATE-----\n"),
+            _ => ok("-----BEGIN CERTIFICATE-----\nnot a real one\n-----END CERTIFICATE-----\n"),
+        })
+        .answer_with(&["openssl", "x509"], |args, input| {
+            let given = input.unwrap_or_default();
+            assert!(given.starts_with(b"-----BEGIN"), "the certificate s_client gave is read");
+            let expired = String::from_utf8_lossy(given).contains("expired");
+            if args.iter().any(|a| a == "-fingerprint") {
+                return ok(if expired {
+                    "sha256 Fingerprint=EE:01\nnotAfter=Mar  1 12:00:00 2020 GMT\n"
+                } else {
+                    "sha256 Fingerprint=AB:12\nnotAfter=Mar  1 12:00:00 2099 GMT\n"
+                });
+            }
             ok("X509v3 Subject Alternative Name: \n    DNS:*.example.test, DNS:example.test\nnotAfter=Mar  1 12:00:00 2099 GMT\n")
         })
         .answer_with(&["dig", "+short", "SOA"], |args, _| {
@@ -720,12 +754,12 @@ fn probed_plan() -> Plan {
     bob.certificates = vec![
         Certificate {
             domain: "example.test".to_owned(),
-            path: PathBuf::new(),
+            path: None,
             not_after: None,
         },
         Certificate {
             domain: "other.test".to_owned(),
-            path: PathBuf::new(),
+            path: None,
             not_after: None,
         },
     ];
@@ -826,10 +860,184 @@ fn before_the_cutover_each_site_mailbox_and_database_is_probed_as_the_old_panel_
         !before.iter().any(|c| c.subject == "bob_pg"),
         "PostgreSQL is not counted through MariaDB"
     );
+    let served = find(&before, "certificate", "example.test");
+    assert_eq!(
+        (served.before.as_deref(), served.critical),
+        (Some("sha256 AB:12 until Mar  1 12:00:00 2099 GMT"), true)
+    );
+    let expired = find(&before, "certificate", "other.test");
+    assert_eq!(
+        (expired.before.as_deref(), expired.critical),
+        (Some("sha256 EE:01 until Mar  1 12:00:00 2020 GMT"), false),
+        "asked on each address in turn; one that had expired served no site"
+    );
     assert!(!before.iter().any(|c| matches!(
         c.kind.as_str(),
         "portal" | "tls" | "grant" | "dns" | "smtp" | "imap" | "mail-user"
     )));
+}
+
+#[test]
+fn the_certificate_each_site_served_is_compared_by_its_fingerprint() {
+    let mut fx = Fixture::new();
+    fx.file("/usr/bin/mariadb", "");
+    probed_server(&mut fx, false);
+    let before = probe(&fx, &probed_plan(), Pass::Before).expect("probe");
+    let served = |answer: Option<&str>| -> Vec<Check> {
+        before
+            .iter()
+            .map(|c| Check {
+                before: None,
+                after: match (c.kind.as_str(), answer) {
+                    ("certificate", Some(a)) => Some(a.to_owned()),
+                    _ => c.before.clone(),
+                },
+                ..c.clone()
+            })
+            .collect()
+    };
+    let same = compare(Pass::After, &before, served(None));
+    let kept = find(&same, "certificate", "example.test");
+    assert_eq!((kept.state, kept.critical), (CheckState::Passed, true));
+    let other = compare(
+        Pass::After,
+        &before,
+        served(Some("sha256 CD:34 until Mar  1 12:00:00 2099 GMT")),
+    );
+    let changed = find(&other, "certificate", "example.test");
+    assert_eq!(
+        (changed.state, changed.critical),
+        (CheckState::Failed, true),
+        "another certificate than the site served fails the run"
+    );
+    let expired = find(&other, "certificate", "other.test");
+    assert_eq!(
+        (expired.state, expired.critical),
+        (CheckState::Failed, false),
+        "one that had expired is named, not failed"
+    );
+}
+
+#[test]
+fn the_panel_s_default_certificate_is_no_site_s_own_though_it_names_one() {
+    for (default, own) in [("not a real one", false), ("the panel's own", true)] {
+        let mut fx = Fixture::new();
+        fx.file("/usr/bin/mariadb", "");
+        fx.answer_with(
+            &[
+                "openssl",
+                "s_client",
+                "-connect",
+                "192.0.2.10:443",
+                "-servername",
+                "unknown.invalid",
+            ],
+            move |_, _| {
+                ok(format!(
+                    "session 2\n-----BEGIN CERTIFICATE-----\n{default}\n-----END CERTIFICATE-----\n"
+                ))
+            },
+        );
+        probed_server(&mut fx, false);
+        let before = probe(&fx, &probed_plan(), Pass::Before).expect("probe");
+        // No certificate of the account is blog.example.test's; example.test has its own.
+        assert_eq!(
+            find(&before, "https", "blog.example.test").critical,
+            own,
+            "{default}"
+        );
+        assert!(find(&before, "https", "example.test").critical);
+    }
+}
+
+#[test]
+fn a_notice_is_a_missing_item_s_only_when_it_names_the_item_itself() {
+    let expired = "web/a.test/hestia/a.test.crt has expired; AutoSSL issues one";
+    for (text, subject, named) in [
+        (
+            "the autoresponder of info@a.test is not imported",
+            "a.test",
+            false,
+        ),
+        (
+            "the autoresponder of info@a.test is not imported",
+            "info@a.test",
+            true,
+        ),
+        ("blog.a.test, b.test get a new DKIM key", "a.test", false),
+        ("blog.a.test, b.test get a new DKIM key", "B.test", true),
+        ("no certificate names a.test: HTTPS answers", "a.test", true),
+        ("a.test.example is the main domain", "a.test", false),
+        ("the main domain is a.test.", "a.test", true),
+        (expired, "a.test", true),
+    ] {
+        assert_eq!(names(text, subject), named, "{subject} in {text}");
+    }
+}
+
+#[test]
+fn a_worse_https_answer_fails_only_where_a_certificate_named_the_site() {
+    let mut fx = Fixture::new();
+    fx.file("/usr/bin/mariadb", "");
+    probed_server(&mut fx, false);
+    let before = probe(&fx, &probed_plan(), Pass::Before).expect("probe");
+    let own = find(&before, "https", "example.test");
+    assert_eq!(
+        (own.before.as_deref(), own.critical),
+        (Some("200 after 0 redirects"), true)
+    );
+
+    let https = |subject: &str, critical: bool, before: Option<&str>, after: Option<&str>| Check {
+        kind: "https".to_owned(),
+        subject: subject.to_owned(),
+        state: CheckState::Passed,
+        critical,
+        before: before.map(str::to_owned),
+        after: after.map(str::to_owned),
+        detail: None,
+    };
+    let was = Some("301 after 0 redirects");
+    let before = vec![
+        https("own.test", true, was, None),
+        https("moved.test", true, was, None),
+        https("default.test", false, was, None),
+    ];
+    let now = vec![
+        https("own.test", false, None, Some("404 after 0 redirects")),
+        https("moved.test", false, None, Some("200 after 0 redirects")),
+        https("default.test", false, None, Some("404 after 0 redirects")),
+    ];
+    let again = compare(Pass::BeforeAgain, &before, now.clone());
+    for (site, state) in [
+        ("own.test", CheckState::Failed),
+        ("moved.test", CheckState::Passed),
+        ("default.test", CheckState::Failed),
+    ] {
+        let c = find(&again, "https", site);
+        assert_eq!(
+            (c.state, c.critical),
+            (state, true),
+            "{site} after a rollback"
+        );
+    }
+    let compared = compare(Pass::After, &before, now);
+    let own = find(&compared, "https", "own.test");
+    assert_eq!((own.state, own.critical), (CheckState::Failed, true));
+    assert_eq!(
+        find(&compared, "https", "moved.test").state,
+        CheckState::Passed
+    );
+    let default = find(&compared, "https", "default.test");
+    assert_eq!(
+        (default.state, default.critical),
+        (CheckState::Passed, false)
+    );
+    assert_eq!(
+        default.detail.as_deref(),
+        Some(
+            "301 after 0 redirects before, 404 after 0 redirects now: no certificate names this domain until AutoSSL issues one"
+        )
+    );
 }
 
 #[test]
@@ -891,13 +1099,24 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
     assert_eq!(find(&after, "site", "down.test").state, CheckState::Failed);
     let portal = find(&after, "portal", "xPanel on 2083");
     assert_eq!((portal.state, portal.critical), (CheckState::Passed, true));
+    assert_eq!(portal.detail, None);
+    let refused = find(&after, "portal", "xWHM on 2087");
     assert_eq!(
-        find(&after, "portal", "xWHM on 2087").state,
-        CheckState::Failed
+        (refused.state, refused.detail.as_deref()),
+        (
+            CheckState::Failed,
+            Some("http://127.0.0.1:12087/api/health answered 503")
+        )
     );
-    assert_eq!(
-        find(&after, "portal", "xMail on 2096").state,
-        CheckState::Failed
+    // No management certificate yet: the portal runs, and the row names its closed port.
+    let closed = find(&after, "portal", "xMail on 2096");
+    assert_eq!(closed.state, CheckState::Passed);
+    assert!(
+        closed
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("public port 2096 opens once the management certificate is set")
     );
     let tls = find(&after, "tls", "example.test");
     assert_eq!((tls.state, tls.critical), (CheckState::Passed, false));
@@ -994,7 +1213,7 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
             detail: None,
         },
     ];
-    let compared = compare(&before, &after);
+    let compared = compare(Pass::After, &before, after);
     assert_eq!(
         find(&compared, "site", "example.test").state,
         CheckState::Passed
@@ -1038,10 +1257,117 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
         CheckState::Passed,
         "checks of xPanel alone are kept"
     );
-    assert!(
-        !compared.iter().any(|c| c.subject == "blog.example.test"),
-        "a site not probed before is not compared"
-    );
+}
+
+#[test]
+fn an_address_is_a_name_of_its_own_where_the_database_server_looks_none_up() {
+    assert_eq!(host_here("127.0.0.1", true), "localhost");
+    assert_eq!(host_here("127.0.0.1", false), "127.0.0.1");
+    assert_eq!(host_here("192.0.2.7", true), "192.0.2.7");
+}
+
+#[test]
+fn what_visitors_write_during_a_run_fails_nothing_and_what_is_lost_does() {
+    use CheckState::{Failed, Passed};
+    // Kind, before, now, then the state and whether it is critical: after the cutover, and after
+    // a rollback.
+    for (kind, was, is, after, again) in [
+        // A site stores a cache entry, a letter arrives.
+        (
+            "database",
+            "12 tables, 233 rows",
+            "12 tables, 235 rows",
+            (Passed, true),
+            (Passed, true),
+        ),
+        (
+            "mailbox",
+            "2 messages",
+            "3 messages",
+            (Passed, true),
+            (Passed, true),
+        ),
+        // A cache entry expires, a mail program takes a letter away.
+        (
+            "database",
+            "12 tables, 233 rows",
+            "12 tables, 231 rows",
+            (Failed, false),
+            (Failed, false),
+        ),
+        (
+            "mailbox",
+            "3 messages",
+            "2 messages",
+            (Failed, false),
+            (Failed, false),
+        ),
+        (
+            "database",
+            "12 tables, 233 rows",
+            "11 tables, 240 rows",
+            (Failed, true),
+            (Failed, true),
+        ),
+        (
+            "database",
+            "12 tables, 233 rows",
+            "12 tables, 0 rows",
+            (Failed, true),
+            (Failed, true),
+        ),
+        (
+            "mailbox",
+            "2 messages",
+            "0 messages",
+            (Failed, true),
+            (Failed, true),
+        ),
+        // No certificate yet, so no redirect to HTTPS.
+        (
+            "site",
+            "200 after 1 redirects",
+            "200 after 0 redirects",
+            (Failed, false),
+            (Failed, true),
+        ),
+        (
+            "site",
+            "200 after 0 redirects",
+            "404 after 0 redirects",
+            (Failed, true),
+            (Failed, true),
+        ),
+        (
+            "backup",
+            "1 archives",
+            "2 archives",
+            (Failed, true),
+            (Failed, true),
+        ),
+    ] {
+        let one = |before: Option<&str>, after: Option<&str>| {
+            check(
+                kind,
+                "it",
+                Passed,
+                true,
+                before.map(str::to_owned),
+                after.map(str::to_owned),
+                None,
+            )
+        };
+        for (pass, want) in [(Pass::After, after), (Pass::BeforeAgain, again)] {
+            let got = compare(pass, &[one(Some(was), None)], vec![one(None, Some(is))]);
+            assert_eq!(
+                (got[0].state, got[0].critical),
+                want,
+                "{kind}: {was} then {is}, {pass:?}"
+            );
+            let said = format!("{was} before, {is} now");
+            assert_eq!(got[0].detail.as_deref(), Some(said.as_str()));
+        }
+    }
 }
 
 #[test]
@@ -1127,6 +1453,77 @@ fn webmail_account() -> Account {
     bob
 }
 
+/// cPanel's default inbox (`~/mail`) holds the other mailboxes' folders beside its own.
+#[test]
+fn a_mailbox_counts_its_own_messages_and_folders_only() {
+    let fx = Fixture::new();
+    fx.file("/home/bob/mail/new/1", "")
+        .file("/home/bob/mail/.Sent/cur/2", "")
+        .file("/home/bob/mail/.Sent/tmp/3", "")
+        .file("/home/bob/mail/example.test/info/cur/4", "");
+    let count = |dir: &str| count_messages(&fx.path(Path::new(dir)));
+    assert_eq!(count("/home/bob/mail"), Some(2));
+    assert_eq!(count("/home/bob/mail/example.test/info"), Some(1));
+    assert_eq!(count("/home/bob/mail/gone"), None);
+}
+
+#[test]
+fn calendars_that_hold_nothing_are_not_compared() {
+    let fx = Fixture::new();
+    fx.file("/home/bob/.caldav/bob/.metadata", "");
+    let plan = plan_of(vec![webmail_account()], Vec::new());
+    let before = probe(&fx, &plan, Pass::Before).expect("probe");
+    assert!(!before.iter().any(|c| c.kind == "dav"), "{before:?}");
+}
+
+/// A module that went with the old panel's packages refuses every login that needs it.
+#[test]
+fn a_login_module_that_is_missing_fails_the_verification() {
+    let fx = Fixture::new();
+    fx.file("/usr/lib64/security/pam_unix.so", "").file(
+        "/etc/pam.d/system-auth",
+        "# auth required pam_old.so\nauth required pam_unix.so\n-auth required pam_print.so\nauth sufficient pam_sss.so\n",
+    );
+    assert_eq!(login(&fx).state, CheckState::Passed);
+    fx.file("/etc/pam.d/sshd", "auth\trequired\tpam_hulk.so\n");
+    let check = login(&fx);
+    assert_eq!((check.state, check.critical), (CheckState::Failed, true));
+    let detail = check.detail.unwrap_or_default();
+    assert!(
+        detail.contains("pam_hulk.so of /etc/pam.d/sshd"),
+        "{detail}"
+    );
+}
+
+/// Settings the old panel left in Postfix refuse every message with a passing error (451).
+#[test]
+fn a_mail_domain_whose_mail_is_refused_fails_the_verification() {
+    let mut fx = Fixture::new();
+    fx.answer_with(&["curl"], |argv, _| {
+        let code = match argv[5].as_str() {
+            "info@a.test" => return Output::default(),
+            "info@b.test" => 451,
+            _ => 502,
+        };
+        Output {
+            status: 56,
+            stdout: Vec::new(),
+            stderr: format!("curl: (56) Command failed: {code}\n").into_bytes(),
+        }
+    });
+    assert_eq!(
+        receives(&fx, "info@a.test").unwrap().state,
+        CheckState::Passed
+    );
+    let refused = receives(&fx, "info@b.test").unwrap();
+    assert_eq!(
+        (refused.state, refused.critical),
+        (CheckState::Failed, true)
+    );
+    assert!(refused.detail.unwrap().ends_with("451"));
+    assert!(receives(&fx, "info@c.test").is_none(), "not asked");
+}
+
 /// Before the cutover a mailbox's contacts are those of every store the old panel keeps them
 /// in, and the account's calendars and contacts those of its `~/.caldav` and its webmail.
 #[test]
@@ -1166,6 +1563,12 @@ fn before_the_cutover_webmail_and_dav_count_every_store_the_old_panel_keeps() {
         });
     let plan = plan_of(vec![webmail_account()], Vec::new());
     let before = probe(&fx, &plan, Pass::Before).expect("probe");
+    let again = probe(&fx, &plan, Pass::BeforeAgain).expect("probe");
+    let again = compare(Pass::BeforeAgain, &before, again);
+    assert!(
+        again.iter().all(|c| c.state != CheckState::Failed),
+        "a rollback finds every store again: {again:?}"
+    );
     let answer = |kind, subject| find(&before, kind, subject).before.as_deref();
     assert_eq!(
         answer("webmail", "info@example.test"),
@@ -1340,5 +1743,20 @@ fn after_the_cutover_dav_counts_radicale_and_the_mapping_names_each_store() {
             ),
         ],
         "no address book loses nothing when there were no contacts"
+    );
+}
+
+#[test]
+fn an_api_that_refuses_every_change_is_not_healthy() {
+    let read = |answer: &'static str| {
+        let mut host = Fixture::new();
+        host.answer_with(&["curl"], move |_, _| ok(answer));
+        health(&host, "http://127.0.0.1:12083/api/health")
+    };
+    assert_eq!(read("{\"ok\":true}\n200"), Some(("200".to_owned(), true)));
+    let quarantined = "{\"ok\":true,\"lifecycle\":\"quarantined\",\"writable\":false}\n200";
+    assert_eq!(
+        read(quarantined),
+        Some(("200, quarantined".to_owned(), false))
     );
 }

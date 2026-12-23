@@ -126,14 +126,15 @@ pub trait Parts {
     /// The mapping report, read from xPanel's saved state and the servers after the cutover.
     fn mapping(&self, host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>>;
 
-    /// Installs xPanel with the operator's installer options and the roles the plan names.
+    /// Installs xPanel with the operator's installer options and the roles the plan names. Returns
+    /// what the installer went on without.
     fn install(
         &self,
         host: &dyn Host,
         run: &RunCtx,
         plan: &Plan,
         installer_args: &[String],
-    ) -> Result<()>;
+    ) -> Result<Vec<Notice>>;
 
     /// The changes adopting `account` makes, in order, changing nothing outside the run's work
     /// folder. Called once per account; the journal keeps the list.
@@ -144,6 +145,11 @@ pub trait Parts {
         plan: &Plan,
         account: &Account,
     ) -> Result<AdoptionList>;
+
+    /// Puts every account of the plan, its adoption decided, into a throw-away xPanel state
+    /// through the import [`Parts::state`] makes. A refusal is an error, while the old panel
+    /// still serves.
+    fn rehearse(&self, host: &dyn Host, run: &RunCtx, plan: &Plan) -> Result<()>;
 
     /// Makes one of the changes [`Parts::adoption`] listed.
     fn adopt(
@@ -157,6 +163,16 @@ pub trait Parts {
 
     /// Puts back a change whose undo is `Undo::Adoption`, as far as it was made.
     fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()>;
+
+    /// Compiles xPanel's configuration from its state and applies it, once xPanel's units run
+    /// (section 10, O14): the web servers get their base files, and the agent starts each server
+    /// it configured. A refusal is an error.
+    fn compile(&self, host: &dyn Host) -> Result<()>;
+
+    /// Saves xPanel's server settings from what the plan read of the old panel, with the engine
+    /// the installer options name, once xPanel's API runs and before the first compile: the web
+    /// servers' base files come from them. A refusal is an error.
+    fn settings(&self, host: &dyn Host, plan: &Plan, installer_args: &[String]) -> Result<()>;
 
     /// Puts the adopted `account` into xPanel's state through the import, with the uid and home
     /// its adoption gave it and without restoring anything. Returns the import's mapping rows,

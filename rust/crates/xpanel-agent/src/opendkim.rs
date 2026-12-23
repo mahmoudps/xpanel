@@ -371,7 +371,8 @@ pub async fn ensure_signing(executor: &LinuxHostExecutor, domains: &[String]) ->
     let verb = if conf_written && socket_changed {
         Some("restart")
     } else if changed || conf_written {
-        Some("reload")
+        // One that is stopped cannot be reloaded, and would sign nothing.
+        Some("reload-or-restart")
     } else {
         None
     };

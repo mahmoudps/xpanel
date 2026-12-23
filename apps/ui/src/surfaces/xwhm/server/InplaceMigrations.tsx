@@ -80,6 +80,13 @@ export interface InplaceMapping {
   readonly note: string | null
 }
 
+/** What a run went on without, or gave a default. */
+export interface InplaceWarning {
+  readonly code: string
+  readonly message: string
+  readonly subject: string | null
+}
+
 interface Gate {
   readonly possible: boolean
   readonly reason: string | null
@@ -87,6 +94,7 @@ interface Gate {
 
 export interface InplaceRunDetail {
   readonly run: InplaceRunSummary
+  readonly warnings: readonly InplaceWarning[]
   readonly steps: readonly InplaceStep[]
   readonly checks: readonly InplaceCheck[]
   readonly mapping: readonly InplaceMapping[]
@@ -101,6 +109,7 @@ export interface InplaceRemoval {
   readonly package?: string
   readonly unit?: string
   readonly database?: string
+  readonly user?: string
 }
 
 /** A cleanup's dry run: the run as it stands and what the cleanup would remove. */
@@ -147,6 +156,7 @@ const KINDS: Record<string, string> = {
   autoresponder: 'xwhmServer.inplaceMigrations.kinds.autoresponder',
   database: 'xwhmServer.inplaceMigrations.kinds.database',
   'database-user': 'xwhmServer.inplaceMigrations.kinds.databaseUser',
+  'remote-access': 'xwhmServer.inplaceMigrations.kinds.remoteAccess',
   grant: 'xwhmServer.inplaceMigrations.kinds.grant',
   ftp: 'xwhmServer.inplaceMigrations.kinds.ftp',
   cron: 'xwhmServer.inplaceMigrations.kinds.cron',
@@ -159,6 +169,9 @@ const KINDS: Record<string, string> = {
   smtp: 'xwhmServer.inplaceMigrations.kinds.smtp',
   imap: 'xwhmServer.inplaceMigrations.kinds.imap',
   cleanup: 'xwhmServer.inplaceMigrations.kinds.cleanup',
+  login: 'xwhmServer.inplaceMigrations.kinds.login',
+  'mail-accepted': 'xwhmServer.inplaceMigrations.kinds.mailAccepted',
+  service: 'xwhmServer.inplaceMigrations.kinds.service',
 }
 
 export function panelLabel(locale: LocaleCode, panel: string): string {
@@ -213,7 +226,7 @@ export function filterMapping(rows: readonly InplaceMapping[], filter: MappingFi
     && (!filter.state || row.state === filter.state))
 }
 
-const removalTarget = (item: InplaceRemoval) => item.path ?? item.package ?? item.unit ?? item.database ?? ''
+const removalTarget = (item: InplaceRemoval) => item.path ?? item.package ?? item.unit ?? item.database ?? item.user ?? ''
 
 /** The toast a finished verification, rollback or cleanup job ends with. */
 export function jobOutcome(locale: LocaleCode, action: InplaceAction, job: Pick<JobView, 'status' | 'error'>): ToastInput {
@@ -419,6 +432,29 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
   )
 }
 
+function WarningsTable({ locale, warnings }: { readonly locale: LocaleCode; readonly warnings: readonly InplaceWarning[] }) {
+  const rows = warnings.map((warning, index) => ({ warning, key: `${index}` }))
+  const columns: DataTableColumn<{ warning: InplaceWarning; key: string }>[] = [
+    {
+      id: 'warning',
+      header: translate(locale, 'xwhmServer.inplaceMigrations.warning'),
+      cell: ({ warning }) => <span dir="auto" className="wrap-anywhere">{warning.message}</span>,
+      mobileRole: 'primary',
+    },
+  ]
+  return (
+    <DataTable
+      rows={rows}
+      columns={columns}
+      getRowId={entry => entry.key}
+      getRowLabel={entry => entry.warning.message}
+      searchable={rows.length > 10}
+      searchMatcher={({ warning }, q) => warning.message.toLowerCase().includes(q)}
+      emptyTitle={translate(locale, 'xwhmServer.inplaceMigrations.noWarnings')}
+    />
+  )
+}
+
 function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly steps: readonly InplaceStep[] }) {
   const columns: DataTableColumn<InplaceStep>[] = [
     { id: 'seq', header: '#', numeric: true, cell: step => step.seq, sortValue: step => step.seq },
@@ -570,6 +606,11 @@ export function InplaceRunView(props: InplaceRunViewProps) {
               value: 'mapping',
               label: translate(locale, 'xwhmServer.inplaceMigrations.accountMappingMappingcount', { mappingCount: formatCount(detail.mapping.length, locale) }),
               content: <MappingReport locale={locale} rows={detail.mapping} />,
+            },
+            {
+              value: 'warnings',
+              label: translate(locale, 'xwhmServer.inplaceMigrations.warningsWarningscount', { warningsCount: formatCount(detail.warnings.length, locale) }),
+              content: <WarningsTable locale={locale} warnings={detail.warnings} />,
             },
             {
               value: 'checks',

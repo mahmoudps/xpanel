@@ -1,30 +1,31 @@
 //! Cleanup (section 18.3, phase 5): once a run is verified, removes the quarantined panel, the
 //! package cache, the old panel's package sources, its lines in root's schedule, its unit files,
-//! its own databases and the emptied mail stores. It never removes a backup archive, MariaDB's
-//! package source, an account's database, a mail store that still holds a message, or a panel
-//! database whose customers' rows are not carried: it lists what it keeps. Every removal is checked
-//! against what the migration keeps before any is made; the final checks decide whether the run is
-//! `cleaned`.
+//! its own databases, the emptied mail stores and its system users. It never removes a backup
+//! archive, MariaDB's package source, an account's database, a mail store that still holds a
+//! message, a folder something is mounted below, or a panel database whose customers' rows are not
+//! carried: it lists what it keeps. Every removal is checked against what the migration keeps
+//! before any is made; the final checks decide whether the run is `cleaned`.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use super::machine::{Engine, Planner};
 use super::model::{Host, Mapping, MappingState, Pass, Phase, Plan, Retired, RunState, Undo};
+use super::panels::{mounts, passwd, valid_user};
 use super::parts::RunCtx;
 use super::snapshot::PACKAGES;
 use super::system::{
-    ROOT_CRONTABS, START_SERVERS, START_SITES, UNIT_FOLDERS, XPANEL_START, exists, expand, guard,
-    ident, is_database_server_source, run_ok, sql, valid_database, valid_unit, walk,
+    Packager, ROOT_CRONTABS, START_SERVERS, START_SITES, UNIT_FOLDERS, XPANEL_START, exists, guard,
+    ident, replace_file, run, run_ok, sql, valid_database, valid_unit, walk,
 };
 use crate::error::{LifecycleError, Result};
 
 /// One thing the cleanup removes, or keeps with its `reason`. `kind` is `unit`, `cron-lines`,
-/// `package-source`, `database`, `package-cache`, `stage-files`, `quarantine`, `mail-root` or
-/// `backup`; one of `path`, `unit` and `database` names it.
+/// `database`, `package-cache`, `stage-files`, `quarantine`, `mail-root`,
+/// `deferred`, `user` or `backup`; one of `path`, `unit`, `database` and `user` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removal {
@@ -35,6 +36,8 @@ pub struct Removal {
     pub unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
 }
@@ -53,6 +56,18 @@ impl Removal {
             path: Some(path),
             unit: None,
             database: None,
+            user: None,
+            reason: None,
+        }
+    }
+
+    fn user(name: String) -> Self {
+        Removal {
+            kind: "user",
+            path: None,
+            unit: None,
+            database: None,
+            user: Some(name),
             reason: None,
         }
     }
@@ -63,6 +78,7 @@ impl Removal {
             path: None,
             unit: None,
             database: Some(name),
+            user: None,
             reason: None,
         }
     }
@@ -80,11 +96,13 @@ impl Removal {
             .map(|p| p.display().to_string())
             .or_else(|| self.unit.clone())
             .or_else(|| self.database.clone())
+            .or_else(|| self.user.clone())
             .unwrap_or_default()
     }
 }
 
-/// The files that still define a unit: its own and its links in `*.wants` folders.
+/// The files that still define a unit: its own and its links in the `*.wants` and `*.requires`
+/// folders.
 fn unit_files(host: &dyn Host, unit: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = UNIT_FOLDERS
         .iter()
@@ -95,7 +113,8 @@ fn unit_files(host: &dyn Host, unit: &str) -> Vec<PathBuf> {
     if let Ok(entries) = fs::read_dir(host.path(etc)) {
         for e in entries.flatten() {
             let name = e.file_name();
-            if name.to_string_lossy().ends_with(".wants") {
+            let folder = name.to_string_lossy();
+            if folder.ends_with(".wants") || folder.ends_with(".requires") {
                 let link = etc.join(&name).join(unit);
                 if exists(host, &link) {
                     files.push(link);
@@ -157,8 +176,8 @@ pub fn removals(
     for u in facts
         .monitor_units
         .iter()
-        .chain(facts.units)
         .copied()
+        .chain(facts.named_units())
         .chain(plan.retired.units.iter().map(String::as_str))
     {
         // The servers xPanel runs now keep their units, whoever installed them first.
@@ -175,6 +194,7 @@ pub fn removals(
                 path: None,
                 unit: Some(unit),
                 database: None,
+                user: None,
                 reason: None,
             });
         }
@@ -187,23 +207,6 @@ pub fn removals(
             list.push(Removal::path("cron-lines", path.to_path_buf()));
         }
     }
-    let mut sources = Vec::new();
-    for s in plan
-        .retired
-        .package_sources
-        .iter()
-        .cloned()
-        .chain(facts.package_sources.iter().map(PathBuf::from))
-    {
-        sources.extend(expand(host, &s)?);
-    }
-    sources.sort();
-    sources.dedup();
-    list.extend(
-        sources
-            .into_iter()
-            .map(|p| Removal::path("package-source", p)),
-    );
     let mut databases: Vec<String> = Vec::new();
     for d in plan
         .retired
@@ -271,6 +274,32 @@ pub fn removals(
             None => lists.removals.push(item),
         }
     }
+    // Last: the schedules and folders of these users are gone by then.
+    let present = passwd(host);
+    let named = match planner.packager()? {
+        // dpkg refuses every package while a file setting names a user that is not there.
+        Packager::Apt => {
+            String::from_utf8_lossy(&run(host, &["dpkg-statoverride", "--list"])?.stdout)
+                .into_owned()
+        }
+        Packager::Dnf => String::new(),
+    };
+    for user in &plan.retired.system_users {
+        if !present.contains_key(user) {
+            continue;
+        }
+        let item = Removal::user(user.clone());
+        if named
+            .lines()
+            .any(|l| l.split(' ').take(2).any(|n| n == user))
+        {
+            lists
+                .kept
+                .push(item.kept("a file setting of the package manager names it"));
+        } else {
+            lists.removals.push(item);
+        }
+    }
     Ok(lists)
 }
 
@@ -320,15 +349,6 @@ fn check(planner: &Planner<'_>, list: &[Removal]) -> Result<()> {
     for r in list {
         if let Some(path) = &r.path {
             guard(path, &protected)?;
-            if r.kind == "package-source" && is_database_server_source(host, path) {
-                return Err(LifecycleError::prerequisite(
-                    "INPLACE_PROTECTED_SOURCE",
-                    format!(
-                        "{} is the database server's package source, which the server keeps",
-                        path.display()
-                    ),
-                ));
-            }
         }
         if let Some(unit) = &r.unit {
             for f in unit_files(planner.host, unit) {
@@ -343,12 +363,39 @@ fn check(planner: &Planner<'_>, list: &[Removal]) -> Result<()> {
                 format!("the database {db} is not the old panel's own"),
             ));
         }
+        if let Some(user) = &r.user
+            && (!valid_user(user)
+                || planner
+                    .plan
+                    .inventory
+                    .accounts
+                    .iter()
+                    .any(|a| &a.user == user))
+        {
+            return Err(LifecycleError::prerequisite(
+                "INPLACE_PROTECTED_USER",
+                format!("the user {user} is not the old panel's own"),
+            ));
+        }
     }
     Ok(())
 }
 
-/// The first folder below `real` that is on another filesystem.
-fn mount_below(real: &Path) -> Result<Option<PathBuf>> {
+/// The first folder below `real` that something is mounted on. A bind mount has its source's
+/// filesystem (a home in one of the old panel's jails), so the kernel's list is asked first.
+fn mount_below(host: &dyn Host, real: &Path) -> Result<Option<PathBuf>> {
+    let all = mounts(host);
+    if all.is_empty() {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_MOUNTS_UNKNOWN",
+            "the list of mounted folders (/proc/mounts) cannot be read",
+        ));
+    }
+    let there = fs::canonicalize(real)
+        .map_err(LifecycleError::io_with(format!("read {}", real.display())))?;
+    if let Some(m) = all.into_iter().find(|m| host.path(m).starts_with(&there)) {
+        return Ok(Some(m));
+    }
     let dev = fs::symlink_metadata(real)
         .map_err(LifecycleError::io_with(format!("read {}", real.display())))?
         .dev();
@@ -382,7 +429,7 @@ fn remove_tree(host: &dyn Host, path: &Path) -> Result<()> {
             path.display()
         )));
     }
-    if mount_below(&real)?.is_some() {
+    if mount_below(host, &real)?.is_some() {
         return Err(LifecycleError::prerequisite(
             "INPLACE_MOUNT_BELOW",
             format!("something is mounted below {}", path.display()),
@@ -407,36 +454,23 @@ fn remove_cron_lines(host: &dyn Host, path: &Path, retired: &Retired) -> Result<
     if kept == text {
         return Ok(());
     }
-    let meta =
-        fs::metadata(&real).map_err(LifecycleError::io_with(format!("read {}", path.display())))?;
-    let mut temp = real.as_os_str().to_owned();
-    temp.push(".xpanel-inplace");
-    let temp = PathBuf::from(temp);
-    let context = || format!("write {}", path.display());
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(kept.as_bytes())?;
-            f.sync_all()
-        })
-        .and_then(|_| std::os::unix::fs::lchown(&temp, Some(meta.uid()), Some(meta.gid())))
-        .and_then(|_| fs::set_permissions(&temp, fs::Permissions::from_mode(meta.mode() & 0o7777)))
-        .and_then(|_| fs::rename(&temp, &real))
-        .map_err(LifecycleError::io_with(context()))
+    replace_file(host, path, &kept)
 }
 
 fn remove(engine: &Engine<'_>, r: &Removal) -> Result<()> {
     let host = engine.host;
+    if let Some(user) = &r.user {
+        // Without `-r`: such a user's home is an account's folder.
+        if passwd(host).contains_key(user) {
+            run_ok(host, &["userdel", user])?;
+        }
+        return Ok(());
+    }
     match (r.kind, &r.path, &r.unit, &r.database) {
         ("unit", _, Some(unit), _) => {
+            // `/lib` is a link to `/usr/lib`, so one file can be listed twice.
             for f in unit_files(host, unit) {
-                fs::remove_file(host.path(&f))
-                    .map_err(LifecycleError::io_with(format!("remove {}", f.display())))?;
+                remove_tree(host, &f)?;
             }
             run_ok(host, &["systemctl", "daemon-reload"]).map(|_| ())
         }

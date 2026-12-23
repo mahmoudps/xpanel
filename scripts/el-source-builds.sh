@@ -10,7 +10,7 @@ EL_MPM_ITK_MODULE="/usr/lib64/httpd/modules/mpm_itk.so"
 # 00-mpm.conf, which loads the module on prefork, comes from the OS profile configuration (apply_os_configuration).
 install_el_mpm_itk() {
   local build
-  build="$(mktemp -d)"
+  build="$(el_build_folder)"
   if ! fetch_el_source "$EL_MPM_ITK_URL" "$EL_MPM_ITK_SHA256" "$build" \
     || ! (cd "$build" && ./configure --with-apxs=/usr/bin/apxs > /dev/null && make > /dev/null); then
     rm -rf -- "$build"
@@ -29,6 +29,14 @@ EL_AWSTATS_URL="https://deb.debian.org/debian/pool/main/a/awstats/awstats_8.0.or
 EL_AWSTATS_SHA256="3ef76ff96c5398477dd8a11134e266e538a487067f6906a3ac8a38bfd11c11e0"
 EL_AWSTATS_DIR="/usr/share/awstats/wwwroot/cgi-bin"
 
+# A build runs the source's own scripts, which a server that mounts /tmp noexec refuses there.
+# A build killed halfway leaves its folder, which a later one removes: none takes an hour.
+el_build_folder() {
+  install -d -o root -g root -m 0755 -- "$EL_SOURCE_BUILD_DIR"
+  find "$EL_SOURCE_BUILD_DIR" -mindepth 1 -maxdepth 1 -type d -name '.build.*' -mmin +60 -exec rm -rf -- {} +
+  mktemp -d "$EL_SOURCE_BUILD_DIR/.build.XXXXXXXX"
+}
+
 # Nothing is unpacked before its digest matches.
 fetch_el_source() {
   curl -fsS --proto =https --max-time 120 -o "$3/source.tar.gz" "$1" \
@@ -41,7 +49,7 @@ fetch_el_source() {
 install_el_webalizer() {
   local build output cflags="-O2 -std=gnu89 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
   [[ "$OS_MAJOR" -ge 10 ]] && cflags+=" -fpermissive"
-  build="$(mktemp -d)"
+  build="$(el_build_folder)"
   # preserve.c moves its history over itself with memcpy, which corrupts it once the history is full.
   if ! fetch_el_source "$EL_WEBALIZER_URL" "$EL_WEBALIZER_SHA256" "$build" \
     || ! sed -i 's/memcpy(&hist\[0\],/memmove(\&hist[0],/' "$build/preserve.c" \
@@ -60,7 +68,7 @@ install_el_webalizer() {
 # awstats.pl is Perl, so nothing is compiled. The sed closes CVE-2025-63261, a two-argument open on a configured path.
 install_el_awstats() {
   local build
-  build="$(mktemp -d)"
+  build="$(el_build_folder)"
   if ! fetch_el_source "$EL_AWSTATS_URL" "$EL_AWSTATS_SHA256" "$build" \
     || ! sed -i 's/open( DNSFILE, "$filetoload" )/open( DNSFILE, "<", "$filetoload" )/' "$build/wwwroot/cgi-bin/awstats.pl" \
     || ! grep -qF 'open( DNSFILE, "<", "$filetoload" )' "$build/wwwroot/cgi-bin/awstats.pl"; then
@@ -86,7 +94,7 @@ EL_FTS_MODULE="/usr/lib64/dovecot/lib21_fts_xapian_plugin.so"
 # The source ships no configure script. Its settings module is empty on Dovecot 2.3, so only the plugin is installed.
 install_el_fts_xapian() {
   local build flags="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
-  build="$(mktemp -d)"
+  build="$(el_build_folder)"
   if ! fetch_el_source "$EL_FTS_URL" "$EL_FTS_SHA256" "$build" \
     || ! (cd "$build" && autoreconf -i > /dev/null && CFLAGS="$flags" CXXFLAGS="$flags" ./configure --with-dovecot=/usr/lib64/dovecot > /dev/null && make > /dev/null); then
     rm -rf -- "$build"
@@ -108,6 +116,25 @@ record_el_source_build() {
   fi
   install -d -o root -g root -m 0755 -- "$EL_SOURCE_BUILD_DIR"
   printf '%s\n' "$version" > "$EL_SOURCE_BUILD_DIR/$1"
+}
+
+# A program the server works without: a failed build leaves it out, and the install goes on and says so.
+# Its file then names no version, so the agent finds it missing and builds it again.
+optional_el_source_build() {
+  local status
+  set +e
+  (
+    set -e
+    "install_el_${1//-/_}"
+  )
+  status=$?
+  set -e
+  if ((status == 0)); then
+    record_el_source_build "$1" "${@:3}"
+  else
+    record_el_source_build "$1"
+    echo "WARNING: $2 could not be built and is left out; the server builds it again by itself." >&2
+  fi
 }
 
 # Headers behind the installed package would build the old ABI and record the new version.

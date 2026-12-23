@@ -663,9 +663,14 @@ fn generate_key(key_type: &str) -> Result<String> {
 /// A fresh key and its self-signed certificate for `names`, valid for 30 days.
 #[cfg(test)]
 pub(crate) fn test_pair(names: &[&str]) -> (String, String) {
+    test_pair_for(names, 30)
+}
+
+#[cfg(test)]
+pub(crate) fn test_pair_for(names: &[&str], days: u64) -> (String, String) {
     let key = generate_key("ecdsa-prime256v1").unwrap();
     let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
-    let cert = sign_request(&key, &format!("/CN={}", names[0]), &names, Some(30)).unwrap();
+    let cert = sign_request(&key, &format!("/CN={}", names[0]), &names, Some(days)).unwrap();
     (key, cert)
 }
 
@@ -1163,9 +1168,12 @@ pub struct CheckedMaterial {
     pub leaf: ParsedCertificate,
     /// Sorted DNS names of the leaf.
     pub names: Vec<String>,
+    /// The end date of each certificate, the leaf first.
+    ends: Vec<String>,
 }
 
-/// Whether `parent` signed `child`, with openssl's issuer, CA and validity checks.
+/// Whether `parent` signed `child`, with openssl's issuer and CA checks. Their dates are the
+/// caller's to judge: a site may bring an expired certificate with its chain.
 fn issued_by(child: &ParsedCertificate, parent: &ParsedCertificate) -> bool {
     if child.issuer != parent.subject || !parent.ca {
         return false;
@@ -1184,6 +1192,7 @@ fn issued_by(child: &ParsedCertificate, parent: &ParsedCertificate) -> bool {
                 "-no-CApath",
                 "-no-CAstore",
                 "-partial_chain",
+                "-no_check_time",
                 "-CAfile",
                 &ca_arg,
             ],
@@ -1195,9 +1204,29 @@ fn issued_by(child: &ParsedCertificate, parent: &ParsedCertificate) -> bool {
     checked.is_some()
 }
 
-/// The chain and key checks of a manual install: format, order, validity now, a DNS-only
-/// subjectAltName list and a key that matches the site certificate.
+/// The chain and key checks of a manual install: those of [`check_carried_material`], and no
+/// certificate of the chain has expired.
 pub fn check_material(fullchain: &str, private_key: &str, now_ms: i64) -> Result<CheckedMaterial> {
+    let material = check_carried_material(fullchain, private_key, now_ms)?;
+    if let Some(end) =
+        (material.ends.iter()).find(|end| parse_iso_ms(end).is_none_or(|end| now_ms >= end))
+    {
+        return Err(invalid(
+            "expired",
+            format!("the certificate expired at {end}"),
+        ));
+    }
+    Ok(material)
+}
+
+/// The checks of a certificate a site brings from its old server: format, order, a DNS-only
+/// subjectAltName list and a key that matches the site certificate. An expired one passes: a
+/// proxy before the site may accept it, and the site would answer no HTTPS without it.
+pub fn check_carried_material(
+    fullchain: &str,
+    private_key: &str,
+    now_ms: i64,
+) -> Result<CheckedMaterial> {
     if fullchain.len() + private_key.len() > MAX_MATERIAL_BYTES {
         return Err(invalid("too_large", "certificate material exceeds 64 KiB"));
     }
@@ -1258,8 +1287,7 @@ pub fn check_material(fullchain: &str, private_key: &str, now_ms: i64) -> Result
         ));
     }
     let not_before = parse_iso_ms(&leaf.not_before);
-    let not_after = parse_iso_ms(&leaf.not_after);
-    let (Some(not_before), Some(not_after)) = (not_before, not_after) else {
+    let (Some(not_before), Some(_)) = (not_before, parse_iso_ms(&leaf.not_after)) else {
         return Err(invalid(
             "certificate_format",
             "certificate validity dates could not be read",
@@ -1269,12 +1297,6 @@ pub fn check_material(fullchain: &str, private_key: &str, now_ms: i64) -> Result
         return Err(invalid(
             "not_yet_valid",
             format!("the certificate is not valid until {}", leaf.not_before),
-        ));
-    }
-    if now_ms >= not_after {
-        return Err(invalid(
-            "expired",
-            format!("the certificate expired at {}", leaf.not_after),
         ));
     }
     for (i, pair) in chain.windows(2).enumerate() {
@@ -1327,6 +1349,7 @@ pub fn check_material(fullchain: &str, private_key: &str, now_ms: i64) -> Result
         private_key_pem: key.pem,
         leaf,
         names,
+        ends: chain.into_iter().map(|c| c.not_after).collect(),
     })
 }
 
@@ -1487,11 +1510,13 @@ fn material_from(body: &Map<String, Value>, store_base: &Path) -> Result<(String
 
 /// Checks material for a domain of `account_id` and writes it under a new certificate id. The
 /// caller records the certificate and binds the domain; the files alone change nothing served.
+/// One `carried` from the site's old server may have expired.
 pub fn prepare_domain_certificate(
     store: &StateStore,
     ssl_dir: &Path,
     account_id: &str,
     body: &Value,
+    carried: bool,
 ) -> Result<Value> {
     let fields = body_object(body)?;
     only(
@@ -1537,7 +1562,12 @@ pub fn prepare_domain_certificate(
         return Err(refuse(ErrorCode::NotFound, "domain", "domain not found"));
     }
     let (fullchain, key) = material_from(fields, &store_dir(ssl_dir, Some(account_id)))?;
-    let material = check_material(&fullchain, &key, now_ms())?;
+    let check = if carried {
+        check_carried_material
+    } else {
+        check_material
+    };
+    let material = check(&fullchain, &key, now_ms())?;
     check_ownership(&material, &domain, &required, account_id, &domains)?;
     let id = uuid::Uuid::new_v4().to_string();
     write_certificate_files(
@@ -1741,12 +1771,22 @@ mod tests {
         assert_eq!(err.detail["reason"], "certificate_format");
         let err = check_material(&cert, &key, now + 400 * 86_400_000).unwrap_err();
         assert_eq!(err.detail["reason"], "expired");
+        // One a site brings from its old server passes expired, and only that.
+        let later = now + 400 * 86_400_000;
+        assert!(check_carried_material(&cert, &key, later).is_ok());
+        let err = check_carried_material(&cert, &other, later).unwrap_err();
+        assert_eq!(err.detail["reason"], "key_mismatch");
         let ca = parse_certificate(&cert).unwrap();
         assert!(!issued_by(&ca, &ca), "a site certificate is no issuer");
     }
 
     /// A CA certificate and a site certificate it signed, with the site key.
     fn issued_chain(dir: &Path, cn: &str) -> (String, String, String) {
+        issued_chain_ending(dir, cn, ["-days", "10"])
+    }
+
+    /// [`issued_chain`] with openssl's arguments for the end of the site certificate.
+    fn issued_chain_ending(dir: &Path, cn: &str, end: [&str; 2]) -> (String, String, String) {
         let ca_key = generate_key("ecdsa-prime256v1").unwrap();
         let ca = openssl(
             &[
@@ -1786,8 +1826,8 @@ mod tests {
                 &ca_file.to_string_lossy(),
                 "-CAkey",
                 &ca_key_file.to_string_lossy(),
-                "-days",
-                "10",
+                end[0],
+                end[1],
                 "-copy_extensions",
                 "copy",
             ],
@@ -1811,6 +1851,27 @@ mod tests {
         assert_eq!(err.detail["reason"], "chain_order");
         let err = check_material(&format!("{ca}{leaf}"), &key, now).unwrap_err();
         assert_eq!(err.detail["reason"], "leaf_ca");
+    }
+
+    #[test]
+    fn an_expired_certificate_is_carried_with_the_chain_that_issued_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-ssl-test");
+        // It ends as it begins, so openssl's own clock finds it expired too.
+        let (leaf, ca, key) = issued_chain_ending(&dir, "Root Two", ["-days", "0"]);
+        let (_, other_ca, _) = issued_chain(&dir, "Root Two");
+        let now = now_ms() + 1000;
+        let chain = format!("{leaf}{ca}");
+        let carried = check_carried_material(&chain, &key, now).unwrap();
+        assert_eq!(carried.names, vec!["a.example.com".to_owned()]);
+        let err = check_carried_material(&format!("{leaf}{other_ca}"), &key, now).unwrap_err();
+        assert_eq!(err.detail["reason"], "chain_order");
+        let err = check_material(&chain, &key, now).unwrap_err();
+        assert_eq!(err.detail["reason"], "expired");
+        // A manual install refuses an expired issuer as well.
+        let (leaf, ca, key) = issued_chain_ending(&dir, "Root Three", ["-days", "90"]);
+        let later = now_ms() + 60 * 86_400_000;
+        let err = check_material(&format!("{leaf}{ca}"), &key, later).unwrap_err();
+        assert_eq!(err.detail["reason"], "expired");
     }
 
     #[test]

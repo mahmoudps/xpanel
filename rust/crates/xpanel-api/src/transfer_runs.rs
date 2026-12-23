@@ -1453,15 +1453,22 @@ async fn host_task_watched(
     }
 }
 
+/// What became of one wanted PHP version: the line for the caller's log, and why a version this
+/// system builds is still missing (its install failed, or the host could not be read).
+pub(crate) struct PhpInstall {
+    pub(crate) line: String,
+    pub(crate) missing: Option<String>,
+}
+
 /// Installs each wanted PHP version this host lacks and this system builds, through the change
-/// the Software, PHP page applies, and returns one line per version for the caller's log. No
-/// outcome here is an error: a site whose version did not arrive runs on the nearest installed
-/// one, and the line says so.
+/// the Software, PHP page applies, and returns one outcome per version it did not find
+/// installed. No outcome here is an error: a site whose version did not arrive runs on the
+/// nearest installed one, and the line says so.
 pub(crate) async fn install_php_versions(
     state: &AppState,
     caller: &CallerContext,
     wanted: &BTreeSet<String>,
-) -> Vec<String> {
+) -> Vec<PhpInstall> {
     let mut lines = Vec::new();
     for version in wanted {
         // Read again for each version: an install changes the revision the next one is bound to.
@@ -1470,9 +1477,10 @@ pub(crate) async fn install_php_versions(
             .await
             .unwrap_or(Value::Null);
         if observed["state"] != "read" {
-            lines.push(
-                "the installed PHP versions could not be read, so none was installed; each site runs on the nearest installed version".to_owned(),
-            );
+            lines.push(PhpInstall {
+                line: "the installed PHP versions could not be read, so none was installed; each site runs on the nearest installed version".to_owned(),
+                missing: Some("the installed PHP versions could not be read".to_owned()),
+            });
             break;
         }
         if crate::server_php::fpm_installed(&observed, version) {
@@ -1480,13 +1488,16 @@ pub(crate) async fn install_php_versions(
         }
         let on = crate::server_php::runs_on(&observed, version);
         if !crate::server_php::installable(&observed, version) {
-            lines.push(match on {
-                Some(on) => format!(
-                    "PHP {version} is not built for this system; its sites run on PHP {on}"
-                ),
-                None => format!(
-                    "PHP {version} is not built for this system and no PHP-FPM is installed here for its sites"
-                ),
+            lines.push(PhpInstall {
+                line: match on {
+                    Some(on) => format!(
+                        "PHP {version} is not built for this system; its sites run on PHP {on}"
+                    ),
+                    None => format!(
+                        "PHP {version} is not built for this system and no PHP-FPM is installed here for its sites"
+                    ),
+                },
+                missing: None,
             });
             continue;
         }
@@ -1528,16 +1539,22 @@ pub(crate) async fn install_php_versions(
         }
         .await;
         lines.push(match (installed, on) {
-            (Ok(()), _) => format!("PHP {version} was installed for the sites that use it"),
+            (Ok(()), _) => PhpInstall {
+                line: format!("PHP {version} was installed for the sites that use it"),
+                missing: None,
+            },
             (Err(e), on) => {
                 let why: String = e.message.chars().take(200).collect();
-                match on {
-                    Some(on) => format!(
-                        "PHP {version} could not be installed ({why}); its sites run on PHP {on}"
-                    ),
-                    None => format!(
-                        "PHP {version} could not be installed ({why}) and no PHP-FPM is installed here for its sites"
-                    ),
+                PhpInstall {
+                    line: match on {
+                        Some(on) => format!(
+                            "PHP {version} could not be installed ({why}); its sites run on PHP {on}"
+                        ),
+                        None => format!(
+                            "PHP {version} could not be installed ({why}) and no PHP-FPM is installed here for its sites"
+                        ),
+                    },
+                    missing: Some(format!("PHP {version} could not be installed ({why})")),
                 }
             }
         });
@@ -1735,9 +1752,9 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
             })
             .flat_map(|a| a.php_versions.iter().cloned())
             .collect();
-        for line in install_php_versions(state, caller, &wanted).await {
+        for outcome in install_php_versions(state, caller, &wanted).await {
             let _ = change(store, id, |s| {
-                log(s, "php", line);
+                log(s, "php", outcome.line);
                 Ok(())
             });
         }

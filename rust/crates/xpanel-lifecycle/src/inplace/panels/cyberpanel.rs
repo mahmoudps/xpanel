@@ -3,7 +3,7 @@
 
 use super::{db_client, read_text, sql, valid_package};
 use crate::error::{LifecycleError, Result};
-use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts};
+use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
 
 pub const FACTS: PanelFacts = PanelFacts {
     panel: Panel::Cyberpanel,
@@ -33,6 +33,8 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/usr/bin/cyberpanel",
         "/etc/sudoers.d/cyberpanel-*",
         "/etc/profile.d/cyberpanel.sh",
+        // The queries Postfix asked its database with, and their password.
+        "/etc/postfix/mysql-*.cf",
         "/etc/systemd/system/lscpd.service",
         "/etc/systemd/system/lshttpd.service",
         "/etc/systemd/system/lsws.service",
@@ -85,6 +87,29 @@ fn cyberpanel_db(host: &dyn Host, statement: &str) -> Result<Vec<Vec<String>>> {
             "CyberPanel's database did not answer: its sites cannot be listed",
         )
     })
+}
+
+/// The default nameservers its DNS page saves, one a line, and the email of its administrator. The
+/// host name is the server's own.
+pub(super) fn identity(host: &dyn Host) -> ServerFacts {
+    let names = read_text(host, "/home/cyberpanel/defaultNameservers").unwrap_or_default();
+    ServerFacts {
+        nameservers: Some(
+            names
+                .lines()
+                .map(|n| n.trim().trim_end_matches('.').to_owned())
+                .filter(|n| !n.is_empty())
+                .collect(),
+        ),
+        admin_email: cyberpanel_db(
+            host,
+            "SELECT email FROM loginSystem_administrator WHERE type = 1 ORDER BY id LIMIT 1",
+        )
+        .ok()
+        .and_then(|rows| rows.into_iter().next()?.into_iter().next())
+        .filter(|e| !e.is_empty()),
+        ..ServerFacts::default()
+    }
 }
 
 /// Every website, named by its domain as the reader and the transfer name it.

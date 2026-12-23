@@ -446,3 +446,33 @@ pub fn entry_point_admits_principal(ep: EntryPoint, kind: &str, username: &str) 
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_https_origin;
+    use xpanel_lifecycle::tls::is_valid_hostname;
+
+    #[test]
+    fn the_origins_the_installer_writes_for_a_management_name_pass_the_api() {
+        for name in [
+            "panel.example.com",
+            "panel.example.test",
+            "xn--mgbh0fb.example.net",
+            "a-1.b2.example",
+        ] {
+            assert!(is_valid_hostname(name), "{name}");
+            // As scripts/install.sh render_api_env writes them.
+            for origin in [
+                format!("https://{name}:2083"),
+                format!("https://whm.{name}:2087"),
+                format!("https://mail.{name}:2096"),
+            ] {
+                validate_https_origin(&origin, "origin")
+                    .unwrap_or_else(|e| panic!("{origin}: {e}"));
+            }
+        }
+        // The name check refuses what would not be its own origin.
+        assert!(!is_valid_hostname("Panel.example.com"));
+        assert!(validate_https_origin("https://Panel.example.com:2083", "origin").is_err());
+    }
+}

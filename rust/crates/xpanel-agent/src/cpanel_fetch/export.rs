@@ -255,7 +255,8 @@ pub(super) fn stream_command<'c>(
 /// A stream also carries what the server holds and the panel's backup leaves out. Every dump has
 /// the database's routines and events. HestiaCP's has `hestia/grants.sql` and
 /// `hestia/grants-auth.json`: every account granted one of the databases with all it is granted
-/// and its stored password, as cPanel's `mysql.sql` and `mysql.sql-auth.json` hold them.
+/// and its stored password, as cPanel's `mysql.sql` and `mysql.sql-auth.json` hold them; and each
+/// site's server files, whose PHP-FPM socket names the version behind a pool template.
 /// CyberPanel's has `stream.json` (the site's suspension, its user's crontab, its FTP accounts,
 /// mail forwardings and pipes, the mailboxes of its child domains, and `SHOW GRANTS` of every
 /// database account) and `child-vmail/<domain>`, the mail folders of those child domains; its
@@ -263,8 +264,9 @@ pub(super) fn stream_command<'c>(
 ///
 /// With `since` = `settings` (the in-place read) the output holds the settings alone: no dump
 /// and no content folder. The name of each database a dump would have been made of goes to
-/// `$dir/databases`, one a line; `$dir/members` (Plesk), `$dir/excluded` and `$dir/childmail`
-/// (CyberPanel) are written as for a stream, and the caller reads the content where it lies.
+/// `$dir/databases`, one a line; `$dir/members` (Plesk), `$dir/excluded`, `$dir/childmail` and
+/// `$dir/certificates` (CyberPanel) are written as for a stream, and the caller reads the content
+/// where it lies.
 ///
 /// The body is one function, called with no input: the script itself arrives on the input.
 pub(super) const PANEL_STREAM: &str = r#"
@@ -306,7 +308,14 @@ hestia)
             mkdir -p "$s/$kind/$d/hestia"
             printf '%s\n' "$line" > "$s/$kind/$d/hestia/$kind.conf"
             case $kind in
-            web) set -- "$data/ssl/$d".* ;;
+            web)
+                set -- "$data/ssl/$d".*
+                # `BACKEND='default'` names no PHP version: the socket in the site's server files does.
+                mkdir -p "$s/web/$d/conf"
+                for f in "home/$account/conf/web/$d/"{apache2,nginx}.conf; do
+                    [ ! -f "$f" ] || cp -- "$f" "$s/web/$d/conf/"
+                done
+                ;;
             mail) set -- "$data/mail/$d".* "$data/mail/"*"@$d".* ;;
             dns) set -- "$data/dns/$d.conf" ;;
             esac
@@ -378,6 +387,8 @@ plesk)
     tar --extract --touch --no-same-owner "--file=$dir/settings.tar" "--directory=$s"
     rm -f -- "$dir/settings.tar"
     mkdir -p "$s/databases"
+    # The service plan by its name, which the description holds only as an id.
+    sql "SELECT t.name FROM Subscriptions s JOIN PlansSubscriptions p ON p.subscription_id = s.id JOIN Templates t ON t.id = p.plan_id WHERE s.object_type = 'domain' AND s.object_id = $id AND t.type = 'domain' LIMIT 1" > "$s/plan"
     databases=$(sql "SELECT b.name FROM data_bases b JOIN domains d ON d.id = b.dom_id WHERE b.type = 'mysql' AND (d.id = $id OR d.webspace_id = $id)")
     while IFS= read -r db; do
         [ -n "$db" ] || continue
@@ -401,7 +412,7 @@ plesk)
 cyberpanel)
     [ -d "home/$account" ] && [ ! -L "home/$account" ] || fail "CyberPanel has no site $account"
     # The site's description and its dumps by the panel's own functions, the rest as its backup copies it.
-    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" "$since" "$dir/databases" <<'PY'
+    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" "$since" "$dir/databases" "$dir/certificates" <<'PY'
 import json, os, shutil, subprocess, sys
 sys.path.insert(0, '/usr/local/CyberCP')
 from xml.etree import ElementTree
@@ -412,7 +423,7 @@ from django.db.utils import ProgrammingError
 from websiteFunctions.models import Websites
 from mailServer.models import Domains, EUsers, Forwardings, Pipeprograms
 from ftp.models import Users as FtpUsers
-site, out, excluded, childmail, since, databases = sys.argv[1:]
+site, out, excluded, childmail, since, databases, certificates = sys.argv[1:]
 made, why, meta = backupUtilities.prepareBackupMeta(site, 'stream', out, out, 0)
 if made != 1:
     sys.exit('the site description was not made: %s' % why)
@@ -442,6 +453,8 @@ for name, prefix in [(site, '')] + [(c, c + '.') for c in children]:
     live = '/etc/letsencrypt/live/' + name
     if os.path.isfile(live + '/fullchain.pem') and os.path.isfile(live + '/privkey.pem'):
         backupUtilities.copyCertificateFiles(live, out, destinationPrefix=name + '.')
+        with open(certificates, 'a') as f:
+            f.write(live + '/fullchain.pem\n')
 # What the panel's backup has no place for, from the panel's own records and the servers behind it.
 website = Websites.objects.get(domain=site)
 mail = {site} | set(Domains.objects.filter(domain__in=children).values_list('domain', flat=True))
@@ -461,6 +474,9 @@ cron = subprocess.run(['crontab', '-l', '-u', website.externalApp], capture_outp
 with open(out + '/stream.json', 'w') as f:
     json.dump({
         'suspended': website.state == 0,
+        'package': {f: str(getattr(website.package, f)) for f in (
+            'packageName', 'diskSpace', 'enforceDiskLimits', 'bandwidth', 'emailAccounts', 'dataBases',
+            'ftpAccounts', 'allowedDomains', 'allowFullDomain') if getattr(website.package, f, None) is not None},
         'cron': cron.stdout if cron.returncode == 0 else '',
         'ftp': [{'user': u.user, 'dir': u.dir, 'password': u.password, 'active': str(u.status) == '1'}
                 for u in FtpUsers.objects.filter(domain=website)],
@@ -644,12 +660,68 @@ mod tests {
             // domains, and never the owner's key to the old panel's API.
             "tree.getroot().remove(token)",
             "with open(out + '/stream.json', 'w') as f:",
+            // The plan's name, which neither panel's own backup holds.
+            r#"AND t.type = 'domain' LIMIT 1" > "$s/plan""#,
+            "'packageName', 'diskSpace', 'enforceDiskLimits'",
             r#""--transform=s,^home/vmail/,child-vmail/,rh""#,
         ] {
             assert!(PANEL_STREAM.contains(part), "{part}");
         }
         // The description is written once, after the key is taken out of it.
         assert_eq!(PANEL_STREAM.matches("/meta.xml'").count(), 1);
+    }
+
+    /// The records of HestiaCP's domains, by the script's own lines run by bash.
+    #[test]
+    fn a_hestia_sites_server_files_come_with_its_record() {
+        let start = PANEL_STREAM
+            .find("    # Each domain's record line")
+            .expect("domain records");
+        let end = PANEL_STREAM
+            .find("    dump=/usr/bin/mariadb-dump")
+            .expect("databases");
+        let dir = crate::test_dir::TestDir::new("xpanel-stream-hestia");
+        let write = |rel: &str, text: &str| {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+            std::fs::write(path, text).expect("file");
+        };
+        let socket =
+            "SetHandler \"proxy:unix:/run/php/php8.5-fpm-a.example.sock|fcgi://localhost\"\n";
+        write(
+            "data/web.conf",
+            "DOMAIN='a.example' BACKEND='default'\nDOMAIN='b.example' BACKEND='default'\n",
+        );
+        write("data/ssl/a.example.crt", "crt\n");
+        write("home/bob/conf/web/a.example/apache2.conf", socket);
+        let script = format!(
+            "set -euo pipefail\ncd \"$1\"\naccount=bob data=data s=s\n\
+             plain() {{ :; }}\n\
+             field() {{ printf '%s\\n' \"$1\" | sed -n \"s/^\\(.* \\)\\?$2='\\([^']*\\)'.*/\\2/p\"; }}\n\
+             lines() {{ [ ! -f \"$1\" ] || cat -- \"$1\"; }}\n{}",
+            &PANEL_STREAM[start..end]
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script, "records"])
+            .arg(&*dir)
+            .output()
+            .expect("bash");
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let read = |rel: &str| std::fs::read_to_string(dir.join(rel)).ok();
+        assert_eq!(
+            read("s/web/a.example/conf/apache2.conf").as_deref(),
+            Some(socket)
+        );
+        assert_eq!(
+            read("s/web/a.example/hestia/a.example.crt").as_deref(),
+            Some("crt\n")
+        );
+        assert!(read("s/web/b.example/hestia/web.conf").is_some());
+        assert!(read("s/web/b.example/conf/nginx.conf").is_none());
     }
 
     /// The archive step itself, run by bash and the system's GNU tar, with and without members.

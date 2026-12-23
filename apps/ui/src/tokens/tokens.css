@@ -1410,7 +1410,7 @@ body {
   }
 
   .ds-table-records td[data-cell="actions"],
-  .ds-table-records td:only-child {
+  .ds-table-records tbody td:only-child {
     order: 2;
     grid-column: 1 / -1;
   }

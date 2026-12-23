@@ -1,22 +1,31 @@
 //! The run's snapshot in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): the settings
-//! archive, the units' states, the packages the server holds, the package files of every package
-//! the cutover removes, the owners
-//! of every adopted tree and of every other file a source account owns on a local filesystem.
+//! archive, the units' states, the packages the server holds, what brings back every package the
+//! cutover removes, the owners of every adopted tree and of every other file a source account
+//! owns on a local filesystem, the modes of the accounts' folders, the kernel's settings, and the
+//! accounts' users of the database server.
 //! Never a home, a mail folder or a database's data (18.4).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+use xpanel_os::db::quote_string;
+
+use super::held;
 use super::journal::SnapshotFile;
-use super::model::Host;
+use super::model::{Account, Host};
+use super::panels::stack;
 use super::system::{
-    IDENTITY_FILES, Packager, RECORDED_MODES, UnitState, exists, local_mounts, move_path,
-    outermost, private_dir, quarantine_target, run_ok, sha256_file, unique, unit_id, unit_state,
-    walk, walk_pruned, write_private,
+    GENERATED_SETTINGS, HOME_FOLDERS, HOMES, IDENTITY_FILES, INSTALL_LEAVES, PROBE_FOLDER,
+    Packager, SYSCTL_FOLDER, SYSTEM_MADE, UnitState, exists, local_mounts, outermost, private_dir,
+    quota_file, run, run_ok, server_path, set_aside, sha256_file, sql, unit_id, unit_state, walk,
+    walk_pruned, write_private,
 };
 use crate::error::{LifecycleError, Result};
 
@@ -24,8 +33,12 @@ pub const ARCHIVE: &str = "config.tar.zst";
 pub const UNITS: &str = "units.json";
 pub const PACKAGES: &str = "packages";
 pub const INSTALLED: &str = "installed.tsv";
-pub const MODES: &str = "modes.tsv";
+const NEEDS: &str = "needs.tsv";
+const HOLDS: &str = "holds.txt";
+pub const FOLDERS: &str = "folders.tsv";
+const KERNEL: &str = "sysctl.txt";
 pub const OWNERS: &str = "owners.tsv";
+pub const DATABASE_USERS: &str = "database-users.json";
 pub const MANIFEST: &str = "manifest.sha256";
 
 fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> LifecycleError {
@@ -48,7 +61,7 @@ pub fn check_space(host: &dyn Host, dir: &Path, needed: u64) -> Result<()> {
         return Err(LifecycleError::prerequisite(
             "INPLACE_NO_SPACE",
             format!(
-                "the snapshot needs {needed} bytes and {free} are free; free some space or move \
+                "the run needs {needed} bytes and {free} are free; free some space or move \
                  the server's sites to another server"
             ),
         ));
@@ -76,75 +89,116 @@ fn real_of(real: &Path, rel: &Path) -> PathBuf {
 /// Writes `config.tar.zst` with every present path of `paths` (files, folders, links; their modes,
 /// owners and times) and returns the paths it holds.
 pub fn archive(host: &dyn Host, dir: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let out = host.path(&dir.join(ARCHIVE));
+    pack(host, &dir.join(ARCHIVE), |tar| {
+        let mut held = Vec::new();
+        for top in paths {
+            let real = host.path(top);
+            if fs::symlink_metadata(&real).is_err() {
+                continue;
+            }
+            walk(&real, |rel, meta| {
+                if !kept(meta) || generated(&real_of(top, rel)) {
+                    return Ok(());
+                }
+                tar.append_path_with_name(real_of(&real, rel), archived_name(top, rel))
+                    .map_err(io(format!("archive {}", top.display())))
+            })?;
+            held.push(top.clone());
+        }
+        Ok(held)
+    })
+}
+
+/// Writes the archive `at` with each present path of `paths` alone: a folder without what it
+/// holds.
+pub fn archive_each(host: &dyn Host, at: &Path, paths: &[PathBuf]) -> Result<()> {
+    pack(host, at, |tar| {
+        for path in paths {
+            let real = host.path(path);
+            if fs::symlink_metadata(&real).is_ok_and(|m| kept(&m)) {
+                tar.append_path_with_name(&real, archived_name(path, Path::new("")))
+                    .map_err(io(format!("archive {}", path.display())))?;
+            }
+        }
+        Ok(())
+    })
+}
+
+type Tar = tar::Builder<zstd::stream::write::Encoder<'static, fs::File>>;
+
+/// Writes the compressed archive `at`, which only root reads, with what `fill` puts in.
+fn pack<T>(host: &dyn Host, at: &Path, fill: impl FnOnce(&mut Tar) -> Result<T>) -> Result<T> {
     let file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&out)
-        .map_err(io(format!("write {ARCHIVE}")))?;
+        .open(host.path(at))
+        .map_err(io(format!("write {}", at.display())))?;
     let encoder = zstd::stream::write::Encoder::new(file, 3).map_err(io("compress the archive"))?;
     let mut tar = tar::Builder::new(encoder);
     tar.follow_symlinks(false);
     tar.mode(tar::HeaderMode::Complete);
-    let mut held = Vec::new();
-    for top in paths {
-        let real = host.path(top);
-        if fs::symlink_metadata(&real).is_err() {
-            continue;
-        }
-        walk(&real, |rel, meta| {
-            let kind = meta.file_type();
-            if !(kind.is_file() || kind.is_dir() || kind.is_symlink()) {
-                return Ok(());
-            }
-            tar.append_path_with_name(real_of(&real, rel), archived_name(top, rel))
-                .map_err(io(format!("archive {}", top.display())))
-        })?;
-        held.push(top.clone());
-    }
+    let value = fill(&mut tar)?;
     let file = tar
         .into_inner()
         .and_then(|e| e.finish())
         .map_err(io("finish the archive"))?;
     file.sync_all().map_err(io("finish the archive"))?;
-    Ok(held)
+    Ok(value)
 }
 
-/// Puts each of `paths` back as the archive holds it, and sets aside one the archive lacks (the
-/// server had none). What is there now is moved aside into the run's `<run>.replaced`
-/// quarantine, never deleted.
+/// What the archive keeps: files, folders and links; never a socket or a device.
+fn kept(meta: &fs::Metadata) -> bool {
+    let kind = meta.file_type();
+    kind.is_file() || kind.is_dir() || kind.is_symlink()
+}
+
+fn generated(path: &Path) -> bool {
+    GENERATED_SETTINGS.iter().any(|g| path == Path::new(g))
+}
+
+/// Sets each of `paths` back to what the archive holds, entry by entry. One that is the same stays
+/// untouched, and one whose owner or mode alone changed gets them back. One that changed is set
+/// aside (moved to the run's `<run>.replaced` quarantine and named) before the archive's takes its
+/// place, and so is one the archive lacks: the server had none.
 pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Result<()> {
-    let stage = |top: &Path| -> Result<PathBuf> {
-        let name = top
-            .file_name()
-            .ok_or_else(|| LifecycleError::usage("INPLACE_INVALID_PATH", "a path has no name"))?;
-        let mut staged = OsStr::new(".xpanel-inplace-restore.").to_owned();
-        staged.push(name);
-        Ok(top.parent().unwrap_or(Path::new("/")).join(staged))
-    };
-    let mut tops = Vec::new();
+    let held = unpack(host, &dir.join(ARCHIVE), run, |path| {
+        paths.iter().any(|top| path.starts_with(top))
+    })?;
     for top in paths {
-        let staged = stage(top)?;
-        let real = host.path(&staged);
-        match fs::symlink_metadata(&real) {
-            Ok(m) if m.is_dir() => {
-                fs::remove_dir_all(&real).map_err(io("clear a staged restore"))?
-            }
-            Ok(_) => fs::remove_file(&real).map_err(io("clear a staged restore"))?,
-            Err(_) => {}
+        let real = host.path(top);
+        if fs::symlink_metadata(&real).is_err() {
+            continue;
         }
-        tops.push((top.clone(), staged, false));
+        let mut added = Vec::new();
+        walk(&real, |rel, meta| {
+            let path = real_of(top, rel);
+            if kept(meta) && !held.contains(&path) && !generated(&path) {
+                added.push(path);
+            }
+            Ok(())
+        })?;
+        for path in outermost(added) {
+            set_aside(host, run, &path)?;
+        }
     }
-    let file =
-        fs::File::open(host.path(&dir.join(ARCHIVE))).map_err(io(format!("read {ARCHIVE}")))?;
+    Ok(())
+}
+
+/// Sets each entry of the archive `at` that is `wanted` back, as [`restore`] says, and returns
+/// their paths.
+pub fn unpack(
+    host: &dyn Host,
+    at: &Path,
+    run: &str,
+    wanted: impl Fn(&Path) -> bool,
+) -> Result<HashSet<PathBuf>> {
+    let file = fs::File::open(host.path(at)).map_err(io(format!("read {}", at.display())))?;
     let decoder = zstd::stream::read::Decoder::new(file).map_err(io("read the archive"))?;
     let mut archive = tar::Archive::new(decoder);
-    archive.set_preserve_permissions(true);
-    archive.set_preserve_ownerships(true);
-    archive.set_preserve_mtime(true);
-    archive.set_unpack_xattrs(false);
+    let mut held: HashSet<PathBuf> = HashSet::new();
+    let mut changed: Vec<PathBuf> = Vec::new();
     for entry in archive.entries().map_err(io("read the archive"))? {
         let mut entry = entry.map_err(io("read the archive"))?;
         let rel = entry.path().map_err(io("read the archive"))?.into_owned();
@@ -154,43 +208,123 @@ pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Res
                 format!("the archive holds an unsafe name {}", rel.display()),
             ));
         }
-        let server = Path::new("/").join(&rel);
-        let Some((top, staged, found)) = tops.iter_mut().find(|(t, _, _)| server.starts_with(t))
-        else {
-            continue;
-        };
-        let inside = server.strip_prefix(&*top).unwrap_or(Path::new(""));
-        let target = host.path(&real_of(staged, inside));
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(io("restore a folder"))?;
-        }
-        entry
-            .unpack(&target)
-            .map_err(io(format!("restore {}", server.display())))?;
-        *found = true;
-    }
-    for (top, staged, found) in &tops {
-        if exists(host, top) {
-            let aside = unique(
-                host,
-                &quarantine_target(host, &format!("{run}.replaced"), top)?,
-            );
-            move_path(host, top, &aside)?;
-        }
-        if *found {
-            fs::rename(host.path(staged), host.path(top))
-                .map_err(io(format!("restore {}", top.display())))?;
+        let path = Path::new("/").join(&rel);
+        if wanted(&path) {
+            if restore_entry(host, run, &path, &mut entry)? {
+                changed.push(path.clone());
+            }
+            held.insert(path);
         }
     }
-    let real: Vec<String> = paths
-        .iter()
-        .filter(|p| exists(host, p))
-        .map(|p| host.path(p).to_string_lossy().into_owned())
-        .collect();
-    if host.path(Path::new("/sys/fs/selinux/enforce")).exists() && !real.is_empty() {
-        let mut argv = vec!["restorecon", "-R"];
-        argv.extend(real.iter().map(String::as_str));
-        run_ok(host, &argv)?;
+    if host.path(Path::new("/sys/fs/selinux/enforce")).exists() {
+        for some in changed.chunks(1000) {
+            let real: Vec<String> = some
+                .iter()
+                .map(|p| host.path(p).to_string_lossy().into_owned())
+                .collect();
+            let mut argv = vec!["restorecon"];
+            argv.extend(real.iter().map(String::as_str));
+            run_ok(host, &argv)?;
+        }
+    }
+    Ok(held)
+}
+
+/// Sets `path` back to the archive's `entry`; returns whether the entry took its place.
+fn restore_entry(
+    host: &dyn Host,
+    run: &str,
+    path: &Path,
+    entry: &mut tar::Entry<'_, impl Read>,
+) -> Result<bool> {
+    let failed = || format!("restore {}", path.display());
+    let real = host.path(path);
+    let header = entry.header();
+    let number = |n: std::io::Result<u64>| {
+        n.and_then(|n| u32::try_from(n).map_err(std::io::Error::other))
+            .map_err(io(failed()))
+    };
+    let owner = (number(header.uid())?, number(header.gid())?);
+    let mode = header.mode().map_err(io(failed()))? & 0o7777;
+    let mtime = header.mtime().map_err(io(failed()))?;
+    let is_dir = header.entry_type().is_dir();
+    let link = header
+        .entry_type()
+        .is_symlink()
+        .then(|| entry.link_name())
+        .transpose()
+        .map_err(io(failed()))?
+        .flatten()
+        .map(std::borrow::Cow::into_owned);
+    let mut body = Vec::new();
+    entry.read_to_end(&mut body).map_err(io(failed()))?;
+
+    let now = fs::symlink_metadata(&real).ok();
+    let same = match (&now, &link) {
+        (None, _) => false,
+        (Some(m), Some(to)) => m.is_symlink() && fs::read_link(&real).map_err(io(failed()))? == *to,
+        (Some(m), None) if is_dir => m.is_dir(),
+        (Some(m), None) => {
+            m.is_file()
+                && m.len() == body.len() as u64
+                && fs::read(&real).map_err(io(failed()))? == body
+        }
+    };
+    if same {
+        give(&real, link.is_none().then_some(mode), owner).map_err(io(failed()))?;
+        return Ok(false);
+    }
+    if let Some(parent) = real.parent() {
+        fs::create_dir_all(parent).map_err(io("restore a folder"))?;
+    }
+    if is_dir {
+        if now.is_some() {
+            set_aside(host, run, path)?;
+        }
+        fs::create_dir(&real).map_err(io(failed()))?;
+        give(&real, Some(mode), owner).map_err(io(failed()))?;
+        return Ok(true);
+    }
+    // Made beside its place under a name of its own, so the place is never half written.
+    let mut name = OsStr::new(".xpanel-inplace-restore.").to_owned();
+    name.push(real.file_name().unwrap_or_default());
+    let staged = real.with_file_name(name);
+    if fs::symlink_metadata(&staged).is_ok() {
+        fs::remove_file(&staged).map_err(io("clear a staged restore"))?;
+    }
+    if let Some(to) = &link {
+        std::os::unix::fs::symlink(to, &staged).map_err(io(failed()))?;
+    } else {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)
+            .map_err(io(failed()))?;
+        file.write_all(&body)
+            .and_then(|()| file.set_modified(UNIX_EPOCH + Duration::from_secs(mtime)))
+            .map_err(io(failed()))?;
+    }
+    give(&staged, link.is_none().then_some(mode), owner).map_err(io(failed()))?;
+    if now.is_some() {
+        set_aside(host, run, path)?;
+    }
+    fs::rename(&staged, &real).map_err(io(failed()))?;
+    Ok(true)
+}
+
+/// Gives what lies at `real` its owner and, unless it is a link, its mode, where they differ. The
+/// owner goes first: the kernel clears the set-user-ID and set-group-ID bits when it changes.
+fn give(real: &Path, mode: Option<u32>, owner: (u32, u32)) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(real)?;
+    let moved = (meta.uid(), meta.gid()) != owner;
+    if moved {
+        std::os::unix::fs::lchown(real, Some(owner.0), Some(owner.1))?;
+    }
+    if let Some(mode) = mode
+        && (moved || meta.mode() & 0o7777 != mode)
+    {
+        fs::set_permissions(real, fs::Permissions::from_mode(mode))?;
     }
     Ok(())
 }
@@ -217,7 +351,8 @@ pub fn units(host: &dyn Host, dir: &Path) -> Result<Vec<UnitState>> {
 
 /// Records every package the server holds (`installed.tsv`: its name, then `installed` or
 /// `settings` for one of which only its settings files are left), so the rollback can take away
-/// what the run installed.
+/// what the run installed, what each needs (`needs.tsv`) and those held at their version
+/// (`holds.txt`).
 pub fn record_packages(host: &dyn Host, dir: &Path, packager: Packager) -> Result<usize> {
     let records = packager.records(host)?;
     let text: String = records
@@ -225,7 +360,20 @@ pub fn record_packages(host: &dyn Host, dir: &Path, packager: Packager) -> Resul
         .map(|(n, i)| format!("{n}\t{}\n", if *i { "installed" } else { "settings" }))
         .collect();
     write_private(&host.path(&dir.join(INSTALLED)), text.as_bytes())?;
+    write_private(
+        &host.path(&dir.join(NEEDS)),
+        packager.needs(host)?.as_bytes(),
+    )?;
+    write_private(
+        &host.path(&dir.join(HOLDS)),
+        packager.holds(host)?.as_bytes(),
+    )?;
     Ok(records.len())
+}
+
+/// What each package needed before the run, as [`Packager::needs`] gives it.
+pub fn recorded_needs(host: &dyn Host, dir: &Path) -> Result<String> {
+    fs::read_to_string(host.path(&dir.join(NEEDS))).map_err(io(format!("read {NEEDS}")))
 }
 
 /// The packages `installed.tsv` records, as [`Packager::records`] gives them.
@@ -246,47 +394,97 @@ pub fn recorded_packages(host: &dyn Host, dir: &Path) -> Result<Vec<(String, boo
     Ok(records)
 }
 
-/// Fetches each package at its installed version into `packages/`.
-pub fn fetch_packages(
+/// Holds in `packages/` what brings each package back: what [`held::hold`] keeps of the panel's own
+/// and of every RPM package, and Debian's package files of the others at their installed versions.
+/// `moved` is what the quarantine moves and returns itself.
+pub fn hold_packages(
     host: &dyn Host,
     dir: &Path,
     packager: Packager,
     packages: &[(String, String)],
+    own: impl Fn(&str) -> bool,
+    moved: &[PathBuf],
 ) -> Result<()> {
     let folder = dir.join(PACKAGES);
     private_dir(host, &folder)?;
-    packager.download(host, &folder, packages)?;
+    let (held, packages): (Vec<_>, Vec<_>) =
+        (packages.iter().cloned()).partition(|(name, _)| packager == Packager::Dnf || own(name));
+    held::hold(host, &folder, packager, &held, moved)?;
+    Packager::download(host, &folder, &packages)?;
     let files = package_files(host, dir)?;
     for f in &files {
         fs::set_permissions(host.path(f), fs::Permissions::from_mode(0o600))
             .map_err(io("protect a package file"))?;
     }
     if files.len() < packages.len() {
-        return Err(LifecycleError::prerequisite(
-            "INPLACE_PACKAGES_MISSING",
-            format!(
-                "{} packages are installed and {} of their files were fetched",
-                packages.len(),
-                files.len()
-            ),
-        ));
+        return Err(held::missing(packages.len(), files.len()));
     }
     Ok(())
 }
 
-/// The package files of the snapshot, as server paths in name order.
-pub fn package_files(host: &dyn Host, dir: &Path) -> Result<Vec<PathBuf>> {
+/// Brings back the packages [`hold_packages`] held, and holds again at their version those the
+/// server held: dpkg forgets that when a package goes.
+pub fn return_packages(host: &dyn Host, dir: &Path, run: &str, packager: Packager) -> Result<()> {
+    held::give_back(host, &dir.join(PACKAGES), run, packager)?;
+    Packager::install_files(host, &package_files(host, dir)?)?;
+    let holds =
+        fs::read_to_string(host.path(&dir.join(HOLDS))).map_err(io(format!("read {HOLDS}")))?;
+    if !holds.trim().is_empty() {
+        let mut argv = vec!["apt-mark", "hold"];
+        argv.extend(holds.split_whitespace());
+        run_ok(host, &argv)?;
+    }
+    Ok(())
+}
+
+/// Brings each Debian package the install took to a newer version back to the one it had: the
+/// source the newer one came from leaves with the install, and the package would get no update
+/// again. One no source offers stays as it is, and so does a kernel, which the server may run on;
+/// those [`hold_packages`] holds come back with [`return_packages`].
+pub fn return_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Result<()> {
+    fn versions(needs: &str) -> BTreeMap<&str, &str> {
+        needs
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let (status, name) = (fields.next()?, fields.next()?);
+                (status.chars().nth(1) == Some('i')).then_some((name, fields.nth(1)?))
+            })
+            .collect()
+    }
+    let (before, now) = (recorded_needs(host, dir)?, packager.needs(host)?);
+    let (before, now) = (versions(&before), versions(&now));
+    let held = package_files(host, dir)?;
+    let returns = |name: &str| {
+        let start = format!("{name}_");
+        held.iter()
+            .filter_map(|f| f.file_name()?.to_str())
+            .any(|f| f.starts_with(&start))
+    };
+    let older = dir.join("older");
+    let folder = older.join(PACKAGES);
+    private_dir(host, &folder)?;
+    for (name, version) in before {
+        let newer = now.get(name).is_some_and(|v| *v != version);
+        if newer && !stack::kept(name) && !name.starts_with("linux-") && !returns(name) {
+            // Without the network, or where no source offers it, the newer one stays.
+            let _ = Packager::download(host, &folder, &[(name.to_owned(), version.to_owned())]);
+        }
+    }
+    Packager::install_files(host, &package_files(host, &older)?)
+}
+
+/// The Debian package files of the snapshot, as server paths in name order.
+fn package_files(host: &dyn Host, dir: &Path) -> Result<Vec<PathBuf>> {
     let folder = dir.join(PACKAGES);
     let mut files = Vec::new();
     match fs::read_dir(host.path(&folder)) {
         Ok(entries) => {
             for e in entries {
                 let e = e.map_err(io("read the package cache"))?;
-                if e.file_type()
-                    .map_err(io("read the package cache"))?
-                    .is_file()
-                {
-                    files.push(folder.join(e.file_name()));
+                let file = folder.join(e.file_name());
+                if file.extension() == Some(OsStr::new("deb")) {
+                    files.push(file);
                 }
             }
         }
@@ -297,8 +495,8 @@ pub fn package_files(host: &dyn Host, dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// A name in `owners.tsv`: printable ASCII as it is, `\\`, tab and newline escaped, every other
-/// byte as `\xHH`, so any file name round-trips.
+/// A name in `owners.tsv` or `folders.tsv`: printable ASCII as it is, `\\`, tab and newline
+/// escaped, every other byte as `\xHH`, so any file name round-trips.
 fn escape(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -317,7 +515,7 @@ fn unescape(text: &str) -> Result<Vec<u8>> {
     let bad = || {
         LifecycleError::attention(
             "INPLACE_SNAPSHOT_DAMAGED",
-            format!("{OWNERS} holds a damaged name"),
+            "a list of the snapshot holds a damaged name",
         )
     };
     let mut out = Vec::with_capacity(text.len());
@@ -364,7 +562,8 @@ pub fn account_uids(host: &dyn Host, users: &[&str]) -> Result<Vec<u32>> {
 }
 
 /// `owners.tsv`: for each adopted tree a `T uid gid path` line with the owner of its top, then a
-/// `P uid gid path` line (path below the top) for each entry whose owner differs from it; then a
+/// `P uid gid path` line (path below the top) for each entry whose owner is not its folder's, so
+/// an entry made after the snapshot reads as its folder's owner's; then a
 /// `U uid gid path` line for every other entry one of `uids` owns on a local filesystem, as
 /// `find <mount> -xdev -uid` lists them, outside the trees and `skip` (G14). Returns the number of
 /// `U` lines.
@@ -381,26 +580,24 @@ pub fn record_owners(
         if fs::symlink_metadata(&real).is_err() {
             continue;
         }
-        let mut top: Option<(u32, u32)> = None;
+        let mut folders: HashMap<PathBuf, (u32, u32)> = HashMap::new();
         walk(&real, |rel, meta| {
             let ids = (meta.uid(), meta.gid());
-            match top {
-                None => {
-                    top = Some(ids);
-                    out.push_str(&format!(
-                        "T\t{}\t{}\t{}\n",
-                        ids.0,
-                        ids.1,
-                        escape(tree.as_os_str().as_bytes())
-                    ));
-                }
-                Some(t) if t != ids => out.push_str(&format!(
-                    "P\t{}\t{}\t{}\n",
+            let (kind, name) = match rel.parent().map(|folder| folders[folder]) {
+                None => ("T", tree.as_path()),
+                Some(folder) if folder != ids => ("P", rel),
+                Some(_) => ("", rel),
+            };
+            if !kind.is_empty() {
+                out.push_str(&format!(
+                    "{kind}\t{}\t{}\t{}\n",
                     ids.0,
                     ids.1,
-                    escape(rel.as_os_str().as_bytes())
-                )),
-                Some(_) => {}
+                    escape(name.as_os_str().as_bytes())
+                ));
+            }
+            if meta.is_dir() {
+                folders.insert(rel.to_path_buf(), ids);
             }
             Ok(())
         })?;
@@ -512,7 +709,7 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
 
 /// Gives back the owners `owners.tsv` recorded for `recorded` (a tree, or a path at or above files
 /// of the source's uids) to what lies at `at` now: `recorded` itself, or where a rename of the run
-/// moved it. Every entry of a tree gets the top's owner unless listed; each listed file its own.
+/// moved it. Each listed entry of a tree gets its own owner, any other its folder's.
 pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -> Result<()> {
     let list = read_owners(host, dir)?;
     let tree = list.trees.get(recorded);
@@ -527,25 +724,22 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
             format!("the snapshot holds no owners of {}", recorded.display()),
         ));
     }
-    let give = |real: &Path, meta: &fs::Metadata, want: (u32, u32)| -> Result<()> {
-        if (meta.uid(), meta.gid()) != want {
-            std::os::unix::fs::lchown(real, Some(want.0), Some(want.1))
-                .map_err(io(format!("give {} back to its owner", at.display())))?;
-            // The kernel clears a file's set-user-ID and set-group-ID bits when its owner
-            // changes: the mode the rollback put back before keeps them.
-            let mode = meta.mode() & 0o7777;
-            if !meta.file_type().is_symlink() && mode & 0o6000 != 0 {
-                fs::set_permissions(real, fs::Permissions::from_mode(mode))
-                    .map_err(io(format!("give {} its mode back", at.display())))?;
-            }
-        }
-        Ok(())
+    let give_back = |real: &Path, meta: &fs::Metadata, want: (u32, u32)| -> Result<()> {
+        // A change of owner clears the set-user-ID and set-group-ID bits: they stay as they are.
+        let mode = meta.mode() & 0o7777;
+        let mode = (!meta.is_symlink() && mode & 0o6000 != 0).then_some(mode);
+        give(real, mode, want).map_err(io(format!("give {} back to its owner", at.display())))
     };
     let real = host.path(at);
     if let Some(owners) = tree {
+        let mut folders: HashMap<PathBuf, (u32, u32)> = HashMap::new();
         walk(&real, |rel, meta| {
-            let want = owners.differs.get(rel).copied().unwrap_or(owners.top);
-            give(&real_of(&real, rel), meta, want)
+            let folder = rel.parent().map_or(owners.top, |folder| folders[folder]);
+            let want = owners.differs.get(rel).copied().unwrap_or(folder);
+            if meta.is_dir() {
+                folders.insert(rel.to_path_buf(), want);
+            }
+            give_back(&real_of(&real, rel), meta, want)
         })?;
     }
     for (path, want) in files {
@@ -553,44 +747,315 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
         let file = real_of(&real, below);
         // A file gone since the snapshot (a session, a mail read and deleted) has no owner left.
         if let Ok(meta) = fs::symlink_metadata(&file) {
-            give(&file, &meta, *want)?;
+            give_back(&file, &meta, *want)?;
         }
     }
     Ok(())
 }
 
-/// Records the mode of each of [`RECORDED_MODES`] the server holds: `<octal mode>\t<path>` lines.
-pub fn record_modes(host: &dyn Host, dir: &Path) -> Result<()> {
+/// `folders.tsv`: an `<octal mode>\t<path>` line for each folder whose mode the install sets
+/// ([`HOMES`], each account's home and its [`HOME_FOLDERS`]), and a `-\t<path>` line for each the
+/// server lacks of those the agent makes in a home: these, [`PROBE_FOLDER`], and the folders of
+/// its sites and FTP users, with each folder they lie in. [`SYSTEM_MADE`], [`INSTALL_LEAVES`] and
+/// the user quota file ([`quota_file`]) have such a line too where the server lacks them.
+pub fn record_folders(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Result<()> {
     let mut out = String::new();
-    for path in RECORDED_MODES {
-        if let Ok(meta) = fs::symlink_metadata(host.path(Path::new(path)))
-            && meta.is_dir()
-        {
-            out.push_str(&format!("{:o}\t{path}\n", meta.mode() & 0o7777));
+    let mut line = |mode: &str, path: &Path| {
+        out.push_str(&format!(
+            "{mode}\t{}\n",
+            escape(path.as_os_str().as_bytes())
+        ));
+    };
+    let mode_of = |path: &Path| {
+        fs::symlink_metadata(host.path(path))
+            .ok()
+            .filter(|m| m.is_dir())
+            .map(|m| format!("{:o}", m.mode() & 0o7777))
+    };
+    let made = SYSTEM_MADE.iter().chain(INSTALL_LEAVES).map(PathBuf::from);
+    for path in made.chain([quota_file(host)?]) {
+        if !exists(host, &path) {
+            line("-", &path);
         }
     }
-    write_private(&host.path(&dir.join(MODES)), out.as_bytes())
+    let homes = accounts.iter().map(|a| a.home.as_path());
+    for path in std::iter::once(Path::new(HOMES)).chain(homes) {
+        if let Some(mode) = mode_of(path) {
+            line(&mode, path);
+        }
+    }
+    for a in accounts {
+        for name in HOME_FOLDERS {
+            let path = a.home.join(name);
+            if let Some(mode) = mode_of(&path) {
+                line(&mode, &path);
+            }
+        }
+        let made: BTreeSet<PathBuf> = (HOME_FOLDERS.iter().chain([&PROBE_FOLDER]))
+            .map(|name| a.home.join(name))
+            .chain(a.domains.iter().filter_map(|d| d.doc_root.clone()))
+            .chain(a.ftp_users.iter().map(|f| f.home.clone()))
+            .filter(|p| p.starts_with(&a.home) && server_path(p).is_ok())
+            .flat_map(|p| {
+                p.ancestors()
+                    .take_while(|f| *f != a.home)
+                    .map(Path::to_path_buf)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|p| fs::symlink_metadata(host.path(p)).is_err())
+            .collect();
+        for path in made {
+            line("-", &path);
+        }
+    }
+    write_private(&host.path(&dir.join(FOLDERS)), out.as_bytes())
 }
 
-/// Sets each folder [`record_modes`] recorded back to its mode.
-pub fn restore_modes(host: &dyn Host, dir: &Path) -> Result<()> {
+/// `sysctl.txt`: every kernel setting as the kernel holds it, `<name> = <value>`.
+pub fn record_kernel(host: &dyn Host, dir: &Path) -> Result<()> {
+    // It ends with an error where one of them cannot be read; the others are printed.
+    let out = run(host, &["sysctl", "-a"])?;
+    write_private(&host.path(&dir.join(KERNEL)), &out.stdout)
+}
+
+/// Each kernel setting xPanel's files in [`SYSCTL_FOLDER`] set, as `<name>=<value>` with the value
+/// [`record_kernel`] found.
+pub fn kernel_before(host: &dyn Host, dir: &Path) -> Result<BTreeSet<String>> {
     let text =
-        fs::read_to_string(host.path(&dir.join(MODES))).map_err(io(format!("read {MODES}")))?;
+        fs::read_to_string(host.path(&dir.join(KERNEL))).map_err(io(format!("read {KERNEL}")))?;
+    let pair = |line: &str| {
+        let (name, value) = line.split_once('=')?;
+        Some((name.trim().to_owned(), value.trim().to_owned()))
+    };
+    let before: HashMap<String, String> = text.lines().filter_map(pair).collect();
+    let mut out = BTreeSet::new();
+    for file in fs::read_dir(host.path(Path::new(SYSCTL_FOLDER)))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().contains("xpanel"))
+    {
+        let set = fs::read_to_string(file.path())
+            .map_err(io(format!("read {}", file.path().display())))?;
+        for (name, _) in set.lines().filter_map(pair) {
+            if let Some(value) = before.get(&name) {
+                out.insert(format!("{name}={value}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether [`record_folders`] found that the server lacked `path`.
+pub fn lacked(host: &dyn Host, dir: &Path, path: &Path) -> Result<bool> {
+    let text =
+        fs::read_to_string(host.path(&dir.join(FOLDERS))).map_err(io(format!("read {FOLDERS}")))?;
+    let line = format!("-\t{}", escape(path.as_os_str().as_bytes()));
+    Ok(text.lines().any(|l| l == line))
+}
+
+/// Sets each folder [`record_folders`] recorded back to its mode, and removes each it found
+/// missing that is there and empty. One that holds something stays.
+pub fn restore_folders(host: &dyn Host, dir: &Path) -> Result<()> {
+    let text =
+        fs::read_to_string(host.path(&dir.join(FOLDERS))).map_err(io(format!("read {FOLDERS}")))?;
+    let damaged = || {
+        LifecycleError::attention(
+            "INPLACE_SNAPSHOT_DAMAGED",
+            format!("{FOLDERS} holds a damaged line"),
+        )
+    };
+    let (mut recorded, mut missing) = (HashSet::new(), Vec::new());
     for line in text.lines() {
-        let recorded = line
-            .split_once('\t')
-            .filter(|(_, p)| RECORDED_MODES.contains(p))
-            .and_then(|(m, p)| Some((u32::from_str_radix(m, 8).ok()?, p)));
-        let Some((mode, path)) = recorded.filter(|(m, _)| *m <= 0o7777) else {
-            return Err(LifecycleError::attention(
-                "INPLACE_SNAPSHOT_DAMAGED",
-                format!("{MODES} holds a damaged line"),
-            ));
-        };
-        fs::set_permissions(host.path(Path::new(path)), fs::Permissions::from_mode(mode))
-            .map_err(io(format!("set {path} back to its mode")))?;
+        let (mode, name) = line.split_once('\t').ok_or_else(damaged)?;
+        let path = PathBuf::from(OsStr::from_bytes(&unescape(name)?));
+        server_path(&path)?;
+        if mode == "-" {
+            missing.push(path);
+            continue;
+        }
+        let mode = u32::from_str_radix(mode, 8)
+            .ok()
+            .filter(|m| *m <= 0o7777)
+            .ok_or_else(damaged)?;
+        // Opened as a folder, never through a link: an account owns what its home holds.
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(host.path(&path));
+        if let Ok(folder) = opened {
+            folder
+                .set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(io(format!("set {} back to its mode", path.display())))?;
+        }
+        recorded.insert(path);
+    }
+    // The innermost first; `remove_dir` takes an empty folder only.
+    for path in missing.iter().rev() {
+        let linked = path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !recorded.contains(*p))
+            .any(|p| host.path(p).is_symlink());
+        if !linked {
+            let _ = fs::remove_dir(host.path(path));
+        }
     }
     Ok(())
+}
+
+/// A user of the database server at one host, in the server's own statements: they hold its
+/// password as a hash, so the file is root's alone and nothing of it is shown.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct DatabaseUserRecord {
+    name: String,
+    host: String,
+    create: String,
+    grants: Vec<String>,
+}
+
+/// The accounts' database users: every name they have at the source or here, and the users the
+/// server had of these names, at each host.
+#[derive(Serialize, Deserialize)]
+struct DatabaseUsers {
+    names: Vec<String>,
+    users: Vec<DatabaseUserRecord>,
+}
+
+fn damaged_name(e: xpanel_core::XpanelError) -> LifecycleError {
+    LifecycleError::attention("INPLACE_INVALID_DATABASE", e.message)
+}
+
+fn user_at(name: &str, host: &str) -> Result<String> {
+    let quote = |v: &str| quote_string(v).map_err(damaged_name);
+    Ok(format!("{}@{}", quote(name)?, quote(host)?))
+}
+
+/// The users of `names` on the database server now.
+fn database_users(host: &dyn Host, names: &[String]) -> Result<Vec<DatabaseUserRecord>> {
+    let unread = || {
+        LifecycleError::attention(
+            "INPLACE_DATABASE_USERS_UNREAD",
+            "the database server did not show the accounts' users as expected",
+        )
+    };
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = names
+        .iter()
+        .map(|n| quote_string(n).map_err(damaged_name))
+        .collect::<Result<Vec<_>>>()?
+        .join(", ");
+    let found = sql(
+        host,
+        &format!("SELECT User, Host FROM mysql.user WHERE User IN ({list}) ORDER BY User, Host;\n"),
+    )?;
+    // MySQL 8 shows a hash of its own with bytes no text holds; MariaDB reads the line as empty.
+    let mut show = "/*!80017 SET SESSION print_identified_with_as_hex = 1 */;\n".to_owned();
+    for row in &found {
+        let [name, from] = row.as_slice() else {
+            return Err(unread());
+        };
+        let user = user_at(name, from)?;
+        show.push_str(&format!(
+            "SHOW CREATE USER {user};\nSHOW GRANTS FOR {user};\n"
+        ));
+    }
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut users: Vec<DatabaseUserRecord> = Vec::new();
+    for mut row in sql(host, &show)? {
+        let statement = row.pop().unwrap_or_default();
+        if statement.starts_with("CREATE USER ") {
+            let at = found.get(users.len()).ok_or_else(unread)?;
+            users.push(DatabaseUserRecord {
+                name: at[0].clone(),
+                host: at[1].clone(),
+                create: statement,
+                grants: Vec::new(),
+            });
+        } else if let Some(user) = users.last_mut().filter(|_| statement.starts_with("GRANT ")) {
+            user.grants.push(statement);
+        } else {
+            return Err(unread());
+        }
+    }
+    if users.len() != found.len() {
+        return Err(unread());
+    }
+    Ok(users)
+}
+
+/// Records the accounts' users of the database server with their hosts, hashes and grants. Returns
+/// how many the server has.
+pub fn record_database_users(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Result<usize> {
+    let names: BTreeSet<String> = accounts
+        .iter()
+        .flat_map(|a| &a.database_users)
+        .flat_map(|u| std::iter::once(u.name.clone()).chain(u.xpanel_name.clone()))
+        .collect();
+    let names: Vec<String> = names.into_iter().collect();
+    let users = database_users(host, &names)?;
+    let count = users.len();
+    let text = serde_json::to_vec(&DatabaseUsers { names, users })
+        .map_err(LifecycleError::json_with(DATABASE_USERS))?;
+    write_private(&host.path(&dir.join(DATABASE_USERS)), &text)?;
+    Ok(count)
+}
+
+/// Sets the users [`record_database_users`] recorded back: one that is gone is made again, one
+/// that changed gets its password and grants back, and one of these names the server lacked goes.
+/// Each runs alone, so one that fails keeps no other back.
+pub fn restore_database_users(host: &dyn Host, dir: &Path) -> Result<()> {
+    let bytes = fs::read(host.path(&dir.join(DATABASE_USERS)))
+        .map_err(io(format!("read {DATABASE_USERS}")))?;
+    let recorded: DatabaseUsers =
+        serde_json::from_slice(&bytes).map_err(LifecycleError::json_with(DATABASE_USERS))?;
+    let now = database_users(host, &recorded.names)?;
+    let same =
+        |a: &DatabaseUserRecord, b: &DatabaseUserRecord| a.name == b.name && a.host == b.host;
+    let mut inputs = Vec::new();
+    for user in now
+        .iter()
+        .filter(|n| !recorded.users.iter().any(|r| same(r, n)))
+    {
+        let at = user_at(&user.name, &user.host)?;
+        inputs.push((user, format!("DROP USER {at};\n")));
+    }
+    for user in recorded.users.iter().filter(|r| !now.contains(r)) {
+        let mut input = String::new();
+        if now.iter().any(|n| same(n, user)) {
+            input.push_str(&format!(
+                "{};\nREVOKE ALL PRIVILEGES, GRANT OPTION FROM {};\n",
+                user.create.replacen("CREATE", "ALTER", 1),
+                user_at(&user.name, &user.host)?
+            ));
+        } else {
+            input.push_str(&format!("{};\n", user.create));
+        }
+        for grant in &user.grants {
+            input.push_str(&format!("{grant};\n"));
+        }
+        inputs.push((user, input));
+    }
+    let mut failed = None;
+    for (user, input) in inputs {
+        if let Err(e) = sql(host, &input) {
+            // What the server says after "near" repeats the statement, with its hash.
+            let said = e.to_string();
+            let said = said.split(" near ").next().unwrap_or_default();
+            failed.get_or_insert(LifecycleError::attention(
+                "INPLACE_DATABASE_USERS_NOT_PUT_BACK",
+                format!(
+                    "the database user {}@{} was not set back: {said}",
+                    user.name, user.host
+                ),
+            ));
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// Writes `manifest.sha256` for every file of the snapshot, then reads each file back against it.
@@ -651,7 +1116,73 @@ pub fn verify(host: &dyn Host, dir: &Path, files: &[SnapshotFile]) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::Output;
+    use super::super::panels::fixture::Fixture;
     use super::*;
+
+    #[test]
+    fn a_package_the_install_took_to_a_newer_version_gets_its_own_back() {
+        let mut host = Fixture::new();
+        let dir = Path::new("/snapshot");
+        host.file(
+            "/snapshot/needs.tsv",
+            "ii \tphp8.1-cli\tphp8.1-common\t8.1.2-1\n\
+             ii \tphp-common\t, \t2:92\n\
+             ii \tlibold\t, \t1.0\n\
+             ii \tlinux-image-virtual\t, \t6.8.0-155\n\
+             ii \tmariadb-server\t, \t11.4\n\
+             ii \tnginx\t, \t1.18\n\
+             ii \tcurl\t, \t7.81\n\
+             rc \texim4\t, \t4.95\n",
+        )
+        .file("/snapshot/packages/nginx_1.18_amd64.deb", "");
+        host.answer(
+            &["dpkg-query"],
+            "ii \tphp8.1-cli\tphp8.1-common\t8.1.34+other\n\
+             ii \tphp-common\t, \t2:101+other\n\
+             ii \tlibold\t, \t1.1\n\
+             ii \tlinux-image-virtual\t, \t6.8.0-163\n\
+             ii \tmariadb-server\t, \t11.8\n\
+             ii \tnginx\t, \t1.28\n\
+             ii \tcurl\t, \t7.81\n\
+             ii \texim4\t, \t4.97\n",
+        );
+        host.answer_with(&["env", "-C"], |args, _| {
+            let (name, _) = args.last().unwrap().split_once('=').unwrap();
+            if name == "libold" {
+                return Output {
+                    status: 100,
+                    ..Output::default()
+                };
+            }
+            fs::write(Path::new(&args[2]).join(format!("{name}_1_amd64.deb")), "").unwrap();
+            Output::default()
+        });
+        host.answer(&["env", "DEBIAN_FRONTEND=noninteractive"], "");
+        host.dir("/usr/sbin");
+        return_versions(&host, dir, Packager::Apt).unwrap();
+        let calls = host.calls();
+        let asked: Vec<&str> = calls
+            .iter()
+            .filter(|c| c[1] == "-C")
+            .map(|c| c.last().unwrap().as_str())
+            .collect();
+        assert_eq!(
+            asked,
+            ["libold=1.0", "php-common=2:92", "php8.1-cli=8.1.2-1"]
+        );
+        let installed: Vec<&str> = calls
+            .last()
+            .unwrap()
+            .iter()
+            .filter(|a| a.ends_with(".deb"))
+            .map(|a| a.rsplit('/').next().unwrap())
+            .collect();
+        assert_eq!(
+            installed,
+            ["php-common_1_amd64.deb", "php8.1-cli_1_amd64.deb"]
+        );
+    }
 
     #[test]
     fn any_file_name_round_trips_through_the_owner_list() {

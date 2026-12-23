@@ -37,6 +37,7 @@ const run: InplaceRunSummary = {
 
 const detail: InplaceRunDetail = {
   run,
+  warnings: [{ code: 'server-setting-default', subject: 'nameservers', message: 'Plesk gave no nameservers: the run goes on with ns1.example.test and ns2.example.test' }],
   steps: [
     { seq: 1, phase: 'preflight', name: 'read the server', state: 'done', startedAt: run.createdAt, endedAt: run.createdAt, detail: null, error: null },
     { seq: 2, phase: 'cutover', name: 'stop cpsrvd', state: 'done', startedAt: run.createdAt, endedAt: run.updatedAt, detail: null, error: null },
@@ -92,6 +93,7 @@ describe('In-place migrations', () => {
     expect(html).toContain('Not carried')
     expect(html).toContain('Converted')
     for (const label of ['Account', 'Kind', 'Result']) expect(html).toContain(`aria-label="${label}"`)
+    expect(html).toContain('Warnings (1)')
     expect(html).toContain('Rollback: the old panel was removed')
     // Rollback is no longer possible, so its button is off; the cleanup can still be reviewed.
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Roll back/)
@@ -122,10 +124,11 @@ describe('In-place migrations', () => {
   })
 
   it('lists what the cleanup removes before it offers the cleanup', () => {
-    const html = view({ removals: [{ kind: 'path', path: '/usr/local/cpanel' }, { kind: 'unit', unit: 'cpanel.service' }] })
+    const html = view({ removals: [{ kind: 'path', path: '/usr/local/cpanel' }, { kind: 'unit', unit: 'cpanel.service' }, { kind: 'user', user: 'mailnull' }] })
     expect(html).toContain('The cleanup removes')
     expect(html).toMatch(/<bdi dir="ltr"[^>]*>\/usr\/local\/cpanel<\/bdi>/)
     expect(html).toContain('cpanel.service')
+    expect(html).toMatch(/System user<\/span><bdi[^>]*>mailnull</)
     expect(html).toContain('Keep the old panel for now')
     // While its job runs, no other action starts.
     const running = view({ removals: [], running: 'cleanup' })

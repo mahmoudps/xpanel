@@ -320,6 +320,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_certificate_past_its_end_is_reported_expired() {
+        let now = OffsetDateTime::parse("2026-12-23T00:00:00Z", &Rfc3339).unwrap();
+        for (end, state, reason) in [
+            ("2025-12-01T00:00:00.000Z", "problem", "cert_expired"),
+            ("2026-12-23T00:00:00.000Z", "problem", "cert_expired"),
+            ("2027-06-01T00:00:00.000Z", "ok", "cert_valid"),
+        ] {
+            let cert: StoredCertificate = serde_json::from_value(json!({
+                "id": "c1", "accountId": "a1", "names": ["blog.example.test"], "source": "upload",
+                "notAfter": end, "autoRenew": false, "certPath": "/x", "keyPath": "/y",
+            }))
+            .unwrap();
+            let row = certificate_item(&cert, now);
+            assert_eq!(
+                (row["state"].as_str(), row["reason"].as_str()),
+                (Some(state), Some(reason))
+            );
+        }
+    }
+
+    #[test]
     fn usernames_are_distinct_and_bounded() {
         assert_eq!(requested_usernames("").unwrap(), None);
         assert_eq!(

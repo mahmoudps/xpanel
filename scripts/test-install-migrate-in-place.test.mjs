@@ -20,7 +20,7 @@ function migrate(t, args) {
   const run = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, XPANEL_CTL_BIN: ctl } })
   let recorded = []
   try { recorded = readFileSync(calls, 'utf8').trim().split('\n') } catch { /* no call */ }
-  return { status: run.status, stderr: run.stderr, calls: recorded }
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr, calls: recorded }
 }
 
 test('--migrate-in-place prints the plan, then runs the engine with the installer options after --', linux, (t) => {
@@ -50,4 +50,22 @@ test('the migration options refuse a second installation mode and stand only wit
   assert.equal(alone.status, 1)
   assert.match(alone.stderr, /belongs to --migrate-in-place/)
   assert.deepEqual(alone.calls, [])
+})
+
+test('an install takes the panel name alone, in place too; a certificate option asks tls plan for all four', linux, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'install-inplace-os-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const osRelease = join(dir, 'os-release')
+  writeFileSync(osRelease, 'ID=ubuntu\nVERSION_ID="24.04"\n')
+  const dry = (...args) => migrate(t, ['--dry-run', `--os-release=${osRelease}`, '--new-install', ...args])
+  const planned = (run) => run.calls.some((call) => call.startsWith('tls plan'))
+  const alone = dry('--in-place-run', '--management-hostname=panel.example.test')
+  assert.equal(alone.status, 0, alone.stderr)
+  assert.match(alone.stdout, /XPANEL_PANEL_PUBLIC_ORIGIN=https:\/\/panel\.example\.test:2083/)
+  assert.match(alone.stdout, /XPANEL_MAIL_PUBLIC_ORIGIN=https:\/\/mail\.panel\.example\.test:2096/)
+  assert.equal(planned(alone), false)
+  const partial = dry('--in-place-run', '--management-hostname=panel.example.test', '--acme-email=hostmaster@example.com')
+  assert.equal(planned(partial), true)
+  const fresh = dry('--management-hostname=panel.example.test')
+  assert.equal(planned(fresh), false)
 })

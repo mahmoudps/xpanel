@@ -7,9 +7,10 @@ use super::cleanup;
 use super::journal::{Journal, RunRow};
 use super::lock;
 use super::machine::{Applied, ApplyRequest, Engine, apply, valid_run_id};
-use super::model::{CheckState, Host, RunState, StepState, Undo};
+use super::model::{CheckState, Host, Notice, RunState, StepState, Undo};
 use super::parts::Parts;
 use super::rollback;
+use super::system::{set_aside_paths, without_updates};
 use crate::error::{
     EXIT_ATTENTION, EXIT_OK, EXIT_PREREQUISITE, EXIT_PREVIOUS_FAILURE, LifecycleError, Result,
 };
@@ -253,15 +254,27 @@ pub fn detail(host: &dyn Host, parts: &dyn Parts, journal: &Journal, id: &str) -
         RunState::Cleaned => Some("the old panel is already removed"),
         _ => Some("the cleanup runs only after the verification passed"),
     };
+    let mut warnings = run.plan.notices.clone();
+    let mut steps = json!(journal.steps(id)?);
+    for step in steps.as_array_mut().into_iter().flatten() {
+        // A step's own notices join the run's; the rows of an import are in the mapping.
+        let Some(list) = step["detail"].as_str().filter(|d| d.starts_with('[')) else {
+            continue;
+        };
+        warnings.extend(serde_json::from_str::<Vec<Notice>>(list).unwrap_or_default());
+        step["detail"] = Value::Null;
+    }
     Ok(json!({
         "run": summary(journal, &run)?,
         "options": run.options,
         "plan": run.plan,
-        "steps": journal.steps(id)?,
+        "warnings": warnings,
+        "steps": steps,
         "checks": checks,
         "mapping": journal.mapping(id)?,
         "cleanup": possible(cleanup_reason),
         "rollback": possible(rollback::refusal(&engine)?),
+        "setAside": set_aside_paths(host, id),
     }))
 }
 
@@ -343,6 +356,13 @@ fn detail_text(d: &Value) -> String {
         ]);
     }
     out.push_str(&table(&rows));
+    let steps = d["steps"].as_array().into_iter().flatten();
+    if let Some(why) = steps
+        .filter(|st| st["name"] == "certificate")
+        .find_map(|st| st["detail"].as_str())
+    {
+        out.push_str(&format!("\n{why}\n"));
+    }
     let failed: Vec<Vec<String>> = d["checks"]
         .as_array()
         .into_iter()
@@ -367,6 +387,34 @@ fn detail_text(d: &Value) -> String {
         ];
         rows.extend(failed);
         out.push_str(&table(&rows));
+    }
+    let lost = d["mapping"].as_array().into_iter().flatten();
+    let lost = lost.filter(|m| m["state"] == "not-carried").map(|m| {
+        format!(
+            "{} {} of {}  {}",
+            s(&m["kind"]),
+            s(&m["subject"]),
+            s(&m["account"]),
+            s(&m["note"])
+        )
+    });
+    out.push_str(&warnings_text(
+        notices(&d["warnings"]).chain(lost).collect(),
+    ));
+    let aside: Vec<&str> = d["setAside"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !aside.is_empty() {
+        out.push_str(&format!(
+            "\nSet aside by the rollback, kept in the quarantine folder {}.replaced:\n",
+            s(&run["id"])
+        ));
+        for path in aside {
+            out.push_str(&format!("  {path}\n"));
+        }
     }
     for what in ["rollback", "cleanup"] {
         if let Some(reason) = d[what]["reason"].as_str() {
@@ -544,7 +592,7 @@ pub fn run(
             let _lock = lock::acquire(host)?;
             let journal = Journal::open(host)?;
             let engine = Engine::load(host, parts, &journal, &id)?;
-            rollback::roll_back(&engine)?;
+            without_updates(host, || rollback::roll_back(&engine))?;
             after_action(host, parts, &journal, &id)
         }
         "cleanup" => {
@@ -563,14 +611,18 @@ pub fn run(
                 journal = Journal::open(host)?;
             }
             let engine = Engine::load(host, parts, &journal, &id)?;
-            let (_, lists) = cleanup::clean(&engine, a.dry_run)?;
+            let (_, lists) = if a.dry_run {
+                cleanup::clean(&engine, true)?
+            } else {
+                without_updates(host, || cleanup::clean(&engine, false))?
+            };
             if a.dry_run {
                 let mut d = detail(host, parts, &journal, &id)?;
                 d["removals"] = json!(lists.removals);
                 d["kept"] = json!(lists.kept);
                 let line = |r: &cleanup::Removal| {
                     let v = json!(r);
-                    let target = ["path", "unit", "database"]
+                    let target = ["path", "unit", "database", "user"]
                         .iter()
                         .find_map(|k| v[k].as_str().map(str::to_owned))
                         .unwrap_or_default();
@@ -614,18 +666,36 @@ fn after_action(
     Ok((outcome(code, kind, exit, message, d), text))
 }
 
+fn notices(list: &Value) -> impl Iterator<Item = String> + '_ {
+    let list = list.as_array().into_iter().flatten();
+    list.map(|n| format!("{}  {}", s(&n["code"]), s(&n["message"])))
+}
+
+/// The warnings of a plan or a run, one a line; nothing when there are none.
+fn warnings_text(lines: Vec<String>) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nWarnings (they stop nothing):\n  {}\n",
+        lines.join("\n  ")
+    )
+}
+
 fn dry_text(d: &Value) -> String {
+    let warnings = notices(&d["plan"]["notices"]).chain(notices(&d["notices"]));
+    let warnings = warnings_text(warnings.collect());
     if d["refused"] == true {
-        let mut out = String::from("This server cannot be migrated in place:\n");
-        for r in d["plan"]["refusals"].as_array().into_iter().flatten() {
-            out.push_str(&format!("  {}  {}\n", s(&r["code"]), s(&r["message"])));
+        let mut out = String::from("Critical (the run does not start until each is solved):\n");
+        for line in notices(&d["plan"]["refusals"]) {
+            out.push_str(&format!("  {line}\n"));
         }
-        return out;
+        return out + &warnings;
     }
     let mut rows = vec![["PHASE", "STEP", "UNDO"].map(String::from).to_vec()];
     for a in d["actions"].as_array().into_iter().flatten() {
         let named = |verb: &str, r: &Value| {
-            let target = ["path", "unit", "database"]
+            let target = ["path", "unit", "database", "user"]
                 .iter()
                 .find_map(|k| r.get(*k).map(s))
                 .unwrap_or_default();
@@ -645,7 +715,7 @@ fn dry_text(d: &Value) -> String {
         rows.push(vec![s(&a["phase"]), step, s(&a["undo"]["kind"])]);
     }
     format!(
-        "The run would take these steps, in order:\n{}",
+        "The run would take these steps, in order:\n{}{warnings}",
         table(&rows)
     )
 }

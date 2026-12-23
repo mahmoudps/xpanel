@@ -19,7 +19,7 @@ use super::parts::{Adoption, AdoptionJob, AdoptionList, Parts, RunCtx};
 use super::system::{
     IDENTITY_FILES, Packager, exists, last_line, private_dir, run, run_ok, write_private,
 };
-use super::{checks, panels::glob_match, snapshot};
+use super::{checks, snapshot};
 use crate::error::{LifecycleError, Result};
 
 /// The parts of the release at `release` (the folder holding `rust/bin/xpanel-ctl` and
@@ -64,15 +64,10 @@ impl Live {
         if dry_run {
             argv.push("--dry-run");
         }
-        argv.push("--new-install");
+        argv.extend(["--new-install", "--in-place-run"]);
         argv.extend(args.iter().map(String::as_str));
         argv
     }
-}
-
-/// A package the server keeps whatever the old panel brought (the database server).
-fn kept(package: &str) -> bool {
-    stack::KEPT_PACKAGES.iter().any(|k| glob_match(k, package))
 }
 
 /// The job of `account`: the reader run again into the account's work folder, the account's
@@ -263,7 +258,7 @@ impl Parts for Live {
         let mut notices = Vec::new();
         let packager = Packager::of(&plan.detection.os.id)?;
         let taken = packager.removal_takes(host, &plan.retired.packages)?;
-        let kept: Vec<&String> = taken.iter().filter(|p| kept(p)).collect();
+        let kept: Vec<&String> = taken.iter().filter(|p| stack::kept(p)).collect();
         if !kept.is_empty() {
             return Err(LifecycleError::prerequisite(
                 "INPLACE_REMOVAL_TAKES_KEPT",
@@ -309,6 +304,7 @@ impl Parts for Live {
                 ),
             ));
         }
+        check_api_config(host, &String::from_utf8_lossy(&out.stdout))?;
         Ok(notices)
     }
 
@@ -326,7 +322,7 @@ impl Parts for Live {
         _run: &RunCtx,
         plan: &Plan,
         installer_args: &[String],
-    ) -> Result<()> {
+    ) -> Result<Vec<Notice>> {
         if let Some(sign_in) = database_admin(host, plan)?
             && !exists(host, Path::new(DATABASE_ADMIN))
         {
@@ -338,11 +334,19 @@ impl Parts for Live {
             write_private(&file, &sign_in)?;
         }
         let installer = self.installer();
-        run_ok(
+        let done = run_ok(
             host,
             &self.installer_argv(&installer, false, installer_args),
-        )
-        .map(|_| ())
+        )?;
+        Ok(String::from_utf8_lossy(&done.stderr)
+            .lines()
+            .filter_map(|l| l.strip_prefix("WARNING: "))
+            .map(|why| Notice {
+                code: "installer-warning".to_owned(),
+                message: why.to_owned(),
+                subject: None,
+            })
+            .collect())
     }
 
     /// Writes the account's job once (a resumed stage finds it and keeps its numbers), then asks
@@ -365,6 +369,54 @@ impl Parts for Live {
             .map_err(LifecycleError::json_with("read the adoption's change list"))
     }
 
+    fn rehearse(&self, host: &dyn Host, run: &RunCtx, plan: &Plan) -> Result<()> {
+        let requests = plan
+            .inventory
+            .accounts
+            .iter()
+            .map(|a| {
+                let (job, home, file) = state_input(host, run, a)?;
+                let read = json!({ "plan": file["plan"], "unmapped": file["unmapped"] });
+                Ok(json!({
+                    "run": run.id, "user": job.user,
+                    "body": { "uid": job.uid, "home": home, "read": read },
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let input = serde_json::to_vec(&requests)
+            .map_err(LifecycleError::json_with("write the accounts' plans"))?;
+        let api = panels::release_program("xpanel-api");
+        let (api, folder) = (api.to_string_lossy(), host.path(&run.work));
+        let argv = [
+            api.as_ref(),
+            "--check-inplace-imports",
+            &folder.to_string_lossy(),
+        ];
+        let o = host
+            .run(&argv, Some(&input))
+            .map_err(|e| LifecycleError::io(format!("run {api}"), e))?;
+        let answer: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        let why = match answer["refused"].as_array() {
+            Some(refused) if o.ok() && refused.is_empty() => return Ok(()),
+            Some(refused) if o.ok() => refused
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{}: {}",
+                        r["user"].as_str().unwrap_or_default(),
+                        r["message"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            _ => last_line(&o.stderr),
+        };
+        Err(LifecycleError::prerequisite(
+            "INPLACE_STATE_REFUSED",
+            format!("xPanel would not take the accounts into its state: {why}"),
+        ))
+    }
+
     fn adopt(
         &self,
         host: &dyn Host,
@@ -383,8 +435,30 @@ impl Parts for Live {
         adopt_program(host, "undo", &job_of(run, account)?, Some(change)).map(|_| ())
     }
 
+    /// Asks xPanel's API, through `xwhmapi`, for a forced reconcile: the agent compiles every
+    /// server's configuration and applies it, starting each server it configured.
+    fn compile(&self, host: &dyn Host) -> Result<()> {
+        let argv = [
+            checks::XWHMAPI,
+            "POST",
+            "/api/server/reconcile",
+            "force:=true",
+        ];
+        xwhmapi(host, &argv, None)?.map(|_| ()).map_err(|why| {
+            LifecycleError::attention(
+                "INPLACE_COMPILE_REFUSED",
+                format!("xPanel did not compile and apply its configuration: {why}"),
+            )
+        })
+    }
+
+    fn settings(&self, host: &dyn Host, plan: &Plan, installer_args: &[String]) -> Result<()> {
+        save_settings(host, plan, installer_args)
+    }
+
     /// Sends the reader's plan file of the account's job, its uid and home to xPanel's in-place
-    /// route through `xwhmapi`, the plan on standard input, never in the arguments.
+    /// route through `xwhmapi`, the plan and the certificates with their keys on standard input,
+    /// never in the arguments.
     fn state(
         &self,
         host: &dyn Host,
@@ -392,27 +466,15 @@ impl Parts for Live {
         _plan: &Plan,
         account: &Account,
     ) -> Result<Vec<Mapping>> {
-        let job = read_job(host, run, &account.user)?.ok_or_else(|| {
-            LifecycleError::prerequisite(
-                "INPLACE_NO_JOB",
-                format!("the stage wrote no adoption job for {}", account.user),
-            )
-        })?;
-        let bytes = fs::read(host.path(&job.plan)).map_err(LifecycleError::io_with(format!(
-            "read {}",
-            job.plan.display()
-        )))?;
-        let file: Value = serde_json::from_slice(&bytes)
-            .map_err(LifecycleError::json_with("read the account's plan file"))?;
-        let read =
-            serde_json::to_vec(&json!({ "plan": file["plan"], "unmapped": file["unmapped"] }))
-                .map_err(LifecycleError::json_with("write the account's plan"))?;
-        let home = job.home.to_str().ok_or_else(|| {
-            LifecycleError::prerequisite(
-                "INPLACE_HOME_NOT_UTF8",
-                format!("the home of {} is not UTF-8", job.user),
-            )
-        })?;
+        let (job, home, file) = state_input(host, run, account)?;
+        let pairs = file["certificatePairs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let read = serde_json::to_vec(&json!({
+            "plan": file["plan"], "unmapped": file["unmapped"], "certificates": pairs,
+        }))
+        .map_err(LifecycleError::json_with("write the account's plan"))?;
         let route = state_route(run, &job.user);
         let (uid, home) = (format!("uid:={}", job.uid), format!("home={home}"));
         let argv = [checks::XWHMAPI, "PUT", &route, &uid, &home, "read:=@-"];
@@ -448,6 +510,103 @@ impl Parts for Live {
                 )
             })
     }
+}
+
+/// Loads the environment files the installer's dry run printed as xPanel's API will load them, so
+/// a setting the API would refuse ends the run while the old panel serves.
+fn check_api_config(host: &dyn Host, dry_run: &str) -> Result<()> {
+    let settings: Vec<&str> = dry_run
+        .lines()
+        .skip_while(|l| !l.starts_with("--- Runtime Environment"))
+        .take_while(|l| !l.starts_with("--- Kernel"))
+        .filter(|l| l.starts_with("XPANEL_"))
+        .collect();
+    let api = panels::release_program("xpanel-api");
+    let api = api.to_string_lossy();
+    let mut argv = vec!["env", "-i"];
+    argv.extend(settings);
+    argv.extend([api.as_ref(), "--check-config"]);
+    let o = run(host, &argv)?;
+    if o.ok() {
+        return Ok(());
+    }
+    Err(LifecycleError::prerequisite(
+        "INPLACE_API_CONFIG_REFUSED",
+        format!(
+            "xPanel's API would not start with these options: {}",
+            last_line(&o.stderr)
+        ),
+    ))
+}
+
+/// What the import of `account` starts from: its job, its home here and its plan file.
+fn state_input(
+    host: &dyn Host,
+    run: &RunCtx,
+    account: &Account,
+) -> Result<(AdoptionJob, String, Value)> {
+    let job = read_job(host, run, &account.user)?.ok_or_else(|| {
+        LifecycleError::prerequisite(
+            "INPLACE_NO_JOB",
+            format!("the stage wrote no adoption job for {}", account.user),
+        )
+    })?;
+    let bytes = fs::read(host.path(&job.plan)).map_err(LifecycleError::io_with(format!(
+        "read {}",
+        job.plan.display()
+    )))?;
+    let file: Value = serde_json::from_slice(&bytes)
+        .map_err(LifecycleError::json_with("read the account's plan file"))?;
+    let home = job.home.to_str().map(str::to_owned).ok_or_else(|| {
+        LifecycleError::prerequisite(
+            "INPLACE_HOME_NOT_UTF8",
+            format!("the home of {} is not UTF-8", job.user),
+        )
+    })?;
+    Ok((job, home, file))
+}
+
+/// Saves xPanel's server settings through `xwhmapi` from the old panel's values the plan holds,
+/// the email on standard input, and marks the setup complete. xPanel's own tuning fills the rest.
+pub(crate) fn save_settings(host: &dyn Host, plan: &Plan, installer_args: &[String]) -> Result<()> {
+    let s = &plan.server;
+    let (Some(hostname), Some(nameservers), Some(email)) =
+        (&s.hostname, &s.nameservers, &s.admin_email)
+    else {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_SETTINGS_UNREAD",
+            "the plan holds no server settings of the old panel; plan the run again",
+        ));
+    };
+    let mut argv = vec![
+        checks::XWHMAPI.to_owned(),
+        "PUT".to_owned(),
+        "/api/server/settings".to_owned(),
+        format!("hostname={hostname}"),
+        format!("nameservers:={}", json!(nameservers)),
+        "adminEmail=@-".to_owned(),
+    ];
+    if let Some(mb) = s.upload_mb {
+        argv.push(format!("web:={}", json!({ "clientMaxBodyMb": mb })));
+    }
+    for (flag, key) in [("--engine=", "engine"), ("--apache-mpm=", "apacheMpm")] {
+        if let Some(v) = installer_args
+            .iter()
+            .rev()
+            .find_map(|a| a.strip_prefix(flag))
+        {
+            argv.push(format!("{key}={v}"));
+        }
+    }
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    xwhmapi(host, &argv, Some(email.as_bytes()))?
+        .map(|_| ())
+        .map_err(|why| {
+            LifecycleError::attention(
+                "INPLACE_SETTINGS_REFUSED",
+                format!("xPanel refused the old panel's server settings: {why}"),
+            )
+        })
 }
 
 /// The route that puts the adopted `user` of the run into xPanel's state and takes it out again.
@@ -613,7 +772,7 @@ mod tests {
                 "units": [], "packages": [], "packageSources": [], "paths": [], "systemUsers": [],
                 "databases": [], "cronMarks": [], "deferred": []
             },
-            "notices": [], "refusals": [], "neededBytes": 0
+            "notices": [], "refusals": [], "neededBytes": 0, "server": {}
         }))
         .expect("plan");
         p.retired = Retired {
@@ -641,7 +800,14 @@ mod tests {
                 "",
             )
         })
-        .answer(&["bash"], "Package List ...\n");
+        .answer(
+            &["bash"],
+            "Package List ...\n--- Runtime Environment (/etc/xpanel/runtime.env) ---\n\
+             XPANEL_ENV=production\nMALLOC_ARENA_MAX=2\n--- API Environment ---\n\
+             XPANEL_PANEL_PUBLIC_ORIGIN=https://panel.example.test:2083\n\
+             --- Kernel Symlink ---\nXPANEL_NOT_ONE=1\n",
+        )
+        .answer(&["env"], "");
         let live = Live::new("/opt/xpanel/releases/1.0.0".into());
         let args = vec!["--with-mail".to_owned()];
         let notices = live
@@ -667,10 +833,36 @@ mod tests {
                     "/opt/xpanel/releases/1.0.0/scripts/install.sh",
                     "--dry-run",
                     "--new-install",
+                    "--in-place-run",
                     "--with-mail"
+                ],
+                vec![
+                    "env",
+                    "-i",
+                    "XPANEL_ENV=production",
+                    "XPANEL_PANEL_PUBLIC_ORIGIN=https://panel.example.test:2083",
+                    fx.calls()[2][4].as_str(),
+                    "--check-config"
                 ],
             ]
         );
+        assert!(fx.calls()[2][4].ends_with("/xpanel-api"));
+
+        // A setting the API refuses ends the stage in the API's words.
+        let mut fx = Fixture::new();
+        fx.answer(&["bash"], "");
+        fx.answer_with(&["env"], |_, _| {
+            reply(
+                1,
+                "",
+                "XPANEL_PANEL_PUBLIC_ORIGIN must be an exact HTTPS origin\n",
+            )
+        });
+        let err = live
+            .stage(&fx, &ctx(), &plan("ubuntu", &[]), &args)
+            .expect_err("refused");
+        assert_eq!(err.code(), "INPLACE_API_CONFIG_REFUSED");
+        assert!(err.to_string().contains("must be an exact HTTPS origin"));
     }
 
     #[test]
@@ -879,6 +1071,9 @@ mod tests {
                 "plan": { "account": { "username": "bob2", "authString": "$6$secret$hash" } },
                 "unmapped": [{ "item": "x" }],
                 "adopt": { "home": "/home/bob" },
+                "certificatePairs": [{
+                    "domain": "bob.example", "fullchainPem": "CERT", "privateKeyPem": "KEY-secret",
+                }],
             })
             .to_string(),
         );
@@ -942,8 +1137,43 @@ mod tests {
         let input: Value = serde_json::from_slice(&sent.borrow()).expect("JSON on stdin");
         assert_eq!(input["plan"]["account"]["username"], "bob2");
         assert_eq!(input["unmapped"][0]["item"], "x");
+        assert_eq!(input["certificates"][0]["domain"], "bob.example");
         assert!(input.get("adopt").is_none());
         assert!(!call.iter().any(|a| a.contains("secret")));
+    }
+
+    #[test]
+    fn a_plan_the_import_would_refuse_stops_the_run_while_the_old_panel_serves() {
+        let mut fx = Fixture::new();
+        let job = state_job(&fx);
+        let mut p = plan("ubuntu", &[]);
+        p.inventory.accounts = vec![crate::inplace::panels::fixture::account("bob")];
+        let live = Live::new("/r".into());
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = sent.clone();
+        fx.answer_with(
+            &["xpanel-api", "--check-inplace-imports"],
+            move |_, input| {
+                // The second plan is refused.
+                let first = seen.borrow().is_empty();
+                *seen.borrow_mut() = input.unwrap_or_default().to_vec();
+                let refused = if first {
+                    json!([])
+                } else {
+                    json!([{ "user": "bob2", "message": "the domain is taken" }])
+                };
+                reply(0, &json!({ "refused": refused }).to_string(), "")
+            },
+        );
+        live.rehearse(&fx, &ctx(), &p).expect("no refusal");
+        let asked: Value = serde_json::from_slice(&sent.borrow()).expect("JSON");
+        assert_eq!(asked[0]["user"], json!(job.user));
+        assert_eq!(asked[0]["body"]["uid"], json!(job.uid));
+        assert_eq!(asked[0]["body"]["read"].get("certificates"), None);
+
+        let err = live.rehearse(&fx, &ctx(), &p).expect_err("refused");
+        assert_eq!(err.code(), "INPLACE_STATE_REFUSED");
+        assert!(err.to_string().contains("bob2: the domain is taken"));
     }
 
     #[test]

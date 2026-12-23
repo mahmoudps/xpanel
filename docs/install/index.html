@@ -345,10 +345,10 @@ const buildCommand = function buildCommand(model, choices) {
   if (choices.ftp) args.push('--with-ftp')
   if (choices.mariadb) args.push('--with-mariadb')
   if (choices.modsecurity) args.push('--with-modsecurity')
-  // An install needs the name the panel answers on; a plan that changes nothing goes without it.
+  // An install and the plan of a conversion need the name the panel answers on; a dry run goes without it.
   const name = choices.hostname.trim()
   if ((choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
-  else if (name || choices.tls || !args.includes('--dry-run')) errors.push('hostname')
+  else if (name || choices.tls || choices.mode === 'convert' || !args.includes('--dry-run')) errors.push('hostname')
   if (choices.tls) {
     const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
     if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&

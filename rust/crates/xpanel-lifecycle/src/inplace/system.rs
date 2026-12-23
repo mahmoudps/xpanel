@@ -2,12 +2,15 @@
 //! and starts, the settings it keeps, the package tool of each system, the guards on the paths it
 //! moves or removes, and the live [`Host`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,6 +32,13 @@ pub const QUARANTINE_BASE: &str = "/var/lib/xpanel-inplace/quarantine";
 pub const MOUNT_QUARANTINE: &str = ".xpanel-inplace-quarantine";
 /// `<base>/<run>/`: files the parts stage for a run (rendered settings checked before use).
 pub const WORK_BASE: &str = "/var/lib/xpanel-inplace/work";
+/// The temporary folder of the command that changes the server ([`super::lock`]): the system's own
+/// may be small, shared, emptied by a timer or mounted so that no program runs from it. It lies
+/// outside the journal's folder, which only root enters: a database server makes its first tables
+/// as its own user.
+pub const TEMP_DIR: &str = "/var/lib/xpanel-inplace-tmp";
+/// Room for the packages the installer fetches and for the temporary folder, beside the snapshot.
+pub const WORK_BYTES: u64 = 1 << 30;
 
 /// The services every panel shares, in the order the cutover stops them after the panel's monitor
 /// (section 10, O4): the scheduler first (stopped and left enabled, so the accounts' jobs run again
@@ -37,6 +47,89 @@ pub const WORK_BASE: &str = "/var/lib/xpanel-inplace/work";
 /// stopped and disabled so nothing changes while the accounts are adopted. The database server
 /// keeps running.
 pub const SCHEDULER_UNITS: &[&str] = &["cron.service", "crond.service"];
+
+/// The system's own package updates, paused while a command changes the server
+/// ([`without_updates`]).
+const UPDATE_TIMERS: &[&str] = &[
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "dnf-makecache.timer",
+    "dnf-automatic.timer",
+    "dnf-automatic-download.timer",
+    "dnf-automatic-install.timer",
+];
+const UPDATE_SERVICES: &[&str] = &[
+    "apt-daily.service",
+    "apt-daily-upgrade.service",
+    "dnf-makecache.service",
+    "dnf-automatic.service",
+    "dnf-automatic-download.service",
+    "dnf-automatic-install.service",
+];
+
+/// How long the engine waits for an update that already runs, and a package command for the
+/// package lock another program holds.
+pub(super) const PACKAGE_WAIT: Duration = Duration::from_secs(600);
+pub(super) const PACKAGE_POLL: Duration = Duration::from_millis(500);
+
+/// Runs `f` while the system's own package updates are paused: an update holds the package lock and
+/// changes packages the snapshot recorded, and a reload of systemd starts one that is due. One that
+/// already runs ends first. They start again however `f` ends; what a killed command left paused,
+/// the next one starts again with the others that are enabled.
+pub fn without_updates<T>(host: &dyn Host, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let done = pause_updates(host).and_then(|()| f());
+    for timer in UPDATE_TIMERS {
+        let started = unit_state(host, timer).and_then(|now| {
+            if now.loaded() && now.is_enabled() && !now.running() {
+                run_ok(host, &["systemctl", "start", timer])?;
+            }
+            Ok(())
+        });
+        if let Err(e) = started {
+            eprintln!("{timer} did not start again: {e}");
+        }
+    }
+    done
+}
+
+fn pause_updates(host: &dyn Host) -> Result<()> {
+    for timer in UPDATE_TIMERS {
+        let now = unit_state(host, timer)?;
+        if now.running() && now.is_enabled() {
+            run_ok(host, &["systemctl", "stop", timer])?;
+        }
+    }
+    let started = Instant::now();
+    for unit in UPDATE_SERVICES {
+        while unit_state(host, unit)?.running() {
+            if started.elapsed() >= PACKAGE_WAIT {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_UPDATE_RUNS",
+                    format!(
+                        "the system's own package update ({unit}) still runs after 10 minutes; run the command again once it ended"
+                    ),
+                ));
+            }
+            std::thread::sleep(PACKAGE_POLL);
+        }
+    }
+    Ok(())
+}
+
+/// Runs a command that changes packages, again while another program holds Debian's package lock:
+/// `dpkg` has no option to wait for it. dnf waits by itself for another dnf.
+fn change_packages(host: &dyn Host, argv: &[&str]) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        let out = run(host, argv)?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        let locked = said.contains("Could not get lock") || said.contains("lock was locked by");
+        if out.ok() || !locked || started.elapsed() >= PACKAGE_WAIT {
+            return succeeded(argv, out).map(|_| ());
+        }
+        std::thread::sleep(PACKAGE_POLL);
+    }
+}
 /// The MTA first, then IMAP and POP.
 pub const MAIL_UNITS: &[&str] = &[
     "exim.service",
@@ -59,21 +152,24 @@ pub const FTP_UNITS: &[&str] = &["pure-ftpd.service", "proftpd.service", "vsftpd
 pub const DNS_UNITS: &[&str] = &["named.service", "bind9.service", "pdns.service"];
 
 /// The servers xPanel runs, started in this order after the install where installed and enabled
-/// (section 10, O14): the database server (it kept running), DNS, DKIM signing and mail; then each
-/// account's PHP-FPM unit ([`xpanel_php_units`]), then [`START_SITES`].
+/// (section 10, O14): the database server (it kept running), DNS and mail; then
+/// [`XPANEL_START`] and the agent's first apply; then each account's PHP-FPM unit
+/// ([`xpanel_php_units`]) and [`START_SITES`] that are still stopped.
 pub const START_SERVERS: &[&str] = &[
     "mariadb.service",
     "mysql.service",
     "mysqld.service",
     "pdns.service",
-    "opendkim.service",
     "postfix.service",
     "dovecot.service",
 ];
 
-/// Started after the accounts' PHP-FPM units: the web servers (Apache and OpenLiteSpeed before
-/// nginx, which sends requests to them), FTP and the scheduler.
+/// Started after the agent's first apply, which writes the DKIM signer's settings (those of EL's
+/// package name a key it does not make) and the web servers' base files and starts each server it
+/// configured, and after the accounts' PHP-FPM units: the signer, the web servers (Apache and
+/// OpenLiteSpeed before nginx, which sends requests to them), FTP and the scheduler.
 pub const START_SITES: &[&str] = &[
+    "opendkim.service",
     "apache2.service",
     "httpd.service",
     "lsws.service",
@@ -86,6 +182,14 @@ pub const START_SITES: &[&str] = &[
 /// A database server's unit: never restarted by the engine, only started when it is stopped.
 pub fn is_database_unit(name: &str) -> bool {
     START_SERVERS[..3].contains(&name)
+}
+
+/// A unit that starts another. It stops and comes back before the services, which it would start
+/// again, and it is started, never restarted: systemd refuses that while its service runs.
+pub fn is_trigger_unit(name: &str) -> bool {
+    [".socket", ".timer", ".path"]
+        .iter()
+        .any(|kind| name.ends_with(kind))
 }
 
 /// Where systemd reads unit files, the administrator's first.
@@ -132,7 +236,8 @@ pub fn xpanel_php_units(host: &dyn Host) -> Vec<String> {
     })
 }
 
-/// xPanel's own units, started last, as its installer enables them.
+/// xPanel's own units, as its installer enables them: started before the web servers, whose
+/// configuration their agent compiles.
 pub const XPANEL_START: &[&str] = &[
     "xpanel-lifecycle.socket",
     "xpanel-agent.service",
@@ -148,67 +253,182 @@ pub const XPANEL_PATHS: &[&str] = &[
     "/var/lib/xpanel-agent",
     "/var/lib/xpanel-lifecycle",
     "/var/log/xpanel",
+    "/etc/tmpfiles.d/xpanel.conf",
     "/etc/tmpfiles.d/xpanel-account-probe.conf",
+    "/root/xpanel-root-password",
 ];
 
-/// The settings folders of the servers every panel shares, kept in the snapshot's archive.
-pub const SERVICE_SETTINGS: &[&str] = &[
-    "/etc/nginx",
-    "/etc/apache2",
-    "/etc/httpd",
-    "/etc/php",
-    "/etc/php.ini",
-    "/etc/php.d",
-    "/etc/php-fpm.conf",
-    "/etc/php-fpm.d",
-    "/etc/exim4",
-    "/etc/exim",
-    "/etc/exim.conf",
-    "/etc/postfix",
-    "/etc/dovecot",
-    "/etc/bind",
-    "/etc/named",
-    "/etc/named.conf",
-    "/etc/powerdns",
-    "/etc/pdns",
-    "/etc/pure-ftpd",
-    "/etc/pure-ftpd.conf",
-    "/etc/proftpd",
-    "/etc/proftpd.conf",
-    "/etc/vsftpd",
-    "/etc/vsftpd.conf",
-    "/etc/mysql",
-    "/etc/my.cnf",
-    "/etc/my.cnf.d",
-    "/etc/firewalld",
-    "/etc/csf",
-    "/etc/ufw",
-    "/etc/nftables.conf",
-    "/etc/sysconfig/iptables",
+/// The system's folders in which the installer and the agent put entries named after xPanel.
+const XPANEL_PARENTS: &[&str] = &[
+    "/usr/local/bin",
+    "/usr/local/libexec",
+    "/usr/local/sbin",
+    "/usr/share",
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+    "/var/log/nginx",
 ];
 
-/// The system files xPanel's installer and agent change (disk quotas, the jail shell, kernel
-/// settings, package sources, the identity files' backups, Postfix's alias database), kept in the
-/// snapshot's archive too; one the server lacked is set aside by the rollback.
-pub const SYSTEM_SETTINGS: &[&str] = &[
-    "/etc/fstab",
-    "/etc/shells",
-    "/etc/passwd-",
-    "/etc/group-",
-    "/etc/shadow-",
-    "/etc/gshadow-",
-    "/etc/aliases.db",
-    "/etc/sysctl.d",
-    "/etc/apt/sources.list.d",
-    "/etc/apt/trusted.gpg.d",
+/// What xPanel put on this server outside the system's packages: [`XPANEL_PATHS`] and each entry
+/// of [`XPANEL_PARENTS`] named `xpanel` or `xpanel-...`, without this engine's own folders.
+pub fn xpanel_paths(host: &dyn Host) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = XPANEL_PATHS.iter().map(PathBuf::from).collect();
+    for parent in XPANEL_PARENTS.iter().map(Path::new) {
+        let entries = fs::read_dir(host.path(parent)).into_iter().flatten();
+        for name in entries.flatten().map(|e| e.file_name()) {
+            let path = parent.join(&name);
+            let named = name.to_string_lossy();
+            if (named == "xpanel" || named.starts_with("xpanel-"))
+                && ![JOURNAL_DIR, TEMP_DIR].contains(&&*path.to_string_lossy())
+                && !paths.contains(&path)
+            {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+/// The system's settings, kept whole in the snapshot's archive: the servers' settings with every
+/// system file the install, a package script or the agent changes, what the packages of Apache
+/// and PHP note of the modules turned on, PowerDNS's own files, which its purge leaves, the
+/// schedules, which program each of the system's alternatives stands for, and what
+/// `add-apt-repository` keeps for root.
+pub const SETTINGS: &[&str] = &[
+    "/etc",
+    ALTERNATIVES[0],
+    ALTERNATIVES[1],
+    CRON_SPOOL,
+    "/root/.launchpadlib",
+    "/var/lib/apache2",
+    "/var/lib/php/modules",
+    "/var/lib/powerdns",
+    "/var/spool/powerdns",
 ];
 
-/// Units the installer enables that the cutover neither stops nor starts: their states are
-/// recorded, so the rollback sets them back.
-pub const SYSTEM_UNITS: &[&str] = &["nftables.service"];
+/// Those of `names` that a package which stays needs `now` and did not need `before` (both as
+/// [`Packager::needs`] gives them), with what they need themselves: the install brought it to a
+/// newer version, as the system's kernel package, and it stays at that.
+pub fn needed_anew(before: &str, now: &str, names: &[String]) -> Vec<String> {
+    fn read(text: &str) -> BTreeMap<&str, BTreeSet<&str>> {
+        let mut out: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for line in text.lines() {
+            let mut fields = line.split('\t');
+            let (Some(status), Some(name), Some(needs)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if matches!(status.chars().nth(1), Some('n' | 'c') | None) {
+                continue;
+            }
+            // Where one of several serves (`a | b`), another may come back with the old panel.
+            let single = needs.split(',').filter(|n| !n.contains('|'));
+            out.entry(name)
+                .or_default()
+                .extend(single.filter_map(|n| n.trim().split([' ', ':']).next()));
+        }
+        out
+    }
+    let (before, now) = (read(before), read(now));
+    let goes = |name: &str| names.iter().any(|n| n == name);
+    let mut stay: Vec<&str> = now.keys().copied().filter(|n| !goes(n)).collect();
+    let mut at = 0;
+    while let Some(name) = stay.get(at).copied() {
+        at += 1;
+        for need in now.get(name).into_iter().flatten() {
+            let old = before.get(name).is_some_and(|b| b.contains(need));
+            if goes(need) && !old && !stay.contains(need) {
+                stay.push(need);
+            }
+        }
+    }
+    stay.retain(|n| goes(n));
+    stay.into_iter().map(str::to_owned).collect()
+}
 
-/// Folders whose mode the installer sets (`/home` 0711): recorded, so the rollback sets each back.
-pub const RECORDED_MODES: &[&str] = &["/home"];
+/// Where Debian and Enterprise Linux note the system's alternatives, one file each.
+const ALTERNATIVES: [&str; 2] = ["/var/lib/dpkg/alternatives", "/var/lib/alternatives"];
+
+/// Makes the links of the alternatives again that are missing: a package that leaves takes its
+/// alternative's link with it, and the link lies outside the [`SETTINGS`].
+pub fn relink_alternatives(host: &dyn Host) -> Result<()> {
+    for folder in ALTERNATIVES {
+        for note in fs::read_dir(host.path(Path::new(folder)))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let text = fs::read_to_string(note.path())
+                .map_err(|e| LifecycleError::io(format!("read {}", note.path().display()), e))?;
+            let main = note.file_name().to_string_lossy().into_owned();
+            // `auto` or `manual`, the link, then each further name with its link, up to a blank line.
+            let head: Vec<&str> = text.lines().skip(1).take_while(|l| !l.is_empty()).collect();
+            let further = head.get(1..).unwrap_or_default();
+            let pairs = further
+                .as_chunks()
+                .0
+                .iter()
+                .map(|[name, link]| (*name, *link));
+            for (name, link) in head.first().map(|l| (&*main, *l)).into_iter().chain(pairs) {
+                let to = Path::new("/etc/alternatives").join(name);
+                let (link, real) = (Path::new(link), host.path(Path::new(link)));
+                let place = real.parent().is_some_and(Path::is_dir);
+                if link.is_absolute() && place && exists(host, &to) && !exists(host, link) {
+                    std::os::unix::fs::symlink(&to, &real)
+                        .map_err(|e| LifecycleError::io(format!("link {}", link.display()), e))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` lies in the [`SETTINGS`], which the undo of `settings` puts back whole after
+/// every rename: one gone from there is not lost.
+pub fn is_setting(path: &Path) -> bool {
+    SETTINGS.iter().any(|s| path.starts_with(s))
+}
+
+/// What the system makes itself from the libraries installed: neither kept nor put back.
+pub const GENERATED_SETTINGS: &[&str] = &["/etc/ld.so.cache"];
+
+/// Units the installer enables or whose settings the agent writes, that the cutover neither stops
+/// nor starts: their states are recorded, so the rollback sets them back and starts them again
+/// with the settings it put back.
+pub const SYSTEM_UNITS: &[&str] = &["nftables.service", "ssh.service", "sshd.service"];
+
+/// The folder whose mode the installer sets (0711).
+pub const HOMES: &str = "/home";
+/// The folders the agent makes in each account's home, and whose modes it sets with the home's.
+pub const HOME_FOLDERS: &[&str] = &["public_html", "tmp", "logs", "mail"];
+/// Folders of the system the install makes where the server has none: the one for xPanel's hooks,
+/// and one of the nginx package's.
+pub const SYSTEM_MADE: &[&str] = &["/usr/local/libexec", "/var/cache/nginx/proxy_temp"];
+/// What the install puts on a server and the removal of its packages leaves there: the data of the
+/// servers it sets up, which dnf keeps, and the programs it builds itself on EL
+/// (`scripts/el-source-builds.sh`). A rollback sets aside each one the server lacked.
+pub const INSTALL_LEAVES: &[&str] = &[
+    "/opt/remi",
+    "/usr/bin/webalizer",
+    "/usr/lib64/dovecot/lib21_fts_xapian_plugin.so",
+    "/usr/lib64/httpd",
+    "/usr/lib64/httpd/modules/mpm_itk.so",
+    "/usr/share/awstats",
+    "/var/lib/nginx",
+    "/var/lib/pgsql",
+    "/var/lib/postfix",
+    "/var/lib/redis",
+    "/var/opt/remi",
+    "/var/spool/postfix",
+];
+pub const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+pub const DNF_CONFIG: &str = "/etc/dnf/dnf.conf";
+/// Where the installer and the agent write the kernel settings they set.
+pub const SYSCTL_FOLDER: &str = "/etc/sysctl.d";
+/// The folder each account's PHP-FPM unit makes in its home.
+pub const PROBE_FOLDER: &str = ".xpanel-probe";
 
 pub const IDENTITY_FILES: &[&str] = &["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"];
 pub const CRON_SPOOL: &str = "/var/spool/cron";
@@ -401,6 +621,16 @@ pub fn local_mounts(host: &dyn Host) -> Result<Vec<PathBuf>> {
     Ok(mounts)
 }
 
+/// Where xPanel's quota setup makes its user quota file: at the top of the homes' filesystem.
+pub fn quota_file(host: &dyn Host) -> Result<PathBuf> {
+    Ok(local_mounts(host)?
+        .into_iter()
+        .filter(|m| Path::new(HOMES).starts_with(m))
+        .max_by_key(|m| m.as_os_str().len())
+        .unwrap_or_else(|| PathBuf::from("/"))
+        .join("aquota.user"))
+}
+
 pub fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
@@ -461,7 +691,7 @@ pub fn valid_unit(name: &str) -> Result<()> {
         && !name.starts_with('-')
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'@' | b'-'));
+            .all(|b| b.is_ascii_alphanumeric() || b":_.@-\\".contains(&b));
     if ok {
         Ok(())
     } else {
@@ -545,7 +775,18 @@ pub fn run(host: &dyn Host, argv: &[&str]) -> Result<Output> {
 
 /// Runs a program and fails with its own last words when it does not succeed.
 pub fn run_ok(host: &dyn Host, argv: &[&str]) -> Result<Output> {
-    let out = run(host, argv)?;
+    succeeded(argv, run(host, argv)?)
+}
+
+/// [`run_ok`] with `input` on the program's standard input.
+pub fn run_input(host: &dyn Host, argv: &[&str], input: &[u8]) -> Result<Output> {
+    let out = host
+        .run(argv, Some(input))
+        .map_err(|e| LifecycleError::io(format!("run {}", argv[0]), e))?;
+    succeeded(argv, out)
+}
+
+fn succeeded(argv: &[&str], out: Output) -> Result<Output> {
     if out.ok() {
         return Ok(out);
     }
@@ -626,6 +867,29 @@ pub fn unit_state(host: &dyn Host, unit: &str) -> Result<UnitState> {
     })
 }
 
+/// The units systemd holds in memory that match `pattern`: running ones without a unit file of
+/// their own (instances of a template, transient units) among them.
+pub fn loaded_units(host: &dyn Host, pattern: &str) -> Result<Vec<String>> {
+    let out = run_ok(
+        host,
+        &[
+            "systemctl",
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--full",
+            pattern,
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|n| valid_unit(n).is_ok())
+        .map(str::to_owned)
+        .collect())
+}
+
 /// The unit a name stands for: itself, or the unit it is an alias of (`bind9.service` of
 /// `named.service`).
 pub fn unit_id(host: &dyn Host, unit: &str) -> Result<String> {
@@ -637,6 +901,9 @@ pub fn unit_id(host: &dyn Host, unit: &str) -> Result<String> {
     let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     Ok(if id.is_empty() { unit.to_owned() } else { id })
 }
+
+/// The one name rpm gives every signing key it imported.
+pub(super) const RPM_KEY: &str = "gpg-pubkey";
 
 /// The system's package tool, by `ID` of `/etc/os-release`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -672,13 +939,24 @@ impl Packager {
     pub fn records(self, host: &dyn Host) -> Result<Vec<(String, bool)>> {
         let argv: &[&str] = match self {
             Packager::Apt => &["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"],
-            Packager::Dnf => &["rpm", "-qa", "--qf", "ii \t%{NAME}\n"],
+            Packager::Dnf => &[
+                "rpm",
+                "-qa",
+                "--qf",
+                "ii \t%{NAME}\t%{VERSION}-%{RELEASE}\n",
+            ],
         };
         let out = run_ok(host, argv)?;
         let mut records: Vec<(String, bool)> = Vec::new();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let Some((status, name)) = line.split_once('\t') else {
+            let mut fields = line.split('\t');
+            let (Some(status), Some(name)) = (fields.next(), fields.next()) else {
                 continue;
+            };
+            // rpm keeps each signing key it imported as one more package of this name.
+            let name = match fields.next() {
+                Some(version) if name == RPM_KEY => format!("{name}-{version}"),
+                _ => name.to_owned(),
             };
             // The second letter of the status is the state: not installed, settings files only,
             // installed, half-installed ...
@@ -687,10 +965,10 @@ impl Packager {
                 Some('c') => false,
                 Some(_) => true,
             };
-            if valid_package(name).is_ok() {
-                match records.iter_mut().find(|(n, _)| n == name) {
+            if valid_package(&name).is_ok() {
+                match records.iter_mut().find(|(n, _)| *n == name) {
                     Some(r) => r.1 |= installed,
-                    None => records.push((name.to_owned(), installed)),
+                    None => records.push((name, installed)),
                 }
             }
         }
@@ -743,54 +1021,93 @@ impl Packager {
         Ok(found)
     }
 
-    /// Fetches each package at its installed version into `dir` (a server path).
-    pub fn download(self, host: &dyn Host, dir: &Path, list: &[(String, String)]) -> Result<()> {
+    /// Fetches Debian packages at their installed versions into `dir` (a server path).
+    pub fn download(host: &dyn Host, dir: &Path, list: &[(String, String)]) -> Result<()> {
         if list.is_empty() {
             return Ok(());
         }
         let real = host.path(dir).to_string_lossy().into_owned();
         let specs: Vec<String> = list
             .iter()
-            .map(|(name, version)| match self {
-                Packager::Apt => format!("{name}={version}"),
-                Packager::Dnf => format!("{name}-{version}"),
-            })
+            .map(|(name, version)| format!("{name}={version}"))
             .collect();
-        let mut argv: Vec<&str> = match self {
-            Packager::Apt => vec!["env", "-C", &real, "apt-get", "-q", "download"],
-            Packager::Dnf => vec!["dnf", "-q", "download", "--destdir", &real],
-        };
+        let mut argv = vec!["env", "-C", &real, "apt-get", "-q", "download"];
         argv.extend(specs.iter().map(String::as_str));
         run_ok(host, &argv).map(|_| ())
     }
 
-    pub fn remove(self, host: &dyn Host, names: &[String]) -> Result<()> {
-        self.take_away(host, names, "remove")
-    }
-
-    /// Removes packages with their settings files (`dpkg --purge`); dnf removes them as
-    /// [`Packager::remove`] does.
-    pub fn purge(self, host: &dyn Host, names: &[String]) -> Result<()> {
-        self.take_away(host, names, "purge")
-    }
-
-    fn take_away(self, host: &dyn Host, names: &[String], verb: &'static str) -> Result<()> {
+    /// Takes RPM packages away without their scripts ([`super::held`]).
+    pub fn erase(self, host: &dyn Host, names: &[String]) -> Result<()> {
         if names.is_empty() {
             return Ok(());
         }
-        self.without_services(host, || self.take_away_now(host, names, verb))
+        let mut argv = vec!["rpm", "-e", "--noscripts"];
+        for name in names {
+            valid_package(name)?;
+            argv.push(name);
+        }
+        run_ok(host, &argv).map(|_| ())
     }
 
-    fn take_away_now(self, host: &dyn Host, names: &[String], verb: &'static str) -> Result<()> {
+    /// Removes packages, one held at its version too: CyberPanel holds its web server.
+    pub fn remove(self, host: &dyn Host, names: &[String]) -> Result<()> {
+        let held = "--allow-change-held-packages";
+        self.take_away(host, names, &["apt-get", "-y", "-q", held, "remove"])
+    }
+
+    /// Takes away what a run installed, an install that stopped half-way too: `verb` is `--purge`,
+    /// with the settings files, or `--remove`. dpkg does it itself, since apt refuses every change
+    /// while a package lacks one it needs; dnf removes them as [`Packager::remove`] does.
+    pub fn take_back(self, host: &dyn Host, names: &[String], verb: &str) -> Result<()> {
+        let force = ["--force-depends", "--force-remove-reinstreq"];
+        let argv = ["dpkg", force[0], force[1], verb];
+        let done = self.take_away(host, names, &argv);
+        if done.is_ok() || self == Packager::Dnf {
+            return done;
+        }
+        // A package whose own script fails goes without its scripts: the snapshot puts back the
+        // settings they would have changed.
+        let mut left = self.records(host)?;
+        left.retain(|(name, installed)| *installed && names.contains(name));
+        let left: Vec<String> = left.into_iter().map(|(name, _)| name).collect();
+        super::held::drop_scripts(host, &left)?;
+        self.take_away(host, &left, &argv)
+    }
+
+    /// What each installed Debian package needs, with its version, a line each; nothing for dnf,
+    /// which takes the packages that need a removed one with it.
+    pub fn needs(self, host: &dyn Host) -> Result<String> {
+        if self == Packager::Dnf {
+            return Ok(String::new());
+        }
+        let format = "-f=${db:Status-Abbrev}\t${Package}\t${Pre-Depends}, ${Depends}\t${Version}\n";
+        let out = run_ok(host, &["dpkg-query", "-W", format])?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// The packages an administrator, or a panel, holds at their version.
+    pub fn holds(self, host: &dyn Host) -> Result<String> {
+        if self == Packager::Dnf {
+            return Ok(String::new());
+        }
+        let out = run_ok(host, &["apt-mark", "showhold"])?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn take_away(self, host: &dyn Host, names: &[String], debian: &[&str]) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        self.without_services(host, || self.take_away_now(host, names, debian))
+    }
+
+    fn take_away_now(self, host: &dyn Host, names: &[String], debian: &[&str]) -> Result<()> {
         let mut argv: Vec<&str> = match self {
-            Packager::Apt => vec![
-                "env",
-                "DEBIAN_FRONTEND=noninteractive",
-                "apt-get",
-                "-y",
-                "-q",
-                verb,
-            ],
+            Packager::Apt => ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C"]
+                .iter()
+                .chain(debian)
+                .copied()
+                .collect(),
             Packager::Dnf => vec![
                 "dnf",
                 "-y",
@@ -803,7 +1120,7 @@ impl Packager {
             valid_package(name)?;
             argv.push(name);
         }
-        run_ok(host, &argv).map(|_| ())
+        change_packages(host, &argv)
     }
 
     /// What removing `names` would take with it besides them, changing nothing: apt's simulated
@@ -853,10 +1170,10 @@ impl Packager {
         Ok(taken)
     }
 
-    /// Installs package files (server paths) again, older versions included, keeping the settings
-    /// files that are there and laying the package's own back where the run moved them aside: the
-    /// quarantine's put-back then sets those aside and moves the old panel's own back.
-    pub fn reinstall(self, host: &dyn Host, files: &[PathBuf]) -> Result<()> {
+    /// Installs Debian package files (server paths) again, older versions included, keeping the
+    /// settings files that are there and laying the package's own back where the run moved them
+    /// aside: the quarantine's put-back then sets those aside and moves the old panel's own back.
+    pub fn install_files(host: &dyn Host, files: &[PathBuf]) -> Result<()> {
         if files.is_empty() {
             return Ok(());
         }
@@ -864,19 +1181,17 @@ impl Packager {
             .iter()
             .map(|f| host.path(f).to_string_lossy().into_owned())
             .collect();
-        let mut argv: Vec<&str> = match self {
-            Packager::Apt => vec![
-                "env",
-                "DEBIAN_FRONTEND=noninteractive",
-                "dpkg",
-                "-i",
-                "--force-confold",
-                "--force-confmiss",
-            ],
-            Packager::Dnf => vec!["rpm", "-Uvh", "--replacepkgs", "--oldpackage"],
-        };
+        let mut argv = vec![
+            "env",
+            "DEBIAN_FRONTEND=noninteractive",
+            "LC_ALL=C",
+            "dpkg",
+            "-i",
+            "--force-confold",
+            "--force-confmiss",
+        ];
         argv.extend(real.iter().map(String::as_str));
-        self.without_services(host, || run_ok(host, &argv).map(|_| ()))
+        Packager::Apt.without_services(host, || change_packages(host, &argv))
     }
 
     /// Runs `f` while Debian's package scripts start and restart no service: a `policy-rc.d` of
@@ -932,6 +1247,21 @@ pub fn private_dir(host: &dyn Host, dir: &Path) -> Result<()> {
     }
     fs::set_permissions(&real, fs::Permissions::from_mode(0o700))
         .map_err(|e| LifecycleError::io(format!("protect {}", dir.display()), e))
+}
+
+/// Gives a settings file another text in one step, with the mode and owner it has.
+pub fn replace_file(host: &dyn Host, path: &Path, text: impl AsRef<[u8]>) -> Result<()> {
+    let real = host.path(path);
+    let mut temp = real.as_os_str().to_owned();
+    temp.push(".xpanel-inplace");
+    let temp = PathBuf::from(temp);
+    let meta = fs::metadata(&real)
+        .map_err(|e| LifecycleError::io(format!("read {}", path.display()), e))?;
+    write_private(&temp, text.as_ref())?;
+    std::os::unix::fs::lchown(&temp, Some(meta.uid()), Some(meta.gid()))
+        .and_then(|_| fs::set_permissions(&temp, fs::Permissions::from_mode(meta.mode() & 0o7777)))
+        .and_then(|_| fs::rename(&temp, &real))
+        .map_err(|e| LifecycleError::io(format!("write {}", path.display()), e))
 }
 
 /// Writes a file only root reads (0600).
@@ -1044,6 +1374,39 @@ pub fn move_path(host: &dyn Host, from: &Path, to: &Path) -> Result<()> {
         .map_err(|e| LifecycleError::io(format!("move {} to {}", from.display(), to.display()), e))
 }
 
+/// The one rule for what lies where a rollback puts an original back (xPanel's own files, what a
+/// reinstalled package made): it moves to the run's `<run>.replaced` quarantine, never deleted,
+/// and its path is named in the list the run's report shows.
+pub fn set_aside(host: &dyn Host, run: &str, path: &Path) -> Result<()> {
+    let folder = format!("{run}.replaced");
+    let aside = unique(host, &quarantine_target(host, &folder, path)?);
+    let list = Path::new(QUARANTINE_BASE).join(format!("{folder}.list"));
+    private_dir(host, Path::new(QUARANTINE_BASE))?;
+    let mut line = path.as_os_str().as_bytes().to_vec();
+    line.push(b'\n');
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(host.path(&list))
+        .and_then(|mut f| f.write_all(&line))
+        .map_err(|e| LifecycleError::io(format!("write {}", list.display()), e))?;
+    move_path(host, path, &aside)
+}
+
+/// The paths [`set_aside`] moved in the run `run`, in order.
+pub fn set_aside_paths(host: &dyn Host, run: &str) -> Vec<String> {
+    let list = Path::new(QUARANTINE_BASE).join(format!("{run}.replaced.list"));
+    fs::read(host.path(&list))
+        .map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Walks a tree below `real` without following links or crossing into another filesystem, in name
 /// order, giving each entry's path relative to `real` (empty for the top) and its metadata.
 pub fn walk(real: &Path, each: impl FnMut(&Path, &fs::Metadata) -> Result<()>) -> Result<()> {
@@ -1098,6 +1461,17 @@ pub fn walk_pruned(
 /// The live server: its own root and its own programs, run with no shell.
 pub struct SystemHost;
 
+/// Whether [`TEMP_DIR`] is this process's to use.
+pub(super) static OWN_TEMP: AtomicBool = AtomicBool::new(false);
+
+fn command(program: &str, own_temp: bool) -> Command {
+    let mut command = Command::new(program);
+    if own_temp {
+        command.env("TMPDIR", TEMP_DIR);
+    }
+    command
+}
+
 impl Host for SystemHost {
     fn root(&self) -> &Path {
         Path::new("/")
@@ -1107,7 +1481,7 @@ impl Host for SystemHost {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| std::io::Error::other("an empty command"))?;
-        let mut child = Command::new(program)
+        let mut child = command(program, OWN_TEMP.load(Ordering::Relaxed))
             .args(args)
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -1135,7 +1509,177 @@ impl Host for SystemHost {
 
 #[cfg(test)]
 mod tests {
+    use super::super::panels::fixture::Fixture;
     use super::*;
+    use std::cell::Cell;
+
+    /// Answers `prefix` with `first` once, then with `then`.
+    fn first_then(host: &mut Fixture, prefix: &[&str], first: Output, then: Output) {
+        let asked = Cell::new(false);
+        host.answer_with(prefix, move |_, _| {
+            if asked.replace(true) {
+                then.clone()
+            } else {
+                first.clone()
+            }
+        });
+    }
+
+    #[test]
+    fn a_package_command_waits_for_the_lock_another_program_holds() {
+        let said = "dpkg: error: dpkg frontend lock was locked by another process with pid 7\n\
+                    Note: removing the lock file is always wrong\n";
+        let failed = |stderr: &str| Output {
+            status: 2,
+            stderr: stderr.into(),
+            ..Output::default()
+        };
+        let files = [PathBuf::from("/var/backups/exim4_4.95_amd64.deb")];
+        let mut host = Fixture::new();
+        host.dir("/usr/sbin");
+        first_then(&mut host, &["env"], failed(said), Output::default());
+        Packager::install_files(&host, &files).unwrap();
+        assert_eq!(host.calls().len(), 2);
+        // Any other failure is the command's own.
+        let mut host = Fixture::new();
+        host.dir("/usr/sbin");
+        host.answer_with(&["env"], move |_, _| failed("dpkg: error: no such file\n"));
+        assert!(Packager::install_files(&host, &files).is_err());
+        assert_eq!(host.calls().len(), 1);
+    }
+
+    /// Pure-FTPd's own script fails where a program it calls is missing.
+    #[test]
+    fn a_package_whose_own_script_fails_is_taken_back_without_its_scripts() {
+        let mut host = Fixture::new();
+        host.dir("/usr/sbin")
+            .file("/var/lib/dpkg/info/pure-ftpd.prerm", "update-inetd\n")
+            .file("/var/lib/dpkg/info/pure-ftpd.list", "/usr/sbin/pure-ftpd\n")
+            .file("/var/lib/dpkg/info/nginx.prerm", "");
+        let script = host.path(Path::new("/var/lib/dpkg/info/pure-ftpd.prerm"));
+        let fails = script.clone();
+        host.answer_with(&["env"], move |_, _| Output {
+            status: i32::from(fails.exists()),
+            ..Output::default()
+        });
+        host.answer(&["dpkg-query"], "ii \tnginx\npF \tpure-ftpd\nrc \tacl\n");
+        let names = ["acl".to_owned(), "pure-ftpd".to_owned()];
+        Packager::Apt.take_back(&host, &names, "--purge").unwrap();
+        let last = host.calls().pop().unwrap();
+        assert_eq!(last[last.len() - 2..], ["--purge", "pure-ftpd"]);
+        assert!(!script.exists());
+        assert!(exists(&host, Path::new("/var/lib/dpkg/info/nginx.prerm")));
+        assert!(exists(
+            &host,
+            Path::new("/var/lib/dpkg/info/pure-ftpd.list")
+        ));
+    }
+
+    #[test]
+    fn what_a_package_at_its_newer_version_needs_stays_with_it() {
+        let before = "ii \tlinux-image-virtual\tlinux-image-155\n\
+                      ii \tpanel-web\tlibapache2-mod-fcgid\n\
+                      ii \tmailx\tdefault-mta | mail-transport-agent\n";
+        let now = "ii \tlinux-image-virtual\tlinux-image-163 (= 6.8), linux-base:any\n\
+                   ii \tlinux-image-163\tlinux-modules-163, linux-base\n\
+                   iU \tlinux-modules-163\t, \n\
+                   ii \tpanel-web\tlibapache2-mod-fcgid\n\
+                   ii \tlibapache2-mod-fcgid\tapache2\n\
+                   ii \tmailx\tpostfix | mail-transport-agent\n\
+                   ii \tpostfix\tssl-cert\n\
+                   rc \texim4\tssl-cert\n\
+                   ii \tssl-cert\t, \n";
+        let names = [
+            "libapache2-mod-fcgid",
+            "linux-image-163",
+            "linux-modules-163",
+            "postfix",
+            "ssl-cert",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            needed_anew(before, now, &names),
+            ["linux-image-163", "linux-modules-163"]
+        );
+    }
+
+    #[test]
+    fn a_missing_link_of_an_alternative_is_made_again_and_one_that_is_there_stays() {
+        let host = Fixture::new();
+        host.dir("/usr/lib/apache2")
+            .dir("/usr/share/man/man8")
+            .file("/etc/alternatives/suexec", "")
+            .file("/etc/alternatives/suexec.8.gz", "")
+            .file("/etc/alternatives/pager", "")
+            .file("/usr/bin/pager", "the administrator's own")
+            .file(
+                "/var/lib/dpkg/alternatives/suexec",
+                "manual\n/usr/lib/apache2/suexec\nsuexec.8.gz\n/usr/share/man/man8/suexec.8.gz\nsuexec.1.gz\n/usr/share/man/man8/suexec.1.gz\n\n/usr/lib/panel/suexec\n90\n/usr/lib/panel/suexec.8.gz\n\n",
+            )
+            .file(
+                "/var/lib/alternatives/pager",
+                "auto\n/usr/bin/pager\n\n/usr/bin/less\n77\n",
+            );
+        relink_alternatives(&host).unwrap();
+        relink_alternatives(&host).unwrap();
+        let to = |link: &str| fs::read_link(host.path(Path::new(link))).ok();
+        let made = |name: &str| Some(Path::new("/etc/alternatives").join(name));
+        assert_eq!(to("/usr/lib/apache2/suexec"), made("suexec"));
+        assert_eq!(to("/usr/share/man/man8/suexec.8.gz"), made("suexec.8.gz"));
+        assert_eq!(
+            to("/usr/share/man/man8/suexec.1.gz"),
+            None,
+            "its program has none"
+        );
+        assert_eq!(to("/usr/bin/pager"), None);
+    }
+
+    #[test]
+    fn a_command_waits_for_an_update_that_already_runs_and_starts_the_timers_again() {
+        let state = |active: &str, enabled: &str| Output {
+            stdout: format!("LoadState=loaded\nActiveState={active}\nUnitFileState={enabled}\n")
+                .into(),
+            ..Output::default()
+        };
+        let mut host = Fixture::new();
+        let show = |unit: &'static str| {
+            [
+                "systemctl",
+                "show",
+                "--property=LoadState,ActiveState,UnitFileState",
+                unit,
+            ]
+        };
+        let (timer, service) = (show("apt-daily.timer"), show("apt-daily.service"));
+        first_then(
+            &mut host,
+            &timer,
+            state("active", "enabled"),
+            state("inactive", "enabled"),
+        );
+        first_then(
+            &mut host,
+            &service,
+            state("activating", "static"),
+            state("inactive", "static"),
+        );
+        host.answer(&["systemctl"], "");
+        let failed = without_updates(&host, || -> Result<()> {
+            Err(LifecycleError::attention("TEST", "the command failed"))
+        });
+        assert!(failed.is_err());
+        let calls = host.calls();
+        let calls: Vec<String> = calls.iter().map(|c| c.join(" ")).collect();
+        let at = |c: &str| calls.iter().position(|x| x == c).unwrap();
+        let waited = calls.iter().filter(|c| **c == service.join(" ")).count();
+        assert_eq!(waited, 2);
+        assert!(at("systemctl stop apt-daily.timer") < at(&service.join(" ")));
+        assert_eq!(
+            calls.last().unwrap(),
+            &show("dnf-automatic-install.timer").join(" ")
+        );
+        assert!(at("systemctl start apt-daily.timer") > at(&service.join(" ")));
+    }
 
     #[test]
     fn a_server_path_is_absolute_and_normal() {
@@ -1196,6 +1740,20 @@ mod tests {
         assert!(same_filesystem(&host, &here, &dir.join("missing/below")).unwrap());
         // procfs is never the filesystem of a folder on the disk.
         assert!(!same_filesystem(&host, &here, Path::new("/proc/self/status")).unwrap());
+    }
+
+    #[test]
+    fn a_program_gets_the_runs_temporary_folder_only_while_there_is_one() {
+        let given = |own| {
+            let command = command("true", own);
+            let envs: Vec<_> = command
+                .get_envs()
+                .map(|(_, v)| v.unwrap().to_owned())
+                .collect();
+            envs
+        };
+        assert_eq!(given(true), [TEMP_DIR]);
+        assert!(given(false).is_empty());
     }
 
     #[test]

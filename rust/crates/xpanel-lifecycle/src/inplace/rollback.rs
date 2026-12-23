@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use super::machine::Engine;
 use super::model::Pass;
-use super::model::{DatabaseMove, Phase, RunState, StepState, Undo};
-use super::panels::{glob_match, stack};
+use super::model::{DatabaseMove, Host, Phase, RunState, StepState, Undo};
+use super::panels::stack;
 use super::system::{
-    XPANEL_PATHS, XPANEL_START, exists, is_database_unit, move_path, quarantine_target, run_ok,
-    sql, unique, unit_state, valid_unit,
+    INSTALL_LEAVES, RPM_KEY, UnitState, XPANEL_START, exists, is_database_unit, is_setting,
+    is_trigger_unit, loaded_units, needed_anew, quota_file, relink_alternatives, run, run_ok,
+    set_aside, sql, unit_state, valid_unit, xpanel_paths,
 };
 use super::{database, snapshot};
 use crate::error::{LifecycleError, Result};
@@ -57,7 +58,16 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
             continue;
         }
         match undo(engine, &step.undo) {
-            Ok(()) => journal.set_step(id, &step.name, StepState::Undone, None, None)?,
+            // The step that ended the run still says why.
+            Ok(()) => journal.set_step(
+                id,
+                &step.name,
+                StepState::Undone,
+                None,
+                step.error
+                    .as_deref()
+                    .filter(|e| !e.starts_with("rollback: ")),
+            )?,
             Err(e) => {
                 journal.set_step(
                     id,
@@ -88,12 +98,29 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
     match undo {
         Undo::None => Ok(()),
         Undo::Rename { from, to } => rename_back(engine, from, to),
-        Undo::Restore { paths } => snapshot::restore(host, dir, id, paths),
+        Undo::Restore { paths } => {
+            snapshot::restore(host, dir, id, paths)?;
+            relink_alternatives(host)
+        }
         Undo::Units { units } => restore_units(engine, units),
-        Undo::Packages { .. } => engine
-            .planner()
-            .packager()?
-            .reinstall(host, &snapshot::package_files(host, dir)?),
+        Undo::Packages { .. } => {
+            let packager = engine.planner().packager()?;
+            snapshot::return_packages(host, dir, engine.id(), packager)?;
+            // One the install took away itself, which no snapshot holds.
+            let now = packager.records(host)?;
+            let gone: Vec<String> = snapshot::recorded_packages(host, dir)?
+                .into_iter()
+                .filter(|p| p.1 && !now.contains(p))
+                .map(|(name, _)| name)
+                .collect();
+            if gone.is_empty() {
+                return Ok(());
+            }
+            Err(LifecycleError::attention(
+                "INPLACE_PACKAGES_LOST",
+                format!("not installed again: {}", gone.join(", ")),
+            ))
+        }
         Undo::Owners { paths } => paths
             .iter()
             .try_for_each(|p| snapshot::restore_owners(host, dir, &recorded_as(engine, p)?, p)),
@@ -102,6 +129,7 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
             engine.parts.unadopt(host, &engine.ctx, account, change)
         }
         Undo::Database(m) => undo_database(engine, m),
+        Undo::DatabaseUsers => snapshot::restore_database_users(host, dir),
         Undo::State { account } => engine.parts.unstate(host, &engine.ctx, account),
     }
 }
@@ -142,20 +170,11 @@ fn undo_database(engine: &Engine<'_>, m: &DatabaseMove) -> Result<()> {
     sql(host, &database::drop_moved(m, &after).map_err(refused)?).map(|_| ())
 }
 
-/// Moves what is at a server path now into the run's `<run>.replaced` quarantine.
-fn set_aside(engine: &Engine<'_>, path: &Path) -> Result<()> {
-    let aside = unique(
-        engine.host,
-        &quarantine_target(engine.host, &format!("{}.replaced", engine.id()), path)?,
-    );
-    move_path(engine.host, path, &aside)
-}
-
 /// Renames `to` back to `from`. What a reinstalled package put at `from` meanwhile is set aside.
 fn rename_back(engine: &Engine<'_>, from: &Path, to: &Path) -> Result<()> {
     let host = engine.host;
     if !exists(host, to) {
-        if exists(host, from) {
+        if exists(host, from) || is_setting(from) {
             return Ok(());
         }
         return Err(LifecycleError::attention(
@@ -164,7 +183,7 @@ fn rename_back(engine: &Engine<'_>, from: &Path, to: &Path) -> Result<()> {
         ));
     }
     if exists(host, from) {
-        set_aside(engine, from)?;
+        set_aside(host, engine.id(), from)?;
     }
     if let Some(parent) = from.parent() {
         fs::create_dir_all(host.path(parent)).map_err(LifecycleError::io_with(format!(
@@ -180,66 +199,75 @@ fn rename_back(engine: &Engine<'_>, from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Sets each unit back as `units.json` recorded it: enabled or not, running or not. A unit that
-/// was not there is stopped and disabled.
+/// was not there is stopped and disabled. One that fails keeps none of the others down.
 fn restore_units(engine: &Engine<'_>, units: &[String]) -> Result<()> {
     let host = engine.host;
     let recorded = snapshot::units(host, &engine.ctx.snapshot)?;
     run_ok(host, &["systemctl", "daemon-reload"])?;
+    let mut failed = None;
     for name in units {
-        let Some(was) = recorded.iter().find(|r| &r.unit == name) else {
-            continue;
-        };
-        let mut now = unit_state(host, name)?;
-        // A mask the run left (the installer's runtime one through the package install, a
-        // package script's) goes first: a masked unit is neither enabled nor started.
-        if now.enabled.starts_with("masked") && now.enabled != was.enabled {
-            if now.enabled == "masked-runtime" {
-                run_ok(host, &["systemctl", "unmask", "--runtime", name])?;
-            } else {
-                run_ok(host, &["systemctl", "unmask", name])?;
-            }
-            now = unit_state(host, name)?;
+        if let Some(was) = recorded.iter().find(|r| &r.unit == name)
+            && let Err(e) = restore_unit(host, name, was)
+        {
+            failed.get_or_insert(e);
         }
-        if !was.loaded() {
-            if now.loaded() {
-                if now.running() {
-                    run_ok(host, &["systemctl", "stop", name])?;
-                }
-                if now.is_enabled() {
-                    run_ok(host, &["systemctl", "disable", name])?;
-                }
-            }
-            continue;
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+fn restore_unit(host: &dyn Host, name: &str, was: &UnitState) -> Result<()> {
+    let mut now = unit_state(host, name)?;
+    // A mask the run left (the installer's runtime one through the package install, a
+    // package script's) goes first: a masked unit is neither enabled nor started.
+    if now.enabled.starts_with("masked") && now.enabled != was.enabled {
+        if now.enabled == "masked-runtime" {
+            run_ok(host, &["systemctl", "unmask", "--runtime", name])?;
+        } else {
+            run_ok(host, &["systemctl", "unmask", name])?;
         }
-        match was.enabled.as_str() {
-            "enabled" if !now.is_enabled() => {
-                run_ok(host, &["systemctl", "enable", name])?;
+        now = unit_state(host, name)?;
+    }
+    if !was.loaded() {
+        if now.loaded() {
+            if now.running() {
+                run_ok(host, &["systemctl", "stop", name])?;
             }
-            "disabled" if now.is_enabled() => {
+            if now.is_enabled() {
                 run_ok(host, &["systemctl", "disable", name])?;
             }
-            "masked" if now.enabled != "masked" => {
-                run_ok(host, &["systemctl", "mask", name])?;
-            }
-            _ => {}
         }
-        if was.running() && is_database_unit(name) {
-            // The database server is never restarted: it kept running through the cutover.
-            if !now.running() {
-                run_ok(host, &["systemctl", "start", name])?;
-            }
-        } else if was.running() {
-            run_ok(host, &["systemctl", "restart", name])?;
-        } else if now.running() {
-            run_ok(host, &["systemctl", "stop", name])?;
+        return Ok(());
+    }
+    match was.enabled.as_str() {
+        "enabled" if !now.is_enabled() => {
+            run_ok(host, &["systemctl", "enable", name])?;
         }
+        "disabled" if now.is_enabled() => {
+            run_ok(host, &["systemctl", "disable", name])?;
+        }
+        "masked" if now.enabled != "masked" => {
+            run_ok(host, &["systemctl", "mask", name])?;
+        }
+        _ => {}
+    }
+    if was.running() && (is_database_unit(name) || is_trigger_unit(name)) {
+        // The database server is never restarted: it kept running through the cutover.
+        if !now.running() {
+            run_ok(host, &["systemctl", "start", name])?;
+        }
+    } else if was.running() {
+        run_ok(host, &["systemctl", "restart", name])?;
+    } else if now.running() {
+        run_ok(host, &["systemctl", "stop", name])?;
     }
     Ok(())
 }
 
-/// Stops and disables xPanel's units, then sets aside its unit files, its links in
-/// `/usr/local/bin` and the folders its installer made, takes away the packages it installed and
-/// sets the folders whose mode it changed back.
+/// Stops and disables xPanel's units and every other unit the server lacked, then sets aside its
+/// unit files, its links in `/usr/local/bin` and what it put in the system's folders, turns off
+/// the disk quotas it turned on, sets back the kernel settings it changed, takes away the packages
+/// it installed with what they leave, and sets back the folders whose mode it changed or that it
+/// made.
 fn remove_install(engine: &Engine<'_>) -> Result<()> {
     let host = engine.host;
     let unit_dir = Path::new("/etc/systemd/system");
@@ -260,25 +288,46 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with("xpanel") {
                 files.push(unit_dir.join(&name));
-                if valid_unit(&name).is_ok() && !names.contains(&name) {
+                // A template is no unit: `systemctl` refuses it, and its instances are listed below.
+                if !name.contains("@.") && valid_unit(&name).is_ok() && !names.contains(&name) {
                     names.push(name);
                 }
             }
+        }
+    }
+    // The unit this rollback runs in, the panel's own terminal for one, stays: stopping it would
+    // end the rollback half way.
+    let own = fs::read_to_string(host.path(Path::new("/proc/self/cgroup"))).unwrap_or_default();
+    for name in loaded_units(host, "xpanel*")? {
+        if !names.contains(&name) && !own.split(['/', '\n']).any(|part| part == name) {
+            names.push(name);
         }
     }
     files.sort();
     // A slice goes last: stopping it stops what runs in it.
     names.sort_by_key(|n| n.ends_with(".slice"));
     for name in &names {
+        // One that runs on after its unit file went is not loaded, and still has to stop.
         let state = unit_state(host, name)?;
-        if !state.loaded() {
-            continue;
-        }
         if state.running() {
             run_ok(host, &["systemctl", "stop", name])?;
         }
         if state.is_enabled() {
             run_ok(host, &["systemctl", "disable", name])?;
+        }
+    }
+    stop_added_units(engine)?;
+    // An enabled unit whose file went first leaves its link: `disable` no longer finds it.
+    if let Ok(entries) = fs::read_dir(host.path(unit_dir)) {
+        for wants in entries.flatten() {
+            let folder = wants.file_name().to_string_lossy().into_owned();
+            let links = fs::read_dir(wants.path()).into_iter().flatten().flatten();
+            files.extend(
+                links
+                    .filter(|l| l.file_name().to_string_lossy().starts_with("xpanel"))
+                    .filter(|_| folder.ends_with(".wants") || folder.ends_with(".requires"))
+                    .map(|l| unit_dir.join(&folder).join(l.file_name())),
+            );
         }
     }
     let bin = Path::new("/usr/local/bin");
@@ -289,36 +338,104 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
             }
         }
     }
-    files.extend(XPANEL_PATHS.iter().map(PathBuf::from));
+    files.extend(xpanel_paths(host));
     for path in files {
         if exists(host, &path) {
-            set_aside(engine, &path)?;
+            set_aside(host, engine.id(), &path)?;
         }
     }
     run_ok(host, &["systemctl", "daemon-reload"])?;
+    stop_quotas(engine)?;
+    // The kernel keeps them until the next restart, whatever the files say.
+    for setting in snapshot::kernel_before(host, &engine.ctx.snapshot)? {
+        run_ok(host, &["sysctl", "-q", "-w", &setting])?;
+    }
     remove_installed(engine)?;
-    snapshot::restore_modes(host, &engine.ctx.snapshot)
+    for path in INSTALL_LEAVES.iter().map(Path::new) {
+        if exists(host, path) && snapshot::lacked(host, &engine.ctx.snapshot, path)? {
+            set_aside(host, engine.id(), path)?;
+        }
+    }
+    snapshot::restore_folders(host, &engine.ctx.snapshot)
+}
+
+/// Turns off the user quotas xPanel's quota setup turned on, while the tool is still installed:
+/// `/etc/fstab` without its options counts from the next restart only, and until then the accounts
+/// would be held to xPanel's limits. Quotas the server had stay on.
+fn stop_quotas(engine: &Engine<'_>) -> Result<()> {
+    let host = engine.host;
+    let file = quota_file(host)?;
+    if !exists(host, &file) || !snapshot::lacked(host, &engine.ctx.snapshot, &file)? {
+        return Ok(());
+    }
+    let mount = file.parent().unwrap_or(Path::new("/")).to_string_lossy();
+    run_ok(host, &["quotaoff", "--user", &mount])?;
+    // Quotas that are off hold nobody, and `/etc/fstab` leaves the option out at the next restart:
+    // util-linux 2.39 drops the `=` of an empty value, which the kernel then refuses.
+    let _ = run(host, &["mount", "-o", "remount,usrjquota=", &mount])?;
+    set_aside(host, engine.id(), &file)
+}
+
+/// Stops and disables each recorded unit the server lacked before the run, while its unit file is
+/// still there: the purge of its package removes the file, and a server its package's scripts
+/// left running (PowerDNS on Ubuntu 22.04) would run on without a unit, holding its ports.
+fn stop_added_units(engine: &Engine<'_>) -> Result<()> {
+    let host = engine.host;
+    for was in snapshot::units(host, &engine.ctx.snapshot)? {
+        if was.loaded() {
+            continue;
+        }
+        let now = unit_state(host, &was.unit)?;
+        if now.running() {
+            run_ok(host, &["systemctl", "stop", &was.unit])?;
+        }
+        if now.is_enabled() {
+            run_ok(host, &["systemctl", "disable", &was.unit])?;
+        }
+    }
+    Ok(())
 }
 
 /// Takes away each package the run installed, as the snapshot's package list shows: with its
 /// settings files where the server held no trace of it, else as it was left. The old panel's
 /// packages then install again where xPanel's servers held their place (Postfix for Exim,
-/// Pure-FTPd for vsftpd). The database server's packages stay: it runs through the rollback.
+/// Pure-FTPd for vsftpd). The database server's packages stay: it runs through the rollback. A
+/// signing key the run made rpm trust goes too; dnf does not list those.
+///
+/// What the install only brought to a newer version goes back in between: dpkg refuses the older
+/// one beside a package it breaks (Ubuntu's php-common and PHP 8.0), and what only the newer one
+/// needed can go once it is gone.
 fn remove_installed(engine: &Engine<'_>) -> Result<()> {
+    take_brought(engine)?;
+    let packager = engine.planner().packager()?;
+    snapshot::return_versions(engine.host, &engine.ctx.snapshot, packager)?;
+    take_brought(engine)
+}
+
+/// Takes away each package the snapshot's list lacks and no other one needs anew.
+fn take_brought(engine: &Engine<'_>) -> Result<()> {
     let host = engine.host;
     let before = snapshot::recorded_packages(host, &engine.ctx.snapshot)?;
     let packager = engine.planner().packager()?;
-    let (mut purge, mut remove) = (Vec::new(), Vec::new());
+    let (mut purge, mut leave) = (Vec::new(), Vec::new());
     for (name, installed) in packager.records(host)? {
-        if !installed || stack::KEPT_PACKAGES.iter().any(|g| glob_match(g, &name)) {
+        if !installed || stack::kept(&name) {
             continue;
         }
         match before.iter().find(|(n, _)| *n == name) {
             Some((_, true)) => {}
-            Some((_, false)) => remove.push(name),
+            Some((_, false)) => leave.push(name),
             None => purge.push(name),
         }
     }
-    packager.remove(host, &remove)?;
-    packager.purge(host, &purge)
+    let (keys, mut purge): (Vec<String>, Vec<String>) =
+        purge.into_iter().partition(|n| n.starts_with(RPM_KEY));
+    let names = [&leave[..], &purge].concat();
+    let needs = snapshot::recorded_needs(host, &engine.ctx.snapshot)?;
+    let stay = needed_anew(&needs, &packager.needs(host)?, &names);
+    leave.retain(|n| !stay.contains(n));
+    purge.retain(|n| !stay.contains(n));
+    packager.take_back(host, &leave, "--remove")?;
+    packager.take_back(host, &purge, "--purge")?;
+    packager.erase(host, &keys)
 }

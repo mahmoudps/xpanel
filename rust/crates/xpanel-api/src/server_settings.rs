@@ -76,11 +76,16 @@ pub(crate) fn put(store: &StateStore, body: &Value, opts: &MutationOptions) -> R
         .unwrap_or_default();
     let current = store.get_server_settings()?;
     let mut merged = match &current {
-        Some(s) => match serde_json::to_value(&s.settings) {
-            Ok(Value::Object(map)) => map,
-            _ => Map::new(),
-        },
-        None => Map::new(),
+        Some(s) => object_of(&s.settings),
+        // The first save takes xPanel's own tuning for what it leaves out, never a host name,
+        // nameservers, contact or PHP version: those the caller gives or the host has.
+        None => {
+            let mut base = object_of(&crate::default_server_settings());
+            for key in ["hostname", "nameservers", "adminEmail", "defaultPhpVersion"] {
+                base.remove(key);
+            }
+            base
+        }
     };
     if current.is_some() {
         for (key, workspace) in GUARDED {
@@ -95,6 +100,15 @@ pub(crate) fn put(store: &StateStore, body: &Value, opts: &MutationOptions) -> R
         || input.contains_key("ssh")
     {
         return Err(refused("defaultSite, ftp and ssh", "their own workspaces"));
+    }
+    // A `web` given in part keeps the saved values, or xPanel's defaults, of the keys it leaves out.
+    if let Some(Value::Object(given)) = input.remove("web") {
+        let mut web = match merged.remove("web") {
+            Some(Value::Object(saved)) => saved,
+            _ => object_of(&xpanel_os::ServerWebSettings::default()),
+        };
+        web.extend(given);
+        input.insert("web".to_owned(), Value::Object(web));
     }
     merged.extend(input);
     let mut next: ServerSettings = serde_json::from_value(Value::Object(merged)).map_err(|e| {
@@ -114,6 +128,13 @@ pub(crate) fn put(store: &StateStore, body: &Value, opts: &MutationOptions) -> R
         "settings": saved.settings,
         "setupComplete": saved.setup_completed_at.is_some(),
     }))
+}
+
+fn object_of(value: &impl serde::Serialize) -> Map<String, Value> {
+    match serde_json::to_value(value) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
 }
 
 /// The saved settings before a change, put back when the host refuses to apply it: a refused
@@ -367,5 +388,49 @@ mod tests {
         cleared.default_php_version = None;
         store.save_server_settings(&cleared, None, &opts).unwrap();
         assert_eq!(put_with(Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn a_first_save_takes_xpanels_tuning_but_never_a_name_or_contact_of_its_own() {
+        let dir = crate::test_dir::TestDir::new("xpanel-settings-first");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let opts = MutationOptions::default();
+        let identity = json!({
+            "hostname": "host.example.net",
+            "nameservers": ["ns1.example.net", "ns2.example.net"],
+            "adminEmail": "admin@example.net",
+            "web": { "clientMaxBodyMb": 1024 },
+            "_installedPhp": ["8.5"],
+        });
+        for missing in ["hostname", "nameservers", "adminEmail"] {
+            let mut body = identity.clone();
+            body.as_object_mut().unwrap().remove(missing);
+            let e = put(&store, &body, &opts).unwrap_err();
+            assert!(e.message.contains(missing), "{missing}: {}", e.message);
+            assert!(store.get_server_settings().unwrap().is_none());
+        }
+        let saved = put(&store, &identity, &opts).unwrap();
+        assert_eq!(saved["setupComplete"], json!(true));
+        let mut want = serde_json::to_value(crate::default_server_settings()).unwrap();
+        want["hostname"] = json!("host.example.net");
+        want["nameservers"] = json!(["ns1.example.net", "ns2.example.net"]);
+        want["adminEmail"] = json!("admin@example.net");
+        want["defaultPhpVersion"] = json!("8.5");
+        let mut web = serde_json::to_value(xpanel_os::ServerWebSettings::default()).unwrap();
+        web["clientMaxBodyMb"] = json!(1024);
+        want["web"] = web;
+        assert_eq!(saved["settings"], want);
+        // The site backend's ports are never the ones the panel's own API answers on.
+        assert_eq!(
+            [&want["backendPort"], &want["backendTlsPort"]],
+            [&json!(8080), &json!(8443)]
+        );
+        // A later `web` given in part keeps the saved values of the keys it leaves out.
+        let later = put(&store, &json!({ "web": { "timeoutSec": 60 } }), &opts).unwrap();
+        assert_eq!(later["settings"]["web"]["clientMaxBodyMb"], json!(1024));
+        assert_eq!(later["settings"]["web"]["timeoutSec"], json!(60));
     }
 }

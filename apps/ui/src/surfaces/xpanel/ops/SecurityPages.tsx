@@ -46,7 +46,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
-import { certExpiryTone, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
+import { CertExpiry, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 import './messages.ts'
 
@@ -193,11 +193,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'expires',
       header: translate(locale, 'xpanelOps.security.expires'),
-      cell: row => (
-        <div className="inline-flex items-center gap-2">
-          <StatusBadge tone={certExpiryTone(row.notAfter)} label={formatDateTime(row.notAfter, locale)} />
-        </div>
-      ),
+      cell: row => <CertExpiry notAfter={row.notAfter} />,
       sortValue: row => row.notAfter,
       mobileRole: 'metric',
     },

@@ -2117,7 +2117,14 @@ impl HostReconciler {
         attempted_post: &[HostAction],
         engines_running: &[String],
     ) -> Result<bool> {
-        let mut rb_ok = true;
+        let created_units = crate::web_engine::unit_names(
+            backups
+                .iter()
+                .filter(|b| !b.existed && touched.contains(b.path.as_str()))
+                .map(|b| b.path.as_str()),
+        );
+        let mut rb_ok =
+            crate::web_engine::stop_created(self.executor.as_ref(), &created_units).await;
         for backup in backups {
             if !touched.contains(backup.path.as_str()) {
                 continue;
@@ -3126,6 +3133,25 @@ mod tests {
     }
 
     #[test]
+    fn a_backend_port_the_panel_uses_is_refused_not_left_out() {
+        let compile = |port: u16| {
+            let snap: StateSnapshot = serde_json::from_value(serde_json::json!({
+                "server": { "settings": {
+                    "hostname": "srv.example.test", "engine": "apache", "apacheMpm": "itk", "backendPort": port,
+                } },
+            }))
+            .unwrap();
+            compile_desired_generation_for_root(&snap, &test_os(), None, None)
+        };
+        let base = "/etc/apache2/sites-enabled/000-xpanel-base.conf";
+        let files = compile(8080).unwrap().files;
+        let base = files.iter().find(|f| f.path == base).unwrap();
+        assert!(base.content.contains("\nListen 127.0.0.1:8080\n"));
+        let refused = compile(12083).err().expect("refused");
+        assert!(refused.message.contains("collides"), "{}", refused.message);
+    }
+
+    #[test]
     fn compile_full_generation_produces_web_fpm_mail_ftp_dns_db_dav_and_hardening() {
         use crate::ports::{
             CertificateRecord, DatabaseGrantEntry, DatabaseRecord, DatabaseUserRecord,
@@ -3506,6 +3532,31 @@ mod tests {
             default_site
                 .content
                 .contains("access_log /var/log/xpanel/nginx/default.access.log xpanel_metrics;")
+        );
+        // The server's own name is the default site's until an account hosts it.
+        assert!(
+            default_site
+                .content
+                .contains("server_name _ srv.example.test;")
+        );
+        let mut own_name = snap.clone();
+        own_name.server.as_mut().unwrap().settings.hostname = "alice.example.test".to_owned();
+        let compiled_own =
+            compile_desired_generation_for_root(&own_name, &test_os(), Some(&state_root), None)
+                .expect("a site named as the server");
+        let content = |path: &str| {
+            compiled_own
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| f.content.clone())
+                .unwrap_or_default()
+        };
+        let default = content("/etc/nginx/conf.d/000-xpanel-default.conf");
+        assert!(default.contains("server_name _;"), "{default}");
+        assert!(
+            content("/etc/xpanel/accounts/alice/nginx/site.conf")
+                .contains("server_name alice.example.test")
         );
         // mpm-itk lets each child drop to Apache's own user before it serves an account.
         let mpm = compiled

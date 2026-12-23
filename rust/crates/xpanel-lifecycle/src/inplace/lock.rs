@@ -1,19 +1,55 @@
 //! One command that changes the server at a time: `flock` on `/run/xpanel-inplace.lock`. A second
-//! one refuses at once; the lock goes with the process, however it ends.
+//! one refuses at once; the lock goes with the process, however it ends. Its holder has a
+//! temporary folder of its own ([`TEMP_DIR`]), which every program it starts uses and which goes
+//! with the lock; what a killed command left there, the next one removes.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
 use super::model::Host;
-use super::system::LOCK_FILE;
+use super::system::{LOCK_FILE, OWN_TEMP, TEMP_DIR};
 use crate::error::{LifecycleError, Result};
 
 pub struct RunLock {
+    temp: PathBuf,
     _held: Flock<fs::File>,
+}
+
+impl RunLock {
+    fn new(host: &dyn Host, held: Flock<fs::File>) -> Result<Self> {
+        let lock = RunLock {
+            temp: host.path(Path::new(TEMP_DIR)),
+            _held: held,
+        };
+        lock.empty()
+            .and_then(|()| fs::create_dir_all(&lock.temp))
+            // As /tmp: the programs' own users write there too, and none removes another's file.
+            .and_then(|()| fs::set_permissions(&lock.temp, fs::Permissions::from_mode(0o1777)))
+            .map_err(|e| LifecycleError::io(format!("make {TEMP_DIR}"), e))?;
+        if host.root() == Path::new("/") {
+            OWN_TEMP.store(true, Ordering::Relaxed);
+        }
+        Ok(lock)
+    }
+
+    fn empty(&self) -> std::io::Result<()> {
+        match fs::remove_dir_all(&self.temp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        OWN_TEMP.store(false, Ordering::Relaxed);
+        let _ = self.empty();
+    }
 }
 
 pub fn acquire(host: &dyn Host) -> Result<RunLock> {
@@ -34,7 +70,7 @@ pub fn acquire(host: &dyn Host) -> Result<RunLock> {
         .open(&path)
         .map_err(|e| LifecycleError::io(format!("open {LOCK_FILE}"), e))?;
     match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(held) => Ok(RunLock { _held: held }),
+        Ok(held) => RunLock::new(host, held),
         Err((_, Errno::EWOULDBLOCK)) => Err(LifecycleError::lock_busy(
             "INPLACE_LOCK_BUSY",
             "another in-place command is changing this server",

@@ -454,18 +454,24 @@ pub(super) struct Login {
 }
 
 pub(super) fn login(host: &dyn Host, user: &str) -> Result<Option<Login>> {
+    find_login(host, |name, _| name == user)
+}
+
+/// The first login of `/etc/passwd` whose name and row `wanted` takes.
+fn find_login(host: &dyn Host, wanted: impl Fn(&str, &Login) -> bool) -> Result<Option<Login>> {
     let text = record_text(host, "/etc/passwd")?.unwrap_or_default();
     Ok(text.lines().find_map(|line| {
         let f: Vec<&str> = line.split(':').collect();
-        if f.len() < 7 || f[0] != user {
+        if f.len() < 7 {
             return None;
         }
-        Some(Login {
+        let login = Login {
             home: PathBuf::from(f[5]),
             shell: f[6].trim().to_owned(),
             uid: f[2].parse().ok()?,
             gid: f[3].parse().ok()?,
-        })
+        };
+        wanted(f[0], &login).then_some(login)
     }))
 }
 
@@ -1273,12 +1279,7 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
                 .collect();
             let children = listed("childmail", b'\n');
             let home = Path::new("/home").join(account);
-            for d in std::iter::once(account.to_owned()).chain(children.iter().cloned()) {
-                let live = format!("/etc/letsencrypt/live/{d}/fullchain.pem");
-                if host.path(Path::new(&live)).exists() {
-                    certificates.push(PathBuf::from(live));
-                }
-            }
+            certificates.extend(listed("certificates", b'\n').iter().map(PathBuf::from));
             let mut roots = vec![
                 Root::new("public_html", &home).leaving(move |rel| {
                     let first = rel.split('/').next().unwrap_or(rel);
@@ -1618,19 +1619,24 @@ impl Recorder {
             return Ok(());
         };
         let server = seen.server.clone();
+        // The cutover writes a mailbox's `subscriptions` anew (`inplace_adopt::mail`). Outside the
+        // home lie mailboxes alone, and it gives them their modes too: edits stay in the home.
+        let in_home = server.starts_with(&self.home);
+        let mailbox = mail_store(e.rel).is_some()
+            || matches!(s.format, "cpmove" | "backup") && super::inbox::moves(e.rel);
         if let Some(bytes) = fin
+            && !mailbox
             && self.original(&seen).is_none_or(|o| o != bytes)
         {
             let sidecar = self.sidecar(&bytes)?;
             let reason = match last(e.rel) {
                 ".htaccess" => "htaccess",
                 ".user.ini" => "user-ini",
-                "subscriptions" => "mail-subscriptions",
                 _ => "rewritten",
             };
             self.edits.push(json!({ "path": server.to_string_lossy(), "action": "rewrite", "sidecar": sidecar, "reason": reason }));
         }
-        if e.kind == Kind::Symlink && link != seen.link.as_deref() {
+        if e.kind == Kind::Symlink && link != seen.link.as_deref() && in_home {
             self.edits.push(json!({ "path": server.to_string_lossy(), "action": "rewrite", "link": link, "reason": "symlink-into-home" }));
         }
         if seen.mode & 0o7000 != 0 {
@@ -1640,7 +1646,9 @@ impl Recorder {
                 "files or folders with setuid, setgid or sticky bits are imported without those bits",
                 None,
             );
-            self.edits.push(json!({ "path": server.to_string_lossy(), "action": "chmod", "mode": seen.mode & 0o777, "reason": "special-mode-bits" }));
+            if in_home {
+                self.edits.push(json!({ "path": server.to_string_lossy(), "action": "chmod", "mode": seen.mode & 0o777, "reason": "special-mode-bits" }));
+            }
         }
         if e.rel.starts_with("mail/") {
             if e.kind == Kind::Dir && last(e.rel) != last(&dest) {
@@ -1953,10 +1961,12 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
         .map(|r| (r.prefix.clone(), r.server.clone()))
         .collect();
     let account_login = login(host, &req.account)?;
-    let ids = account_login
-        .as_ref()
-        .filter(|l| l.home == layout.home)
-        .map(|l| (l.uid, l.gid));
+    // Plesk and CyberPanel name an account by its domain: its login is the first that lives in
+    // its home. The folder's own group is no answer: on Plesk it is the web server's.
+    let ids = match &account_login {
+        Some(l) if l.home == layout.home => Some((l.uid, l.gid)),
+        _ => find_login(host, |_, l| l.home == layout.home)?.map(|l| (l.uid, l.gid)),
+    };
     let recording: Recording = Arc::new(Mutex::new(Recorder::new(
         host.root(),
         &layout.home,
@@ -2003,12 +2013,7 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
     }
     adopt["home"] = json!(layout.home.to_string_lossy());
     adopt["homeTarget"] = json!(new_home.to_string_lossy());
-    adopt["databases"] = json!(
-        tree.databases
-            .keys()
-            .map(|d| json!({ "name": d, "engine": "mariadb" }))
-            .collect::<Vec<_>>()
-    );
+    adopt["databases"] = adopted_databases(tree.databases.keys(), &read.plan);
     adopt["certificates"] = json!(
         layout
             .certificates
@@ -2049,7 +2054,23 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
         "edits": adopt["edits"].as_array().map_or(0, Vec::len),
         "warnings": read.plan["warnings"].as_array().map_or(0, Vec::len),
     });
-    let file = json!({ "bytes": 0, "plan": read.plan, "unmapped": read.unmapped, "adopt": adopt });
+    // Each certificate with its key, for the in-place import to install and bind: kept out of the
+    // plan, which xPanel's state keeps.
+    let pairs: Vec<Value> = read
+        .certificates
+        .iter()
+        .filter_map(|c| {
+            Some(json!({
+                "domain": c.domain.as_ref()?,
+                "fullchainPem": c.cert_pem,
+                "privateKeyPem": c.key_pem.as_ref()?,
+            }))
+        })
+        .collect();
+    let file = json!({
+        "bytes": 0, "plan": read.plan, "unmapped": read.unmapped, "adopt": adopt,
+        "certificatePairs": pairs,
+    });
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2153,6 +2174,30 @@ pub fn main(args: &[String]) -> u8 {
             1
         }
     }
+}
+
+/// Each database of the account under its old name, with the name the plan settled for it when
+/// that differs: the adoption renames it to that name.
+fn adopted_databases<'a>(names: impl IntoIterator<Item = &'a String>, plan: &Value) -> Value {
+    let settled = |old: &str| {
+        plan["databases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["sourceName"] == old)
+            .and_then(|p| p["name"].as_str())
+            .filter(|n| *n != old)
+            .map(str::to_owned)
+    };
+    Value::Array(
+        names
+            .into_iter()
+            .map(|d| match settled(d) {
+                Some(n) => json!({ "name": d, "engine": "mariadb", "newName": n }),
+                None => json!({ "name": d, "engine": "mariadb" }),
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

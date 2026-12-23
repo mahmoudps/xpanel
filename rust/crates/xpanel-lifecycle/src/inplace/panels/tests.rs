@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::fixture::{Fixture, account, assert_reads};
 use super::*;
-use crate::inplace::model::{HashScheme, Output};
+use crate::inplace::model::{HashScheme, Output, ServerFacts};
 
 const CPANEL_READ: &str = include_str!("../../../tests/fixtures/inplace/cpanel/bob.json");
 
@@ -47,6 +47,11 @@ fn reader(fx: &mut Fixture, answers: Vec<(&'static str, String)>) {
 
 /// The server's files and tools as an AlmaLinux 9 cPanel server has them.
 fn cpanel_server() -> Fixture {
+    cpanel_server_reading(CPANEL_READ.to_owned())
+}
+
+/// [`cpanel_server`], its reader answering `bob` with `answer`.
+fn cpanel_server_reading(answer: String) -> Fixture {
     let mut fx = Fixture::new();
     fx.file("/etc/os-release", "NAME=\"AlmaLinux\"\nID=\"almalinux\"\nVERSION_ID=\"9.4\"\n")
         .file("/usr/local/cpanel/cpanel", "")
@@ -67,12 +72,16 @@ fn cpanel_server() -> Fixture {
         .file("/usr/lib/systemd/system/ea-php82-php-fpm.service", "")
         .file("/usr/lib/systemd/system/httpd.service", "")
         .file("/usr/lib/systemd/system/exim.service", "")
+        .file("/usr/lib/systemd/system/imunify-notifier.socket", "")
+        .file("/etc/systemd/system/initialize_seo_plugin.timer", "")
+        .file("/usr/lib/systemd/system/dovecot.socket", "")
+        .file("/usr/lib/systemd/system/imunify.slice", "")
         .file("/usr/lib/systemd/system/dovecot.service", "")
         .file("/usr/lib/systemd/system/sshd.service", "")
         .file("/usr/lib/systemd/system/getty@.service", "")
         .file(
             "/etc/passwd",
-            "root:x:0:0:root:/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\nresel:x:1002:1002::/home/resel:/bin/bash\ncpanelphpmyadmin:x:990:990::/var/cpanel/userhomes/cpanelphpmyadmin:/usr/local/cpanel/bin/noshell\nmailnull:x:47:47::/var/spool/mqueue:/sbin/nologin\n",
+            "root:x:0:0:root:/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\nresel:x:1002:1002::/home/resel:/bin/bash\ncpanelphpmyadmin:x:990:990::/var/cpanel/userhomes/cpanelphpmyadmin:/usr/local/cpanel/bin/noshell\nmailnull:x:47:47::/var/spool/mqueue:/sbin/nologin\nbob_docs:x:1001:1001::/home/bob/public_html/docs:/sbin/nologin\n",
         )
         .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder operator\n")
         .file("/etc/ssh/sshd_config", "PermitRootLogin without-password\n")
@@ -98,6 +107,12 @@ fn cpanel_server() -> Fixture {
         .file("/etc/exim.conf", "")
         .file("/etc/cron.d/cpanel_upcp", "")
         .file("/etc/hostname", "host.example.test\n")
+        .file(
+            "/etc/wwwacct.conf",
+            "HOST whm.example.test\nNS ns1.example.test\nNS2 ns2.example.test\nNS3\nCONTACTEMAIL root@example.test\n",
+        )
+        .file("/etc/apache2/conf/httpd.conf", "LimitRequestBody 2147483648\n")
+        .file("/opt/cpanel/ea-php82/root/etc/php.ini", "upload_max_filesize = 64M\npost_max_size = 128M\n")
         .dir("/home/virtfs");
     fx.answer(
         &["rpm", "-qa"],
@@ -145,7 +160,7 @@ fn cpanel_server() -> Fixture {
     .answer_with(&["du", "-s", "-b", "-c", "--"], |args, _| {
         ok(format!("{}\ttotal\n", 1000 * (args.len() - 5)))
     });
-    reader(&mut fx, vec![("bob", CPANEL_READ.to_owned())]);
+    reader(&mut fx, vec![("bob", answer)]);
     fx
 }
 
@@ -198,13 +213,132 @@ fn a_cpanel_server_is_detected_from_its_files_and_tools_alone() {
     assert_reads(&fx.calls());
 }
 
+/// The installer options of a run that names its panel and asks for no certificate.
+fn named() -> Vec<String> {
+    vec!["--management-hostname=panel.example.com".to_owned()]
+}
+
+#[test]
+fn an_in_place_plan_needs_the_panel_name_and_all_four_options_once_one_asks_for_a_certificate() {
+    let fx = cpanel_server();
+    let d = detect(&fx).expect("detect");
+    let refused = |args: &[&str]| -> Vec<String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        plan(&fx, &d, &args)
+            .expect("plan")
+            .refusals
+            .into_iter()
+            .filter(|n| n.code == "management-options")
+            .map(|n| n.message)
+            .collect()
+    };
+    let unnamed = refused(&["--with-mail"]);
+    assert!(
+        unnamed.len() == 1 && unnamed[0].contains("--management-hostname=NAME"),
+        "{unnamed:?}"
+    );
+    // The name alone, a lab's name too: the API gets its origins and no certificate is asked for.
+    assert!(refused(&["--management-hostname=panel.example.test"]).is_empty());
+    assert!(
+        refused(&[
+            "--management-hostname=panel.example.com",
+            "--management-address=203.0.113.10",
+            "--acme-email=hostmaster@example.com",
+            "--accept-acme-terms",
+        ])
+        .is_empty()
+    );
+    for args in [
+        &["--management-hostname=Panel.example.com"][..],
+        &["--management-hostname=panel.example.com:2083"],
+        &["--management-address=203.0.113.10"],
+        &[
+            "--management-hostname=panel.example.com",
+            "--acme-email=hostmaster@example.com",
+        ],
+        &[
+            "--management-hostname=panel.example.com",
+            "--management-address=203.0.113.10",
+            "--accept-acme-terms",
+        ],
+        // With a certificate asked for, `tls plan`'s refusal of a lab name and a private address holds.
+        &[
+            "--management-hostname=panel.example.test",
+            "--management-address=192.0.2.11",
+            "--acme-email=hostmaster@example.com",
+            "--accept-acme-terms",
+        ],
+    ] {
+        assert_eq!(refused(args).len(), 1, "{args:?}");
+    }
+}
+
+/// cPanel can keep a mailbox in Dovecot's own format, without a file for each message.
+#[test]
+fn a_mailbox_that_is_not_a_maildir_is_refused() {
+    let fx = Fixture::new();
+    let mut bob = account("bob");
+    bob.mailboxes = ["info", "sales"]
+        .map(|local| Mailbox {
+            address: format!("{local}@example.test"),
+            maildir: format!("/home/bob/mail/example.test/{local}").into(),
+            password: None,
+            quota_bytes: None,
+            messages: None,
+            autoresponder: false,
+        })
+        .into();
+    fx.file("/home/bob/mail/example.test/info/cur/1", "").file(
+        "/home/bob/mail/example.test/sales/mailboxes/INBOX/dbox-Mails/dovecot.index",
+        "",
+    );
+    let refused = dbox_mailboxes(&fx, &bob);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].message.contains("sales@example.test"));
+}
+
+#[test]
+fn a_database_the_plan_renames_without_its_adoption_renaming_it_is_refused() {
+    let mut read: Value = serde_json::from_str(CPANEL_READ).expect("fixture");
+    for d in read["adopt"]["databases"]
+        .as_array_mut()
+        .expect("databases")
+    {
+        d.as_object_mut().expect("database").remove("newName");
+    }
+    let fx = cpanel_server_reading(read.to_string());
+    let d = detect(&fx).expect("detect");
+    let plan = plan(&fx, &d, &named()).expect("plan");
+    let refused: Vec<(&str, Option<&str>)> = plan
+        .refusals
+        .iter()
+        .map(|r| (r.code.as_str(), r.subject.as_deref()))
+        .collect();
+    assert_eq!(refused, [("database-unmapped", Some("bob"))]);
+    assert!(
+        plan.refusals[0].message.contains("bob-shop")
+            && plan.refusals[0].message.contains("bob_shop"),
+        "{}",
+        plan.refusals[0].message
+    );
+}
+
 #[test]
 fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
     let fx = cpanel_server();
     let d = detect(&fx).expect("detect");
-    let plan = plan(&fx, &d, &[]).expect("plan");
+    let plan = plan(&fx, &d, &named()).expect("plan");
     assert_reads(&fx.calls());
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    assert_eq!(
+        plan.server,
+        ServerFacts {
+            hostname: Some("whm.example.test".into()),
+            nameservers: Some(vec!["ns1.example.test".into(), "ns2.example.test".into()]),
+            admin_email: Some("root@example.test".into()),
+            upload_mb: Some(2048),
+        }
+    );
     let [a] = plan.inventory.accounts.as_slice() else {
         panic!("one account: {:?}", plan.inventory.accounts)
     };
@@ -399,8 +533,10 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
     assert_eq!(a.certificates.len(), 1);
     assert_eq!(a.certificates[0].domain, "example.test");
     assert_eq!(
-        a.certificates[0].path,
-        Path::new("/var/cpanel/ssl/apache_tls/example.test/combined")
+        a.certificates[0].path.as_deref(),
+        Some(Path::new(
+            "/var/cpanel/ssl/apache_tls/example.test/combined"
+        ))
     );
     assert_eq!(
         a.cron_jobs,
@@ -441,6 +577,24 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         "bash becomes a jailed shell"
     );
     assert!(!codes.iter().any(|(c, _)| *c == "panel-layout-documented"));
+    let bare = plan
+        .notices
+        .iter()
+        .find(|n| n.code == "https-without-certificate")
+        .expect("sites no certificate names are listed");
+    assert_eq!(
+        bare.message,
+        "no certificate names shop.test, blog.example.test, alias.test, old.test, bad-root.test: HTTPS answers there with the server's default page until AutoSSL issues one"
+    );
+    let unnamed = plan
+        .notices
+        .iter()
+        .find(|n| n.code == "php-version-unknown")
+        .expect("sites with no PHP version are named");
+    assert_eq!(
+        unnamed.message,
+        "the panel names no PHP version for shop.test, blog.example.test: each runs on this server's default version"
+    );
     let text = serde_json::to_string(&plan).expect("json");
     assert!(
         !text.contains("placeholder$"),
@@ -490,9 +644,11 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
             "cpanel.service",
             "ea-php82-php-fpm.service",
             "exim.service",
+            "imunify-notifier.socket",
+            "initialize_seo_plugin.timer",
             "tailwatchd.service"
         ],
-        "Exim is replaced; httpd and dovecot are names xPanel runs too"
+        "Exim is replaced, what starts a service goes with it; httpd and dovecot are names xPanel runs too"
     );
     assert_eq!(
         r.packages,
@@ -516,7 +672,11 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
     assert!(!r.paths.iter().any(|p| p.starts_with("/home/bob")
         || p.starts_with("/backup")
         || p == Path::new("/var/lib/mysql")));
-    assert_eq!(r.system_users, ["cpanelphpmyadmin", "mailnull"]);
+    assert_eq!(
+        r.system_users,
+        ["cpanelphpmyadmin", "mailnull", "bob_docs"],
+        "and the login that shares an account's user id"
+    );
     assert_eq!(r.databases, ["cphulkd"]);
     assert!(r.customer_databases.is_empty());
     // What the cleanup must keep: the server's backup folder and bob's archive in it.
@@ -558,12 +718,13 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
             .settings_files
             .contains(&PathBuf::from("/var/cpanel/packages"))
     );
-    assert!(
-        plan.inventory
-            .settings_files
-            .contains(&PathBuf::from("/etc/hostname"))
-    );
     assert!(plan.needed_bytes > 0);
+    assert!(
+        fx.calls().iter().any(|c| c[0] == "du"
+            && c.iter().any(|p| p == "/etc")
+            && c.iter().any(|p| p == "/var/cpanel/packages")),
+        "the space of everything the snapshot archives is counted"
+    );
 
     let read_dir = fx.root_path().join("var/lib/xpanel-inplace/read");
     assert_eq!(
@@ -652,6 +813,7 @@ fn every_refusal_is_named_before_anything_changes() {
         ("mount-point-moves", Some("/usr/local/cpanel/3rdparty")),
         ("database-mysql8", Some("8.0.36-0ubuntu0.20.04.1")),
         ("space-short", Some("/var")),
+        ("management-options", None),
     ] {
         assert!(codes.contains(&want), "{want:?} in {codes:?}");
     }
@@ -941,22 +1103,255 @@ fn a_directadmin_plan_says_its_lists_come_from_the_documented_layout() {
     let mut fx = Fixture::new();
     fx.file("/etc/os-release", "ID=almalinux\nVERSION_ID=9.4\n")
         .file("/usr/local/directadmin/directadmin", "")
+        .file(
+            "/usr/local/directadmin/conf/directadmin.conf",
+            "servername=da.example.test\nns1=ns1.example.test\nns2=ns2.example.test\n",
+        )
+        .file("/usr/local/directadmin/data/admin/admin.list", "admin\n")
+        .file(
+            "/usr/local/directadmin/data/users/admin/user.conf",
+            "email=admin@example.test\n",
+        )
+        .file(
+            "/usr/local/php82/lib/php.ini",
+            "upload_max_filesize = 32M\n",
+        )
         .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder\n")
-        .dir("/home");
+        .file("/etc/passwd", "admin:x:1000:1000::/home/admin:/bin/bash\n")
+        .dir("/home/admin");
     fx.answer(&["rpm", "-qa"], "");
+    let admin = serde_json::json!({
+        "plan": {"sourceUsername": "admin", "account": {"username": "admin"}, "domains": []},
+        "unmapped": [],
+        "adopt": {"home": "/home/admin"}
+    });
+    reader(&mut fx, vec![("admin", admin.to_string())]);
     let d = detect(&fx).expect("detect");
     assert_eq!(
         (d.panel, d.panel_version.as_deref()),
         (Panel::Directadmin, None)
     );
-    let plan = plan(&fx, &d, &[]).expect("plan");
+    let plan = plan(&fx, &d, &named()).expect("plan");
     assert!(
         plan.notices
             .iter()
             .any(|n| n.code == "panel-layout-documented")
     );
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    assert_eq!(
+        (
+            plan.server.hostname.as_deref(),
+            plan.server.admin_email.as_deref(),
+            plan.server.upload_mb
+        ),
+        (
+            Some("da.example.test"),
+            Some("admin@example.test"),
+            Some(32)
+        )
+    );
     assert_reads(&fx.calls());
+}
+
+#[test]
+fn the_server_settings_come_from_the_old_panel_and_a_value_it_did_not_give_gets_a_default() {
+    let fx = Fixture::new();
+    fx.file("/usr/local/hestia/conf/hestia.conf", "ROOT_USER='hadmin'\n")
+        .file(
+            "/usr/local/hestia/data/users/hadmin/user.conf",
+            "NS='ns1.example.test,ns2.example.test'\nCONTACT='admin@example.test'\n",
+        )
+        .file("/etc/hostname", "panel.example.test\n")
+        .file(
+            "/etc/nginx/nginx.conf",
+            "http {\n\tclient_max_body_size            1024m;\n}\n",
+        )
+        .file(
+            "/etc/nginx/conf.d/domains/a.test.conf",
+            "# client_max_body_size 9g;\n",
+        )
+        .file(
+            "/etc/php/8.5/fpm/php.ini",
+            "upload_max_filesize = 100M\npost_max_size = 100M\n",
+        )
+        .file(
+            "/etc/php/8.5/fpm/pool.d/a.test.conf",
+            "php_admin_value[upload_max_filesize] = 512M\n",
+        );
+    let mut notices = Vec::new();
+    let read = settings::read(&fx, Panel::Hestia, &[], &[], &mut notices);
+    assert!(notices.is_empty(), "{notices:?}");
+    // The largest anywhere: nginx's 1024 MiB over PHP's 100 MiB and a pool's 512 MiB.
+    assert_eq!(
+        read,
+        ServerFacts {
+            hostname: Some("panel.example.test".into()),
+            nameservers: Some(vec!["ns1.example.test".into(), "ns2.example.test".into()]),
+            admin_email: Some("admin@example.test".into()),
+            upload_mb: Some(1024),
+        }
+    );
+
+    // A limit that is off gives xPanel's largest, and says so.
+    fx.file("/etc/nginx/conf.d/upload.conf", "client_max_body_size 0;\n");
+    let mut notices = Vec::new();
+    let read = settings::read(&fx, Panel::Hestia, &[], &[], &mut notices);
+    assert_eq!(read.upload_mb, Some(xpanel_core::validation::MAX_UPLOAD_MB));
+    assert_eq!(notices[0].code, "upload-limit-off");
+    assert_eq!(
+        notices[0].subject.as_deref(),
+        Some("/etc/nginx/conf.d/upload.conf")
+    );
+
+    // A Plesk that does not answer gives none of the three, and the host name here is no domain
+    // name: the run's own name and email stand in, and the name servers most zones here name.
+    fx.file("/etc/hostname", "bad host\n");
+    let given = [
+        "--management-hostname=panel.example.test",
+        "--acme-email=ops@example.test",
+    ]
+    .map(str::to_owned);
+    let zone = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let zones = [
+        zone(&["ns1.old.test."]),
+        zone(&["ns1.example.test.", "ns2.example.test."]),
+        zone(&["not a name", "ns2.example.test."]),
+        zone(&["ns1.example.test.", "ns2.example.test."]),
+    ];
+    let mut notices = Vec::new();
+    let read = settings::read(&fx, Panel::Plesk, &given, &zones, &mut notices);
+    let said: Vec<(&str, Option<&str>)> = notices
+        .iter()
+        .map(|n| (n.message.as_str(), n.subject.as_deref()))
+        .collect();
+    let on = "which you can change in xPanel's server settings";
+    let expected = [
+        (
+            format!(
+                "the host name Plesk gave is not one xPanel takes: the run goes on with panel.example.test, {on}"
+            ),
+            "host name",
+        ),
+        (
+            format!(
+                "Plesk gave no nameservers: the run goes on with ns1.example.test / ns2.example.test, {on}"
+            ),
+            "nameservers",
+        ),
+        (
+            format!(
+                "Plesk gave no administrator's email: the run goes on with ops@example.test, {on}"
+            ),
+            "administrator's email",
+        ),
+    ];
+    let expected: Vec<(&str, Option<&str>)> = expected
+        .iter()
+        .map(|(m, s)| (m.as_str(), Some(*s)))
+        .collect();
+    assert_eq!(said[..3], expected[..]);
+    assert_eq!(read.hostname.as_deref(), Some("panel.example.test"));
+    assert_eq!(read.admin_email.as_deref(), Some("ops@example.test"));
+
+    // With no zone here either, the names are the server's own.
+    let read = settings::read(&fx, Panel::Plesk, &given[..1], &[], &mut Vec::new());
+    assert_eq!(
+        (read.nameservers, read.admin_email),
+        (
+            Some(zone(&["ns1.panel.example.test", "ns2.panel.example.test"])),
+            Some("root@panel.example.test".to_owned())
+        )
+    );
+}
+
+#[test]
+fn plesk_and_cyberpanel_give_their_host_name_nameservers_and_administrator() {
+    let mut fx = Fixture::new();
+    fx.file("/etc/hostname", "server.example.test\n")
+        .file("/etc/php/8.3/fpm/php.ini", "upload_max_filesize = 32M\n");
+    let names = std::rc::Rc::new(std::cell::RefCell::new("ns1.<domain>.\nns2.<domain>.\n"));
+    let template = names.clone();
+    fx.answer_with(&["plesk", "db"], move |call, _| {
+        let statement = call.last().map_or("", String::as_str);
+        let rows = if statement.contains("FullHostName") {
+            "plesk.example.test\n"
+        } else if statement.contains("dns_recs_t") {
+            *template.borrow()
+        } else {
+            "admin@example.test\n"
+        };
+        Output {
+            stdout: rows.as_bytes().to_vec(),
+            ..Output::default()
+        }
+    })
+    .answer(&["mariadb"], "root@example.test\n");
+    let read = |fx: &Fixture, panel| {
+        let mut notices = Vec::new();
+        let facts = settings::read(fx, panel, &[], &[], &mut notices);
+        let left: Vec<String> = notices.into_iter().filter_map(|n| n.subject).collect();
+        (facts, left)
+    };
+    // The template as Plesk sets it names no server.
+    let (facts, left) = read(&fx, Panel::Plesk);
+    assert_eq!(facts.hostname.as_deref(), Some("plesk.example.test"));
+    assert_eq!(facts.admin_email.as_deref(), Some("admin@example.test"));
+    assert_eq!(left, ["nameservers"]);
+    *names.borrow_mut() = "ns1.example.test.\nns2.example.test.\n";
+    let given = Some(vec![
+        "ns1.example.test".to_owned(),
+        "ns2.example.test".to_owned(),
+    ]);
+    let (facts, left) = read(&fx, Panel::Plesk);
+    assert_eq!((facts.nameservers, left), (given.clone(), Vec::new()));
+
+    assert_eq!(read(&fx, Panel::Cyberpanel).1, ["nameservers"]);
+    fx.file(
+        "/home/cyberpanel/defaultNameservers",
+        "ns1.example.test\nns2.example.test",
+    );
+    let (facts, left) = read(&fx, Panel::Cyberpanel);
+    assert_eq!((facts.nameservers, left), (given, Vec::new()));
+    assert_eq!(facts.hostname.as_deref(), Some("server.example.test"));
+    assert_eq!(facts.admin_email.as_deref(), Some("root@example.test"));
+    assert_reads(&fx.calls());
+}
+
+#[test]
+fn every_panel_names_units_the_run_can_stop() {
+    for panel in [
+        Panel::Hestia,
+        Panel::Cpanel,
+        Panel::Plesk,
+        Panel::Cyberpanel,
+        Panel::Directadmin,
+    ] {
+        let f = facts(panel);
+        for unit in f.monitor_units.iter().copied().chain(f.named_units()) {
+            assert!(
+                crate::inplace::system::valid_unit(unit).is_ok(),
+                "{panel:?} {unit}"
+            );
+        }
+    }
+    let cpanel: Vec<&str> = facts(Panel::Cpanel).named_units().collect();
+    assert!(cpanel.contains(&"cpanel") && !cpanel.contains(&"ea-php*-php-fpm"));
+}
+
+#[test]
+fn cpanels_exclusions_leave_dnfs_settings_and_the_administrators_stay() {
+    let left = |line: &str| cpanel::without_exclusions(&format!("[main]\n{line}\nbest=True\n"));
+    assert_eq!(
+        left("exclude=bind-chroot dovecot* exim* filesystem p0f php* proftpd* pure-ftpd*")
+            .as_deref(),
+        Some("[main]\nbest=True\n")
+    );
+    assert_eq!(
+        left("excludepkgs = php*, kernel*,dovecot*").as_deref(),
+        Some("[main]\nexcludepkgs=kernel*\nbest=True\n")
+    );
+    assert_eq!(left("exclude=kernel*"), None);
+    assert_eq!(left("gpgcheck=1"), None);
 }
 
 #[test]
@@ -1030,7 +1425,12 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
         cron_marks: &[],
         measured: None,
     };
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
+    fx.answer(&["dpkg-query"], " /etc/exim4/exim4.conf 0\n /etc/cron.daily/50plesk-daily 0\n /etc/apt/sources.list.d/plesk.list 0 obsolete\n /etc/gone 0\n /usr/share/psa/x 0\n");
+    fx.file("/etc/exim4/exim4.conf", "")
+        .file("/etc/cron.daily/50plesk-daily", "")
+        .file("/etc/postfix/main.cf", "")
+        .file("/etc/postfix/sasl/x", "");
     fx.file("/var/qmail/control/me", "")
         .file("/var/qmail/bin/qmail-send", "")
         .file("/var/qmail/mailnames/shop.test/info/Maildir/cur/1", "")
@@ -1078,8 +1478,8 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
     assert!(refusals.is_empty(), "{refusals:?}");
     assert_eq!(
         r.packages,
-        ["exim4", "psa"],
-        "MariaDB and Plesk's mail servers stay"
+        ["exim4", "plesk-dovecot", "postfix", "psa"],
+        "MariaDB stays"
     );
     assert_eq!(
         r.package_sources,
@@ -1095,11 +1495,15 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
     assert_eq!(
         paths,
         [
-            PathBuf::from("/var/lib/psa/tmp"),
-            PathBuf::from("/var/qmail/bin"),
-            PathBuf::from("/var/qmail/control")
-        ],
-        "the folders around the mail root and the backups go, never they"
+            "/etc/cron.daily/50plesk-daily",
+            "/etc/exim4",
+            "/etc/postfix/main.cf",
+            "/var/lib/psa/tmp",
+            "/var/qmail/bin",
+            "/var/qmail/control"
+        ]
+        .map(PathBuf::from),
+        "the folders around the mail root and the backups go, never they, and the packages' own settings with them"
     );
 }
 
@@ -1175,7 +1579,23 @@ fn hestia_s_own_web_server_files_are_retired_and_the_web_servers_folders_stay() 
         .file("/etc/apache2/mods-available/hestia-status.load", "")
         .file("/etc/apache2/mods-enabled/hestia-status.load", "")
         .file("/etc/apache2/mods-available/ssl.load", "")
-        .file("/etc/apache2/apache2.conf", "");
+        .file("/etc/apache2/apache2.conf", "")
+        .file("/var/spool/cron/crontabs/hestiaweb", "")
+        .file("/var/spool/cron/crontabs/root", "")
+        .file("/usr/share/phpmyadmin/index.php", "")
+        .file("/etc/php/8.3/fpm/pool.d/www.conf", "user = hestiamail\n")
+        .file("/etc/php/8.5/fpm/pool.d/a.test.conf", "user = a-b\n")
+        .file("/etc/php/8.5/fpm/php-fpm.conf", "")
+        .file("/var/lib/hestiamail/sessions/s", "")
+        .file(
+            r"/etc/systemd/system/srv-jail-a\x2db-home-a\x2db.mount",
+            "[Mount]\nWhat=/home/a-b\nWhere=/srv/jail/a-b/home/a-b\n",
+        )
+        .file(
+            "/etc/systemd/system/srv-data.mount",
+            "[Mount]\nWhat=/dev/sdb1\nWhere=/srv/data\n",
+        )
+        .dir("/srv/jail/a-b/home/a-b");
     let database = LiveDatabase {
         version: None,
         datadir: None,
@@ -1198,9 +1618,24 @@ fn hestia_s_own_web_server_files_are_retired_and_the_web_servers_folders_stay() 
         "/etc/apache2/conf.d",
         "/etc/apache2/mods-available/hestia-status.load",
         "/etc/apache2/mods-enabled/hestia-status.load",
+        "/var/spool/cron/crontabs/hestiaweb",
+        "/srv/jail",
+        "/usr/share/phpmyadmin",
+        "/etc/php/8.3/fpm/pool.d/www.conf",
+        "/etc/php/8.5/fpm/pool.d/a.test.conf",
+        "/var/lib/hestiamail",
     ] {
         assert!(r.paths.contains(&PathBuf::from(p)), "{p} is retired");
     }
+    assert_eq!(r.units, [r"srv-jail-a\x2db-home-a\x2db.mount"]);
+    let packaged = [Installed {
+        name: "phpmyadmin".to_owned(),
+        version: "4:5.1.1".to_owned(),
+        bytes: 0,
+    }];
+    let r = retired(&fx, f, true, &packaged, &database, &keep, &mut refusals).expect("retired");
+    let own = PathBuf::from("/usr/share/phpmyadmin");
+    assert!(!r.paths.contains(&own), "the system's package owns it");
     // xPanel writes its own into these, and the web servers' own files stay.
     for p in [
         "/etc/nginx",
@@ -1208,8 +1643,24 @@ fn hestia_s_own_web_server_files_are_retired_and_the_web_servers_folders_stay() 
         "/etc/nginx/nginx.conf",
         "/etc/apache2/apache2.conf",
         "/etc/apache2/mods-available/ssl.load",
+        "/etc/php/8.5/fpm/pool.d",
+        "/etc/php/8.5/fpm/php-fpm.conf",
+        "/var/spool/cron/crontabs/root",
     ] {
         assert!(!r.paths.contains(&PathBuf::from(p)), "{p} stays");
+    }
+}
+
+/// What lies below the block without a `Match` of its own applied to the jailed accounts alone.
+#[test]
+fn hestias_sftp_block_ends_at_the_next_match() {
+    let settings = "Port 22\n# Hestia SFTP Chroot\nMatch User sftp_dummy99,bob\n    ChrootDirectory /srv/jail/%u\n    ForceCommand internal-sftp -d /home/%u\nPasswordAuthentication yes\n# operators\nmatch Group ops\n    X11Forwarding no\n";
+    assert_eq!(
+        hestia::without_sftp_jail(settings).as_deref(),
+        Some("Port 22\n# operators\nmatch Group ops\n    X11Forwarding no\n")
+    );
+    for none in ["Port 22\n", "# Hestia SFTP Chroot\n", ""] {
+        assert_eq!(hestia::without_sftp_jail(none), None);
     }
 }
 

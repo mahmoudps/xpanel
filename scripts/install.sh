@@ -43,6 +43,7 @@ AGENT_GID="ALLOCATED_AT_INSTALL"
 BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ).$$"
 MANAGEMENT_TLS_ARGS=()
 MIGRATE_IN_PLACE=0
+IN_PLACE_RUN=0
 INPLACE_ARGS=()
 INSTALLER_ARGS=()
 
@@ -144,6 +145,9 @@ for arg in "$@"; do
       ;;
     --management-hostname=*|--management-address=*|--acme-email=*|--accept-acme-terms)
       MANAGEMENT_TLS_ARGS+=("$arg")
+      ;;
+    --in-place-run)
+      IN_PLACE_RUN=1
       ;;
     --help|-h)
       echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
@@ -392,7 +396,8 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved dovecot-fts-xapian)
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils bind9-dnsutils)
-  [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
+  # Its scripts call update-inetd, which it does not ask for: a server with xinetd lacks it.
+  [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd update-inetd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libnginx-mod-http-modsecurity modsecurity-crs)
 else
   BOOTSTRAP_PACKAGES=(dnf-plugins-core acl policycoreutils-python-utils openssl zstd python3-dnf-plugin-post-transaction-actions logrotate)
@@ -897,26 +902,50 @@ render_map_header() {
   printf '# managed by xPanel: %s\n' "$MAP_WHAT"
 }
 
-# A server converted in place keeps its Dovecot package while the old panel's settings of it are
-# in the quarantine: the package lays its own files back, as on a new install, before the package
-# install, whose Dovecot packages write into /etc/dovecot/conf.d.
-restore_dovecot_settings() {
-  [[ -e /etc/dovecot/dovecot.conf ]] && return 0
+# A server converted in place keeps the packages of the servers xPanel runs too, while the old panel's
+# settings of them are in the quarantine: each package lays its own files back, as on a new install.
+restore_server_settings() {
+  local rows row file installed
   if [[ "$OS_FAMILY" == debian ]]; then
-    [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' dovecot-core 2>/dev/null)" == ii* ]] || return 0
-    # ucf lays a missing file back, never its folder.
-    install -d -o root -g root -m 0755 /etc/dovecot /etc/dovecot/conf.d
-    UCF_FORCE_CONFFMISS=1 DEBIAN_FRONTEND=noninteractive package_command dpkg-reconfigure --frontend=noninteractive dovecot-core
-    install -d -o root -g root -m 0700 /etc/dovecot/private
-    if [[ ! -e /etc/dovecot/private/dovecot.pem && ! -e /etc/dovecot/private/dovecot.key ]]; then
-      ln -s /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/dovecot/private/dovecot.pem
-      ln -s /etc/ssl/private/ssl-cert-snakeoil.key /etc/dovecot/private/dovecot.key
-    fi
+    rows='/etc/dovecot/dovecot.conf dovecot-*
+/etc/pure-ftpd/pure-ftpd.conf pure-ftpd pure-ftpd-common
+/etc/powerdns/pdns.conf pdns-server pdns-backend-bind
+/etc/postfix/main.cf postfix'
   else
-    rpm -q dovecot > /dev/null 2>&1 || return 0
-    dnf_command reinstall -y dovecot
+    rows='/etc/dovecot/dovecot.conf dovecot
+/etc/pure-ftpd/pure-ftpd.conf pure-ftpd
+/etc/pdns/pdns.conf pdns
+/etc/postfix/main.cf postfix'
   fi
-  [[ -e /etc/dovecot/dovecot.conf ]] || die "Dovecot's package laid no dovecot.conf back."
+  while read -r -a row <&3; do
+    file="${row[0]}"
+    [[ ! -e "$file" ]] || continue
+    if [[ "$OS_FAMILY" == debian ]]; then
+      mapfile -t installed < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${row[@]:1}" 2> /dev/null | awk '$1 ~ /^.i/ { print $2 }')
+    else
+      mapfile -t installed < <(rpm -qa --qf '%{NAME}\n' "${row[@]:1}")
+    fi
+    ((${#installed[@]})) || continue
+    if [[ "$OS_FAMILY" != debian ]]; then
+      dnf_command reinstall -y "${installed[@]}"
+    elif [[ "$file" == /etc/postfix/main.cf ]]; then
+      # Its scripts write main.cf; those of Ubuntu 22.04 stop where there is no master.cf.
+      install -o root -g root -m 0644 /usr/share/postfix/master.cf.dist /etc/postfix/master.cf
+      debconf-set-selections <<< 'postfix postfix/main_mailer_type select Internet Site'
+      package_command dpkg-reconfigure --frontend=noninteractive postfix
+    else
+      # Dovecot's files are ucf's, which does not read dpkg's options.
+      UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends --reinstall \
+        -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold "${installed[@]}"
+    fi
+    [[ -e "$file" ]] || die "No package laid $file back."
+  done 3<<< "$rows"
+  # Dovecot's package makes these links at its first install only.
+  if [[ "$OS_FAMILY" == debian && -d /etc/dovecot && ! -e /etc/dovecot/private/dovecot.pem && ! -e /etc/dovecot/private/dovecot.key ]]; then
+    install -d -o root -g root -m 0700 /etc/dovecot/private
+    ln -s /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/dovecot/private/dovecot.pem
+    ln -s /etc/ssl/private/ssl-cert-snakeoil.key /etc/dovecot/private/dovecot.key
+  fi
 }
 
 install_local_mail() {
@@ -1617,7 +1646,6 @@ else
 fi
 
 echo "[2/6] Installing packages via ${PKG_MGR}..."
-if [[ "$WITH_MAIL" -eq 1 ]]; then restore_dovecot_settings; fi
 if [[ "$OS_FAMILY" == "debian" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
@@ -1631,11 +1659,20 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     done
   fi
   apt_get update -y
+  restore_server_settings
+  # A package held at its version stays at it: apt would refuse the whole install for it.
+  mapfile -t kept_packages < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 == "hi" { print $2 }')
+  for package in "${!PACKAGES[@]}"; do
+    [[ " ${kept_packages[*]} " != *" ${PACKAGES[package]} "* ]] || unset "PACKAGES[package]"
+  done
   mapfile -t held_daemons < <(package_held_daemons)
   if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
-  # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback.
+  # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback. A settings
+  # file that lies where a new package has one stays: dpkg would ask, and nobody answers. One that is
+  # missing is laid down: dpkg takes it for deleted where a removed package of the old panel had it too.
   package_status=0
-  apt_get install -y --no-install-recommends "${PACKAGES[@]}" || package_status=$?
+  apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
+    "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
 else
@@ -1645,6 +1682,7 @@ else
   done
   dnf_command install -y "${EPEL_PACKAGES[@]}"
   dnf_command install -y "$REMI_RELEASE_PACKAGE"
+  restore_server_settings
   dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
 fi
 
@@ -1653,16 +1691,13 @@ if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
   record_el_source_build mpm-itk httpd
 fi
 if [[ "$OS_FAMILY" == "rhel" ]]; then
-  install_el_webalizer
-  record_el_source_build webalizer
+  optional_el_source_build webalizer "Webalizer statistics"
   if [[ "$OS_MAJOR" -ge 10 ]]; then
-    install_el_awstats
-    record_el_source_build awstats
+    optional_el_source_build awstats "AWStats statistics"
   fi
 fi
 if [[ "$OS_FAMILY" == "rhel" && "$WITH_MAIL" -eq 1 ]]; then
-  install_el_fts_xapian
-  record_el_source_build fts-xapian dovecot
+  optional_el_source_build fts-xapian "the mail search index" dovecot
 fi
 
 assert_bootable_kernel_quota_format
@@ -1765,10 +1800,13 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" && -n "$KEY_ID" ]]; then
   "$CTL_BIN" install --apply --yes \
     --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
     --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
-  systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
-  if management_tls_planned; then
-    echo "[6b/6] Getting the certificate for $MANAGEMENT_NAME..."
-    if "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null; then certificate=issued; else certificate=refused; fi
+  # The in-place engine starts them once every account has its files, and asks for the certificate last.
+  if [[ "$IN_PLACE_RUN" -eq 0 ]]; then
+    systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+    if management_tls_planned; then
+      echo "[6b/6] Getting the certificate for $MANAGEMENT_NAME..."
+      if "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null; then certificate=issued; else certificate=refused; fi
+    fi
   fi
 fi
 closing_note "$certificate"

@@ -330,7 +330,7 @@ fn home_world(fake: &Fake) {
     .unwrap();
     fake.write(
         &format!("{}/plan/wp-config.php", work()),
-        "define('DB_NAME', 'bob2_wp');",
+        "define('DB_NAME', 'bob2_wp'); // in /home/bob/public_html",
     );
     fake.lchown(&fake.at("home/bob/theirs.txt"), 1002, 1002)
         .unwrap();
@@ -350,7 +350,8 @@ fn home_adopt() -> Value {
             { "action": "rename", "path": "/home/bob/old-name.txt", "to": "/home/bob/new-name.txt" },
             { "action": "skip", "path": "/home/bob/.cagefs" }
         ],
-        "textRewrites": ["/home/bob/etc/php.ini"]
+        // The reader names a file it gave new bytes for here too, when it names the old home.
+        "textRewrites": ["/home/bob/etc/php.ini", "/home/bob/public_html/wp-config.php"]
     })
 }
 
@@ -405,7 +406,7 @@ fn an_account_is_renamed_renumbered_and_edited_with_every_other_byte_kept() {
     let mut expected = before.clone();
     expected.insert(
         "public_html/wp-config.php".into(),
-        "file define('DB_NAME', 'bob2_wp');".into(),
+        "file define('DB_NAME', 'bob2_wp'); // in /home/bob2/public_html".into(),
     );
     expected.insert(
         "etc/php.ini".into(),
@@ -474,7 +475,7 @@ fn an_account_is_renamed_renumbered_and_edited_with_every_other_byte_kept() {
     assert_eq!(tree(&fake.at("home/bob2")).len(), after.len() + 1);
     assert_eq!(
         fs::read_to_string(&config).unwrap(),
-        "define('DB_NAME', 'bob2_wp');"
+        "define('DB_NAME', 'bob2_wp'); // in /home/bob2/public_html"
     );
     assert!(
         fake.calls.borrow()[calls..]
@@ -483,6 +484,34 @@ fn an_account_is_renamed_renumbered_and_edited_with_every_other_byte_kept() {
     );
     // The list is decided once.
     assert_eq!(list(&fake, &job).unwrap(), list(&fake, &job).unwrap());
+}
+
+#[test]
+fn a_login_of_a_shared_group_gets_a_group_of_its_own_on_every_file_it_owns() {
+    let fake = Fake::new();
+    home_world(&fake);
+    // Plesk: the login's group holds every site's login, and the web server's group is on the
+    // home and the document roots.
+    fake.write("etc/group", "root:x:0:\npsacln:x:1001:\npsaserv:x:1002:\n");
+    for rel in ["home/bob", "home/bob/public_html"] {
+        fake.lchown(&fake.at(rel), 1001, 1002).unwrap();
+    }
+    let job = job(&fake, "plesk", "bob2", "/home/bob2", home_adopt());
+    run_all(&fake, &job);
+    assert_eq!(
+        fake.read("etc/group"),
+        "root:x:0:\npsacln:x:1001:\npsaserv:x:1002:\nbob2:x:20001:\n"
+    );
+    for rel in ["", "/public_html", "/public_html/index.php"] {
+        assert_eq!(
+            fake.owner(&format!("home/bob2{rel}")),
+            (20001, 20001),
+            "{rel}"
+        );
+    }
+    // Another login's file stays theirs, in the shared group too.
+    assert_eq!(fake.owner("home/bob2/theirs.txt"), (1002, 1002));
+    assert_eq!(fake.owner("home/bob2/shared.txt"), (1002, 1001));
 }
 
 #[test]
@@ -631,8 +660,19 @@ fn a_maildir_moves_home_with_its_arabic_folder_in_modified_utf7_and_its_uids_kep
     assert!(changes.iter().any(|c| matches!(&c.undo, Undo::Rename { from, to }
         if from == Path::new(&format!("/{maildir}")) && to == Path::new("/home/bob/mail/a.test/info"))));
 
-    // Put back: the Maildir lies where it was, with its UTF-8 folder, indexes and modes.
+    // Put back: the Maildir lies where it was, with its UTF-8 folder, indexes and modes. The
+    // indexes Dovecot made since are set aside, those it had none of too.
+    fake.write("home/bob/mail/a.test/info/dovecot.index.log", "new log");
+    fake.write("home/bob/mail/a.test/info/dovecot.list.index.log", "new");
+    fake.write("home/bob/mail/a.test/info/xapian-indexes/db", "new");
+    fake.write("home/bob/mail/a.test/info/.Sent/dovecot.index.cache", "new");
     undo_all(&fake, &job, &changes);
+    assert_eq!(
+        fake.read(&format!(
+            "{QUARANTINE}/{RUN}.replaced/home/bob/mail/a.test/info/dovecot.index.log"
+        )),
+        "new log"
+    );
     assert_eq!(tree(&fake.at(maildir)), before);
     assert_eq!(
         fs::metadata(fake.at(&format!("{maildir}/cur")))
@@ -875,8 +915,15 @@ fn the_reader_s_new_file_link_and_mode_edits_are_made_and_put_back() {
         "memory_limit = 256M\n",
     );
     let before = tree(&fake.at("home/bob"));
+    for (folder, users) in [("httpdocs/private", "ann:x\n"), ("httpdocs", "bea:x\n")] {
+        fake.write(&format!("{}/plan/{folder}/passwd", work()), users);
+    }
     let mut adopt = home_adopt();
     adopt["edits"] = json!([
+        { "action": "rewrite", "path": "/home/bob/.htpasswds/httpdocs/private/passwd",
+          "sidecar": format!("{}/plan/httpdocs/private/passwd", work()), "mode": 0o640 },
+        { "action": "rewrite", "path": "/home/bob/.htpasswds/httpdocs/passwd",
+          "sidecar": format!("{}/plan/httpdocs/passwd", work()), "mode": 0o640 },
         { "action": "rewrite", "path": "/home/bob/public_html/.user.ini",
           "sidecar": format!("{}/plan/user.ini", work()), "mode": 0o644, "reason": "created" },
         { "action": "rewrite", "path": "/home/bob/public_html/conf", "link": "/home/bob2/etc",
@@ -907,6 +954,11 @@ fn the_reader_s_new_file_link_and_mode_edits_are_made_and_put_back() {
         fs::read_link(fake.at("home/bob2/public_html/conf")).unwrap(),
         Path::new("/home/bob2/etc")
     );
+    // The folders of a new file are made with it, the account's own.
+    let private = "home/bob2/.htpasswds/httpdocs/private";
+    assert_eq!(fake.read(&format!("{private}/passwd")), "ann:x\n");
+    assert_eq!(fake.owner(private), (20001, 20001));
+    assert_eq!(fake.read("home/bob2/.htpasswds/httpdocs/passwd"), "bea:x\n");
     let tool = fake.at("home/bob2/bin/tool");
     assert_eq!(
         fs::metadata(&tool).unwrap().permissions().mode() & 0o7777,
@@ -964,9 +1016,128 @@ fn an_immutable_folder_goes_to_the_trash_and_comes_back_immutable() {
     // The account can delete its Trash: the flag that kept it in place is gone, the rest stay.
     assert_eq!(fake.flags_of(&format!("home/bob/.trash/{item}")), 0x80000);
 
+    // A folder made at its place meanwhile (xPanel gives each home its own) is set aside.
+    fake.write("home/bob/conf/made-since", "new\n");
     undo_all(&fake, &job, &changes);
 
     assert!(conf.join("web/site.conf").exists());
+    assert!(!conf.join("made-since").exists());
+    assert!(
+        fake.at(&format!(
+            "{QUARANTINE}/{RUN}.replaced/home/bob/conf/made-since"
+        ))
+        .exists()
+    );
+    assert_eq!(
+        xpanel_lifecycle::inplace::system::set_aside_paths(&fake, RUN),
+        ["/home/bob/conf"]
+    );
     assert_eq!(fake.flags_of("home/bob/conf"), 0x10 | 0x80000);
     assert!(!fake.at("home/bob/.trash").exists());
+}
+
+#[test]
+fn the_folders_on_the_way_to_a_site_become_the_accounts_and_are_given_back() {
+    let fake = Fake::new();
+    home_world(&fake);
+    // HestiaCP's `web/` is root's, 0751; a mail-only domain has no folder in it yet.
+    fake.write(
+        "home/bob/web/bob.example/public_html/index.php",
+        "<?php echo 1;",
+    );
+    fake.lchown(&fake.at("home/bob/web"), 0, 0).unwrap();
+    fs::set_permissions(fake.at("home/bob/web"), fs::Permissions::from_mode(0o751)).unwrap();
+    let adopted = job(&fake, "hestia", "bob2", "/home/bob2", home_adopt());
+    let plan = json!({
+        "plan": { "domains": [
+            { "name": "bob.example", "docRoot": "web/bob.example/public_html" },
+            { "name": "mail.example", "docRoot": "web/mail.example/public_html" },
+        ] },
+        "adopt": home_adopt(),
+    });
+    fake.write(&adopted.plan.to_string_lossy(), &plan.to_string());
+    let changes = run_all(&fake, &adopted);
+    let give = changes
+        .iter()
+        .find(|c| c.name.starts_with("give "))
+        .expect("a give");
+    assert_eq!(give.name, "give /home/bob2/web");
+    assert_eq!(fake.owner("home/bob2/web"), (20001, 20001));
+    assert_eq!(
+        fs::symlink_metadata(fake.at("home/bob2/web"))
+            .unwrap()
+            .mode()
+            & 0o7777,
+        0o751,
+        "the mode stays"
+    );
+    undo_all(&fake, &adopted, &changes);
+    assert_eq!(fake.owner("home/bob/web"), (0, 0));
+    assert_eq!(
+        fs::symlink_metadata(fake.at("home/bob/web"))
+            .unwrap()
+            .mode()
+            & 0o7777,
+        0o751
+    );
+
+    // A document root that leaves the home is refused before any change.
+    let fresh = Fake::new();
+    home_world(&fresh);
+    let fresh_job = job(&fresh, "hestia", "bob2", "/home/bob2", home_adopt());
+    let outside = json!({
+        "plan": { "domains": [{ "name": "x.example", "docRoot": "web/../../etc" }] },
+        "adopt": home_adopt(),
+    });
+    fresh.write(&fresh_job.plan.to_string_lossy(), &outside.to_string());
+    assert_eq!(
+        list(&fresh, &fresh_job).unwrap_err().code,
+        ErrorCode::Validation
+    );
+}
+
+/// CyberPanel keeps a site's archives in `~/backup`, which the plan sends to the Trash, and its web
+/// logs in `~/logs`; the home itself is renamed.
+#[test]
+fn the_archives_and_logs_inside_a_home_move_out_before_their_folder_goes_to_the_trash() {
+    let fake = Fake::new();
+    home_world(&fake);
+    fake.write("home/bob/backup/backup-bob.example-1.tar.gz", "an archive");
+    fake.write("home/bob/backup/status", "Completed");
+    fake.write("home/bob/logs/bob.example.access_log", "GET /\n");
+    let before = tree(&fake.at("home/bob"));
+    let mut adopt = home_adopt();
+    adopt["edits"] = json!([{ "action": "trash", "path": "/home/bob/backup" }]);
+    adopt["backups"] = json!(["/home/bob/backup/backup-bob.example-1.tar.gz"]);
+    adopt["logs"] = json!(["/home/bob/logs/bob.example.access_log"]);
+    let job = job(&fake, "cyberpanel", "bob2", "/home/bob2", adopt);
+    let changes = run_all(&fake, &job);
+    let archive = "home/bob2/backups/cyberpanel/backup-bob.example-1.tar.gz";
+    assert_eq!(fake.read(archive), "an archive");
+    assert_eq!(fake.owner(archive), (20001, 20001));
+    let log = "home/bob/logs/bob.example.access_log";
+    let moved = format!("var/log/xpanel/accounts/bob2/nginx/previous/{log}");
+    assert_eq!(fake.read(&moved), "GET /\n");
+    assert!(!fake.at("home/bob2/backup").exists());
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at("home/bob")), before);
+}
+
+#[test]
+fn the_web_logs_of_an_account_move_with_its_new_numbers_and_come_back_with_their_own() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let log = "var/log/apache2/domains/bob.example.log";
+    fake.write(log, "GET /\n");
+    fake.lchown(&fake.at(log), 0, SOURCE.1).unwrap();
+    let mut adopt = home_adopt();
+    adopt["logs"] = json!([format!("/{log}")]);
+    let job = job(&fake, "hestia", "bob2", "/home/bob2", adopt);
+    let changes = run_all(&fake, &job);
+    let moved = format!("var/log/xpanel/accounts/bob2/nginx/previous/{log}");
+    assert_eq!(fake.read(&moved), "GET /\n");
+    assert_eq!(fake.owner(&moved), (20001, 20001));
+    undo_all(&fake, &job, &changes);
+    assert_eq!(fake.read(log), "GET /\n");
+    assert_eq!(fake.owner(log), (0, SOURCE.1));
 }

@@ -59,6 +59,26 @@ fn unchanged(code: ErrorCode, message: impl Into<String>) -> XpanelError {
     )
 }
 
+/// An item this server does not take, as the reason to name it by: the import leaves it out and goes
+/// on. A failure of the server itself is an error still.
+fn taken<T>(made: xpanel_core::Result<T>) -> xpanel_core::Result<Result<T, String>> {
+    match made {
+        Ok(made) => Ok(Ok(made)),
+        Err(e)
+            if matches!(
+                e.code,
+                ErrorCode::Validation
+                    | ErrorCode::Conflict
+                    | ErrorCode::LimitExceeded
+                    | ErrorCode::NotFound
+            ) =>
+        {
+            Ok(Err(e.message))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn running(id: &str) -> bool {
     RUNNING.lock().is_ok_and(|r| r.contains(id))
 }
@@ -1126,7 +1146,9 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let mut report = carry::Report::new(&username);
     let (plan_id, mut created) = match chosen {
         Some(p) => (p.to_owned(), Made::default()),
-        None => source_plan(store, acc, &opts)?,
+        // Nobody is asked during a conversion: an account whose plan has no usable name gets one
+        // named after it.
+        None => source_plan(store, acc, adopted.is_some().then_some(&username), &opts)?,
     };
     let plan_id = plan_id.as_str();
     // What was made for this import goes again when the import does not happen.
@@ -1139,16 +1161,37 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let chosen_plan = store
         .get_plan(plan_id)?
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?;
-    if let Some(e) = plan_shortfall(&chosen_plan.name, &chosen_plan.caps, &plan) {
+    // A plan of the archive's name that was here already keeps its values; the account keeps
+    // its own where they differ.
+    let mut limits = if from_source {
+        carry::source_limits(acc)
+    } else {
+        BTreeMap::new()
+    };
+    let mut effective = chosen_plan.clone();
+    carry::set_limits(
+        &mut effective.resources,
+        &mut effective.caps,
+        &mut effective.default_mailbox_quota_mb,
+        &limits,
+    );
+    if adopted.is_some() {
+        // What an adopted account holds stays, past its old limits too, which then rise to it.
+        let held = shortfalls(&effective.caps, &plan)
+            .into_iter()
+            .map(|(cap, needed, _)| (cap, needed));
+        let disk = plan["home"]["bytes"]
+            .as_u64()
+            .map(|b| b.div_ceil(1024 * 1024))
+            .filter(|used| matches!(effective.resources.disk_mb, Limit::Bounded(mb) if *used > mb))
+            .map(|used| ("diskMb", used));
+        limits.extend(held.chain(disk).map(|(key, n)| (key, Limit::Bounded(n))));
+    } else if let Some(e) = plan_shortfall(&chosen_plan.name, &effective.caps, &plan) {
         drop_created();
         return Err(e);
     }
     let shell = carry::shell(acc, &source_name, chosen_plan.shell, &mut report);
-    // A plan of the archive's name that was here already keeps its values; the account keeps
-    // its own where they differ.
-    let own_limits = (from_source && created.plan.is_none())
-        .then(|| carry::overrides(&chosen_plan, &carry::source_limits(acc)))
-        .flatten();
+    let own_limits = carry::overrides(&chosen_plan, &limits);
     let new_account = NewAccount {
         username: username.clone(),
         primary_domain: primary.clone(),
@@ -1253,10 +1296,8 @@ fn planned_redirect(domain: &Value) -> Option<DomainRedirect> {
     })
 }
 
-/// What the import would make past the caps of plan `name`, as a refusal before anything is
-/// saved: the store refuses only the record that crosses a cap, once those before it are saved,
-/// and names no more than its own count.
-fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Option<XpanelError> {
+/// Each cap the import would pass, with the count it needs and the one allowed.
+fn shortfalls(caps: &xpanel_core::PlanCaps, plan: &Value) -> Vec<(&'static str, u64, u64)> {
     let domains = |kind: &str| {
         list_ref(&plan["domains"])
             .filter(|d| d["kind"] == kind)
@@ -1268,7 +1309,7 @@ fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Opt
         + list_ref(&plan["mailboxes"])
             .filter(|m| m["ftpDir"].is_string())
             .count();
-    let short: Vec<(&str, u64, u64)> = [
+    [
         ("addonDomains", caps.addon_domains, domains("addon")),
         ("aliasDomains", caps.alias_domains, domains("alias")),
         ("subdomains", caps.subdomains, domains("subdomain")),
@@ -1285,7 +1326,14 @@ fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Opt
         Limit::Bounded(allowed) if needed as u64 > allowed => Some((key, needed as u64, allowed)),
         _ => None,
     })
-    .collect();
+    .collect()
+}
+
+/// What the import would make past the caps of plan `name`, as a refusal before anything is
+/// saved: the store refuses only the record that crosses a cap, once those before it are saved,
+/// and names no more than its own count.
+fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Option<XpanelError> {
+    let short = shortfalls(caps, plan);
     if short.is_empty() {
         return None;
     }
@@ -1311,13 +1359,16 @@ fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Opt
 }
 
 /// The plan the archive names: the plan of that name here, or a new one with the archive's disk,
-/// bandwidth and counts over this server's defaults. Returns its id and whether it was made now.
+/// bandwidth and counts over this server's defaults. `otherwise` is the name for a source that
+/// names none. Returns its id and whether it was made now.
 fn source_plan(
     store: &StateStore,
     acc: &Value,
+    otherwise: Option<&String>,
     opts: &MutationOptions,
 ) -> xpanel_core::Result<(String, Made)> {
-    let name = acc["sourcePlan"].as_str().ok_or_else(|| {
+    let named = acc["sourcePlan"].as_str();
+    let name = named.or(otherwise.map(String::as_str)).ok_or_else(|| {
         unchanged(
             ErrorCode::PreconditionFailed,
             "the archive names no usable plan; choose a plan here",
@@ -1800,7 +1851,17 @@ fn build(
     }
     let remote = carry::remote_hosts(plan, &account.ipv4, &mut report);
     if !remote.is_empty() {
-        store.set_database_remote_access(&aid, remote, &opts)?;
+        let hosts: Vec<String> = remote.iter().map(|e| e.host.clone()).collect();
+        if let Err(why) = taken(store.set_database_remote_access(&aid, remote, &opts))? {
+            for host in hosts {
+                report.not_carried(
+                    "remote-access",
+                    &host,
+                    Some(&host),
+                    &format!("remote-mysql-not-imported: {why}"),
+                );
+            }
+        }
     }
     let mailbox_hash = params["_servicePasswordHash"]
         .as_str()
@@ -1827,13 +1888,12 @@ fn build(
             let bytes = m["mailboxBytes"]
                 .as_u64()
                 .ok_or_else(|| invalid("the main inbox does not match the reviewed mailbox"))?;
-            if !quota.fits(0, bytes.div_ceil(1024 * 1024)) {
-                return Err(unchanged(
-                    ErrorCode::LimitExceeded,
-                    "the main inbox exceeds the available mailbox quota",
-                ));
+            let held = bytes.div_ceil(1024 * 1024);
+            if quota.fits(0, held) {
+                quota
+            } else {
+                Limit::Bounded(held)
             }
-            quota
         } else {
             mailbox_quota(m)
         };
@@ -1855,7 +1915,7 @@ fn build(
                 address,
                 None,
                 &here_quota,
-                "main-inbox: the account's own inbox is a mailbox here with the plan's default quota",
+                "main-inbox: the account's own inbox is a mailbox here with the plan's default quota, or with what it holds when that is more",
             );
         } else if source_quota == here_quota {
             report.same("quota", address, Some(&source_quota), &here_quota);
@@ -1892,8 +1952,7 @@ fn build(
     let ftp_accounts = list(&plan["ftpAccounts"]);
     for f in &ftp_accounts {
         let login = f["login"].as_str().unwrap_or_default();
-        report.same("ftp", login, Some(login), login);
-        store.create_service_user(
+        let made = store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
@@ -1910,7 +1969,16 @@ fn build(
                 webdisk_read_only: None,
             },
             &opts,
-        )?;
+        );
+        match taken(made)? {
+            Ok(_) => report.same("ftp", login, Some(login), login),
+            Err(why) => report.not_carried(
+                "ftp",
+                login,
+                Some(login),
+                &format!("ftp-not-imported: {why}"),
+            ),
+        }
     }
     let (zones, skipped) = import_zones(store, account, plan, &domains)?;
     for zone in &zones {
@@ -1932,21 +2000,14 @@ fn build(
             ),
         );
     }
-    let cron = list(&plan["cronJobs"]);
-    for job in &cron {
+    let mut cron_paused = 0;
+    for job in list_ref(&plan["cronJobs"]) {
         let line = format!(
             "{} {}",
             job["schedule"].as_str().unwrap_or_default(),
             job["command"].as_str().unwrap_or_default()
         );
-        report.converted(
-            "cron",
-            &line,
-            Some(&line),
-            &line,
-            "cron-paused: imported jobs start paused; review each before enabling",
-        );
-        store.create_cron_job(
+        let made = store.create_cron_job(
             &aid,
             job["schedule"].as_str().unwrap_or_default(),
             job["command"].as_str().unwrap_or_default(),
@@ -1954,7 +2015,25 @@ fn build(
             false,
             None,
             &opts,
-        )?;
+        );
+        match taken(made)? {
+            Ok(_) => {
+                cron_paused += 1;
+                report.converted(
+                    "cron",
+                    &line,
+                    Some(&line),
+                    &line,
+                    "cron-paused: imported jobs start paused; review each before enabling",
+                );
+            }
+            Err(why) => report.not_carried(
+                "cron",
+                &line,
+                Some(&line),
+                &format!("cron-not-imported: {why}"),
+            ),
+        }
     }
     let leech = list(&plan["leechProtection"]);
     if !leech.is_empty() {
@@ -1967,25 +2046,21 @@ fn build(
             0o600,
         )?;
     }
-    let (forwarders, default_addresses) = mail::apply(store, account, plan, &opts)?;
+    let routed = mail::apply(store, account, plan, &opts)?;
     for row in list(&plan["mail"]) {
         let domain = row["domain"].as_str().unwrap_or_default();
         let default = &row["defaultAddress"];
         let routes = list(&row["forwarders"])
             .into_iter()
             .map(|f| {
-                (
-                    f["local"].as_str().unwrap_or_default().to_owned(),
-                    f["to"].clone(),
-                )
+                let name = mail::route_name(Some(&f["local"]), &Value::Null, domain);
+                (name, f["to"].clone())
             })
-            .chain(
-                default["kind"]
-                    .as_str()
-                    .map(|kind| (format!("* ({kind})"), default["to"].clone())),
-            );
-        for (local, to) in routes {
-            let address = format!("{local}@{domain}");
+            .chain(default["kind"].is_string().then(|| {
+                let name = mail::route_name(None, &default["kind"], domain);
+                (name, default["to"].clone())
+            }));
+        for (address, to) in routes {
             let to = to
                 .as_array()
                 .into_iter()
@@ -1993,7 +2068,14 @@ fn build(
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            if plan["importMailRouting"] == true {
+            if let Some(why) = routed.refused.get(&address) {
+                report.not_carried(
+                    "forwarder",
+                    &address,
+                    Some(&to),
+                    &format!("mail-route-not-imported: {why}"),
+                );
+            } else if plan["importMailRouting"] == true {
                 report.same("forwarder", &address, Some(&to), &to);
             } else {
                 report.not_carried(
@@ -2045,12 +2127,12 @@ fn build(
         "databaseUsers": users.len(),
         "mailboxes": mailboxes.len(),
         "_mainInbox": main_inbox,
-        "forwarders": forwarders,
-        "defaultAddresses": default_addresses,
+        "forwarders": routed.forwarders,
+        "defaultAddresses": routed.default_addresses,
         "autoresponders": autoresponders,
         "autorespondersNotImported": autoresponders_refused,
         "zones": zones,
-        "cronJobsPaused": cron.len(),
+        "cronJobsPaused": cron_paused,
         "phpFallback": php_missing(&plan["domains"], observed),
         "leechProtection": leech.len(),
         "certificates": 0,
@@ -2234,13 +2316,14 @@ pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::R
         let acme =
             list_ref(&plan["certificates"]).any(|p| p["domain"] == name && p["acme"] == true);
         let saved = crate::save_uploaded_certificate(store, Some(&aid), c, acme, &opts)?;
-        if acme {
+        let note = certificate_note(&saved.not_after, acme, &crate::session::now_iso_utc());
+        if let Some(note) = note {
             report.converted(
                 "certificate",
                 name,
                 Some(&saved.not_after),
                 &saved.not_after,
-                "certificate-renews: issued by ACME at the source, renewed by AutoSSL here",
+                note,
             );
         } else {
             report.same(
@@ -2266,6 +2349,19 @@ pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::R
         Ok(rec.clone())
     })?;
     Ok(json!({ "cpanelImport": project(&rec), "_accountId": aid }))
+}
+
+/// What the report says of a certificate that ended before `now`, or that renews here.
+fn certificate_note(not_after: &str, acme: bool, now: &str) -> Option<&'static str> {
+    if not_after <= now {
+        Some(
+            "certificate-expired: it had expired at the source and is served as it was; renew it with AutoSSL",
+        )
+    } else if acme {
+        Some("certificate-renews: issued by ACME at the source, renewed by AutoSSL here")
+    } else {
+        None
+    }
 }
 
 /// `transfers.cpanel_imports.complete`: records the result of a restore whose host work is done.
@@ -2856,6 +2952,18 @@ mod tests {
             certificate_choices(&plan),
             [json!({ "index": 0, "domain": "shop.example" })]
         );
+        let note = |end: &str, acme| certificate_note(end, acme, "2026-12-23T00:00:00.000Z");
+        for acme in [true, false] {
+            let expired = note("2025-12-01T00:00:00.000Z", acme).unwrap();
+            assert!(expired.starts_with("certificate-expired: "));
+        }
+        let later = "2027-12-01T00:00:00.000Z";
+        assert!(
+            note(later, true)
+                .unwrap()
+                .starts_with("certificate-renews: ")
+        );
+        assert_eq!(note(later, false), None);
     }
 
     #[test]

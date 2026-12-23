@@ -161,7 +161,8 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
         ]),
     );
     packages.insert(PackageRole::Redis, str_vec(&["redis-server"]));
-    packages.insert(PackageRole::Ftp, str_vec(&["pure-ftpd"]));
+    // Its scripts call update-inetd, which it does not ask for: a server with xinetd lacks it.
+    packages.insert(PackageRole::Ftp, str_vec(&["pure-ftpd", "update-inetd"]));
     packages.insert(PackageRole::Sshd, str_vec(&["openssh-server", "sudo"]));
     packages.insert(PackageRole::Nftables, str_vec(&["nftables"]));
     packages.insert(PackageRole::ApacheItk, str_vec(&["libapache2-mpm-itk"]));
@@ -1702,7 +1703,12 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
         ReleaseFeature {
             id: "ftp".to_string(),
             packages: p.role_packages(PackageRole::Ftp).to_vec(),
-            selected_by: p.role_packages(PackageRole::Ftp).to_vec(),
+            selected_by: p
+                .role_packages(PackageRole::Ftp)
+                .iter()
+                .take(1)
+                .cloned()
+                .collect(),
             builds: Vec::new(),
             daemons_off: Vec::new(),
         },

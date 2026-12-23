@@ -9,6 +9,7 @@ pub mod directadmin;
 pub mod generic;
 pub mod hestia;
 pub mod plesk;
+mod settings;
 pub mod stack;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,9 +25,16 @@ use crate::inplace::model::{
     Feature, Forwarder, FreeSpace, FtpUser, Grant, HashScheme, Host, Inventory, Limit, Mailbox,
     Notice, OsFacts, Output, Panel, PanelFacts, Plan, PlanItem, PortUse, Retired,
 };
+use crate::inplace::system::{SETTINGS, SSHD_CONFIG, WORK_BYTES, is_trigger_unit, run_ok};
 
 /// The ports xPanel takes, and what listens on them is named in the plan.
-pub const PORTS: [u16; 11] = [80, 443, 25, 465, 587, 993, 995, 53, 2083, 2087, 2096];
+pub const PORTS: [u16; 14] = [
+    80, 443, 25, 465, 587, 993, 995, 53, 2083, 2087, 2096, 12083, 12087, 12096,
+];
+
+/// Those a program may keep only if xPanel's web server or API could not start: the sites', the
+/// portals' and the API's own.
+const WEB_PORTS: [u16; 8] = [80, 443, 2083, 2087, 2096, 12083, 12087, 12096];
 
 /// The filesystems the migration writes to: free space is read for each.
 const SPACE_PATHS: [&str; 3] = ["/", "/home", "/var"];
@@ -201,6 +209,9 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
     let mut notices = Vec::new();
     let mut refusals = Vec::new();
     refuse_system(host, detection, f, &mut refusals);
+    if let Err(why) = crate::tls::check_in_place_management(installer) {
+        refusals.push(notice("management-options", why.to_string(), None));
+    }
 
     let ids = match panel {
         Panel::Cpanel => cpanel::accounts(host)?,
@@ -214,13 +225,15 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
     let database = LiveDatabase::read(host, panel);
     let mounts = mounts(host);
     let mut accounts = Vec::new();
+    let mut zones = Vec::new();
     for id in &ids {
-        match read_account(host, panel, id, &passwd, &database) {
-            Ok((mut account, mut found)) => {
+        match read_account(host, panel, id, &passwd, &database, &mut zones) {
+            Ok((mut account, mut found, mut refused)) => {
                 account.home_base = home_base(&mounts, &account.home);
                 account.backups = backups_of(host, f, &account);
                 account.logs = logs_of(host, f, &account);
                 notices.append(&mut found);
+                refusals.append(&mut refused);
                 accounts.push(account);
             }
             Err(why) => refusals.push(notice(
@@ -270,7 +283,8 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
             .and_then(|d| d.source.as_deref()),
         openlitespeed,
     };
-    let retired = retired(host, f, debian, &installed, &database, &keep, &mut refusals)?;
+    let mut retired = retired(host, f, debian, &installed, &database, &keep, &mut refusals)?;
+    retired.system_users.extend(extra_logins(host, &accounts));
     let adopted = adopted(
         host,
         &mounts,
@@ -302,8 +316,12 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         );
     }
     let converted = converted(&accounts);
+    let server = settings::read(host, panel, installer, &zones, &mut notices);
     pair_refusals(&mounts, f, &accounts, &retired, &mut refusals);
     account_notices_of_plan(host, panel, &accounts, &mut notices);
+    if panel == Panel::Hestia {
+        hestia::ending_notices(host, &retired, &mut notices);
+    }
     database_notices(detection, &database, &accounts, &mut notices, &mut refusals);
     if f.measured.is_none() && panel != Panel::Generic {
         notices.push(notice(
@@ -316,17 +334,16 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         ));
     }
 
-    let settings_files = existing(host, f.settings.iter().chain(stack::COMMON_SETTINGS));
+    let settings_files = existing(host, f.settings.iter());
     let snapshot: Vec<PathBuf> = settings_files
         .iter()
         .cloned()
-        .chain(existing(host, stack::CONFIG.iter().chain(stack::IDENTITY)))
+        .chain(existing(host, SETTINGS.iter()))
         .chain(
             accounts
                 .iter()
-                .flat_map(|a| a.certificates.iter().map(|c| c.path.clone())),
+                .flat_map(|a| a.certificates.iter().filter_map(|c| c.path.clone())),
         )
-        .filter(|p| !p.as_os_str().is_empty())
         .collect();
     let snapshot_refs: Vec<&Path> = snapshot.iter().map(PathBuf::as_path).collect();
     let package_bytes: u64 = installed
@@ -334,7 +351,7 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         .filter(|p| retired.packages.contains(&p.name))
         .map(|p| p.bytes)
         .sum();
-    let needed_bytes = du(host, &snapshot_refs)?.unwrap_or(0) + package_bytes;
+    let needed_bytes = du(host, &snapshot_refs)?.unwrap_or(0) + package_bytes + WORK_BYTES;
     if let Some(free) = detection
         .free_bytes
         .iter()
@@ -345,7 +362,7 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         refusals.push(notice(
             "space-short",
             format!(
-                "the snapshot of the settings and the package files needs {} MiB in /var and {} MiB are free",
+                "the snapshot, the package files and the temporary folder of the run need {} MiB in /var and {} MiB are free",
                 needed_bytes.div_ceil(1 << 20),
                 free >> 20
             ),
@@ -368,6 +385,7 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         needed_bytes,
         mail_roots,
         backups,
+        server,
     })
 }
 
@@ -500,11 +518,12 @@ const XPANEL_LOGS: &str = xpanel_os::account_logs::ACCOUNTS_ROOT;
 
 /// The web server xPanel's installer is given (`--engine=`, `apache` when none).
 fn engine(installer: &[String]) -> &str {
-    installer
-        .iter()
-        .rev()
-        .find_map(|a| a.strip_prefix("--engine="))
-        .unwrap_or("apache")
+    option(installer, "--engine=").unwrap_or("apache")
+}
+
+/// The last value `installer` gives the option `flag` (`--name=`).
+fn option<'a>(installer: &'a [String], flag: &str) -> Option<&'a str> {
+    installer.iter().rev().find_map(|a| a.strip_prefix(flag))
 }
 
 /// The web logs of the account's sites that the panel keeps outside the home, by its
@@ -922,12 +941,29 @@ fn converted(accounts: &[Account]) -> Vec<PlanItem> {
         for c in &a.certificates {
             out.push(PlanItem {
                 what: format!("certificate of {}", c.domain),
-                path: Some(c.path.clone()).filter(|p| !p.as_os_str().is_empty()),
+                path: c.path.clone(),
                 bytes: None,
             });
         }
     }
     out
+}
+
+/// The other `/etc/passwd` rows with an account's user id: its FTP logins at the old panel, which
+/// xPanel keeps as Pure-FTPd's own.
+fn extra_logins(host: &dyn Host, accounts: &[Account]) -> Vec<String> {
+    let users = passwd(host);
+    let ids: Vec<u32> = accounts
+        .iter()
+        .filter_map(|a| users.get(&a.user))
+        .map(|e| e.uid)
+        .filter(|uid| *uid != 0)
+        .collect();
+    users
+        .iter()
+        .filter(|(name, e)| ids.contains(&e.uid) && !accounts.iter().any(|a| &a.user == *name))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// What `retired` leaves in place.
@@ -973,10 +1009,13 @@ fn retired(
         .chain(stack::REPLACED_UNITS)
         .copied()
         .collect();
-    let units = unit_files(host, &unit_patterns)?
+    let mut units: Vec<String> = unit_files(host, &unit_patterns)?
         .into_iter()
         .filter(|u| !ols(stack::OPENLITESPEED_UNITS, u.trim_end_matches(".service")))
         .collect();
+    if let Some(root) = f.unmount {
+        units.extend(mount_units(host, Path::new(root))?);
+    }
     let replaced = if debian {
         stack::REPLACED_PACKAGES_DEBIAN
     } else {
@@ -985,7 +1024,7 @@ fn retired(
     let mut packages: Vec<String> = installed
         .iter()
         .filter(|p| {
-            !stack::kept(f.panel, &p.name)
+            !stack::kept(&p.name)
                 && !ols(stack::OPENLITESPEED_PACKAGES, &p.name)
                 && f.packages
                     .iter()
@@ -1005,6 +1044,10 @@ fn retired(
             .chain(stack::REPLACED_CONFIG)
             .chain(stack::REPLACED_STATE),
     ) {
+        // The system's package of that name owns the folder where it is installed.
+        if p.ends_with("phpmyadmin") && installed.iter().any(|i| i.name == "phpmyadmin") {
+            continue;
+        }
         if SYSTEM_PATHS.contains(&p.to_string_lossy().as_ref()) {
             refusals.push(notice(
                 "system-folder-moves",
@@ -1025,6 +1068,14 @@ fn retired(
                     });
                 }
             } else if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+    if debian {
+        for p in settings_of(host, &packages)? {
+            let source = |g: &&str| glob_match(g, &p.to_string_lossy());
+            if !paths.iter().any(|q| p.starts_with(q)) && !f.package_sources.iter().any(source) {
                 paths.push(p);
             }
         }
@@ -1149,7 +1200,7 @@ fn refuse_system(host: &dyn Host, d: &Detection, f: &PanelFacts, out: &mut Vec<N
         out.push(notice(
             "sign-in-lost",
             "root may not sign in over SSH here (PermitRootLogin no): allow it with a key for the migration",
-            Some("/etc/ssh/sshd_config"),
+            Some(SSHD_CONFIG),
         ));
     }
 }
@@ -1164,7 +1215,7 @@ fn permit_root_login(host: &dyn Host) -> Option<String> {
         .map(|(n, _)| format!("/etc/ssh/sshd_config.d/{n}"))
         .collect();
     files.sort();
-    files.push("/etc/ssh/sshd_config".to_owned());
+    files.push(SSHD_CONFIG.to_owned());
     for file in files {
         let Some(text) = read_text(host, &file) else {
             continue;
@@ -1183,14 +1234,16 @@ fn permit_root_login(host: &dyn Host) -> Option<String> {
 
 // --- One account, as the live reader gives it ----------------------------------------------------
 
-/// Reads `id` with the release's live reader and maps its answer onto the account.
+/// Reads `id` with the release's live reader and maps its answer onto the account, with its
+/// notices and its refusals. The name servers of each of its zones join `zones`.
 fn read_account(
     host: &dyn Host,
     panel: Panel,
     id: &str,
     passwd: &BTreeMap<String, PasswdEntry>,
     database: &LiveDatabase,
-) -> Result<(Account, Vec<Notice>)> {
+    zones: &mut Vec<Vec<String>>,
+) -> Result<(Account, Vec<Notice>, Vec<Notice>)> {
     let dir = host
         .path(&Path::new("/var/lib/xpanel-inplace/read").join(uuid::Uuid::new_v4().to_string()));
     std::fs::DirBuilder::new()
@@ -1208,12 +1261,62 @@ fn read_account(
     let read: Value = serde_json::from_slice(&text?)
         .map_err(LifecycleError::json_with("the account's plan is not JSON"))?;
     let mut account = account_of(panel, id, &read, passwd, database)?;
+    zones.extend(list(&read["plan"]["dnsZones"]).map(|z| {
+        list(&z["records"])
+            .filter(|r| r["type"] == "NS" && r["name"] == "@")
+            .filter_map(|r| r["content"].as_str().map(str::to_owned))
+            .collect()
+    }));
     account.disk_bytes = du(host, &[account.home.as_path()])?.unwrap_or(0);
     for m in &mut account.mailboxes {
         m.messages = checks::count_messages(&host.path(&m.maildir));
     }
     let notices = account_notices(&account, &read);
-    Ok((account, notices))
+    let mut refusals = unmapped_databases(&account, &read);
+    refusals.extend(dbox_mailboxes(host, &account));
+    Ok((account, notices, refusals))
+}
+
+/// Each mailbox cPanel keeps in Dovecot's `mdbox` or `sdbox` format (a `mailboxes` folder, no
+/// message a file of its own): xPanel serves Maildir and would show it empty.
+fn dbox_mailboxes(host: &dyn Host, a: &Account) -> Vec<Notice> {
+    let dbox = a.mailboxes.iter().filter(|m| {
+        std::fs::symlink_metadata(host.path(&m.maildir.join("mailboxes"))).is_ok_and(|t| t.is_dir())
+    });
+    dbox.map(|m| {
+        notice(
+            "mailbox-format",
+            format!(
+                "the mailbox {} is stored in the mdbox format, which xPanel would show empty; convert it to Maildir in WHM (Mailbox Conversion) and run again",
+                m.address
+            ),
+            Some(&a.user),
+        )
+    })
+    .collect()
+}
+
+/// A database the plan imports under another name than its old one, whose adoption does not
+/// rename it to that name: the import would find the new name empty.
+fn unmapped_databases(a: &Account, read: &Value) -> Vec<Notice> {
+    a.databases
+        .iter()
+        .filter_map(|d| {
+            let new = d.xpanel_name.as_deref()?;
+            let mapped = list(&read["adopt"]["databases"])
+                .any(|m| text(&m["name"]).as_deref() == Some(&d.name) && text(&m["newName"]).as_deref() == Some(new));
+            (!mapped).then(|| {
+                notice(
+                    "database-unmapped",
+                    format!(
+                        "the plan imports the database {} of {} as {new}, but its adoption keeps the old name, so the import would find {new} empty",
+                        d.name, a.user
+                    ),
+                    Some(&a.user),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Runs the release's live reader on the account `id` names, its answer written to `out` (a path
@@ -1453,8 +1556,7 @@ fn account_of(
         .filter(|p| safe_path(p))
         .collect();
     let certificates = list(&plan["certificates"])
-        .enumerate()
-        .filter_map(|(i, c)| {
+        .filter_map(|c| {
             let domain = text(&c["domain"])
                 .or_else(|| list(&c["names"]).find_map(text))?
                 .to_ascii_lowercase();
@@ -1462,15 +1564,15 @@ fn account_of(
                 .iter()
                 .find(|p| {
                     p.iter().any(|part| {
-                        part.to_string_lossy()
-                            .trim_end_matches(".crt")
-                            .trim_end_matches(".pem")
+                        let part = part.to_string_lossy();
+                        [".crt", ".cert", ".pem"]
+                            .iter()
+                            .find_map(|end| part.strip_suffix(end))
+                            .unwrap_or(&part)
                             == domain
                     })
                 })
-                .or_else(|| certificate_paths.get(i))
-                .cloned()
-                .unwrap_or_default();
+                .cloned();
             Some(Certificate {
                 domain,
                 path,
@@ -1649,6 +1751,45 @@ fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
             })
         })
         .collect();
+    // One without its key does not move.
+    let named: Vec<String> = list(&read["plan"]["certificates"])
+        .filter(|c| c["hasKey"] != Value::Bool(false))
+        .flat_map(|c| list(&c["names"]).filter_map(text))
+        .map(|n| n.to_ascii_lowercase())
+        .collect();
+    let bare: Vec<&str> = a
+        .domains
+        .iter()
+        .map(|d| d.name.as_str())
+        .filter(|d| !d.starts_with("*.") && !named.iter().any(|n| checks::covers(n, d)))
+        .collect();
+    if !bare.is_empty() {
+        out.push(notice(
+            "https-without-certificate",
+            format!(
+                "no certificate names {}: HTTPS answers there with the server's default page until AutoSSL issues one",
+                bare.join(", ")
+            ),
+            Some(&a.user),
+        ));
+    }
+    let unnamed: Vec<&str> = a
+        .domains
+        .iter()
+        .filter(|d| d.php.is_none() && d.doc_root.is_some())
+        .filter(|d| !matches!(d.kind.as_str(), "alias" | "redirect"))
+        .map(|d| d.name.as_str())
+        .collect();
+    if !unnamed.is_empty() {
+        out.push(notice(
+            "php-version-unknown",
+            format!(
+                "the panel names no PHP version for {}: each runs on this server's default version",
+                unnamed.join(", ")
+            ),
+            Some(&a.user),
+        ));
+    }
     let lost = |p: Option<HashScheme>| p.is_some_and(|s| !s.kept());
     let mut reset: Vec<&str> = Vec::new();
     if lost(a.password) {
@@ -1874,6 +2015,25 @@ fn installed(host: &dyn Host, debian: bool) -> Result<Vec<Installed>> {
     Ok(out)
 }
 
+/// The settings files below `/etc` that Debian packages brought. apt leaves them when it removes the
+/// package: its scheduled jobs would run on, and its settings of other programs would still count.
+fn settings_of(host: &dyn Host, packages: &[String]) -> Result<Vec<PathBuf>> {
+    if packages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut argv = vec!["dpkg-query", "-W", "-f=${Conffiles}\n"];
+    argv.extend(packages.iter().map(String::as_str));
+    let out = run_ok(host, &argv)?;
+    // ` /etc/cron.daily/50plesk-daily <md5>`, with `obsolete` after it for one a later version left.
+    let files = String::from_utf8_lossy(&out.stdout);
+    Ok(files
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|p| p.starts_with("/etc/") && exists(host, p))
+        .map(PathBuf::from)
+        .collect())
+}
+
 /// The units among `names` that run now.
 fn active_units(host: &dyn Host, names: &[&str]) -> Result<Vec<String>> {
     let mut argv = vec!["systemctl", "is-active"];
@@ -1889,15 +2049,18 @@ fn active_units(host: &dyn Host, names: &[&str]) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Unit files present on the system whose names match the patterns (`.service` left out),
-/// except the units xPanel runs under the same names.
+/// The services present on the system whose names match the patterns (`.service` left out), and
+/// what starts them under the same name, except the units xPanel runs under the same names.
 fn unit_files(host: &dyn Host, patterns: &[&str]) -> Result<Vec<String>> {
     let mut out = BTreeSet::new();
     for dir in UNIT_DIRS {
         for (name, _) in list_dir(host, dir)? {
-            let Some(unit) = name.strip_suffix(".service") else {
+            let Some((unit, kind)) = name.rsplit_once('.') else {
                 continue;
             };
+            if kind != "service" && !is_trigger_unit(&name) {
+                continue;
+            }
             let shared = stack::XPANEL_UNITS.iter().any(|g| glob_match(g, unit));
             if !unit.contains('@') && !shared && patterns.iter().any(|g| glob_match(g, unit)) {
                 out.insert(name);
@@ -1905,6 +2068,24 @@ fn unit_files(host: &dyn Host, patterns: &[&str]) -> Result<Vec<String>> {
         }
     }
     Ok(out.into_iter().collect())
+}
+
+/// The administrator's mount units that mount something below `root`.
+fn mount_units(host: &dyn Host, root: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for (name, _) in list_dir(host, UNIT_DIRS[0])? {
+        let below = name.ends_with(".mount")
+            && read_text(host, &format!("{}/{name}", UNIT_DIRS[0])).is_some_and(|t| {
+                t.lines()
+                    .filter_map(|l| l.strip_prefix("Where="))
+                    .any(|w| Path::new(w.trim()).starts_with(root))
+            });
+        if below {
+            out.push(name);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 fn free_space(host: &dyn Host) -> Result<Vec<FreeSpace>> {
@@ -1936,6 +2117,14 @@ fn ports(host: &dyn Host) -> Result<Vec<PortUse>> {
         return Ok(Vec::new());
     };
     Ok(parse_ports(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// What still listens on the web server's and the API's ports once every unit the cutover stops
+/// is down.
+pub(crate) fn held_ports(host: &dyn Host) -> Result<Vec<PortUse>> {
+    let mut held = ports(host)?;
+    held.retain(|u| WEB_PORTS.contains(&u.port));
+    Ok(held)
 }
 
 pub(crate) fn parse_ports(text: &str) -> Vec<PortUse> {
@@ -1978,7 +2167,7 @@ pub(crate) fn parse_ports(text: &str) -> Vec<PortUse> {
 }
 
 /// Mount points, from the kernel's own list.
-fn mounts(host: &dyn Host) -> Vec<PathBuf> {
+pub(crate) fn mounts(host: &dyn Host) -> Vec<PathBuf> {
     read_text(host, "/proc/mounts")
         .unwrap_or_default()
         .lines()
@@ -2114,21 +2303,27 @@ pub(crate) fn list_dir(host: &dyn Host, dir: &str) -> Result<Vec<(String, bool)>
 fn existing<'a>(host: &dyn Host, patterns: impl Iterator<Item = &'a &'a str>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for pattern in patterns {
-        let (dir, last) = pattern.rsplit_once('/').unwrap_or(("", pattern));
-        let found: Vec<PathBuf> = if last.contains(['*', '[']) {
-            list_dir(host, if dir.is_empty() { "/" } else { dir })
-                .unwrap_or_default()
+        let mut found = vec![PathBuf::from("/")];
+        for part in pattern.split('/').filter(|p| !p.is_empty()) {
+            found = found
                 .into_iter()
-                .filter(|(n, _)| glob_match(last, n))
-                .map(|(n, _)| Path::new(dir).join(n))
-                .collect()
-        } else if exists(host, pattern) {
-            vec![PathBuf::from(pattern)]
-        } else {
-            Vec::new()
-        };
+                .flat_map(|dir| {
+                    let names = if part.contains(['*', '[']) {
+                        list_dir(host, &dir.to_string_lossy())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(n, _)| n)
+                            .filter(|n| glob_match(part, n))
+                            .collect()
+                    } else {
+                        vec![part.to_owned()]
+                    };
+                    names.into_iter().map(move |n| dir.join(n))
+                })
+                .collect();
+        }
         for p in found {
-            if !out.contains(&p) {
+            if exists(host, &p.to_string_lossy()) && !out.contains(&p) {
                 out.push(p);
             }
         }

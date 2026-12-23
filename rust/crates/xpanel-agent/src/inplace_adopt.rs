@@ -15,6 +15,7 @@
 //!   back itself: renames, owners (from its snapshot's owner list), the identity files (from its
 //!   archive) and databases.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::AsRawFd as _;
@@ -31,6 +32,7 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_lifecycle::inplace::model::{DatabaseMove, Host, Notice, Output, Panel, Undo};
 use xpanel_lifecycle::inplace::parts::{Adoption, AdoptionJob, AdoptionList};
+use xpanel_lifecycle::inplace::system::set_aside;
 
 use crate::error::xpanel_err;
 
@@ -83,13 +85,37 @@ fn validate(job: &AdoptionJob) -> Result<()> {
 /// The plan file of `inplace-read`: the import plan and what in-place adoption needs.
 #[derive(Debug, Deserialize)]
 struct PlanFile {
+    #[serde(default)]
+    plan: PlanSites,
     adopt: Adopt,
 }
 
-/// The `adopt` part of a plan file `inplace-read` wrote.
+/// What adoption reads of the import plan itself: where each site's files lie.
+#[derive(Debug, Default, Deserialize)]
+struct PlanSites {
+    #[serde(default)]
+    domains: Vec<PlanDomain>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanDomain {
+    #[serde(default)]
+    doc_root: Option<PathBuf>,
+}
+
+/// The `adopt` part of a plan file `inplace-read` wrote, with the document roots of its plan.
 pub(crate) fn plan_adopt(bytes: &[u8]) -> Result<Adopt> {
     serde_json::from_slice::<PlanFile>(bytes)
-        .map(|plan| plan.adopt)
+        .map(|file| Adopt {
+            doc_roots: file
+                .plan
+                .domains
+                .into_iter()
+                .filter_map(|d| d.doc_root)
+                .collect(),
+            ..file.adopt
+        })
         .map_err(|_| {
             xpanel_err(
                 ErrorCode::Validation,
@@ -122,6 +148,9 @@ pub(crate) struct Adopt {
     /// The account's web log files outside the home (G7).
     #[serde(default)]
     pub logs: Vec<PathBuf>,
+    /// Each site's document root, relative to the home, as the plan's domains name it.
+    #[serde(skip)]
+    pub doc_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -336,8 +365,9 @@ pub(crate) enum Action {
     Rename { from: PathBuf, to: PathBuf },
     /// A folder the account owns, 0700.
     MakeDir { path: PathBuf },
-    /// O9: below each tree, the old uid becomes the new one, and the old gid the new one on the
-    /// entries of the old uid (on every entry when the group was the account's own).
+    /// O9: below each tree, the old uid becomes the new one. The new gid goes to the entries of
+    /// the old gid when that group was the account's own, else to every entry of the old uid: a
+    /// login of a shared group has files of the panel's other groups too (Plesk's `psaserv`).
     #[serde(rename_all = "camelCase")]
     Renumber {
         trees: Vec<PathBuf>,
@@ -813,10 +843,48 @@ fn decide(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
         old_gid: identity.old_gid,
         own_group: identity.group != GroupChange::Created,
     });
+    out.extend(site_folders(ctx, &identity)?);
     out.extend(mail);
     out.extend(edits);
     out.extend(databases);
     Ok(out)
+}
+
+/// The folders on the way from the home to each site's document root that are not the account's
+/// (HestiaCP's `web/` is root's, mode 0751): xPanel makes a site's folders in them as the account.
+/// Each is given to the account with its owner and mode recorded, and both are given back.
+fn site_folders(ctx: &Ctx<'_>, identity: &Identity) -> Result<Option<Action>> {
+    let mut entries = BTreeSet::new();
+    for rel in &ctx.adopt.doc_roots {
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                format!(
+                    "the document root {} is not a path below the home",
+                    rel.display()
+                ),
+            ));
+        }
+        let mut path = ctx.home().to_path_buf();
+        for part in rel.components() {
+            path.push(part);
+            match ctx.stat(&ctx.now(&path)) {
+                Ok(m) if m.is_dir() => {
+                    if m.uid != identity.old_uid && m.uid != identity.new_uid {
+                        entries.insert(path.clone());
+                    }
+                }
+                // A folder not made yet is made by xPanel; a file or a link is not walked through.
+                _ => break,
+            }
+        }
+    }
+    Ok((!entries.is_empty()).then(|| Action::Give {
+        list: ctx.job.snapshot.join("owners-site-folders.list"),
+        trees: Vec::new(),
+        entries: entries.into_iter().collect(),
+        modes: false,
+    }))
 }
 
 /// A rename from `from` to `to` (where both lie now), `target` being where `to` lies once the home
@@ -863,11 +931,12 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
             let (uid, gid) = (ctx.job.uid, ctx.job.gid);
             visit_tree(ctx, trees, &[], |path, m| {
                 let new_uid = if m.uid == *old_uid { uid } else { m.uid };
-                let new_gid = if m.gid == *old_gid && (m.uid == *old_uid || *own_group) {
-                    gid
+                let regroup = if *own_group {
+                    m.gid == *old_gid
                 } else {
-                    m.gid
+                    m.uid == *old_uid
                 };
+                let new_gid = if regroup { gid } else { m.gid };
                 if (new_uid, new_gid) != (m.uid, m.gid) {
                     ctx.ops
                         .lchown(&ctx.full(path), new_uid, new_gid)
@@ -947,7 +1016,7 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
         } => {
             let (item, meta) = trash_paths(ctx, id);
             if ctx.exists(&item) {
-                rename_once(ctx, &item, path)?;
+                put_back(ctx, &item, path)?;
             }
             add_flags(ctx, path, *kept)?;
             match fs::remove_file(ctx.full(&meta)) {
@@ -967,11 +1036,13 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
             }
             Ok(())
         }
-        Action::Mailbox { record, .. } => mail::put_back(ctx, record),
+        Action::Mailbox {
+            maildir, record, ..
+        } => mail::put_back(ctx, maildir, record),
         Action::Moves { moves } => {
             for m in moves.iter().rev() {
                 if ctx.exists(&m.to) {
-                    rename_once(ctx, &m.to, &m.from)?;
+                    put_back(ctx, &m.to, &m.from)?;
                 }
             }
             Ok(())
@@ -1236,6 +1307,16 @@ pub(crate) fn rename_once(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
     }
 }
 
+/// Puts `from` back at `to`, where it lay before the run. What lies there now, made since the
+/// cutover (a folder xPanel gives each home, Dovecot's new indexes), is set aside first.
+pub(crate) fn put_back(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
+    if ctx.exists(from) && ctx.exists(to) {
+        set_aside(ctx.host(), &ctx.job.run, to)
+            .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, e.to_string()))?;
+    }
+    rename_once(ctx, from, to)
+}
+
 /// Makes the missing folders above `path`, each 0700 and root's.
 pub(crate) fn make_parents(ctx: &Ctx<'_>, path: &Path) -> Result<()> {
     match path.parent() {
@@ -1433,7 +1514,8 @@ pub(crate) fn rewrite(ctx: &Ctx<'_>, path: &Path, saved: &Path, with: &Content) 
         .map_err(|e| unreadable(saved, &e))?;
     let new = match with {
         Content::Sidecar { path: sidecar } => {
-            fs::read(ctx.full(sidecar)).map_err(|e| unreadable(sidecar, &e))?
+            let given = fs::read(ctx.full(sidecar)).map_err(|e| unreadable(sidecar, &e))?;
+            replace_home(&given, ctx.old_home(), ctx.home())
         }
         Content::HomePath => replace_home(&old, ctx.old_home(), ctx.home()),
         Content::Subscriptions => match std::str::from_utf8(&old) {
@@ -1640,6 +1722,8 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     let mut out = Vec::new();
     let home = ctx.home();
     let plan_dir = ctx.job.plan.parent().unwrap_or(Path::new("/"));
+    // Before the folder that holds them goes to the Trash (CyberPanel's `~/backup`).
+    backups(ctx, notes, &mut out)?;
     for edit in &ctx.adopt.edits {
         match edit {
             Edit::Rewrite {
@@ -1693,6 +1777,22 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                         with: Content::Sidecar { path: sidecar },
                     }),
                     (Err(e), Some(mode)) if e.kind() == io::ErrorKind::NotFound => {
+                        let made = |d: &Path| {
+                            out.iter()
+                                .any(|a| matches!(a, Action::MakeDir { path } if path == d))
+                        };
+                        let missing: Vec<PathBuf> = path
+                            .ancestors()
+                            .skip(1)
+                            .take_while(|d| !ctx.exists(&ctx.now(d)) && !made(d))
+                            .map(Path::to_path_buf)
+                            .collect();
+                        out.extend(
+                            missing
+                                .into_iter()
+                                .rev()
+                                .map(|path| Action::MakeDir { path }),
+                        );
                         out.push(Action::Create {
                             path,
                             with: sidecar,
@@ -1779,7 +1879,6 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     if ctx.old_home() != home {
         home_path_rewrites(ctx, notes, &mut out)?;
     }
-    backups(ctx, notes, &mut out)?;
     logs(ctx, notes, &mut out)?;
     if ctx.job.panel == Panel::Hestia
         && let Some(entry) = acl_entry(ctx, ctx.old_home())?
@@ -1795,10 +1894,20 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
 const TEXT_REWRITE_CAP: u64 = 1024 * 1024;
 
 /// G13: each text file that names the old home names the new one, each link into the old home
-/// points into the new one.
+/// points into the new one. A file the reader gave new bytes for is written once, with both.
 fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
+    let written: BTreeSet<PathBuf> = out
+        .iter()
+        .filter_map(|a| match a {
+            Action::Rewrite { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
     for path in &ctx.adopt.text_rewrites {
         let path = below_home(ctx, path)?;
+        if written.contains(&path) {
+            continue;
+        }
         let now = ctx.now(&path);
         let Ok(m) = ctx.stat(&now) else { continue };
         if m.is_link() {
@@ -1896,7 +2005,8 @@ fn backups(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()
     Ok(())
 }
 
-/// The account's web logs outside its home renamed below `/var/log/xpanel/accounts/<user>/`.
+/// The account's web logs renamed below `/var/log/xpanel/accounts/<user>/` and
+/// given to it: the old panel gave them the group of the login as it was numbered before.
 fn logs(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
     let folder = Path::new(&xpanel_os::account_logs::part_dir(
         &ctx.job.user,
@@ -1927,13 +2037,20 @@ fn logs(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
             );
         } else {
             moves.push(Move {
-                from: log.clone(),
+                from: ctx.rebase(log),
                 to,
             });
         }
     }
     if !moves.is_empty() {
+        let entries = moves.iter().map(|m| m.to.clone()).collect();
         out.push(Action::Moves { moves });
+        out.push(Action::Give {
+            list: ctx.job.snapshot.join("owners-logs.list"),
+            trees: Vec::new(),
+            entries,
+            modes: false,
+        });
     }
     Ok(())
 }

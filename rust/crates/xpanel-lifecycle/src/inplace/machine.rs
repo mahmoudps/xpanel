@@ -9,21 +9,23 @@ use serde_json::{Value, json};
 use super::journal::{Journal, RunOptions, RunRow, plan_json};
 use super::model::Pass;
 use super::model::{
-    Account, Check, CheckState, Host, Mapping, MappingState, PanelFacts, Phase, Plan, RunState,
-    StepState, Undo,
+    Account, CheckState, Host, Mapping, Panel, PanelFacts, Phase, Plan, RunState, StepState, Undo,
 };
 use super::panels::valid_user;
 use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
-    CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
-    MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE,
-    START_SERVERS, START_SITES, SYSTEM_SETTINGS, SYSTEM_UNITS, UnitState, WEB_UNITS, WORK_BASE,
-    XPANEL_PATHS, XPANEL_START, exists, expand, guard, is_database_server_package, move_path, now,
-    outermost, php_units, private_dir, quarantine_target, run_ok, same_filesystem, server_path,
-    unit_state, valid_database, valid_package, valid_unit, xpanel_php_units,
+    CRON_SPOOL, DATA_PATHS, DNF_CONFIG, DNS_UNITS, FTP_UNITS, JOURNAL_DIR, JOURNAL_FILE,
+    MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SETTINGS, SNAPSHOT_BASE, SSHD_CONFIG,
+    START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR, UnitState, WEB_UNITS, WORK_BASE,
+    XPANEL_PATHS, XPANEL_START, exists, expand, guard, is_database_server_package,
+    is_database_server_source, is_setting, is_trigger_unit, last_line, move_path, now, outermost,
+    php_units, private_dir, quarantine_target, replace_file, run, run_ok, same_filesystem,
+    server_path, unit_state, valid_database, valid_package, valid_unit, without_updates,
+    xpanel_php_units,
 };
-use super::{cleanup, database, lock, rollback, snapshot};
+use super::{checks, cleanup, database, held, lock, panels, rollback, snapshot};
 use crate::error::{LifecycleError, Result};
+use crate::tls;
 
 /// What `apply` was asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,17 +123,24 @@ pub enum Act<'p> {
     ProbeBefore,
     /// Each unit in order; the scheduler is only stopped, every other one also disabled.
     StopUnits(Vec<(UnitState, bool)>),
+    /// Takes HestiaCP's SFTP jail out of OpenSSH's settings.
+    SshSettings,
+    /// Takes cPanel's exclusions out of dnf's settings: they keep xPanel's own servers out.
+    PackageSettings,
     Quarantine {
         from: PathBuf,
         to: PathBuf,
     },
-    Settings,
+    /// Nothing: the snapshot holds what later steps change, and the step's undo puts it back.
+    Recorded,
     RemovePackages(Vec<String>),
     Install,
     Adopt(&'p Account, Adoption),
     StartUnits,
     /// The adopted account into xPanel's state, once its services run.
     State(&'p Account),
+    /// The panel's own certificate, where the installer options ask for one.
+    Certificate,
 }
 
 /// What the plan says the run does, read the same way by a run, its resume and a dry run.
@@ -190,9 +199,11 @@ impl Planner<'_> {
             // A certificate that stays where it lies is one the sites may still serve.
             for a in &self.plan.inventory.accounts {
                 for c in &a.certificates {
-                    if !retired.iter().any(|r| c.path.starts_with(r)) {
-                        kept.push(c.path.clone());
-                    }
+                    kept.extend(
+                        (c.path.iter())
+                            .filter(|p| !retired.iter().any(|r| p.starts_with(r)))
+                            .cloned(),
+                    );
                 }
             }
         } else {
@@ -240,6 +251,17 @@ impl Planner<'_> {
         for p in self.quarantine_paths()? {
             guard(&p, &protected)?;
         }
+        for p in &self.plan.retired.package_sources {
+            if is_database_server_source(self.host, p) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_PROTECTED_SOURCE",
+                    format!(
+                        "{} is the database server's package source, which the server keeps",
+                        p.display()
+                    ),
+                ));
+            }
+        }
         for a in &self.plan.inventory.accounts {
             if !valid_user(&a.user) {
                 return Err(LifecycleError::prerequisite(
@@ -267,15 +289,14 @@ impl Planner<'_> {
             push_unique(&mut g.monitor, u);
         }
         for u in facts
-            .units
-            .iter()
-            .copied()
+            .named_units()
             .chain(self.plan.retired.units.iter().map(String::as_str))
         {
             if !g.monitor.iter().any(|m| m == u) {
                 push_unique(&mut g.panel, u);
             }
         }
+        g.panel.sort_by_key(|u| !is_trigger_unit(u));
         let php = php_units(self.host);
         let mine = |u: &str| g.monitor.iter().chain(&g.panel).any(|m| m == u);
         let mut frozen = Vec::new();
@@ -340,20 +361,13 @@ impl Planner<'_> {
             .settings_files
             .iter()
             .cloned()
-            .chain(
-                SERVICE_SETTINGS
-                    .iter()
-                    .chain(SYSTEM_SETTINGS)
-                    .chain(IDENTITY_FILES)
-                    .map(PathBuf::from),
-            )
-            .chain([PathBuf::from(CRON_SPOOL)])
+            .chain(SETTINGS.iter().map(PathBuf::from))
             .chain(
                 self.plan
                     .inventory
                     .accounts
                     .iter()
-                    .flat_map(|a| a.certificates.iter().map(|c| c.path.clone())),
+                    .flat_map(|a| a.certificates.iter().filter_map(|c| c.path.clone())),
             );
         for p in listed {
             server_path(&p)?;
@@ -376,10 +390,12 @@ impl Planner<'_> {
         trees
     }
 
-    /// The old panel's folders the cutover moves, without one inside another.
+    /// What the cutover moves of the old panel, without one inside another: its folders, and its
+    /// package sources, whose packages need the panel that is gone.
     pub fn quarantine_paths(&self) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
-        for p in &self.plan.retired.paths {
+        let retired = &self.plan.retired;
+        for p in retired.paths.iter().chain(&retired.package_sources) {
             server_path(p)?;
             paths.push(p.clone());
         }
@@ -387,20 +403,19 @@ impl Planner<'_> {
     }
 
     /// The settings a rollback restores from the archive: what it holds, except what comes back
-    /// with the quarantine's renames.
-    /// The archived paths the settings' undo puts back, with each system file the server lacked,
-    /// which it sets aside.
+    /// whole with the quarantine's renames, and the system's settings the server has none of,
+    /// which go when the run made them.
     pub fn restore_paths(&self, archived: &[PathBuf]) -> Result<Vec<PathBuf>> {
         let moved = self.quarantine_paths()?;
-        let lacked = SYSTEM_SETTINGS
+        let missing = SETTINGS
             .iter()
             .map(PathBuf::from)
-            .filter(|p| !archived.contains(p));
+            .filter(|s| !exists(self.host, s));
         Ok(archived
             .iter()
-            .filter(|a| !moved.iter().any(|m| a.starts_with(m)))
             .cloned()
-            .chain(lacked)
+            .chain(missing)
+            .filter(|a| !moved.iter().any(|m| a.starts_with(m)))
             .collect())
     }
 
@@ -446,6 +461,10 @@ impl Planner<'_> {
             .chain(groups.frozen.iter().map(|u| (u, true)))
             .filter_map(|(u, disable)| state(u).map(|s| (s, disable)))
             .collect();
+        let restore: Vec<PathBuf> = match known("settings")? {
+            Some(Undo::Restore { paths }) => paths,
+            _ => self.restore_paths(archived)?,
+        };
         let mut steps = vec![
             Planned {
                 name: "probe-before".into(),
@@ -458,6 +477,18 @@ impl Planner<'_> {
                     units: groups.restore_order(),
                 },
                 act: Act::StopUnits(stop),
+            },
+            // Undone after the old panel's folders and packages came back, xPanel is gone and its
+            // agent changes nothing any more: what then differs from the snapshot is put right.
+            Planned {
+                name: "settings".into(),
+                undo: Undo::Restore { paths: restore },
+                act: Act::Recorded,
+            },
+            Planned {
+                name: "database-users".into(),
+                undo: Undo::DatabaseUsers,
+                act: Act::Recorded,
             },
         ];
         let moved = self
@@ -483,15 +514,21 @@ impl Planner<'_> {
                 act: Act::Quarantine { from, to },
             });
         }
-        let restore: Vec<PathBuf> = match known("settings")? {
-            Some(Undo::Restore { paths }) => paths,
-            _ => self.restore_paths(archived)?,
-        };
-        steps.push(Planned {
-            name: "settings".into(),
-            undo: Undo::Restore { paths: restore },
-            act: Act::Settings,
-        });
+        // Its undo is that of `settings`, which puts all of `/etc` back.
+        if self.plan.detection.panel == Panel::Hestia {
+            steps.push(Planned {
+                name: "ssh-settings".into(),
+                undo: Undo::None,
+                act: Act::SshSettings,
+            });
+        }
+        if self.plan.detection.panel == Panel::Cpanel {
+            steps.push(Planned {
+                name: "package-settings".into(),
+                undo: Undo::None,
+                act: Act::PackageSettings,
+            });
+        }
         steps.push(Planned {
             name: "remove-packages".into(),
             undo: Undo::Packages {
@@ -531,6 +568,13 @@ impl Planner<'_> {
                 act: Act::State(account),
             });
         }
+        // Last: every site answers by now, and a refusal (a name that does not point here yet) is
+        // no reason to take the conversion back.
+        steps.push(Planned {
+            name: "certificate".into(),
+            undo: Undo::None,
+            act: Act::Certificate,
+        });
         Ok(steps)
     }
 
@@ -622,7 +666,7 @@ fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Res
                     return Err(invalid());
                 }
             }
-            Undo::Install | Undo::State { .. } => return Err(invalid()),
+            Undo::Install | Undo::DatabaseUsers | Undo::State { .. } => return Err(invalid()),
         }
     }
     Ok(())
@@ -646,57 +690,6 @@ pub fn with_import_rows(mut rows: Vec<Mapping>, imported: Vec<Mapping>) -> Vec<M
     }
     rows
 }
-
-/// The checks of a pass against the `before` pass: an answer that differs fails, a check that was
-/// not probed before is never passed, and a check that gives no answer now fails.
-pub fn compare(before: &[Check], now: Vec<Check>) -> Vec<Check> {
-    let same = |a: &Check, b: &Check| a.kind == b.kind && a.subject == b.subject;
-    let mut out: Vec<Check> = Vec::with_capacity(now.len());
-    for mut c in now {
-        if let Some(b) = before.iter().find(|b| same(b, &c)) {
-            c.before = b.before.clone();
-            c.critical |= b.critical;
-            if b.state == CheckState::NotProbed {
-                c.state = CheckState::NotProbed;
-                c.detail
-                    .get_or_insert_with(|| "not probed before the cutover".to_owned());
-            } else if c.state == CheckState::Passed && c.before != c.after {
-                c.state = CheckState::Failed;
-                c.detail = Some("the answer differs from before the cutover".to_owned());
-            }
-        }
-        out.push(c);
-    }
-    for b in before {
-        if !out.iter().any(|c| same(c, b)) {
-            out.push(Check {
-                state: if b.state == CheckState::NotProbed {
-                    CheckState::NotProbed
-                } else {
-                    CheckState::Failed
-                },
-                after: None,
-                detail: Some("no answer after the cutover".to_owned()),
-                ..b.clone()
-            });
-        }
-    }
-    out
-}
-
-/// The mapping rows whose loss fails the verification (18.3).
-const CRITICAL_MAPPING: &[&str] = &[
-    "mailbox",
-    "database",
-    "database-user",
-    "grant",
-    "domain",
-    "limit",
-    "webmail",
-    "dav",
-    "mailing-list",
-    "backup",
-];
 
 /// A run with its journal.
 pub struct Engine<'a> {
@@ -830,6 +823,9 @@ impl<'a> Engine<'a> {
                 snapshot::record_units(host, dir, &planner.unit_groups()?.restore_order())?;
             Ok(Some(format!("{} units", states.len())))
         })?;
+        self.step(Phase::Snapshot, "snapshot-kernel", &none, || {
+            snapshot::record_kernel(host, dir).map(|()| None)
+        })?;
         self.step(Phase::Snapshot, "snapshot-packages", &none, || {
             let packages = planner.packages()?;
             let cached: Vec<(String, String)> = packages
@@ -839,7 +835,10 @@ impl<'a> Engine<'a> {
                 .map(|(n, v)| (n.to_owned(), v.to_owned()))
                 .collect();
             snapshot::record_packages(host, dir, planner.packager()?)?;
-            snapshot::fetch_packages(host, dir, planner.packager()?, &cached)?;
+            let moved = planner.quarantine_paths()?;
+            let own = planner.facts()?.packages;
+            let own = |name: &str| own.iter().any(|g| panels::glob_match(g, name));
+            snapshot::hold_packages(host, dir, planner.packager()?, &cached, own, &moved)?;
             to_json(&packages).map(Some)
         })?;
         self.step(Phase::Snapshot, "snapshot-owners", &none, || {
@@ -847,10 +846,15 @@ impl<'a> Engine<'a> {
                 .map(|a| a.user.as_str())
                 .collect();
             let uids = snapshot::account_uids(host, &users)?;
-            let own = [PathBuf::from(JOURNAL_DIR), PathBuf::from(SNAPSHOT_BASE)];
+            let own = [JOURNAL_DIR, SNAPSHOT_BASE, TEMP_DIR].map(PathBuf::from);
             let files = snapshot::record_owners(host, dir, &planner.adopted_trees(), &uids, &own)?;
-            snapshot::record_modes(host, dir)?;
+            snapshot::record_folders(host, dir, &self.run.plan.inventory.accounts)?;
             Ok(Some(format!("{files} files outside the adopted trees")))
+        })?;
+        self.step(Phase::Snapshot, "snapshot-database-users", &none, || {
+            let users =
+                snapshot::record_database_users(host, dir, &self.run.plan.inventory.accounts)?;
+            Ok(Some(format!("{users} users")))
         })?;
         self.step(Phase::Snapshot, "snapshot-manifest", &none, || {
             let files = snapshot::seal(host, dir)?;
@@ -875,6 +879,11 @@ impl<'a> Engine<'a> {
         for account in &self.run.plan.inventory.accounts {
             self.adoption(account)?;
         }
+        self.step(Phase::Stage, "rehearse-state", &Undo::None, || {
+            self.parts
+                .rehearse(self.host, &self.ctx, &self.run.plan)
+                .map(|()| None)
+        })?;
         Ok(())
     }
 
@@ -941,17 +950,68 @@ impl<'a> Engine<'a> {
                         run_ok(host, &["systemctl", "disable", &u.unit])?;
                     }
                 }
+                if let Some(root) = self.planner().facts()?.unmount.map(Path::new) {
+                    let mut left = panels::mounts(host);
+                    left.retain(|m| m.starts_with(root) && m != root);
+                    // The deepest first.
+                    left.sort();
+                    for m in left.iter().rev() {
+                        run_ok(host, &["umount", &m.to_string_lossy()])?;
+                    }
+                }
+                let held = panels::held_ports(host)?;
+                if !held.is_empty() {
+                    let held: Vec<String> = held
+                        .iter()
+                        .map(|u| format!("{} by {}", u.port, u.program))
+                        .collect();
+                    return Err(LifecycleError::attention(
+                        "INPLACE_PORT_HELD",
+                        format!(
+                            "ports xPanel needs are still held once the old panel's services stopped: {}; stop that program and run again",
+                            held.join(", ")
+                        ),
+                    ));
+                }
                 Ok(None)
             }
             Act::Quarantine { from, to } => {
-                if !exists(host, from) && exists(host, to) {
+                // `systemctl disable` took the links that gave the unit its other names.
+                if !exists(host, from) && (exists(host, to) || is_setting(from)) {
                     return Ok(None);
                 }
                 guard(from, &self.planner().protected(false))?;
                 move_path(host, from, to)?;
                 Ok(None)
             }
-            Act::Settings => Ok(None),
+            Act::Recorded => Ok(None),
+            Act::SshSettings => {
+                let file = Path::new(SSHD_CONFIG);
+                let Ok(text) = std::fs::read_to_string(host.path(file)) else {
+                    return Ok(None);
+                };
+                if let Some(settings) = panels::hestia::without_sftp_jail(&text) {
+                    replace_file(host, file, &settings)?;
+                }
+                run_ok(host, &["systemctl", "try-reload-or-restart", "ssh.service"])?;
+                Ok(None)
+            }
+            Act::PackageSettings => {
+                let file = Path::new(DNF_CONFIG);
+                if let Ok(text) = std::fs::read_to_string(host.path(file))
+                    && let Some(settings) = panels::cpanel::without_exclusions(&text)
+                {
+                    replace_file(host, file, &settings)?;
+                }
+                for file in expand(host, Path::new("/etc/pam.d/*"))? {
+                    if let Ok(text) = std::fs::read_to_string(host.path(&file))
+                        && let Some(settings) = panels::cpanel::without_login_guard(&text)
+                    {
+                        replace_file(host, &file, &settings)?;
+                    }
+                }
+                Ok(None)
+            }
             Act::RemovePackages(names) => {
                 let packager = self.planner().packager()?;
                 let left: Vec<String> = packager
@@ -959,17 +1019,18 @@ impl<'a> Engine<'a> {
                     .into_iter()
                     .map(|(n, _)| n)
                     .collect();
-                packager.remove(host, &left)?;
+                let held = self.ctx.snapshot.join(snapshot::PACKAGES);
+                held::retire(host, &held, packager, &left)?;
                 Ok(Some(format!("{} packages", left.len())))
             }
             Act::Install => {
-                self.parts.install(
+                let notices = self.parts.install(
                     host,
                     &self.ctx,
                     &self.run.plan,
                     &self.run.options.installer_args,
                 )?;
-                Ok(None)
+                to_json(&notices).map(Some)
             }
             Act::Adopt(account, change) => {
                 let notices = self
@@ -979,28 +1040,55 @@ impl<'a> Engine<'a> {
             }
             Act::StartUnits => {
                 run_ok(host, &["systemctl", "daemon-reload"])?;
-                let php = xpanel_php_units(host);
-                let order = START_SERVERS
-                    .iter()
-                    .copied()
-                    .chain(php.iter().map(String::as_str))
-                    .chain(START_SITES.iter().copied());
-                for u in order {
+                let start_stopped = |u: &str| -> Result<()> {
                     let s = unit_state(host, u)?;
                     if s.loaded() && s.is_enabled() && !s.running() {
                         run_ok(host, &["systemctl", "start", u])?;
                     }
+                    Ok(())
+                };
+                for u in START_SERVERS {
+                    start_stopped(u)?;
                 }
                 for u in XPANEL_START {
                     if unit_state(host, u)?.loaded() {
                         run_ok(host, &["systemctl", "start", u])?;
                     }
                 }
+                // The web servers have no address to listen on until xPanel's agent writes their
+                // base files from the server settings; its first apply starts each server it
+                // configured.
+                self.parts
+                    .settings(host, &self.run.plan, &self.run.options.installer_args)?;
+                self.parts.compile(host)?;
+                let php = xpanel_php_units(host);
+                for u in php
+                    .iter()
+                    .map(String::as_str)
+                    .chain(START_SITES.iter().copied())
+                {
+                    start_stopped(u)?;
+                }
                 Ok(None)
             }
             Act::State(account) => {
                 let rows = self.parts.state(host, &self.ctx, &self.run.plan, account)?;
                 to_json(&rows).map(Some)
+            }
+            Act::Certificate => {
+                let options = tls::management_options(&self.run.options.installer_args);
+                // The name alone asks for no certificate.
+                if options.len() < 2 {
+                    return Ok(None);
+                }
+                let mut argv = vec!["/opt/xpanel/bin/xpanel-ctl", "tls", "apply"];
+                argv.extend(options.iter().map(String::as_str));
+                let out = run(host, &argv)?;
+                Ok((!out.ok()).then(|| {
+                    let reason = last_line(&out.stderr);
+                    let command = argv.join(" ");
+                    format!("the panel has no certificate yet: {reason}; put that right, then run {command}")
+                }))
             }
         }
     }
@@ -1037,7 +1125,7 @@ impl<'a> Engine<'a> {
     pub fn check(&self, pass: Pass) -> Result<Vec<String>> {
         let before = self.journal.checks_of(self.id(), Pass::Before)?;
         let now = self.parts.probe(self.host, &self.run.plan, pass)?;
-        let compared = compare(&before, now);
+        let compared = checks::compare(pass, &before, now);
         self.journal.save_checks(self.id(), pass, &compared)?;
         let mut failures: Vec<String> = compared
             .iter()
@@ -1045,19 +1133,19 @@ impl<'a> Engine<'a> {
             .map(|c| format!("{} {}", c.kind, c.subject))
             .collect();
         if pass != Pass::BeforeAgain {
-            let rows = with_import_rows(
-                self.parts.mapping(self.host, &self.run.plan)?,
-                self.imported_rows()?,
-            );
-            self.journal.save_mapping(self.id(), pass, &rows)?;
+            // What the report reads from the servers itself decides for its kinds; an import's row
+            // about one is a note. Only the import knows a mailing list.
+            let read = self.parts.mapping(self.host, &self.run.plan)?;
+            let imported = self.imported_rows()?;
+            let lists = imported.iter().filter(|m| m.kind == "mailing-list");
             failures.extend(
-                rows.iter()
-                    .filter(|m| {
-                        m.state == MappingState::NotCarried
-                            && CRITICAL_MAPPING.contains(&m.kind.as_str())
-                    })
+                read.iter()
+                    .chain(lists)
+                    .filter(|m| checks::is_critical(m))
                     .map(|m| format!("{} {} of {}", m.kind, m.subject, m.account)),
             );
+            let rows = with_import_rows(read, imported);
+            self.journal.save_mapping(self.id(), pass, &rows)?;
         }
         Ok(failures)
     }
@@ -1089,12 +1177,14 @@ pub fn apply(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<A
     }
     let _lock = lock::acquire(host)?;
     let journal = Journal::open(host)?;
-    let id = match &req.run_id {
-        Some(id) => resume(&journal, id, req)?,
-        None => start(host, parts, &journal, req)?,
-    };
-    Engine::load(host, parts, &journal, &id)?.drive()?;
-    Ok(Applied::Run(id))
+    without_updates(host, || {
+        let id = match &req.run_id {
+            Some(id) => resume(&journal, id, req)?,
+            None => start(host, parts, &journal, req)?,
+        };
+        Engine::load(host, parts, &journal, &id)?.drive()?;
+        Ok(Applied::Run(id))
+    })
 }
 
 fn start(
@@ -1223,6 +1313,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
             Ok((a, list.changes))
         })
         .collect::<Result<Vec<_>>>()?;
+    parts.rehearse(host, &ctx, &plan)?;
     let before = parts.probe(host, &plan, Pass::Before)?;
     let groups = planner.unit_groups()?;
     let units = groups
@@ -1237,6 +1328,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
         json!({ "phase": "snapshot", "step": "snapshot-units", "units": groups.restore_order() }),
         json!({ "phase": "snapshot", "step": "snapshot-packages", "packages": packages }),
         json!({ "phase": "snapshot", "step": "snapshot-owners", "paths": planner.adopted_trees() }),
+        json!({ "phase": "snapshot", "step": "snapshot-database-users" }),
         json!({ "phase": "snapshot", "step": "snapshot-manifest" }),
         json!({ "phase": "stage", "step": "stage" }),
     ];
@@ -1287,6 +1379,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inplace::model::{Check, MappingState};
 
     fn check(subject: &str, state: CheckState, before: Option<&str>, after: Option<&str>) -> Check {
         Check {
@@ -1314,7 +1407,7 @@ mod tests {
             check("unknown.test", CheckState::Passed, None, Some("200")),
             check("portal", CheckState::Passed, None, Some("200")),
         ];
-        let out = compare(&before, now);
+        let out = checks::compare(Pass::After, &before, now);
         let state = |s: &str| out.iter().find(|c| c.subject == s).unwrap().state;
         assert_eq!(state("same.test"), CheckState::Passed);
         assert_eq!(state("moved.test"), CheckState::Failed);

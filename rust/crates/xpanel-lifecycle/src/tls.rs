@@ -186,12 +186,16 @@ fn is_valid_host_label(label: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-fn is_valid_hostname(host: &str) -> bool {
+pub fn is_valid_hostname(host: &str) -> bool {
     if host.is_empty()
         || host.len() > 248
         || host.to_ascii_lowercase() != host
         || !host.contains('.')
-        || host.parse::<IpAddr>().is_ok()
+        // No public name ends in a label that starts with a digit; an IPv4 address does.
+        || host
+            .rsplit('.')
+            .next()
+            .is_none_or(|l| !l.starts_with(|c: char| c.is_ascii_alphabetic()))
     {
         return false;
     }
@@ -2065,6 +2069,46 @@ fn execute_apply_or_renew(
     write_atomic_file(Path::new(PATH_STATUS), &status_bytes, 0o600)?;
 
     Ok(status_doc)
+}
+
+/// The options `tls apply` takes among those of the installer.
+pub fn management_options(installer: &[String]) -> Vec<String> {
+    installer
+        .iter()
+        .filter(|a| {
+            [
+                "--management-hostname=",
+                "--management-address=",
+                "--acme-email=",
+            ]
+            .iter()
+            .any(|o| a.starts_with(o))
+                || a.as_str() == "--accept-acme-terms"
+        })
+        .cloned()
+        .collect()
+}
+
+/// The management options of an in-place run. The name alone gives xPanel's API its three
+/// origins and starts no certificate step; any certificate option asks for all four, checked as
+/// `tls plan` checks them.
+pub fn check_in_place_management(installer: &[String]) -> Result<()> {
+    let options = management_options(installer);
+    match options
+        .iter()
+        .find_map(|a| a.strip_prefix("--management-hostname="))
+    {
+        None => Err(LifecycleError::prerequisite(
+            "MANAGEMENT_HOSTNAME_REQUIRED",
+            "an in-place run needs --management-hostname=NAME: xPanel's API answers on https://NAME:2083, https://whm.NAME:2087 and https://mail.NAME:2096",
+        )),
+        Some(name) if !is_valid_hostname(name) => Err(LifecycleError::prerequisite(
+            "HOSTNAME_INVALID",
+            format!("invalid management hostname: {name}"),
+        )),
+        Some(_) if options.len() > 1 => parse_plan_config_args(&options).map(|_| ()),
+        Some(_) => Ok(()),
+    }
 }
 
 fn parse_plan_config_args(args: &[String]) -> Result<ManagementTlsConfig> {

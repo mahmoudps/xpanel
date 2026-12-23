@@ -438,7 +438,7 @@ the review names each other host with its users (`remote-mysql-hosts`). Cron job
 |---|---|---|
 | DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
 | HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
-| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; plan limits; mailing lists; symmetric or plain passwords |
+| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; the service plan's name, which only a stream has (its limits come along); mailing lists; symmetric or plain passwords |
 | CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out (`database-objects-not-dumped` names each dump); Sieve scripts (`filters-not-imported` names the mailboxes); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
 
 Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
@@ -461,9 +461,9 @@ An existing domain mailbox, mail directory or FTP login keeps its address. In th
 `<user>-inbox`, then numbered alternatives. A group import requires reviewing this choice for each affected
 archive. An empty inbox uses no mailbox slot.
 
-The new login is email-only and gets the hosting plan's default mailbox quota. It opens with the account's own
-password, as at the source; when this server cannot read that password's hash, the review says that the mailbox
-needs a new one. The account mailbox cap and remaining quota must cover the import.
+The new login is email-only and gets the hosting plan's default mailbox quota, or a quota of what it holds when that
+is more. It opens with the account's own password, as at the source; when this server cannot read that password's
+hash, the review says that the mailbox needs a new one. The account mailbox cap must cover the import.
 The agent checks the mailbox identity and ownership again before every restore or sync. Deleted or replaced
 mailboxes, linked destination directories and insufficient space stop the operation. Messages have private
 permissions and unique Maildir names that preserve the flags and timestamps. The inbox's `subscriptions` and each
@@ -628,7 +628,7 @@ Every dump of a stream holds the database's routines and events.
 | Panel | Settings | Dumps | Content in the stream |
 |---|---|---|---|
 | HestiaCP | the account's records below `/usr/local/hestia/data/users/<user>/`, copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below) | `mariadb-dump --routines --events` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | `/home/<user>` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
-| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords | `plesk db dump --routines --events` of each MySQL database of the subscription (without the two options the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83): `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
+| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords; `plan`, the name of the service plan | `plesk db dump --routines --events` of each MySQL database of the subscription (without the two options the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83): `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
 | CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record) and written without its `token`, the owner's key to the old panel's API; the vhost files and certificates as its backup copies them; `stream.json` (below) | the panel's own `mysqlUtilities.createDatabaseBackup`, whose dump command is given `--routines --events`, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), `/home/vmail/<domain>` as `vmail/`, and `/home/vmail/<child domain>` of each child domain that has mail as `child-vmail/<child domain>/` |
 
 What a panel's own tool writes outside the export folder: `pleskbackup` keeps its working files in Plesk's dump
@@ -656,6 +656,7 @@ no place for.
 | FTP accounts | yes | yes | yes (`ftpuser`); not read yet | the same | no | yes |
 | Cron jobs | yes | yes | yes (`scheduled-task`); not read yet | the same | no | yes |
 | Mail of every domain of the account | yes | yes | yes | yes | the main domain only | yes (`child-vmail/`) |
+| The plan's name and limits | yes | yes | the limits only | yes (`plan`) | no | yes (`package` of `stream.json`) |
 | Suspension | a suspended user is not packed | yes; not applied | yes; not applied | the same | no (`state` is the panel user's, not the website's) | yes; a notice (`site-suspended`) |
 | Sieve scripts | not measured | not measured | not measured | not measured | as files; not translated | as files; not translated |
 
@@ -746,7 +747,10 @@ then backed up with the panel's own tool and imported. What the readers and the 
   address in the account file and the public one in its zones). An A record that equals any of them names the
   account's address here, and so does an `ip4:` term of the sender policy (SPF).
 - **Certificates.** A certificate is installed when the certificate store itself accepts the pair
-  (`ssl_store::check_material`) and it names a domain of the account; the plan carries that domain. Its other names
+  (`ssl_store::check_carried_material`) and it names a domain of the account; the plan carries that domain. That is
+  the check of an install by hand but for the end date: an expired certificate the source served a site with (never
+  one that only lies in cPanel's `ssl/certs` store) is carried when no newer one of the account names its domain (`ssl-cert-expired` in the review), so a site behind a proxy that accepts it keeps
+  answering HTTPS until AutoSSL renews it. Its other names
   may be any name under a domain of the account (`www.`, `mail.`, the panel's service names): the store's owner
   rule is the most specific saved domain a name sits under. A pair the store refuses (a certificate authority
   certificate as CyberPanel makes for itself, a chain out of order, no DNS names) is named in the review as
@@ -1306,6 +1310,38 @@ not xPanel's control database; after the cutover xPanel reads it through the age
 One run holds the lock (`flock` on `/run/xpanel-inplace.lock`); a second command that changes the server refuses at
 once. `status`, `plan` and `detect` take no lock.
 
+The command that holds the lock has a temporary folder of its own, `/var/lib/xpanel-inplace-tmp`, for every panel:
+each program it starts gets it as `TMPDIR`, so a `/tmp` that is small, shared or mounted `noexec` (cPanel's) does not
+stop the installer. Its mode is `/tmp`'s (1777), since a program that runs as its own user writes there too: MariaDB's
+package makes the first tables as `mysql`, and with a folder only root enters it ends without them and without an
+error. The folder goes when the command ends, after a rollback too, and the next command removes what a killed one
+left. The preflight counts 1 GiB in `/var` for it and the fetched packages, beside the snapshot.
+
+### 18.2.1 Critical or a warning
+
+What a run finds wrong is one of two things. **Critical** stops it: the plan's refusals before anything changes, a
+failed step or a failed critical check afterwards, which rolls back. Everything else is a **warning**: the run goes on
+and names it in the plan, in `inplace status`, and in xWHM under Warnings and as `not-carried` rows.
+
+| Critical | A warning |
+|---|---|
+| An unsupported system, a container, two panels, xPanel already there, no way to sign in afterwards | A host name, nameservers, administrator's email or upload limit the panel does not give or xPanel does not take: the default below |
+| Too little space; a home, mail root or mount point that cannot be renamed; a folder of the system itself | A backup or log on another filesystem, which stays where it lies |
+| MySQL 8, a database that would arrive empty, an account that cannot be read, a mailbox in Dovecot's `mdbox` or `sdbox` format (cPanel's Mailbox Conversion makes it a Maildir) | A PHP version the panel names nowhere, a PostgreSQL database |
+| An account's state xPanel refuses, a package step that fails, mpm-itk not built (it keeps the accounts apart) | Webalizer, AWStats or the mail search index not built on Enterprise Linux: the agent builds it again by itself |
+| A site or portal with another status, another served certificate, a database without one of its tables, a mailbox or a database that is empty now; a mail domain whose mail the server does not take; a login module that is missing | A site with the same status after other redirects, fewer messages in a mailbox or fewer rows in a database than before, and another check that is worse, such as DNS or SMTP |
+| An account, domain, mailbox, database, database user, grant, webmail or calendar store, mailing list or backup not carried | A limit, feature, forwarder, autoresponder, FTP login, scheduled job, zone, certificate, remote database host or PHP version not carried |
+
+A server setting's default: the host name is `--management-hostname`; the nameservers are the ones most of the
+server's own zones name at their top, since every imported zone is written with them, and `ns1.` and `ns2.` of the host
+name only where no zone names any; the email is `--acme-email`, or `root@` the host name; the upload limit is xPanel's
+own.
+
+An import from an archive or another server sorts its items the same way. A scheduled job, an FTP login, a mail route
+or the remote database hosts this server refuses are left out with their reason and the account is imported; of two mail
+routes that close a loop the later one is left out. A main inbox larger than the plan's mailbox quota gets a quota of
+what it holds.
+
 ### 18.3 Phases
 
 0. **Preflight** (read-only). Detects the panel by its marker files (and refuses two), its version, the system and
@@ -1314,20 +1350,23 @@ once. `status`, `plan` and `detect` take no lock.
    domains, mailboxes, forwarders, DKIM keys, databases and their users, zones, certificates, scheduled jobs, FTP
    users and package, and the hosting packages and server settings. Each password is classified by scheme
    (`HashScheme`) and never read out. The plan says what is adopted where it lies, what is written again, what is
-   retired, each notice and each refusal. A refusal (unsupported system, two panels, a container, too little space,
-   a mount point among the folders that move, no way to sign in afterwards) ends `apply` before phase 1.
-1. **Snapshot** in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): an archive of the panel's settings and
-   records, the web, PHP, mail, DNS and firewall settings, `/etc/passwd`, `group`, `shadow` and `gshadow`, the
-   system files xPanel's installer and agent change (`/etc/fstab`, `/etc/shells`, `/etc/sysctl.d`, apt's sources and
-   keys, the identity files' backups `/etc/passwd-` and the rest, Postfix's `/etc/aliases.db`; one the server lacks
-   the rollback sets aside), the cron spools, the certificates and the list of enabled and active units, `nftables.service` among them
-   (an alias such as `bind9.service` of `named.service` is left out: it follows its unit); the mode of `/home`
-   (`modes.tsv`, the installer sets 0711); the list of the packages the server holds (`installed.tsv`),
+   retired, each warning and each refusal (18.2.1). A refusal ends `apply` before phase 1.
+1. **Snapshot** in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): an archive of all of `/etc` (without
+   `/etc/ld.so.cache`, which the system makes from its libraries), the cron spools, the panel's settings and records
+   outside `/etc` and the certificates; the list of enabled and active units, `nftables.service` among them
+   (an alias such as `bind9.service` of `named.service` is left out: it follows its unit); the mode of `/home`, of
+   each account's home and of the folders xPanel sets a mode on in it, with the folders of its own it will find
+   missing there (`folders.tsv`); the kernel's settings (`sysctl.txt`); the accounts' database users with each host, hash and grant, as
+   `SHOW CREATE USER` and `SHOW GRANTS` give them (`database-users.json`); the list of the packages the server holds (`installed.tsv`), what each needs (`needs.tsv`) and those held at their version (`holds.txt`),
    which the rollback reads to take away what the run installed; a dump of the panel's own database (`psa`,
-   `cyberpanel`, DirectAdmin's and cPanel's records are files); the package files of every package the cutover
-   removes and of each one their removal takes with it (a mail client that needs Exim), fetched from the system's
-   sources (`apt-get download`, `dnf download`), so a rollback reinstalls them
-   with no network; the owner and group of every adopted tree, and of every file a source uid owns on any local
+   `cyberpanel`, DirectAdmin's and cPanel's records are files); what brings back every package the cutover
+   removes and each one their removal takes with it (a mail client that needs Exim) with no network: the
+   panel's own as they are installed, that is their files, without those the quarantine moves, and their entries of the
+   package database (`rpmdb --exportdb`, dpkg's `status` and `info`), since cPanel and Plesk lay theirs from their
+   update servers and no source gives them again; the cutover removes them without their scripts, which call programs of
+   the panel, and gives a file they diverted (Postfix's `sendmail` below Plesk's) its own place again; every other
+   package of an RPM server the same way, and of Debian and Ubuntu as its package file (`apt-get download`); the owner and group of every adopted tree (`owners.tsv`: its top, and each entry whose owner is
+   not its folder's), and of every file a source uid owns on any local
    filesystem outside the homes (cron spools, `/var/mail`, session folders: every source uid changes, since all lie
    below xPanel's range); each customer text file the restructure rewrites; the panel's webmail database (Roundcube,
    CyberPanel's `wm_*` tables). `manifest.sha256` lists each file; the phase ends by
@@ -1338,7 +1377,11 @@ once. `status`, `plan` and `detect` take no lock.
    `pleskbackup -c`) is built in the snapshot folder, the homes are walked where they lie, and database facts are
    read live (`information_schema`, `SHOW GRANTS`, `SHOW CREATE`). A refusal of the reader is the run's refusal. The package transaction is simulated (removal of the old panel's packages, install of xPanel's).
    xPanel runs nginx (with Apache mpm-itk or OpenLiteSpeed), Postfix with OpenDKIM, Dovecot, PowerDNS with the BIND
-   backend and Pure-FTPd: Exim, BIND `named`, vsftpd, ProFTPD and qmail are replaced, never adopted. Where the
+   backend and Pure-FTPd: Exim, BIND `named`, vsftpd, ProFTPD and qmail are replaced, never adopted. A server xPanel
+   runs too keeps its package, and its settings go to the quarantine (`/etc/dovecot`, Postfix's `main.cf` and
+   `master.cf`, `/etc/powerdns`, `/etc/pure-ftpd`): the installer has each package lay its own back
+   (`restore_server_settings`), since the old panel's hand mail to its own programs and open the ports of xPanel's
+   services. A panel's own build of a server (Plesk's Dovecot and nginx) goes with the panel. Where the
    program xPanel configures is already installed (nginx and Dovecot on HestiaCP, Postfix, Dovecot and PowerDNS on
    CyberPanel), the rendered settings are checked by it in a staging folder (`nginx -t -c`, `apachectl -t -f`,
    `postfix check`, `doveconf -n -c`, `named-checkzone`) before anything live changes; elsewhere the same checks run
@@ -1352,40 +1395,77 @@ once. `status`, `plan` and `detect` take no lock.
    `/usr/share/psa-roundcube`, DirectAdmin's `/var/www/html/roundcube`), are not in `retired.paths` but in
    `retired.deferred`, each with the step it waits for: `log` (the account's logs are renamed into it first) or
    `webmail` (the mapping shows the mailboxes' contacts carried). Until then they are listed as kept.
-3. **Cutover**, the only phase that stops a site. Every site, mailbox and database is probed (the `before` pass).
-   The panel's monitor, its daemons and its web, mail, FTP and scheduler units stop and are disabled. The panel's own
-   folders move into `/var/lib/xpanel-inplace/quarantine/<run>/` (a rename; on another filesystem a folder
+3. **Cutover**, the only phase that stops a site. Every site, the certificate each site of the plan serves (its SHA-256
+   fingerprint and end date, asked on each of the server's addresses in turn), every mailbox and database is probed
+   (the `before` pass).
+   The panel's monitor, its daemons, the sockets and timers that start them, and its web, mail, FTP and scheduler units
+   stop and are disabled, and so are the
+   mounts it keeps below a folder of its own (cPanel's `/home/virtfs`, HestiaCP's SFTP jails in `/srv/jail`); one that
+   no unit made is unmounted. HestiaCP's block in `/etc/ssh/sshd_config` that holds the accounts in those jails goes, up
+   to the next `Match`: it forces SFTP on them, so a terminal given later would not open. What cPanel excludes in
+   `/etc/dnf/dnf.conf` (`dovecot*`, `php*` and the rest) goes too, or dnf could not install xPanel's servers; what an
+   administrator excluded beside it stays. cPHulk's module leaves every file of `/etc/pam.d` before its package does:
+   cPanel makes each login need it, and without it every login with a password would be refused. The panel's own
+   folders and its package sources (never MariaDB's:
+   HestiaCP, CyberPanel and cPanel run a MariaDB newer than the system's, from its own source, and the server keeps
+   it), whose packages need the panel that is gone, and on Debian and Ubuntu every settings file below `/etc` that a
+   retired package brought (apt would leave it there, and the panel's daily jobs would run on), move into `/var/lib/xpanel-inplace/quarantine/<run>/` (a rename; on another filesystem a folder
    `.xpanel-inplace-quarantine/` at its mount point). Conflicting packages are removed, xPanel is installed
    (`install.sh --new-install` with the roles the panel served; an existing MariaDB data folder is kept, as the
    installer already does), and every account is adopted (18.4). Services start in order: databases, DNS, mail,
-   PHP and web, then xPanel's portals. Last, each adopted account is put into xPanel's state (18.4.2).
-4. **Verify**: the `after` pass. xPanel on 2083, xWHM on 2087 and xMail on 2096 answer their health routes; each
-   site answers as before over HTTP and HTTPS with a certificate valid for its name; each database answers and its
+   then xPanel's own units; a forced reconcile through xPanel's API compiles and applies every server's
+   configuration (the agent starts each server it configured: Apache has no address to listen on before it, and
+   OpenDKIM's settings on Enterprise Linux name a key nothing makes), then
+   PHP, DKIM signing, web, FTP and cron start where still stopped. Then each adopted account is put into xPanel's state
+   (18.4.2). Last, where the installer options ask for the panel's certificate, `xpanel-ctl tls apply` gets it: the
+   installer, run with `--in-place-run`, neither starts xPanel's units nor asks for it. A refusal, such as a name that
+   does not point to the server yet, is shown with the step and takes nothing back.
+4. **Verify**: the `after` pass. xPanel, xWHM and xMail answer their health routes on the server itself (12083,
+   12087, 12096), and on 2083, 2087 and 2096 once the management certificate opened those ports; each
+   site answers as before over HTTP and HTTPS (a worse HTTPS answer is critical where a certificate of the site's own
+   named it, valid or expired, and only reported where the server's default one answered, which is the one a name no
+   server knows gets, even when that certificate names the domain because it is the panel's own host name); each database answers and its
    users' grants are there; each zone resolves on the server's address; SMTP and IMAP answer and Dovecot finds each
-   mailbox (`doveadm user`); each mailbox counts the messages it had. A site answer, a database, a portal or a
-   mailbox count that differs is critical; a check that was `not probed` before is reported and never passed.
-   Then the **mapping report** (owner, 2026-12-21): for every account, each item as the source had it and as xPanel
+   mailbox (`doveadm user`); the server takes mail for one address of each mail domain (`mail-accepted`, critical: asked
+   with `VRFY`, nothing is sent); each mailbox counts the messages it had, in its own folders (cPanel's default inbox lies
+   above those of the other mailboxes); every module a login needs is installed (`login`, critical); each server that
+   is enabled runs (`service`, a warning); each site serves the certificate it served
+   before (`certificate`, by fingerprint). Another site status, served certificate or portal answer is critical; a
+   certificate that had expired before is compared and named, never failed, as it
+   served no site; a check that was `not probed` before is reported and never passed.
+   Visitors and senders write while the run goes on, so counts are read in one direction: more messages, contacts or
+   rows than before pass, fewer are a warning, and a missing table or an empty mailbox, contact store or database is
+   critical (the adoption itself counts every moved table strictly while the server is quiet, 18.4). The same status after
+   other redirects is a warning: a site that sent its visitors to HTTPS does so again once AutoSSL issued its
+   certificate. After a rollback it is critical, because the old panel answers with what it had.
+   A database user at `127.0.0.1` is the one at `localhost` here where the server looks names up
+   (`@@skip_name_resolve` is 0), and `converted` in the report; elsewhere it is a user of its own.
+   Then the **mapping report**: for every account, each item as the source had it and as xPanel
    has it now, read from xPanel's saved state and the servers, never from the plan alone: the owner (reseller),
    shell access, every limit (the panel's name and value and the plan limit it became), every feature or
-   permission, each domain with its kind and document root, each mailbox with its quota, message count and
+   permission, each domain with its kind and document root and the PHP version it ran on (`php`: converted, with
+   the version it runs on here, when its own is not built for this system), each mailbox with its quota, message count and
    autoresponder, each forwarder, each database with its users, their plugins and their grants, FTP users,
-   scheduled jobs, zones and certificates, and how each links to the account. Webmail contacts are counted in every
+   scheduled jobs, zones and certificates (each certificate the reader left out, replaced by a newer one, foreign,
+   unusable or unreadable, is a `not-carried` row with its end date and the reader's reason), and how each links to the
+   account. Webmail contacts are counted in every
    store the old panel keeps them in: Roundcube's databases (`<database>.contacts`), CyberPanel's
    `cyberpanel.wm_contacts` (by the one text column whose values are the plan's mailboxes; otherwise `not probed`
    with the reason), a cPanel mailbox's `~/etc/<domain>/<local>.rcube.db` (opened read-only) and, before the
    cutover, its cPanel address book in `~/.caldav`. Each store is one mapping row whose source starts with the store,
    which the cleanup reads. A `dav` check counts each account's events and cards: before, in `~/.caldav` (links not
    followed) plus its webmail contacts; after, in Radicale's `~/.caldav/collection-root`. Each row is `same`, `converted` (with
-   how: a renamed database, a limit in other units) or `not-carried` (with the reason and the review's code). A
-   mailbox, database, database user, grant, domain or limit not carried is critical. A
-   critical failure rolls back (18.5) unless `--no-auto-rollback`, and the report names each failure.
+   how: a renamed database, a limit in other units) or `not-carried` (with the reason and the review's code), which is
+   critical for the kinds 18.2.1 names. A critical failure rolls back (18.5) unless `--no-auto-rollback`, and the report names each failure.
 5. **Cleanup**, on request or with `--cleanup-after-verify` once phase 4 passed. Removes the quarantine folders, the
-   cached packages, the old panel's package sources (never MariaDB's: HestiaCP, CyberPanel and cPanel run a MariaDB
-   newer than the system's, from its own source, and the server keeps it), cron lines (those holding one of the
+   cached packages, cron lines (those holding one of the
    panel's marks as the converter matched them: `/scripts/` only as a whole path, `acme.sh` on CyberPanel) and units,
    and its own
    databases (a webmail database only once its contacts, identities and settings are carried; each database is
-   checked against the accounts' databases first). A folder the plan retires only after something else goes once
+   checked against the accounts' databases first). Last go its system users and the FTP logins that shared an account's
+   user id, without their homes, which are account folders; one that dpkg's file settings (`dpkg-statoverride`) name
+   stays, since dpkg refuses every package while such a user is missing. A folder with something mounted below it is
+   never removed: a bind mount shows a home's own files, and `/proc/mounts` is asked for it. A folder the plan retires only after something else goes once
    that is done: Plesk's `/var/www/vhosts/system` once no site's log is left in it, a panel's webmail folder (such as
    `/etc/roundcube`) once no `webmail` or `dav` row of the last verification is `not-carried`; until then the
    dry run lists it as kept, with the reason. It never removes a backup archive (they are listed) and never a
@@ -1406,7 +1486,8 @@ once. `status`, `plan` and `detect` take no lock.
   copied. Each account gets a new uid and gid in xPanel's range: the login and group are renamed where xPanel's
   naming rules need it, `/etc/passwd` and `/etc/group` take the new ids (never `usermod -u`, which changes only the
   home), and every file of the old uid on every local filesystem is given to the new one with `chown --from`, so
-  other owners inside a tree stay. A renamed home's old path is rewritten in the customer's text files that hold it
+  other owners inside a tree stay. Where the login's group was shared (Plesk's `psacln`), every file of the old uid gets
+  the account's own new group, whatever panel group it had (Plesk's `psaserv` on the document roots). A renamed home's old path is rewritten in the customer's text files that hold it
   (application settings such as `wp-config.php`, `.user.ini`), each kept in the snapshot.
   The full map of what each panel holds and where it goes is [IN-PLACE-RESTRUCTURE.md](IN-PLACE-RESTRUCTURE.md),
   with its gaps and the order of the steps.
@@ -1444,7 +1525,7 @@ once. `status`, `plan` and `detect` take no lock.
   localhost become the account's remote database access entries before the grants are reconciled, since the
   reconciler revokes any host the state lacks. When the cutover replaces the packages, the new server must be the
   same major and minor version or newer, and it opens the same data folder; newer runs `mariadb-upgrade` in place.
-  No dump is taken: a server may have no backup and no room for a second copy (owner, 2026-12-21). A rollback
+  No dump is taken: a server may have no backup and no room for a second copy. A rollback
   therefore never downgrades the database server: it keeps the newer server and the old panel connects to it, and
   the plan says so. Another engine (MySQL 8, whose data folder MariaDB cannot open) is a refusal that names the
   server-to-server move, which needs no room on this server. Database users keep their hashes and plugins when
@@ -1482,7 +1563,7 @@ output names counts only, never a hash.
   name it maps to), its login `shell`, its reseller `owner`, `cronMailto`, and each certificate's `issuer` and `acme`.
 
 `adopt` holds: `home` and `homeTarget` (below `/home` when that is the same filesystem, else beside the home);
-`owners` (the account's uid and gid, its login's when the login lives in the home since HestiaCP's homes are root's, or else the home's owner, and every other owner with its count; root as the account is a refusal); `maildirs` (`address`, `path` as the Maildir
+`owners` (the account's uid and gid, its login's when a login lives in the home since HestiaCP's homes are root's and Plesk's have the web server's group, or else the home's owner, and every other owner with its count; root as the account is a refusal); `maildirs` (`address`, `path` as the Maildir
 lies now, `target`, and for cPanel's default inbox the `entries` that move); `utf8Folders` (`path`, `to`, deepest
 first); `dovecotFiles` (to the quarantine); `databases` (`name`, `engine`); `certificates` (paths); `edits` in the
 order they apply: `rewrite` (`sidecar` with the new bytes, or `link` with a link's new target; `reason` `created`
@@ -1492,7 +1573,8 @@ of text files under 1 MiB that name the old home, which becomes `homeTarget`); `
 and Maildir); `backups` and `logs` (the paths of the account's archives and web logs). A test applies the edits to a
 fixture home and compares the result with what the copy writes from the same account's backup, and every reader test
 reads its plan file with the adoption program's own parser. The adoption program makes a `rewrite` of a file that is
-not there yet as a new file of the account with the given `mode` (its undo removes it while it holds those bytes),
+not there yet as a new file of the account with the given `mode`, in folders it makes where they are missing (its undo
+removes both while the file holds those bytes), moves the archives out before their folder goes to the Trash,
 a `rewrite` with `link` as a relink, and a `chmod` through a descriptor opened without following a link or reading
 the entry; each is put back by the adoption's own undo.
 
@@ -1500,7 +1582,9 @@ the entry; each is put back by the adoption's own undo.
 
 Once the services run, the cutover's `state <user>` step makes each adopted account exist in xPanel's state. It runs
 `xwhmapi PUT /api/server/inplace/runs/<run>/accounts/<user> uid:=<uid> home=<home> read:=@-` with the job's user,
-uid and home, the reader's plan and unmapped items on standard input (never in the arguments). While the API that
+uid and home, the reader's plan and unmapped items, and each certificate the old panel served with its key
+(`read.certificates`, from the reader's root-only job file, never the plan), on standard input (never in the
+arguments). While the API that
 `start-units` started is not answering yet, or fails, the call is made again for up to 90 seconds; a refusal ends
 the step at once. The route answers
 only this server's own command line as root (the CLI socket, in person); a session, a token or a team member is
@@ -1511,14 +1595,28 @@ refused, and it is left out of the public API contract.
   as an uploaded archive (`planFromSource`, cleanup none, mail routing when the plan has any): plan, feature list,
   reseller, account, domains, zones, mailboxes, forwarders, databases, their users and grants, and the rest of the
   plan, then the agent's apply.
+- **PHP.** Before the import, each PHP version the account's sites ran on that this host lacks and this system builds
+  is installed, as the Software, PHP page installs one. One that could not be installed, or a host whose versions
+  could not be read, refuses the account (`412`), and nothing is saved; one this system does not build is the
+  import's notice (`phpFallback`), and its sites run on the nearest installed version.
 - **The uid.** The account is saved with the uid and gid the adoption gave it, and its home base is the folder of
   the job's home. The state's uid allocator records the number and moves its next number past it. A number outside
   `20000..=60000`, allocated to another account, or held in `/etc/passwd` by another user is refused (`409`, or
   `400` for the range), and nothing is saved.
+- **The plan.** Nobody is asked during a conversion. An account whose source names no usable plan gets one named after
+  it, with the limits the source states. Where an account holds more than its limits allow (a limit lowered later, or
+  counted per domain as CyberPanel counts mailboxes), its own limit rises to what it holds, its disk use included, and
+  the mapping shows both values. CyberPanel's disk limit is carried only where the package enforces it
+  (`disk-limit-not-enforced`).
 - **No restore.** The files, mail and databases are already where xPanel keeps them, so the import restores nothing:
   no archive is opened and the database names the import keeps are not checked against the server's. After the
-  apply it applies the leech protection, carries the webmail contacts, suspends an account suspended at the source,
-  and completes the record with the import's per-item mapping (`result.mapping`).
+  apply it applies the leech protection, installs each certificate pair as the SSL page installs one and binds it
+  to its domain as a restore does (one the host refuses, such as one whose names are not the account's, is a
+  `not-carried` certificate row, and AutoSSL issues one; an expired pair is installed too, and its row says
+  `certificate-expired`; one the reader left out is a `not-carried` row from the plan's `certificatesLeft`, with its
+  end date and reason), carries the webmail contacts, suspends an account suspended at the source, and
+  completes the record with the import's per-item mapping (`result.mapping`). The keys go to the host's
+  certificate store only: never into the record, the state or the audit.
 - **The reconcile.** The agent's apply leaves what the adoption made as it is: an existing user with the same uid and
   gid is kept (only its shell and home in `/etc/passwd` change when they differ); the home, `public_html`, `tmp`,
   `logs` and `mail` get xPanel's owner and mode one by one, never their contents; nothing is copied, written or
@@ -1527,7 +1625,8 @@ refused, and it is left out of the public API contract.
   dropped or emptied. A database user whose hash is not native or `ed25519` gets a new password, which the review
   names (`passwordResetRequired`).
 - **Resume.** A step done is not run again. A record already imported answers at once; one whose account exists but
-  whose host steps stopped finishes them (without carrying the webmail contacts again); one with no account is
+  whose host steps stopped finishes them (without installing the certificates or carrying the webmail contacts
+  again); one with no account is
   imported again from the start.
 - **The report.** The step keeps the import's mapping rows, named by the plan's account. At each check they join the
   mapping report: a row for the same account, kind and subject that the servers gave stays as it is (taking the
@@ -1542,20 +1641,45 @@ refused, and it is left out of the public API contract.
 
 `rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: each adopted account
 leaves xPanel's state (18.4.2); xPanel's units stop and
-are disabled and what its installer added is removed, its packages too (while the engine changes packages a
+are disabled, and so is every recorded unit the server lacked before the run, while its unit file is still there (a
+server its package's scripts leave running, PowerDNS on Ubuntu 22.04, would otherwise run on without a unit and hold
+port 53 against the old panel's BIND); what its installer and its agent added is set aside, every entry named after
+xPanel in `/usr/local`, `/usr/share`, `/var/lib`, `/var/cache` and `/var/log` included; the user quotas the quota setup
+turned on are turned off (`quotaoff`, then a remount without the option: `/etc/fstab` alone counts from the next
+restart, and until then the accounts would be held to xPanel's limits; util-linux 2.39, on Ubuntu 24.04, cannot take
+the option off, which then stays without effect until that restart), and quotas the server had stay on; each kernel
+setting xPanel's files in `/etc/sysctl.d` name gets the value the snapshot recorded (`sysctl.txt`); its packages go too (while the engine changes packages a
 `policy-rc.d` of its own keeps Debian's package scripts from starting or restarting a server whose settings the
-quarantine still holds, and lets them stop one; an administrator's own stays as it is): each package `installed.tsv` lacks is purged,
-one it lists with only its settings files is removed, and the database server's packages stay, so the old panel's
+quarantine still holds, and lets them stop one; an administrator's own stays as it is): each package `installed.tsv` lacks is purged, and each signing key `rpm` imported since is erased,
+one it lists with only its settings files is removed (by `dpkg` itself, since apt refuses every change after an
+install that stopped half-way, and without its own scripts where one of them fails); the data dnf keeps of the servers xPanel set up (PostgreSQL,
+Redis, Postfix, nginx, PHP) and the programs the installer built itself on EL are set aside where the server lacked
+them (three things stay and change nothing the server does: a package of the distribution that the install brought to
+its current version, never set back to an older one, with what that version needs (`needs.tsv`: the system's
+kernel package and the new kernel); an initramfs built while the kernel's extra modules were there,
+larger until its next build; and empty folders some EL packages do not own); the database server's packages stay, so the old panel's
 servers install again where xPanel's held their place (Exim after Postfix, vsftpd after Pure-FTPd); the cached
 packages are installed again (`dpkg -i --force-confold --force-confmiss`: a settings file the quarantine still holds
-comes from the package, and the quarantine's put-back sets it aside for the panel's own); settings and
-identity files come back from the snapshot archive only then, after the packages (the database server's packages stay,
+comes from the package, and the quarantine's put-back sets it aside for the panel's own), and one the server had that
+is missing after that, taken away by the install of a server it conflicts with, fails the rollback by its name; each folder of a home gets
+its mode back, and a folder the run made there goes while it is empty; the accounts' database users come back as the
+snapshot recorded them, a host xPanel dropped included, and a user it made under a new name goes; the indexes Dovecot
+built in a Maildir since are set aside, while a `dovecot-uidlist` made since stays, since mail programs hold the ids it
+gave; `/etc` and the other settings (the schedules, Apache's and PHP's notes of the modules turned on, PowerDNS's
+files, the system's alternatives, whose missing links are made again) come back from the snapshot archive only then, after the packages (the database server's packages stay,
 18.4): a package's removal needs the system users its install made, and dpkg refuses every package while a stat
-override names a user the identity files lack; renamed trees are renamed back and given back to their owners
-(a set-user-ID or set-group-ID bit the change of owner clears is set again);
+override names a user the identity files lack. A Debian package the install only took to a newer version, such as PHP
+from the source xPanel adds, gets the version it had back where a source still offers it; one that none offers stays
+at the newer version with what that needs, and so does a newer kernel, which the server may run on by then. Each entry is compared with the archive: one that is the same is not
+touched, one whose owner or mode alone changed gets them back, one that changed is set aside before the archive's
+takes its place, and one the archive lacks is set aside (`/etc/powerdns` on a server that ran BIND, the installer's
+`/etc/fstab.bak.<time>`). Renamed trees are renamed back and given back to their owners (a set-user-ID or
+set-group-ID bit the change of owner clears is set again; a file made after the snapshot, such as a new mail, gets
+its folder's owner);
 the old panel's units are enabled and started as the snapshot recorded them, after a mask the run left is lifted
 (a package's removal masks its units; an install that stopped may leave the installer's runtime mask). The `before` probes are then taken
-again and compared, and the run ends `rolled-back`, or `rollback-failed` naming each step left with its error.
+again and compared: every site answers over HTTP and HTTPS as before, each certificate, mailbox and database too, and
+a worse answer of any of them, one of the server's default certificate included, fails the rollback. The run ends `rolled-back`, or `rollback-failed` naming each step left with its error.
 Rollback is possible until `cleanup` removed the quarantine; after that the snapshot's packages and archive are
 gone with it, and `rollback` refuses.
 
@@ -1569,7 +1693,7 @@ answer it cannot read is `503`, never an empty list. Root only, with the audit o
 | Route | Does |
 |---|---|
 | `GET /api/server/inplace/runs` | The runs, newest first; an empty list on a server never migrated. |
-| `GET /api/server/inplace/runs/{id}` | One run: steps, checks, the mapping report, and whether rollback and cleanup are possible. |
+| `GET /api/server/inplace/runs/{id}` | One run: warnings in the reader's language, steps, checks, the mapping report, and whether rollback and cleanup are possible. |
 | `POST .../{id}/verify` | The checks again, as a host job. |
 | `POST .../{id}/rollback` | A host job; refused (`409`) when the run can no longer be rolled back. |
 | `POST .../{id}/cleanup` | `{"dryRun": true}` lists what goes and changes nothing; `{"dryRun": false}` is a host job, refused (`409`) when cleanup is not possible. |
@@ -1578,7 +1702,7 @@ answer it cannot read is `503`, never an empty list. Root only, with the audit o
 
 A job's command runs as its own transient unit (`systemd-run --wait`, named `inplace-migration-<action>-<id>`, not
 `xpanel-*`), so a rollback that stops xPanel and the agent does not stop it; the job then checks the run's state in
-the journal (`verified`, `rolled-back`, `cleaned`). The view shows the runs, a run's phases, steps, checks (before,
+the journal (`verified`, `rolled-back`, `cleaned`). The view shows the runs, a run's phases, warnings, steps, checks (before,
 after, critical) and the mapping report filtered by account, kind and result. Rollback and cleanup each ask once;
 the cleanup's question follows its dry-run list. After a rollback xPanel is stopped, so the view cannot show the end:
 the run's state is read with `xpanel-ctl inplace status <id>`.
@@ -1591,7 +1715,54 @@ installer option. Each part's tests run against fixture trees and a stand-in `Ho
 panel (test servers) is the qualification; until it is recorded here the engine is not offered for a server of
 your own without a machine snapshot.
 
-The `state <user>` step (18.4.2) is tested with the engine's stand-ins, the route's operations against a state
-folder, and the agent's compiled actions for an adopted account; it has not run on a lab server. Open: a certificate
-the account had is not bound by the step (the account's AutoSSL issues one); a database user with a hash that is
-neither native nor `ed25519` gets a new password, so its site's settings need the new one.
+| Panel | On a lab server | Conversion | Rollback by hand after `verify` |
+|---|---|---|---|
+| HestiaCP 1.10.11 | Ubuntu 22.04, MariaDB 12.3, 2 processors, 2 GB; 10 accounts, 18 hosted names, 7 databases, 12 mailboxes, 5 certificates | passed six times | passed twice |
+| Plesk, CyberPanel, cPanel, DirectAdmin, no panel | read and planned only, or not at all | not run | not run |
+
+The first two HestiaCP rounds of 2026-12-23 each started from the same machine snapshot and used one build of this source:
+
+- **Conversion.** Every critical check passed in both. The one check that failed is not critical: a certificate that
+  had expired before the run. Every site kept its PHP version. The site asked each second did not answer for about
+  seven minutes (427 of 478 seconds in the second round).
+- **Rollback.** 194 seconds, 184 of them without an answer. The hosted names answered as before over HTTP and HTTPS
+  with the same certificates, also after a restart of the server. Comparing lists taken before the conversion and
+  after the rollback gave no difference in the homes, the databases and their users, `/etc`, the packages, the
+  schedules, the system's users and the listening ports. The files Dovecot writes when mail is read are left out.
+- **Left after the rollback.** The mount option `jqfmt=vfsv1`, without effect once the quotas are off and gone after a
+  restart; the start-up images of the installed kernels, which the package steps build again (the older kernel's grew
+  by 80 MB); the name server's own journal of its root keys; and two services of the system that the package steps
+  start.
+
+Four more rounds of 2026-12-23 started from the same snapshot: one with the rollback by hand and three that went on to
+the cleanup and a restart. Every conversion passed its critical checks. The first cleanup stopped with an error at a
+unit file it met twice, and after that restart the PHP sites answered 503, because a folder below `/run` was made only
+when a site was saved. Both were corrected; the points below are from the later builds.
+
+- **Second rollback.** The site asked each second did not answer for 398 seconds of the conversion and for 177 of the
+  rollback's 187 seconds. The hosted names, the comparison and what was left were as in the first one. After a
+  restart the names answered as before the conversion, and no unit had failed.
+- **Cleanup.** The checks at the end of `inplace cleanup` passed in the last two. The old panel's units, users, files,
+  webmail and package sources were gone; the account homes and `/backup` are not among what it removes. The 18 hosted
+  names answered as after the conversion.
+- **Restart.** After a restart of the server the same names answered the same, `inplace verify` passed every critical
+  check, and no unit had failed.
+- **Found after one of them, gone in the next.** The PHP pool files HestiaCP wrote stayed in
+  `/etc/php/<version>/fpm/pool.d` and named a user the cleanup removed, and `/var/lib/hestiamail` stayed without an
+  owner. Both now go with the old panel. xPanel keeps its pools elsewhere and leaves the system's own PHP service off;
+  whoever wants to start that service writes a pool for it first. Its package's own steps run without one.
+- **Left after the cleanup.** The group `hestia-users`; the TLS section HestiaCP wrote in `/etc/ssl/openssl.cnf`; the
+  settings files of the packages the conversion removed; the group number of the moved old site logs, in a folder only
+  root and the web server open; and the `roundcube` database, which holds the users' contacts.
+
+The panel's certificate, the last step of the cutover, was tested against a stand-in only: a lab name gets no public
+certificate.
+
+Not covered there: the portals from outside (a lab name gets no public certificate, so they were asked on the
+loopback address), a server that had disk quotas on before, and a server with real traffic. A hosted name without a
+certificate answered HTTPS with HestiaCP's redirect to HTTP; it now gets xPanel's default page with status 404, which
+the plan names (`https-without-certificate`).
+
+The `state <user>` step (18.4.2) ran for the ten accounts of these rounds, their certificates included. Open: a
+database user with a hash that is neither native nor `ed25519` gets a new password, so its site's settings need the
+new one.

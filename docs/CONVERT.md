@@ -41,6 +41,51 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
   [INSTALL.md, step 3](INSTALL.md#3-prepare-the-release-inputs). The commands below are run from that extracted copy.
 - Supported systems are the installer's: Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux 9, Rocky Linux 9,
   CentOS Stream 9 and their Enterprise Linux 10 packages. On any other system the survey refuses and names the system.
+- Choose the name the panel answers on. `scripts/install.sh --migrate-in-place` requires `--management-hostname=NAME`:
+  its plan refuses without it before anything stops, and its dry run names the option. The name gives xPanel's API
+  its three addresses, `https://NAME:2083`, `https://whm.NAME:2087` and `https://mail.NAME:2096`. Given alone, it asks
+  for no certificate, and a name that is not public (a lab's `.test` name) is accepted. Until the certificate is set,
+  ports 2083, 2087 and 2096 do not answer. The sites, mail and DNS do, and `xwhmapi` works as root on the server. Set
+  the certificate later, with a public name and address:
+
+  ```sh
+  xpanel-ctl tls apply --management-hostname=NAME --management-address=<public address> \
+    --acme-email=<email> --accept-acme-terms
+  ```
+
+  Give the conversion one of the three other options, and it requires all four, checked as `xpanel-ctl tls plan`
+  checks them: a public name and a public address.
+- The old panel's server settings become xPanel's before the first compile: its host name, nameservers and
+  administrator's email (HestiaCP's administrator, cPanel's `/etc/wwwacct.conf`, DirectAdmin's `directadmin.conf`,
+  Plesk's administrator and the NS records of its DNS template, CyberPanel's administrator and default nameservers), and
+  as upload limit the largest one its web server or PHP allowed, so no site can upload less than before. One
+  the old panel does not give, or gives in a form xPanel does not take, stops nothing: the plan warns and names the
+  default it takes, which you can change in xPanel's server settings afterwards. The host name is then
+  `--management-hostname`, the email `--acme-email` or `root@` the host name, and the nameservers those most of the
+  server's own zones name. Look at that warning with Plesk, whose DNS template gives every domain nameservers of its
+  own (`ns1.<domain>`), and with CyberPanel, which has none until its DNS page saves them.
+- What the run finds wrong is critical or a warning. A critical one stops it before anything changes, or rolls it back;
+  a warning is printed with the plan, stays in `xpanel-ctl inplace status <run>` and in xWHM, and the run goes on.
+- The run keeps its temporary files in a folder of its own, `/var/lib/xpanel-inplace-tmp`, and removes it when it ends.
+  Leave 1 GiB free in `/var` beside the snapshot; the plan says how much is missing.
+- `scripts/install.sh --migrate-in-place` tries before it stops anything: it puts every account into a throw-away xPanel
+  state through the import it will use, so an account xPanel would refuse ends the run while the old panel serves. The
+  panel's service also reads the configuration the installer will give it, and one it refuses ends the run at the same
+  point. Once the old services are down it also refuses to go on, and puts them back, when another program holds a web
+  or panel port, and names that program.
+- Afterwards it asks each site over HTTP and HTTPS again. A worse HTTPS answer fails the run where a certificate of the
+  site's own named it, valid or expired; the old panel's default certificate is no site's own. An expired certificate the site was served with is therefore carried as it is; the report
+  names it, the panel shows it as expired, and AutoSSL renews it at its next run. A domain no certificate names answers
+  HTTPS with the server's default page until AutoSSL issues one; the plan and the report name it.
+- A rollback deletes nothing it finds where an original goes back: it moves it to the run's quarantine folder
+  `<run>.replaced`, and `xpanel-ctl inplace status <run>` lists each path. It sets all of `/etc` back to what it was
+  before the run, so a setting you changed there after the conversion is in that folder too. Mail and files that
+  arrived meanwhile stay in the homes. Disk quotas xPanel turned on and kernel
+  settings it changed are set back at once, without a restart.
+- What the accounts used at the old panel and xPanel does not give them by itself is named in the plan. After HestiaCP
+  that is SFTP into the account's folder (xPanel gives FTP over TLS, Web Disk and the file manager) and HestiaCP's own
+  phpMyAdmin (install phpMyAdmin from xWHM).
+- A site whose PHP version the old panel names nowhere runs on this server's default version; the plan names each one.
 
 One step runs at a time: a `capture`, `convert` or `forget` started while another runs refuses at once.
 

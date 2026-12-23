@@ -16,6 +16,7 @@ import { apiDelete, apiGet, apiPost } from '../lib/api-client.ts'
 import { formatDateTime, formatNumber, toAsciiDigits } from '../lib/formatters.ts'
 import { loadNamespace, translate, useI18n } from '../lib/i18n.tsx'
 import { useLiveResource } from '../lib/live-resource.ts'
+import { stateLabel } from '../lib/state-labels.ts'
 import { formatApiError, FormattedTime, TechnicalCode } from './xpanel/ops/shared.tsx'
 
 await loadNamespace('sslStore')
@@ -65,11 +66,24 @@ export interface SslStoreView {
   readonly defaultKeyType?: string | null
 }
 
-export function certExpiryTone(notAfter: string): 'ok' | 'warn' | 'bad' {
+function certExpiryTone(notAfter: string): 'ok' | 'warn' | 'bad' {
   const ms = Date.parse(notAfter) - Date.now()
   if (!Number.isFinite(ms) || ms <= 0) return 'bad'
   if (ms <= 30 * 86_400_000) return 'warn'
   return 'ok'
+}
+
+/** A certificate's end date; once it has passed, a word says so, not the colour alone. */
+export function CertExpiry({ notAfter }: { readonly notAfter: string }) {
+  const { locale } = useI18n()
+  const date = formatDateTime(notAfter, locale)
+  if (!(Date.parse(notAfter) <= Date.now())) return <StatusBadge tone={certExpiryTone(notAfter)} label={date} />
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <StatusBadge tone="bad" label={stateLabel(locale, 'expired')} />
+      <Bdi>{date}</Bdi>
+    </span>
+  )
 }
 
 /**
@@ -235,7 +249,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
     {
       id: 'expires',
       header: translate(locale, 'sslStore.expires'),
-      cell: r => r.notAfter ? <StatusBadge tone={certExpiryTone(r.notAfter)} label={formatDateTime(r.notAfter, locale)} /> : <span>—</span>,
+      cell: r => r.notAfter ? <CertExpiry notAfter={r.notAfter} /> : <span>—</span>,
       mobileRole: 'metric',
     },
   ], [locale])

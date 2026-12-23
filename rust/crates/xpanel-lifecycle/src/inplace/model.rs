@@ -274,7 +274,8 @@ pub struct Feature {
 #[serde(rename_all = "camelCase")]
 pub struct Certificate {
     pub domain: String,
-    pub path: PathBuf,
+    /// None where the old panel's files do not name the domain (Plesk's).
+    pub path: Option<PathBuf>,
     /// RFC 3339; None when it could not be read.
     pub not_after: Option<String>,
 }
@@ -345,11 +346,14 @@ pub struct Plan {
     pub converted: Vec<PlanItem>,
     /// Stopped and disabled at the cutover, removed by `cleanup`.
     pub retired: Retired,
-    /// What cannot be carried, each with its reason; the run goes on and says so.
+    /// Warnings: what cannot be carried or gets a default, each with its reason. The run goes on
+    /// and says so.
     pub notices: Vec<Notice>,
-    /// Reasons the run cannot start. Empty when it can.
+    /// Critical: a run would lose data, sites or the way in, or could not be undone. It does not
+    /// start while one is here.
     pub refusals: Vec<Notice>,
-    /// Bytes the snapshot and the package cache need, against `detection.free_bytes`.
+    /// Bytes the snapshot, the package cache and the temporary folder need, against
+    /// `detection.free_bytes`.
     pub needed_bytes: u64,
     /// The source's mail stores outside the homes (`/home/vmail`, `/var/qmail/mailnames`): never
     /// quarantined, and kept by the cleanup until the verification passed and while one holds a
@@ -360,6 +364,22 @@ pub struct Plan {
     /// lists them.
     #[serde(default)]
     pub backups: Vec<PathBuf>,
+    /// What the old panel set for the server, which xPanel's server settings take at
+    /// `start-units`.
+    pub server: ServerFacts,
+}
+
+/// The server settings the old panel gave while it served. A value it did not give is a refusal
+/// of the plan, never filled in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerFacts {
+    pub hostname: Option<String>,
+    pub nameservers: Option<Vec<String>>,
+    pub admin_email: Option<String>,
+    /// The largest upload, in MiB, the old web servers or their PHP allowed anywhere, so that no
+    /// site takes less than before.
+    pub upload_mb: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,7 +496,7 @@ pub enum Undo {
     None,
     /// Rename `to` back to `from`.
     Rename { from: PathBuf, to: PathBuf },
-    /// Restore these paths from the snapshot's archive.
+    /// Set these paths back to what the snapshot's archive holds.
     Restore { paths: Vec<PathBuf> },
     /// Enable and start these units again, as the snapshot lists their states.
     Units { units: Vec<String> },
@@ -494,6 +514,9 @@ pub enum Undo {
     /// A database the adoption moved to its xPanel name (`RENAME TABLE`, then the old one dropped):
     /// put back as the adoption's own put-back does it ([`super::database::put_back`]).
     Database(DatabaseMove),
+    /// Set the accounts' users on the database server back as the snapshot recorded them: xPanel
+    /// takes away the hosts it does not know (`%`) and makes users under their xPanel names.
+    DatabaseUsers,
     /// Take the adopted account (its user name in the plan) out of xPanel's state again, leaving
     /// its files, mail and databases where they are.
     State { account: String },
@@ -587,8 +610,8 @@ impl Pass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `portal`, `site`, `tls`, `database`, `grant`, `dns`, `smtp`, `imap`, `mailbox`,
-    /// `mail-user`, `webmail`, `backup`, `cleanup`.
+    /// `portal`, `site`, `certificate`, `tls`, `database`, `grant`, `dns`, `smtp`, `imap`,
+    /// `mailbox`, `mail-user`, `mail-accepted`, `webmail`, `dav`, `backup`, `cleanup`.
     pub kind: String,
     pub subject: String,
     pub state: CheckState,
@@ -650,7 +673,7 @@ pub struct PanelFacts {
     pub version_file: Option<&'static str>,
     /// What starts a stopped service again; stopped first (cPanel's `tailwatchd`).
     pub monitor_units: &'static [&'static str],
-    /// The panel's own daemons.
+    /// The panel's own daemons, by name or as a pattern the plan resolves.
     pub units: &'static [&'static str],
     /// The panel's own packages, as patterns of the system's package manager.
     pub packages: &'static [&'static str],
@@ -671,7 +694,8 @@ pub struct PanelFacts {
     /// The panel's webmail program and settings: retired only once the webmail data is carried.
     pub webmail: &'static [&'static str],
     /// Mounts the panel keeps below one of its own folders (cPanel's jailed shells below
-    /// `/home/virtfs`): unmounted at the cutover before the folder moves, never a refusal.
+    /// `/home/virtfs`, HestiaCP's SFTP jails): unmounted at the cutover before the folder moves,
+    /// with the units that make them, never a refusal.
     pub unmount: Option<&'static str>,
     /// Server settings kept in the snapshot for review.
     pub settings: &'static [&'static str],
@@ -679,6 +703,15 @@ pub struct PanelFacts {
     pub cron_marks: &'static [&'static str],
     /// The lab server the lists were read on; None when they are not read on one yet.
     pub measured: Option<&'static str>,
+}
+
+impl PanelFacts {
+    /// The panel's daemons given by name. What a pattern matches on the server is in the plan's
+    /// retired units, and a pattern itself is no unit.
+    pub fn named_units(&self) -> impl Iterator<Item = &str> {
+        let units = self.units.iter().copied();
+        units.filter(|u| !u.contains(['*', '?', '[']))
+    }
 }
 
 /// The server a run works on: its files below `root` and the programs it runs. Tests give a

@@ -79,6 +79,17 @@ pub async fn restore<R: HostRun>(
     ok
 }
 
+/// Before a failed generation's new unit files are removed: stops and disables their units, which
+/// would otherwise run on, enabled, without a file. True when each stopped.
+pub async fn stop_created<R: HostRun>(run: &R, created: &[String]) -> bool {
+    if created.is_empty() {
+        return true;
+    }
+    let mut args = vec!["disable", "--now", "--"];
+    args.extend(created.iter().map(String::as_str));
+    run.run(systemctl(&args)).await.ok
+}
+
 /// The units whose files a failed switch restored: names of unit files directly under
 /// `/etc/systemd/system`.
 pub fn unit_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -202,6 +213,18 @@ mod tests {
         })
         .unwrap();
         web_backend_actions(Engine::Openlitespeed, &os, |_| true)
+    }
+
+    #[tokio::test]
+    async fn a_failed_generation_stops_the_units_it_created() {
+        let host = Systemd::default();
+        let created = ["xpanel-a.service".to_owned(), "xpanel-b.timer".to_owned()];
+        assert!(stop_created(&host, &[]).await);
+        assert!(stop_created(&host, &created).await);
+        assert_eq!(
+            host.calls.lock().unwrap().as_slice(),
+            ["disable --now -- xpanel-a.service xpanel-b.timer"]
+        );
     }
 
     #[tokio::test]

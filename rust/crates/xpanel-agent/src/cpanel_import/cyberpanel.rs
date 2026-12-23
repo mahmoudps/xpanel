@@ -22,8 +22,8 @@ use xpanel_core::Result;
 
 use super::formats::{
     AccountFacts, Entry, Source, Walk, account_json, add_domain, crypt_hash, db_hosts, db_user,
-    forwarders_json, home_rel, join, mailbox_address, name_account, parent_of, password_notices,
-    php_of, rehome, remote_notice, under, zone_from_records,
+    forwarders_json, home_rel, join, mailbox_address, name_account, note_limits, parent_of,
+    password_notices, php_of, rehome, remote_notice, under, zone_from_records,
 };
 use super::{
     Kind, Planned, ReadResult, ReadState, build_databases, build_db_users, build_mailboxes, clip,
@@ -162,6 +162,8 @@ fn parse_meta(xml: &str) -> Result<Meta> {
 #[serde(default)]
 struct Stream {
     suspended: bool,
+    /// The site's package: its name and limits, by CyberPanel's names.
+    package: BTreeMap<String, String>,
     /// The crontab of the site's system user.
     cron: String,
     ftp: Vec<FtpUser>,
@@ -627,16 +629,62 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     // CyberPanel's own administrator owns every site no reseller made.
     s.source_owner = m.owner.clone().filter(|o| o != "admin");
+    let none = BTreeMap::new();
+    let package = stream.as_ref().map_or(&none, |x| &x.package);
+    // CyberPanel writes 0 for no limit.
+    let limit = |key: &str| {
+        super::limit_of(package.get(key).map(String::as_str))
+            .map(|l| if l == json!(0) { json!("unlimited") } else { l })
+    };
+    let on = |key: &str| package.get(key).is_some_and(|v| v != "0");
+    let disk = limit("diskSpace").map(|l| {
+        if on("enforceDiskLimits") || l == json!("unlimited") {
+            return l;
+        }
+        s.warn(
+            "disk-limit-not-enforced",
+            "CyberPanel did not enforce the disk limit of this account's package, so the account has none here; set one on its plan to enforce it",
+            None,
+        );
+        json!("unlimited")
+    });
+    let mut caps = serde_json::Map::new();
+    for (key, cap) in [
+        ("emailAccounts", "mailboxes"),
+        ("dataBases", "databases"),
+        ("ftpAccounts", "ftpAccounts"),
+        ("allowedDomains", "subdomains"),
+        ("allowedDomains", "addonDomains"),
+    ] {
+        if let Some(l) = limit(key) {
+            caps.insert(cap.to_owned(), l);
+        }
+    }
+    if package.contains_key("allowFullDomain") && !on("allowFullDomain") {
+        caps.insert("addonDomains".to_owned(), json!(0));
+    }
+    note_limits(
+        s,
+        package,
+        &[
+            ("diskSpace", Some("diskMb")),
+            ("bandwidth", Some("bandwidthMbMonth")),
+            ("emailAccounts", Some("mailboxes")),
+            ("dataBases", Some("databases")),
+            ("ftpAccounts", Some("ftpAccounts")),
+            ("allowedDomains", Some("addonDomains")),
+        ],
+    );
     let mut account = account_json(
         s,
         &m.master,
         AccountFacts {
             contact: m.contact.clone(),
-            plan: None,
+            plan: package.get("packageName").cloned(),
             ip: None,
-            disk_quota_mb: None,
-            bandwidth_mb: None,
-            caps: serde_json::Map::new(),
+            disk_quota_mb: disk,
+            bandwidth_mb: limit("bandwidth"),
+            caps,
         },
     );
     // The site's owner signs in here with the password of the old panel.
@@ -994,6 +1042,44 @@ pub(super) mod tests {
             "this CyberPanel backup holds no forwarders, FTP accounts or cron jobs and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
         );
         assert!(!codes(&plan).contains(&"grants-not-in-backup".to_owned()));
+    }
+
+    #[test]
+    fn a_live_site_names_its_package_and_limits_and_a_disk_limit_only_where_it_held() {
+        let account = |package: Value| {
+            let records = json!({ "package": package }).to_string();
+            let stream = gz(&tar_of(&[
+                Item::File("./stream.json", records.as_bytes()),
+                Item::File("./meta.xml", META.as_bytes()),
+            ]));
+            let plan = plan_of(&stream).unwrap().plan;
+            (plan["account"].clone(), codes(&plan))
+        };
+        let mut package = json!({
+            "packageName": "small_sites", "diskSpace": "500", "enforceDiskLimits": "1",
+            "bandwidth": "10240", "emailAccounts": "3", "dataBases": "0", "ftpAccounts": "2",
+            "allowedDomains": "4", "allowFullDomain": "1",
+        });
+        let (acc, notices) = account(package.clone());
+        assert_eq!(acc["sourcePlan"], "small_sites");
+        assert_eq!(acc["diskQuotaMb"], 500);
+        assert_eq!(acc["bandwidthMbMonth"], 10240);
+        // CyberPanel writes 0 for no limit.
+        assert_eq!(
+            acc["caps"],
+            json!({
+                "mailboxes": 3, "databases": "unlimited", "ftpAccounts": 2,
+                "subdomains": 4, "addonDomains": 4,
+            })
+        );
+        assert!(!notices.contains(&"disk-limit-not-enforced".to_owned()));
+
+        package["enforceDiskLimits"] = json!("0");
+        package["allowFullDomain"] = json!("0");
+        let (acc, notices) = account(package);
+        assert_eq!(acc["diskQuotaMb"], "unlimited");
+        assert_eq!(acc["caps"]["addonDomains"], 0);
+        assert!(notices.contains(&"disk-limit-not-enforced".to_owned()));
     }
 
     #[test]

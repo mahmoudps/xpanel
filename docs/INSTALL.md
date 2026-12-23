@@ -75,7 +75,7 @@ The live installer provisions Apache with `mpm-itk` behind nginx. It refuses oth
 | Ubuntu 22.04 and 24.04 | `universe` and the `ppa:ondrej/php` PHP archive |
 | Ubuntu 26.04 | `universe`. The PPA had published no packages for 26.04 when its index was read on 2026-12-21, so the system's own PHP is used. |
 | Debian 12 and 13 | Sury's PHP repository, `https://packages.sury.org/php/`, as `/etc/apt/sources.list.d/php.sources`. The installer unpacks the vendor's keyring package without running its scripts. It installs the key only if the keyring holds exactly the pinned primary key `1505 8500 A023 5D97 F5D1 0063 B188 E2B6 95BD 4743`. apt then installs `debsuryorg-archive-keyring` from the signed source, which keeps the key current. |
-| Enterprise Linux | CRB, EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources. |
+| Enterprise Linux | CRB, EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources, in `/var/lib/xpanel/source-builds`, so a server may mount `/tmp` `noexec`. |
 
 ### PHP versions
 
@@ -209,7 +209,7 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
 | `--with-modsecurity` | ModSecurity for nginx, with the OWASP Core Rule Set on Debian and Ubuntu. On Enterprise Linux add a rule set under xWHM → Security → Web application firewall. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` and `modsecurity-crs` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. |
-| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the four options of the next row |
+| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the four options of the next row. `--migrate-in-place` requires it as well ([CONVERT.md](CONVERT.md#1-before-you-start)) |
 | `--management-hostname`, `--management-address`, `--acme-email`, `--accept-acme-terms` | The management TLS step, all four together: a Let's Encrypt certificate for the three management names and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
 
 The installer runs in numbered phases and records each one in `/var/lib/xpanel/install-journal.json.log`. It:

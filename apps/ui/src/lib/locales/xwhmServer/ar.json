@@ -1733,6 +1733,9 @@
     "cleanUp": "تنظيف",
     "keepOldPanelNow": "الإبقاء على اللوحة القديمة الآن",
     "accountMappingMappingcount": "مطابقة الحسابات ({mappingCount})",
+    "warning": "التحذير",
+    "noWarnings": "لا توجد تحذيرات",
+    "warningsWarningscount": "التحذيرات ({warningsCount})",
     "checksCheckscount": "الفحوص ({checksCount})",
     "stepsStepscount": "الخطوات ({stepsCount})",
     "previousSetup": "الإعداد السابق",
@@ -1758,6 +1761,7 @@
       "autoresponder": "رد تلقائي",
       "database": "قاعدة بيانات",
       "databaseUser": "مستخدم قاعدة بيانات",
+      "remoteAccess": "الوصول البعيد لقواعد البيانات",
       "grant": "صلاحية قاعدة بيانات",
       "ftp": "حساب FTP",
       "cron": "مهمة مجدولة",
@@ -1769,7 +1773,10 @@
       "cleanup": "التنظيف",
       "dns": "DNS",
       "smtp": "SMTP",
-      "imap": "IMAP"
+      "imap": "IMAP",
+      "login": "تسجيل الدخول بكلمة المرور",
+      "service": "خدمة",
+      "mailAccepted": "البريد الوارد"
     },
     "titles": {
       "verify": {

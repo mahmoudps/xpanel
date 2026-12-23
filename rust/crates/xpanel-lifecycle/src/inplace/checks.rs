@@ -16,9 +16,7 @@ use crate::inplace::panels::stack;
 use crate::inplace::panels::{
     db_client, list, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
 };
-
-/// Kinds probed before the cutover and compared after it.
-const COMPARED: [&str; 6] = ["site", "mailbox", "database", "webmail", "dav", "backup"];
+use crate::inplace::system::{START_SERVERS, START_SITES, last_line, unit_state};
 
 /// The largest Roundcube file of a mailbox that is opened.
 const RCUBE_MAX_BYTES: u64 = 256 << 20;
@@ -26,14 +24,21 @@ const RCUBE_MAX_BYTES: u64 = 256 << 20;
 /// xPanel's own sign-in to its database server, as its installer writes it.
 const XPANEL_DB_SIGN_IN: &str = "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf";
 
+/// A name no server hosts (RFC 2606).
+const UNKNOWN_SITE: &str = "unknown.invalid";
+
 pub(super) const XWHMAPI: &str = "/usr/local/bin/xwhmapi";
 const XUAPI: &str = "/usr/local/bin/xuapi";
 
-/// The portals and the port each answers on.
-const PORTALS: [(u16, &str); 3] = [(2083, "xPanel"), (2087, "xWHM"), (2096, "xMail")];
+/// Each portal's public port, the port its API answers on at the loopback address, and its name.
+const PORTALS: [(u16, u16, &str); 3] = [
+    (2083, 12083, "xPanel"),
+    (2087, 12087, "xWHM"),
+    (2096, 12096, "xMail"),
+];
 
-/// The checks of one pass. Before the cutover: each site's answer, each mailbox's message count
-/// and each database's tables and rows, as the old panel serves them. After it, and after
+/// The checks of one pass. Before the cutover: each site's answers over HTTP and HTTPS and the certificate it serves,
+/// each mailbox's message count and each database's tables and rows, as the old panel serves them. After it, and after
 /// `cleanup`: the same as xPanel serves them, and what only xPanel answers.
 pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
     let addresses = server_addresses(host);
@@ -58,6 +63,10 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             )
         })
         .collect();
+    // The certificate the old server answers a name it does not know with.
+    let default = (pass == Pass::Before)
+        .then(|| given_certificate(host, &addresses, UNKNOWN_SITE))
+        .flatten();
     for a in &plan.inventory.accounts {
         let principals = match pass {
             Pass::Before | Pass::BeforeAgain => BTreeMap::new(),
@@ -69,7 +78,39 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
                 "site",
                 &d.name,
                 true,
-                site_answer(host, &addresses, &d.name),
+                site_answer(host, &addresses, "http", &d.name),
+            ));
+            // A certificate that names the site, valid or expired, is one a visitor or a proxy
+            // before it (Cloudflare in "Full" mode) reached the site with. The panel's default one
+            // names the panel's own host, and no site was served with it.
+            let given = (pass == Pass::Before)
+                .then(|| given_certificate(host, &addresses, &d.name))
+                .flatten()
+                .filter(|given| {
+                    default.as_deref().map(certificate_block) != Some(certificate_block(given))
+                        || a.certificates.iter().any(|c| covers(&c.domain, &d.name))
+                });
+            let own = given
+                .and_then(|pem| read_certificate(host, &pem))
+                .is_some_and(|(names, _)| names.iter().any(|n| covers(n, &d.name)));
+            out.push(answered(
+                pass,
+                "https",
+                &d.name,
+                own,
+                site_answer(host, &addresses, "https", &d.name),
+            ));
+        }
+        for c in &a.certificates {
+            let served = served_certificate(host, &addresses, &c.domain);
+            // One that had expired served no site before: a change of it is named, not failed.
+            let critical = served.as_ref().is_none_or(|(_, valid)| *valid);
+            out.push(answered(
+                pass,
+                "certificate",
+                &c.domain,
+                critical,
+                served.map(|(answer, _)| answer),
             ));
         }
         for m in &a.mailboxes {
@@ -107,7 +148,8 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
                 dav_items(host, &xpanel_home(a).join(".caldav/collection-root"))
             }
         };
-        if let Some((events, cards)) = dav {
+        // Empty calendars are not carried: there is nothing to compare.
+        if let Some((events, cards)) = dav.filter(|n| *n != (0, 0)) {
             let n = Some(format!("{events} events, {cards} cards"));
             out.push(answered(pass, "dav", &a.user, true, n));
         }
@@ -166,13 +208,29 @@ fn after_checks(
     client: &[String],
 ) -> Vec<Check> {
     let mut out = Vec::new();
-    for (port, name) in PORTALS {
-        out.push(portal(host, addresses, port, name));
+    for (port, backend, name) in PORTALS {
+        out.push(portal(host, addresses, port, backend, name));
+    }
+    out.push(login(host));
+    for unit in START_SERVERS.iter().chain(START_SITES) {
+        let Ok(is) = unit_state(host, unit) else {
+            continue;
+        };
+        if is.loaded() && is.is_enabled() {
+            let (state, detail) = if is.running() {
+                (CheckState::Passed, None)
+            } else {
+                let detail = format!("{unit} is enabled and does not run");
+                (CheckState::Failed, Some(detail))
+            };
+            out.push(check("service", unit, state, false, None, None, detail));
+        }
     }
     let first = addresses
         .first()
         .cloned()
         .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let resolves = resolves_names(host, client);
     let mut seen = BTreeSet::new();
     for a in &plan.inventory.accounts {
         for c in a
@@ -180,11 +238,11 @@ fn after_checks(
             .iter()
             .filter(|c| seen.insert(c.domain.clone()))
         {
-            out.push(tls(host, &first, &c.domain));
+            out.push(tls(host, addresses, &c.domain));
         }
         for u in &a.database_users {
             let name = u.xpanel_name.as_deref().unwrap_or(&u.name);
-            let grants = show_grants(host, client, name, &u.host);
+            let grants = show_grants(host, client, name, host_here(&u.host, resolves));
             let missing: Vec<String> = u
                 .grants
                 .iter()
@@ -252,6 +310,13 @@ fn after_checks(
             ));
         }
     }
+    let mut domains = BTreeSet::new();
+    let open = plan.inventory.accounts.iter().filter(|a| !a.suspended);
+    for m in open.flat_map(|a| &a.mailboxes) {
+        if domains.insert(m.address.rsplit('@').next().unwrap_or_default()) {
+            out.extend(receives(host, &m.address));
+        }
+    }
     if plan
         .inventory
         .accounts
@@ -276,49 +341,93 @@ fn after_checks(
     out
 }
 
-/// The before and after answers of each site, mailbox and database side by side, with every
-/// check only the new server answers. What gave no answer before is `not-probed`, never passed;
-/// what xPanel added and had no answer before is no difference.
-pub fn compare(before: &[Check], after: &[Check]) -> Vec<Check> {
-    let mut out = Vec::new();
-    for b in before
-        .iter()
-        .filter(|c| COMPARED.contains(&c.kind.as_str()))
-    {
-        let a = after
-            .iter()
-            .find(|a| a.kind == b.kind && a.subject.eq_ignore_ascii_case(&b.subject));
-        let now = a.and_then(|a| a.after.clone());
-        let (state, detail) = match (&b.before, &now) {
-            _ if b.state == CheckState::NotProbed => (
-                CheckState::NotProbed,
-                Some("the server before gave no answer to compare with".to_owned()),
-            ),
-            (Some(was), Some(is)) if was == is => (CheckState::Passed, None),
-            (_, None) => (
-                CheckState::Failed,
-                Some("no answer after the cutover".to_owned()),
-            ),
-            (Some(was), Some(is)) => (CheckState::Failed, Some(format!("{was} before, {is} now"))),
-            (None, Some(_)) => (CheckState::NotProbed, None),
-        };
-        out.push(Check {
-            kind: b.kind.clone(),
-            subject: b.subject.clone(),
-            state,
-            critical: b.critical,
-            before: b.before.clone(),
-            after: now,
-            detail,
-        });
+/// The checks of a pass against the `before` pass, with every check only the new server answers.
+/// An answer that differs is judged by `change`, a check not probed before is never passed, and a
+/// check that gives no answer now fails. After a rollback the same server answers again, so every
+/// check counts.
+pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
+    let again = pass == Pass::BeforeAgain;
+    let same =
+        |a: &Check, b: &Check| a.kind == b.kind && a.subject.eq_ignore_ascii_case(&b.subject);
+    let mut out: Vec<Check> = Vec::with_capacity(now.len());
+    for mut c in now {
+        if let Some(b) = before.iter().find(|b| same(b, &c)) {
+            c.before = b.before.clone();
+            c.critical |= b.critical || again;
+            if b.state == CheckState::NotProbed {
+                c.state = CheckState::NotProbed;
+                c.detail
+                    .get_or_insert_with(|| "not probed before the cutover".to_owned());
+            } else if c.state == CheckState::Passed && c.before != c.after {
+                let was = c.before.as_deref().unwrap_or("no answer");
+                let is = c.after.as_deref().unwrap_or("no answer");
+                let mut detail = format!("{was} before, {is} now");
+                match change(&c.kind, was, is, again) {
+                    Change::Differs if c.kind == "https" && !c.critical => {
+                        detail.push_str(
+                            ": no certificate names this domain until AutoSSL issues one",
+                        );
+                    }
+                    Change::Differs => c.state = CheckState::Failed,
+                    Change::Less => (c.state, c.critical) = (CheckState::Failed, false),
+                    Change::Fine => {}
+                }
+                c.detail = Some(detail);
+            }
+        }
+        out.push(c);
     }
-    out.extend(
-        after
-            .iter()
-            .filter(|c| !COMPARED.contains(&c.kind.as_str()))
-            .cloned(),
-    );
+    for b in before {
+        if !out.iter().any(|c| same(c, b)) {
+            out.push(Check {
+                state: if b.state == CheckState::NotProbed {
+                    CheckState::NotProbed
+                } else {
+                    CheckState::Failed
+                },
+                critical: b.critical || again,
+                after: None,
+                detail: Some("no answer after the cutover".to_owned()),
+                ..b.clone()
+            });
+        }
+    }
     out
+}
+
+/// What an answer other than the one before the cutover means.
+enum Change {
+    Fine,
+    /// Named as a warning: the site, mailbox or database is here.
+    Less,
+    Differs,
+}
+
+/// Visitors and senders write while the run goes on: a mailbox, a webmail store or a database with
+/// more in it is as it was, and one with less is named, unless a table or all of its content is
+/// gone. A site that gives the same status after other redirects serves: one without a certificate
+/// goes to HTTPS only once AutoSSL issued it. HTTPS differs only where it is worse.
+fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
+    let serves = |answer: &str| answer.starts_with(['2', '3']);
+    let status = |answer: &str| answer.split(' ').next().map(str::to_owned);
+    let counts = |answer: &str| -> Vec<u64> {
+        answer
+            .split(", ")
+            .filter_map(|part| part.split(' ').next()?.parse().ok())
+            .collect()
+    };
+    match kind {
+        "https" if !(serves(was) && !serves(is)) => Change::Fine,
+        "site" if !again && status(was) == status(is) => Change::Less,
+        "mailbox" | "webmail" | "database" => match (&counts(was)[..], &counts(is)[..]) {
+            ([.., held], [.., 0]) if *held > 0 => Change::Differs,
+            ([tables, _], [now, _]) if now < tables => Change::Differs,
+            ([.., held], [.., now]) if now < held => Change::Less,
+            ([.., _], [.., _]) => Change::Fine,
+            _ => Change::Differs,
+        },
+        _ => Change::Differs,
+    }
 }
 
 fn answered(
@@ -376,15 +485,20 @@ fn server_addresses(host: &dyn Host) -> Vec<String> {
     out
 }
 
-/// The status of `http://<domain>/` and the redirects before it, asked on each of the server's
+/// The status of `<scheme>://<domain>/` and the redirects before it, asked on each of the server's
 /// addresses in turn: some web servers listen on the server's own address only.
-fn site_answer(host: &dyn Host, addresses: &[String], domain: &str) -> Option<String> {
+fn site_answer(
+    host: &dyn Host,
+    addresses: &[String],
+    scheme: &str,
+    domain: &str,
+) -> Option<String> {
     for address in addresses {
         let (http, https) = (
             format!("{domain}:80:{address}"),
             format!("{domain}:443:{address}"),
         );
-        let url = format!("http://{domain}/");
+        let url = format!("{scheme}://{domain}/");
         let argv = [
             "curl",
             "-s",
@@ -416,29 +530,32 @@ fn site_answer(host: &dyn Host, addresses: &[String], domain: &str) -> Option<St
     None
 }
 
-/// Message files below a Maildir: every file in a `cur` or `new` folder, in its folders too.
-/// Links are not followed; None when the folder is not there.
+/// Message files of a Maildir: those in `cur` and `new`, its own and those of its folders
+/// (`.Sent`, `.Archive.2025`). cPanel's default inbox holds the other mailboxes' domain folders
+/// beside them, which are not its own. Links are not followed; None when the folder is not there.
 pub(crate) fn count_messages(dir: &Path) -> Option<u64> {
-    fn walk(dir: &Path, in_mail: bool, n: &mut u64) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() {
-                let name = e.file_name();
-                walk(&e.path(), name == "cur" || name == "new", n);
-            } else if t.is_file() && in_mail {
-                *n += 1;
-            }
-        }
-    }
+    let below = |dir: &Path, folders: bool| -> Vec<(String, PathBuf)> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .filter(|e| {
+                e.file_type()
+                    .is_ok_and(|t| t.is_dir() == folders && !t.is_symlink())
+            })
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .collect()
+    };
+    let messages = |dir: &Path| {
+        ["cur", "new"]
+            .map(|f| below(&dir.join(f), false).len() as u64)
+            .iter()
+            .sum::<u64>()
+    };
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return None;
     }
-    let mut n = 0;
-    walk(dir, false, &mut n);
-    Some(n)
+    let folders = below(dir, true);
+    let own = folders.iter().filter(|(name, _)| name.starts_with('.'));
+    Some(messages(dir) + own.map(|(_, path)| messages(path)).sum::<u64>())
 }
 
 fn present(host: &dyn Host, path: &Path) -> bool {
@@ -508,8 +625,11 @@ impl Contacts {
                     add(m.address.clone(), file.display().to_string(), n);
                 }
                 let book = a.home.join(".caldav").join(&m.address);
-                if pass == Pass::Before
+                // An empty one has nothing to compare: each cPanel mailbox gets one with its first
+                // visit, and none is made for it here.
+                if matches!(pass, Pass::Before | Pass::BeforeAgain)
                     && let Some((_, n)) = dav_items(host, &book)
+                    && n > 0
                 {
                     add(m.address.clone(), book.display().to_string(), n);
                 }
@@ -800,68 +920,206 @@ fn database_counts(host: &dyn Host, client: &[String], names: &[&str]) -> BTreeM
     out
 }
 
-/// A portal's health route, on the first address that answers.
-fn portal(host: &dyn Host, addresses: &[String], port: u16, name: &str) -> Check {
-    let subject = format!("{name} on {port}");
-    for address in addresses {
-        let url = format!("https://{address}:{port}/api/health");
-        let Some(o) = run_quiet(
-            host,
-            &[
-                "curl",
-                "-s",
-                "-k",
-                "-m",
-                "10",
-                "-o",
-                "-",
-                "-w",
-                "\n%{http_code}",
-                &url,
-            ],
-        ) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&o.stdout).into_owned();
-        let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
-        let code = code.trim();
-        if code.is_empty() || code == "000" {
-            continue;
+/// The settings a login with a password, a scheduled job and `sudo` read, and where their
+/// modules lie.
+const LOGIN_SETTINGS: [&str; 11] = [
+    "sshd",
+    "login",
+    "su",
+    "sudo",
+    "crond",
+    "cron",
+    "system-auth",
+    "password-auth",
+    "common-auth",
+    "common-account",
+    "common-session",
+];
+const LOGIN_MODULES: [&str; 4] = [
+    "/usr/lib64/security",
+    "/usr/lib/x86_64-linux-gnu/security",
+    "/usr/lib/aarch64-linux-gnu/security",
+    "/usr/lib/security",
+];
+
+/// Whether every module a login needs is installed. One that went with the old panel's packages
+/// refuses every login that names it: the server's owner would be locked out.
+fn login(host: &dyn Host) -> Check {
+    let mut missing = Vec::new();
+    for name in LOGIN_SETTINGS {
+        let file = Path::new("/etc/pam.d").join(name);
+        let text = std::fs::read_to_string(host.path(&file)).unwrap_or_default();
+        for line in text.lines() {
+            // `auth required pam_unix.so`; a first `-` lets the module be missing.
+            let mut words = line.split_whitespace();
+            let kind = words.next().unwrap_or("#");
+            if kind.starts_with(['-', '#'])
+                || !matches!(words.next(), Some("required" | "requisite"))
+            {
+                continue;
+            }
+            let Some(module) = words.next() else { continue };
+            if !LOGIN_MODULES
+                .iter()
+                .any(|dir| present(host, &Path::new(dir).join(module)))
+            {
+                missing.push(format!("{module} of {}", file.display()));
+            }
         }
-        let ok = code == "200" && body.replace(' ', "").contains("\"ok\":true");
+    }
+    let (state, detail) = if missing.is_empty() {
+        (CheckState::Passed, None)
+    } else {
+        let detail = format!("logins are refused without {}", missing.join(", "));
+        (CheckState::Failed, Some(detail))
+    };
+    check("login", "/etc/pam.d", state, true, None, None, detail)
+}
+
+/// Whether a portal answers. Its API must answer on the server itself; its public port must not
+/// answer wrongly, and is named when nothing answers there: NGINX opens it once the management
+/// certificate is set.
+fn portal(host: &dyn Host, addresses: &[String], port: u16, backend: u16, name: &str) -> Check {
+    let result = |ok: bool, code: Option<String>, detail: Option<String>| {
         let state = if ok {
             CheckState::Passed
         } else {
             CheckState::Failed
         };
-        let detail = (!ok).then(|| format!("{url} answered {code}"));
-        return check(
-            "portal",
-            &subject,
-            state,
-            true,
-            None,
-            Some(code.to_owned()),
-            detail,
-        );
+        let subject = format!("{name} on {port}");
+        check("portal", &subject, state, true, None, code, detail)
+    };
+    let local = format!("http://127.0.0.1:{backend}/api/health");
+    let local_code = match health(host, &local) {
+        Some((code, true)) => code,
+        Some((code, false)) => {
+            let detail = format!("{local} answered {code}");
+            return result(false, Some(code), Some(detail));
+        }
+        None => return result(false, None, Some(format!("{local} did not answer"))),
+    };
+    for address in addresses {
+        let url = format!("https://{address}:{port}/api/health");
+        match health(host, &url) {
+            Some((code, true)) => return result(true, Some(code), None),
+            Some((code, false)) => {
+                let detail = format!("{url} answered {code}");
+                return result(false, Some(code), Some(detail));
+            }
+            None => {}
+        }
     }
-    check(
-        "portal",
-        &subject,
-        CheckState::Failed,
-        true,
-        None,
-        None,
-        Some("no address answered".to_owned()),
-    )
+    let detail = format!(
+        "{name} answers on the server itself; its public port {port} opens once the management certificate is set (xpanel-ctl tls apply)"
+    );
+    result(true, Some(local_code), Some(detail))
+}
+
+/// The status `url` answers with, and whether it is the API's own `ok`; None without an answer. An API that starts
+/// quarantined says `ok` too, but it refuses every other request.
+fn health(host: &dyn Host, url: &str) -> Option<(String, bool)> {
+    let o = run_quiet(
+        host,
+        &[
+            "curl",
+            "-s",
+            "-k",
+            "-m",
+            "10",
+            "-o",
+            "-",
+            "-w",
+            "\n%{http_code}",
+            url,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+    let code = code.trim();
+    let answered = !code.is_empty() && code != "000";
+    answered.then(|| {
+        let body = body.replace(' ', "");
+        if body.contains("\"lifecycle\":\"quarantined\"") {
+            return (format!("{code}, quarantined"), false);
+        }
+        let ok = code == "200" && body.contains("\"ok\":true");
+        (code.to_owned(), ok)
+    })
 }
 
 /// The certificate the server gives for `domain`: its names must cover the domain, and it must
 /// not have expired.
-fn tls(host: &dyn Host, address: &str, domain: &str) -> Check {
-    let connect = format!("{address}:443");
-    let shown = host
-        .run(
+fn tls(host: &dyn Host, addresses: &[String], domain: &str) -> Check {
+    let shown =
+        given_certificate(host, addresses, domain).and_then(|pem| read_certificate(host, &pem));
+    let Some((names, until)) = shown else {
+        return check(
+            "tls",
+            domain,
+            CheckState::Failed,
+            false,
+            None,
+            None,
+            Some("no certificate was given".to_owned()),
+        );
+    };
+    let covered = names.iter().any(|n| covers(n, domain));
+    let until = until.as_deref();
+    let valid = until.and_then(not_after).is_some_and(|end| end > now());
+    let after = until.map(|u| format!("{} until {u}", names.join(" ")));
+    let detail = match (covered, valid) {
+        (true, true) => None,
+        (false, _) => Some(format!(
+            "its names ({}) do not cover {domain}",
+            names.join(", ")
+        )),
+        (true, false) => Some("it has expired: renew it with AutoSSL".to_owned()),
+    };
+    let state = if detail.is_none() {
+        CheckState::Passed
+    } else {
+        CheckState::Failed
+    };
+    check("tls", domain, state, false, None, after, detail)
+}
+
+/// The names a certificate covers, in lower case, and its end date.
+fn read_certificate(host: &dyn Host, pem: &[u8]) -> Option<(Vec<String>, Option<String>)> {
+    let argv = [
+        "openssl",
+        "x509",
+        "-noout",
+        "-ext",
+        "subjectAltName",
+        "-enddate",
+    ];
+    let read = host.run(&argv, Some(pem)).ok().filter(|o| o.ok())?;
+    let shown = String::from_utf8_lossy(&read.stdout);
+    let names = shown
+        .lines()
+        .flat_map(|l| l.split(','))
+        .filter_map(|n| n.trim().strip_prefix("DNS:"))
+        .map(|n| n.trim().to_ascii_lowercase())
+        .collect();
+    let until = shown.lines().find_map(|l| l.strip_prefix("notAfter="));
+    Some((names, until.map(str::to_owned)))
+}
+
+/// The certificate in what `openssl s_client` printed, without what differs in each connection.
+fn certificate_block(given: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(given);
+    let start = text.find("-----BEGIN CERTIFICATE-----")?;
+    let block = &text[start..];
+    let end = block.find("-----END CERTIFICATE-----")?;
+    Some(block[..end].to_owned())
+}
+
+/// What `openssl s_client` was given for `domain` on the first of the server's addresses that
+/// gives a certificate: some web servers listen on the server's own address only.
+fn given_certificate(host: &dyn Host, addresses: &[String], domain: &str) -> Option<Vec<u8>> {
+    addresses.iter().find_map(|address| {
+        let connect = format!("{address}:443");
+        host.run(
             &[
                 "openssl",
                 "s_client",
@@ -873,61 +1131,45 @@ fn tls(host: &dyn Host, address: &str, domain: &str) -> Check {
             Some(b""),
         )
         .ok()
-        .and_then(|o| {
-            host.run(
-                &[
-                    "openssl",
-                    "x509",
-                    "-noout",
-                    "-ext",
-                    "subjectAltName",
-                    "-enddate",
-                ],
-                Some(&o.stdout),
-            )
-            .ok()
-        })
-        .filter(|o| o.ok())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let Some(shown) = shown else {
-        return check(
-            "tls",
-            domain,
-            CheckState::Failed,
-            false,
-            None,
-            None,
-            Some("no certificate was given".to_owned()),
-        );
-    };
-    let names: Vec<String> = shown
-        .lines()
-        .flat_map(|l| l.split(','))
-        .filter_map(|n| n.trim().strip_prefix("DNS:"))
-        .map(|n| n.trim().to_ascii_lowercase())
-        .collect();
-    let covered = names.iter().any(|n| covers(n, domain));
-    let until = shown.lines().find_map(|l| l.strip_prefix("notAfter="));
-    let valid = until.and_then(not_after).is_some_and(|end| end > now());
-    let after = until.map(|u| format!("{} until {u}", names.join(" ")));
-    let detail = match (covered, valid) {
-        (true, true) => None,
-        (false, _) => Some(format!(
-            "its names ({}) do not cover {domain}",
-            names.join(", ")
-        )),
-        (true, false) => Some("it has expired".to_owned()),
-    };
-    let state = if detail.is_none() {
-        CheckState::Passed
-    } else {
-        CheckState::Failed
-    };
-    check("tls", domain, state, false, None, after, detail)
+        .filter(|o| String::from_utf8_lossy(&o.stdout).contains("-----BEGIN CERTIFICATE-----"))
+        .map(|o| o.stdout)
+    })
+}
+
+/// The certificate the server gives for `domain`: its SHA-256 fingerprint and end date, and
+/// whether it was valid then.
+fn served_certificate(
+    host: &dyn Host,
+    addresses: &[String],
+    domain: &str,
+) -> Option<(String, bool)> {
+    let pem = given_certificate(host, addresses, domain)?;
+    let read = host
+        .run(
+            &[
+                "openssl",
+                "x509",
+                "-noout",
+                "-fingerprint",
+                "-sha256",
+                "-enddate",
+            ],
+            Some(&pem),
+        )
+        .ok()
+        .filter(|o| o.ok())?;
+    let shown = String::from_utf8_lossy(&read.stdout).into_owned();
+    let fingerprint = shown.lines().find_map(|l| {
+        l.split_once("Fingerprint=")
+            .map(|(_, f)| f.trim().to_owned())
+    })?;
+    let until = shown.lines().find_map(|l| l.strip_prefix("notAfter="))?;
+    let valid = not_after(until).is_some_and(|end| end > now());
+    Some((format!("sha256 {fingerprint} until {until}"), valid))
 }
 
 /// Whether a certificate name covers a host name: the same, or a wildcard of its parent.
-fn covers(name: &str, domain: &str) -> bool {
+pub(crate) fn covers(name: &str, domain: &str) -> bool {
     let domain = domain.to_ascii_lowercase();
     match name.strip_prefix("*.") {
         Some(parent) => domain
@@ -987,6 +1229,48 @@ fn banner(host: &dyn Host, kind: &str, address: &str, url: &str, greeting: &str)
     check(kind, address, state, false, None, line, detail)
 }
 
+/// Whether the mail server takes mail for an address, asked with `VRFY`, which it answers as it does
+/// a recipient; nothing is sent. None where the server does not answer that question (502).
+fn receives(host: &dyn Host, address: &str) -> Option<Check> {
+    let url = "smtp://127.0.0.1:25/";
+    let argv = ["curl", "-sS", "-m", "20", "--mail-rcpt", address, url];
+    let said = match run_quiet(host, &argv) {
+        Some(o) if o.ok() => None,
+        Some(o) => Some(last_line(&o.stderr)),
+        None => Some("curl did not run".to_owned()),
+    };
+    if said.as_ref().is_some_and(|s| s.ends_with(" 502")) {
+        return None;
+    }
+    let state = if said.is_none() {
+        CheckState::Passed
+    } else {
+        CheckState::Failed
+    };
+    let detail = said.map(|s| format!("the mail server does not take mail for it: {s}"));
+    let kind = "mail-accepted";
+    Some(check(kind, address, state, true, None, None, detail))
+}
+
+/// Whether the database server looks up the name of an address that connects.
+fn resolves_names(host: &dyn Host, client: &[String]) -> bool {
+    sql(host, client, "SELECT @@skip_name_resolve").is_some_and(|rows| {
+        rows.first()
+            .and_then(|r| r.first())
+            .is_some_and(|v| v == "0")
+    })
+}
+
+/// The host a database user signs in from here. xPanel keeps its users at `localhost`, which is
+/// also what a server that looks names up calls a connection from 127.0.0.1.
+fn host_here(source: &str, resolves: bool) -> &str {
+    if resolves && source == "127.0.0.1" {
+        "localhost"
+    } else {
+        source
+    }
+}
+
 /// The grants of `user@host` as (database, privileges); None when the server has no such user.
 fn show_grants(
     host: &dyn Host,
@@ -1039,20 +1323,15 @@ fn database_here(a: &Account, source: &str) -> String {
 
 // --- The mapping report -------------------------------------------------------------------------
 
-/// The note of a limit xPanel has no field for: named, never a failure, since no account here
-/// could carry it.
-const NO_LIMIT_HERE: &str = "xPanel has no limit of this kind";
-
 /// Kinds whose `not-carried` fails the verification: what the account is, and its customers'
 /// data.
-const CRITICAL_KINDS: [&str; 11] = [
+const CRITICAL_KINDS: [&str; 10] = [
     "account",
     "domain",
     "mailbox",
     "database",
     "database-user",
     "grant",
-    "limit",
     "webmail",
     "dav",
     "mailing-list",
@@ -1060,12 +1339,10 @@ const CRITICAL_KINDS: [&str; 11] = [
 ];
 
 /// Whether a row fails the verification: an account, domain, mailbox, database, database user,
-/// grant, limit, webmail data, calendar or contact store, mailing list or backup that is not
-/// carried. A limit xPanel has no field for is named, not failed.
+/// grant, webmail data, calendar or contact store, mailing list or backup that is not carried.
+/// Every other kind is a warning: the sites, mail and data are here, and the item is set again.
 pub fn is_critical(row: &Mapping) -> bool {
-    row.state == MappingState::NotCarried
-        && CRITICAL_KINDS.contains(&row.kind.as_str())
-        && row.note.as_deref() != Some(NO_LIMIT_HERE)
+    row.state == MappingState::NotCarried && CRITICAL_KINDS.contains(&row.kind.as_str())
 }
 
 /// For every account, each item as the source had it and as xPanel holds it now: read from
@@ -1095,6 +1372,7 @@ struct Server {
     forwarders: Vec<Value>,
     /// The plugin of each database user, as the server's `mysql.user` names it.
     plugins: BTreeMap<(String, String), String>,
+    resolves: bool,
     client: Vec<String>,
 }
 
@@ -1122,6 +1400,7 @@ impl Server {
             zones: get("/api/dns/zones", "zones"),
             forwarders: get("/api/mail/forwarders", "forwarders"),
             plugins,
+            resolves: resolves_names(host, &client),
             client,
         }
     }
@@ -1169,7 +1448,11 @@ impl Held {
                 .collect(),
             certificates: api(
                 host,
-                &[XWHMAPI, "GET", &format!("/api/accounts/{user}/ssl")],
+                &[
+                    XWHMAPI,
+                    "GET",
+                    &format!("/api/accounts/{user}/certificates"),
+                ],
             )
             .map(|d| list(&d["certificates"]).cloned().collect())
             .unwrap_or_default(),
@@ -1189,8 +1472,9 @@ impl Held {
         }
         for u in &a.database_users {
             let name = u.xpanel_name.clone().unwrap_or_else(|| u.name.clone());
-            if let Some(g) = show_grants(host, &server.client, &name, &u.host) {
-                held.grants.insert((name, u.host.clone()), g);
+            let at = host_here(&u.host, server.resolves);
+            if let Some(g) = show_grants(host, &server.client, &name, at) {
+                held.grants.insert((name, at.to_owned()), g);
             }
         }
         held
@@ -1229,6 +1513,22 @@ fn dovecot_messages(host: &dyn Host, address: &str) -> Option<u64> {
     )
 }
 
+/// Whether `text` names `subject` itself: not an address at it, nor a longer name that holds it.
+fn names(text: &str, subject: &str) -> bool {
+    let (text, subject) = (text.to_ascii_lowercase(), subject.to_ascii_lowercase());
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '@');
+    text.match_indices(&subject).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + subject.len()..]);
+        let mut next = after.chars();
+        let longer = match next.next() {
+            Some('.') => next.next().is_some_and(part),
+            Some(c) => part(c),
+            None => false,
+        };
+        !longer && !before.ends_with(|c: char| part(c) || c == '.')
+    })
+}
+
 /// The rows of one account.
 struct Rows<'a> {
     account: &'a str,
@@ -1257,13 +1557,15 @@ impl Rows<'_> {
         });
     }
 
-    /// Not here: the import review's line about it when there is one.
+    /// Not here: the import review's line that names it when there is one, one about its kind
+    /// before any other.
     fn missing(&mut self, kind: &str, subject: &str, source: Option<String>, why: &str) {
-        let needle = subject.to_ascii_lowercase();
+        let word = if kind == "certificate" { "cert" } else { kind };
         let review = self
             .notices
             .iter()
-            .find(|n| n.message.to_ascii_lowercase().contains(&needle))
+            .filter(|n| names(&n.message, subject))
+            .min_by_key(|n| !n.code.contains(word))
             .map(|n| format!("{}: {}", n.code, n.message));
         let note = review.unwrap_or_else(|| why.to_owned());
         self.push(
@@ -1399,7 +1701,7 @@ fn map_items(
                 Some(l.source_value.clone()),
                 None,
                 MappingState::NotCarried,
-                Some(NO_LIMIT_HERE.to_owned()),
+                Some("xPanel has no limit of this kind".to_owned()),
             );
             continue;
         };
@@ -1503,6 +1805,12 @@ fn map_items(
         rows.compare("domain", &d.name, source, xpanel, || {
             "kind, parent or document root differ: the document root follows the home".to_owned()
         });
+        if let Some(was) = &d.php {
+            let now = text(&x["php"]["version"]).unwrap_or_default();
+            rows.compare("php", &d.name, was.clone(), now.clone(), || {
+                format!("PHP {was} is not installed here; the site runs on PHP {now}")
+            });
+        }
     }
     let mailboxes: BTreeMap<String, &Value> = here
         .service_users
@@ -1653,13 +1961,14 @@ fn map_items(
     for u in &a.database_users {
         let name = u.xpanel_name.clone().unwrap_or_else(|| u.name.clone());
         let subject = format!("{}@{}", u.name, u.host);
-        let plugin = server.plugins.get(&(name.clone(), u.host.clone()));
+        let at = host_here(&u.host, server.resolves).to_owned();
+        let plugin = server.plugins.get(&(name.clone(), at.clone()));
         match plugin {
             Some(plugin) if users.contains(&name) => {
                 let source = format!("{}@{} {}", u.name, u.host, u.plugin);
-                let xpanel = format!("{name}@{} {plugin}", u.host);
+                let xpanel = format!("{name}@{at} {plugin}");
                 rows.compare("database-user", &subject, source, xpanel, || {
-                    format!("{name} with {plugin} here")
+                    format!("{name}@{at} with {plugin} here")
                 });
             }
             Some(_) => rows.missing(
@@ -1675,7 +1984,7 @@ fn map_items(
                 "the user is not on the database server",
             ),
         }
-        let held = here.grants.get(&(name.clone(), u.host.clone()));
+        let held = here.grants.get(&(name.clone(), at));
         for g in &u.grants {
             let db = database_here(a, &g.database);
             let gsubject = format!("{subject} on {}", g.database);

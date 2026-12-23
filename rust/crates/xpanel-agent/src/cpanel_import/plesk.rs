@@ -168,6 +168,8 @@ struct Subscription {
 struct Plesk {
     sub: Subscription,
     contact: Option<String>,
+    /// The service plan by its name, which only a stream has.
+    plan: RefCell<Option<String>>,
     others: BTreeSet<String>,
     content: BTreeMap<String, Content>,
     /// The password file of each (site, directory), as the walk meets `backup_pd`.
@@ -1018,6 +1020,11 @@ fn on_entry(
     if let Some(c) = p.content.get(&e.path) {
         return on_content(p, places, w, c, e, body);
     }
+    if e.path == "plan" {
+        let name = w.text(body, 1024, &e.path)?;
+        *p.plan.borrow_mut() = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        return Ok(());
+    }
     // The backup's own lists of what it holds.
     if e.path.starts_with(".discovered/")
         || matches!(
@@ -1370,18 +1377,38 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         s.shell = Some(clip(shell, 200));
     }
     s.source_owner = sub.reseller.clone();
-    let account = account_json(
+    // Plesk writes -1 for no limit, and sizes in bytes.
+    let limit = |key: &str, unit: u64| {
+        let n: i64 = sub.limits.get(key)?.trim().parse().ok()?;
+        Some(u64::try_from(n).map_or(json!("unlimited"), |n| json!(n.div_ceil(unit))))
+    };
+    let caps = [
+        ("max_box", "mailboxes"),
+        ("max_db", "databases"),
+        ("max_dom_aliases", "aliasDomains"),
+        ("max_maillists", "mailingLists"),
+        ("max_site", "addonDomains"),
+        ("max_subdom", "subdomains"),
+        ("max_subftp_users", "ftpAccounts"),
+    ]
+    .into_iter()
+    .filter_map(|(key, cap)| Some((cap.to_owned(), limit(key, 1)?)))
+    .collect();
+    let mut account = account_json(
         s,
         &primary,
         AccountFacts {
             contact: p.contact.clone(),
-            plan: None,
+            plan: p.plan.borrow().clone(),
             ip: sub.ip.clone(),
-            disk_quota_mb: None,
-            bandwidth_mb: None,
-            caps: serde_json::Map::new(),
+            disk_quota_mb: limit("disk_space", super::MB),
+            bandwidth_mb: limit("max_traffic", super::MB),
+            caps,
         },
     );
+    if let Some(quota) = limit("mbox_quota", super::MB) {
+        account["defaultMailboxQuotaMb"] = quota;
+    }
 
     for (name, kind, _) in &sub.databases {
         if kind != "mysql" {
@@ -1599,7 +1626,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     tasks(s, &sub.tasks);
     s.warn(
         "plesk-items-not-imported",
-        "Plesk mailing lists, web users and the limits of the service plan are not imported; set them here after the import",
+        "Plesk mailing lists and web users are not imported; set them here after the import",
         None,
     );
     w.dns_leftovers(
@@ -2298,6 +2325,31 @@ pub(super) mod tests {
                 .keys()
                 .any(|k| k.contains("qmail") || k.starts_with("logs"))
         );
+    }
+
+    #[test]
+    fn a_subscription_names_its_service_plan_and_its_limits() {
+        let limits = r#"<limits-and-permissions><limit name="disk_space">1073741824</limit><limit name="max_traffic">-1</limit><limit name="max_box">5</limit><limit name="max_db">-1</limit><limit name="mbox_quota">104857600</limit></limits-and-permissions><phosting www-root="httpdocs">"#;
+        let xml = described(false).replacen(r#"<phosting www-root="httpdocs">"#, limits, 1);
+        let read = |plan: &[u8]| {
+            let stream = gz(&tar_of(&[
+                Item::File("./plan", plan),
+                Item::File("./backup_pd_1.tzst", &passwords()),
+                Item::File("./backup_info_1.xml", xml.as_bytes()),
+            ]));
+            plan_of(&stream).unwrap().plan["account"].clone()
+        };
+        let acc = read(b"Default Domain\n");
+        assert_eq!(acc["sourcePlan"], "Default Domain");
+        assert_eq!(acc["diskQuotaMb"], 1024);
+        assert_eq!(acc["bandwidthMbMonth"], "unlimited");
+        assert_eq!(
+            acc["caps"],
+            json!({ "mailboxes": 5, "databases": "unlimited" })
+        );
+        assert_eq!(acc["defaultMailboxQuotaMb"], 100);
+        // A subscription without a plan has an empty name file.
+        assert_eq!(read(b"")["sourcePlan"], serde_json::Value::Null);
     }
 
     #[test]

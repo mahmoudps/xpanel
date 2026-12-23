@@ -1002,6 +1002,27 @@ mod tests {
     use time::macros::datetime;
 
     #[test]
+    fn a_certificate_past_its_end_is_reported_expired() {
+        let cert = |end: &str| -> CertificateRecord {
+            serde_json::from_value(json!({
+                "id": "c1", "names": ["blog.example.test"], "source": "upload", "notAfter": end,
+            }))
+            .unwrap()
+        };
+        let check = certificates_check(
+            &[
+                cert("2025-12-01T00:00:00.000Z"),
+                cert("2027-06-01T00:00:00.000Z"),
+            ],
+            datetime!(2026-12-23 0:00 UTC),
+        );
+        assert_eq!(check.state, HealthState::Problem);
+        let items = check.items.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].reason, "cert_expired");
+    }
+
+    #[test]
     fn host_reads_are_graded_with_the_panel_ids_and_reasons() {
         let load = load_check(
             Some("2.50 3.00 1.00 1/100 123\n"),

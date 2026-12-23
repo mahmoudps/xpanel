@@ -3,7 +3,7 @@
 
 use super::{key_values, list_dir, read_text, valid_user};
 use crate::error::Result;
-use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts};
+use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
 
 pub const FACTS: PanelFacts = PanelFacts {
     panel: Panel::Cpanel,
@@ -47,6 +47,9 @@ pub const FACTS: PanelFacts = PanelFacts {
         "alt-*",
         "imunify*",
         "ai-bolit",
+        "rustbolit",
+        "app-version-detector",
+        "yum-plugin-universal-hooks",
         "wp-toolkit*",
         "sw-engine*",
         "plesk-lib*",
@@ -181,6 +184,33 @@ pub const FACTS: PanelFacts = PanelFacts {
 };
 
 /// The first word of `/usr/local/cpanel/version` (`11.138.0.5`).
+/// The host name (`HOST`), nameservers (`NS` to `NS4`) and contact (`CONTACTEMAIL`) of
+/// `/etc/wwwacct.conf`, one `KEY value` a line.
+pub(super) fn identity(host: &dyn Host) -> ServerFacts {
+    let Some(text) = read_text(host, "/etc/wwwacct.conf") else {
+        return ServerFacts::default();
+    };
+    let get = |key: &str| {
+        text.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().split_once(char::is_whitespace)?;
+                (k == key).then(|| v.trim().to_owned())
+            })
+            .filter(|v| !v.is_empty())
+    };
+    ServerFacts {
+        hostname: get("HOST"),
+        nameservers: Some(
+            ["NS", "NS2", "NS3", "NS4"]
+                .iter()
+                .filter_map(|k| get(k))
+                .collect(),
+        ),
+        admin_email: get("CONTACTEMAIL"),
+        upload_mb: None,
+    }
+}
+
 pub(super) fn version(host: &dyn Host) -> Option<String> {
     first_word(&read_text(host, "/usr/local/cpanel/version")?)
 }
@@ -213,4 +243,64 @@ pub(super) fn packages(host: &dyn Host) -> Result<Vec<HostingPackage>> {
         }
     }
     Ok(out)
+}
+
+/// What cPanel keeps the system's package tool from installing, over its versions.
+const EXCLUDED: &[&str] = &[
+    "bind-chroot",
+    "courier*",
+    "dovecot*",
+    "exim*",
+    "filesystem",
+    "httpd*",
+    "mod_ssl*",
+    "mydns*",
+    "nsd*",
+    "p0f",
+    "php*",
+    "proftpd*",
+    "pure-ftpd*",
+    "spamassassin*",
+    "squirrelmail*",
+];
+
+/// A file of `/etc/pam.d` without cPHulk's module, which cPanel makes every login need, or None
+/// where it does not name it. The module goes with cPanel's packages, and a login without it would
+/// be refused.
+pub fn without_login_guard(settings: &str) -> Option<String> {
+    let guard = |line: &str| line.split_whitespace().any(|w| w.ends_with("pam_hulk.so"));
+    settings.lines().any(guard).then(|| {
+        let kept = settings.lines().filter(|line| !guard(line));
+        kept.flat_map(|line| [line, "\n"]).collect()
+    })
+}
+
+/// dnf's settings without the packages cPanel excludes, or None where it excludes none. What an
+/// administrator added to the same line stays.
+pub fn without_exclusions(settings: &str) -> Option<String> {
+    let mut found = false;
+    let mut out = String::with_capacity(settings.len());
+    for line in settings.lines() {
+        if let Some((key, list)) = line.split_once('=')
+            && matches!(key.trim(), "exclude" | "excludepkgs")
+        {
+            let all: Vec<&str> = list
+                .split([' ', '\t', ','])
+                .filter(|w| !w.is_empty())
+                .collect();
+            let own: Vec<&str> = (all.iter().copied())
+                .filter(|w| !EXCLUDED.contains(w))
+                .collect();
+            if own.len() < all.len() {
+                found = true;
+                if !own.is_empty() {
+                    out.push_str(&format!("{}={}\n", key.trim(), own.join(" ")));
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    found.then_some(out)
 }

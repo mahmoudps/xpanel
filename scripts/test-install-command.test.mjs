@@ -141,6 +141,13 @@ test('the panel name stands alone, and a certificate asks for all four options',
     ['hostname', 'addresses', 'acmeEmail', 'acceptAcmeTerms'])
 })
 
+test('a conversion needs the panel name for its plan too', () => {
+  const convert = (choices) => buildCommand(model, { ...defaultChoices(model), mode: 'convert', ...choices })
+  assert.deepEqual(convert({}).errors, ['hostname'])
+  const named = convert({ hostname: 'panel.example.test' })
+  assert.deepEqual([named.errors, named.args], [[], ['--migrate-in-place', '--dry-run', '--management-hostname=panel.example.test']])
+})
+
 test('install.sh refuses a live install without a usable panel name before it looks at the host', { skip: process.platform !== 'linux' || process.getuid() === 0 }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

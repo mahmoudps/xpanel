@@ -3397,15 +3397,17 @@ fn covered_by(domains: &[PlanDomain], name: &str) -> bool {
         .any(|d| bare == d.name || bare.ends_with(&format!(".{}", d.name)))
 }
 
-/// Certificates whose names all belong to the account and that are still valid, each with its
-/// matching key and the domain it is installed on. A pair the certificate store would refuse
-/// is named in the review and left out, as are keys of foreign, expired or unreadable
-/// certificates: they never leave the archive.
+/// Certificates whose names all belong to the account, each with its matching key and the domain
+/// it is installed on. An expired one is carried only for a domain no newer one names: the site
+/// answers HTTPS with it as before until AutoSSL renews it. A pair the certificate store would
+/// refuse is named in the review and left out, as are keys of foreign, replaced or unreadable
+/// certificates: they never leave the archive. Each certificate left out is also given back as
+/// the mapping report's row (`domain`, `notAfter`, `reason`), so the report accounts for it.
 fn select_certificates(
     s: &mut ReadState,
     domains: &[PlanDomain],
     now_iso: &str,
-) -> Vec<CertificateChoice> {
+) -> (Vec<CertificateChoice>, Vec<Value>) {
     let mut keys = Vec::new();
     for (path, pem) in s.keys.clone() {
         match crate::ssl_store::parse_key(&pem) {
@@ -3418,6 +3420,16 @@ fn select_certificates(
         }
     }
     let mut out: Vec<(CertificateChoice, Option<String>)> = Vec::new();
+    let mut left: Vec<Value> = Vec::new();
+    let expired = |end: &str| format!("ssl-cert-expired: it expired on {end}; AutoSSL issues one");
+    let mut unserved: Vec<(String, String)> = Vec::new();
+    // The same certificate in two files is one row.
+    let mut leave = |subject: &str, not_after: Option<&str>, reason: String| {
+        let row = json!({ "domain": subject, "notAfter": not_after, "reason": reason });
+        if !left.contains(&row) {
+            left.push(row);
+        }
+    };
     for (path, pem) in s.certs.clone() {
         if path.ends_with(".cabundle") {
             continue;
@@ -3427,6 +3439,11 @@ fn select_certificates(
                 "ssl-cert-unreadable",
                 format!("{path} is not a certificate"),
                 None,
+            );
+            leave(
+                &path,
+                None,
+                "ssl-cert-unreadable: the file is not a certificate".to_owned(),
             );
             continue;
         };
@@ -3438,24 +3455,44 @@ fn select_certificates(
         } else {
             cert.names.clone()
         };
+        let subject = domains
+            .iter()
+            .find(|d| crate::ssl_store::names_cover(&names, &d.name))
+            .map(|d| d.name.clone())
+            .or_else(|| names.first().cloned())
+            .unwrap_or_else(|| path.clone());
+        let until = Some(cert.not_after.as_str());
         if names.is_empty() || !names.iter().all(|n| covered_by(domains, n)) {
             s.warn(
                 "ssl-cert-foreign",
                 format!("{path} covers names outside this account"),
                 None,
             );
-            continue;
-        }
-        if cert.not_after.as_str() <= now_iso {
-            s.warn("ssl-cert-expired", format!("{path} has expired"), None);
+            leave(
+                &subject,
+                until,
+                "ssl-cert-foreign: it covers names outside this account".to_owned(),
+            );
             continue;
         }
         let matched = keys
             .iter()
             .find(|(_, _, spki)| *spki == cert.public_key_sha256);
+        if cert.not_after.as_str() <= now_iso {
+            s.warn(
+                "ssl-cert-expired",
+                format!("{path} has expired; AutoSSL will issue a new certificate"),
+                None,
+            );
+            // Kept in cPanel's own store, where no site is served from.
+            if matched.is_none() || path.starts_with("sslcerts/") {
+                unserved.push((subject, cert.not_after));
+                continue;
+            }
+        }
         let unusable = match matched {
             Some((_, key, _)) => xpanel_state::autossl::parse_iso_ms(now_iso)
-                .and_then(|now| crate::ssl_store::check_material(&pem, key, now).err()),
+                .and_then(|now| crate::ssl_store::check_carried_material(&pem, key, now).err()),
             None => {
                 s.warn(
                     "ssl-key-missing",
@@ -3475,6 +3512,11 @@ fn select_certificates(
                     e.message
                 ),
                 None,
+            );
+            leave(
+                &subject,
+                until,
+                format!("ssl-cert-unusable: {}; AutoSSL issues one", e.message),
             );
             continue;
         }
@@ -3502,6 +3544,33 @@ fn select_certificates(
             matched.map(|(p, _, _)| p.clone()),
         ));
     }
+    let ends: Vec<_> = out
+        .iter()
+        .map(|(c, _)| (c.names.clone(), c.not_after.clone()))
+        .collect();
+    out.retain(|(c, _)| {
+        let carried = c.not_after.as_str() > now_iso
+            || c.domain.as_ref().is_some_and(|domain| {
+                !ends.iter().any(|(names, end)| {
+                    *end > c.not_after && crate::ssl_store::names_cover(names, domain)
+                })
+            });
+        if !carried {
+            let subject = c.domain.as_ref().or(c.names.first());
+            leave(
+                subject.map_or("", String::as_str),
+                Some(&c.not_after),
+                expired(&c.not_after),
+            );
+        }
+        carried
+    });
+    for (subject, end) in unserved {
+        let served = |c: &CertificateChoice| c.domain.as_ref() == Some(&subject);
+        if !out.iter().any(|(c, _)| served(c) && c.not_after == end) {
+            leave(&subject, Some(&end), expired(&end));
+        }
+    }
     for (path, _, _) in &keys {
         if !out.iter().any(|(_, p)| p.as_ref() == Some(path)) {
             s.warn(
@@ -3511,7 +3580,7 @@ fn select_certificates(
             );
         }
     }
-    out.into_iter().map(|(c, _)| c).collect()
+    (out.into_iter().map(|(c, _)| c).collect(), left)
 }
 
 /// The account crontab as jobs in the new home. Variable lines and `@reboot` are reported, not
@@ -3790,7 +3859,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         mut mail,
     } = p;
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
-    let certificates = select_certificates(&mut s, &domains, now_iso);
+    let (certificates, certificates_left) = select_certificates(&mut s, &domains, now_iso);
     // A moved key keeps signing under the source's selector, which the imported zone publishes.
     let dkim: BTreeMap<String, (String, String)> = std::mem::take(&mut s.dkim)
         .into_iter()
@@ -3900,6 +3969,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "mail": mail,
         "autoresponders": s.autoresponders,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some(), "issuer": c.issuer, "acme": c.acme })).collect::<Vec<_>>(),
+        "certificatesLeft": certificates_left,
         "cronJobs": cron,
         "cronMailto": s.cron_mailto,
         "leechProtection": leech,
@@ -4792,6 +4862,7 @@ async fn restore_in(
                 Path::new(xpanel_os::web::XP_SSL_DIR),
                 &account_id,
                 &body,
+                true,
             )
         })
         .await
@@ -5759,6 +5830,57 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert!(read.unmapped.iter().any(|u| u["tag"] == "reset"));
     }
 
+    #[test]
+    fn an_expired_certificate_is_carried_only_for_a_domain_no_newer_one_names() {
+        let mut s = ReadState::default();
+        for (file, names, days) in [
+            ("old", vec!["bob.example"], 1),
+            ("new", vec!["bob.example", "shop.example"], 30),
+            ("shop", vec!["shop.example"], 1),
+            ("blog", vec!["blog.example"], 1),
+            // One in cPanel's store that no site is served with.
+            ("sslcerts/kept", vec!["kept.example"], 1),
+        ] {
+            let (key, cert) = crate::ssl_store::test_pair_for(&names, days);
+            s.certs.insert(format!("{file}.crt"), cert);
+            s.keys.insert(format!("{file}.key"), key);
+        }
+        // The store keeps a copy of a served one too.
+        s.certs
+            .insert("sslcerts/blog.crt".to_owned(), s.certs["blog.crt"].clone());
+        s.keys
+            .insert("sslcerts/blog.key".to_owned(), s.keys["blog.key"].clone());
+        let names = [
+            "bob.example",
+            "shop.example",
+            "blog.example",
+            "kept.example",
+        ];
+        let domains = names.map(|name| PlanDomain {
+            name: name.to_owned(),
+            kind: "addon",
+            parent: None,
+            doc_root: "public_html".to_owned(),
+            server_aliases: Vec::new(),
+            php_version: None,
+            wildcard: false,
+            redirect: None,
+            suspended: false,
+            force_https: false,
+        });
+        let in_ten_days = (time::OffsetDateTime::now_utc() + time::Duration::days(10))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let (kept, left) = select_certificates(&mut s, &domains, &in_ten_days);
+        let mut kept: Vec<_> = kept.iter().filter_map(|c| c.domain.as_deref()).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["blog.example", "bob.example"]);
+        let mut left: Vec<_> = left.iter().filter_map(|r| r["domain"].as_str()).collect();
+        left.sort_unstable();
+        left.dedup();
+        assert_eq!(left, ["bob.example", "kept.example", "shop.example"]);
+    }
+
     /// One of WHM's own backups, written without compression, as cPanel 11.138 lays it out.
     #[test]
     fn a_whm_backup_brings_its_installed_certificate_public_address_and_home_paths() {
@@ -5805,6 +5927,29 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         for code in ["ssl-cert-unusable", "autoresponder-not-imported"] {
             assert!(c.iter().any(|x| x == code), "{code} in {c:?}");
         }
+        // The copy the store refuses is the mapping report's row.
+        let left = &plan["certificatesLeft"];
+        assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
+        assert_eq!(left[0]["domain"], "bob.example");
+        assert!(
+            left[0]["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("ssl-cert-unusable: ")
+        );
+        let later = read_archive(
+            data.as_slice(),
+            None,
+            Limits::default(),
+            None,
+            "2099-01-01T00:00:00.000Z",
+        )
+        .unwrap()
+        .plan;
+        // Once expired it is still the site's certificate, and the review says so.
+        assert_eq!(later["certificates"], plan["certificates"]);
+        assert_eq!(later["certificatesLeft"], plan["certificatesLeft"]);
+        assert!(codes(&later).iter().any(|c| c == "ssl-cert-expired"));
         for code in [
             "forwarder-unsafe",
             "home-missing",

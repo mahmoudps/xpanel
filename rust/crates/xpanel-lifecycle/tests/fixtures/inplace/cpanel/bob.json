@@ -100,7 +100,7 @@
     ],
     "databases": [
       { "name": "bob_wp", "engine": "mariadb" },
-      { "name": "bob-shop", "engine": "mariadb" }
+      { "name": "bob-shop", "engine": "mariadb", "newName": "bob_shop" }
     ],
     "certificates": ["/var/cpanel/ssl/apache_tls/example.test/combined"],
     "edits": []

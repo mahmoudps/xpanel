@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::Panel;
-use xpanel_lifecycle::inplace::system::quarantine_target;
+use xpanel_lifecycle::inplace::system::{quarantine_target, set_aside};
 
 use super::{
     Action, Content, Ctx, MaildirPlan, Meta, Move, Notes, broken, make_parents, plain_absolute,
@@ -26,6 +26,9 @@ use super::{
 };
 use crate::cpanel_import::{modified_utf7, modified_utf7_text, subscribed_on_disk};
 use crate::error::xpanel_err;
+
+/// The folder of Dovecot's search plugin at the top of a Maildir.
+const SEARCH_INDEX: &str = "xapian-indexes";
 
 /// A `subscriptions` file larger than this stays as it is.
 const SUBSCRIPTIONS_CAP: u64 = 1024 * 1024;
@@ -217,20 +220,49 @@ pub(crate) fn restructure(
     Ok(())
 }
 
-/// Puts a restructured Maildir back as its record shows it, newest move first.
-pub(crate) fn put_back(ctx: &Ctx<'_>, record: &Path) -> Result<()> {
+/// Puts a restructured Maildir back as its record shows it, newest move first, once the indexes
+/// Dovecot built in it since are set aside. A `dovecot-uidlist` made since stays: mail programs
+/// hold the message ids it gave.
+pub(crate) fn put_back(ctx: &Ctx<'_>, maildir: &Path, record: &Path) -> Result<()> {
     let record: Record = match fs::read(ctx.full(record)) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| broken(record))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(unreadable(record, &e)),
     };
+    if ctx.exists(maildir) {
+        set_indexes_aside(ctx, maildir)?;
+    }
     if let Some(path) = &record.subscriptions {
         restore(ctx, path, &ctx.saved(path))?;
     }
     for m in record.moves.iter().rev() {
         if ctx.exists(&m.to) {
-            rename_once(ctx, &m.to, &m.from)?;
+            super::put_back(ctx, &m.to, &m.from)?;
         }
+    }
+    Ok(())
+}
+
+/// Sets aside every index of a Maildir and its folders, with the search index at its top.
+fn set_indexes_aside(ctx: &Ctx<'_>, maildir: &Path) -> Result<()> {
+    let mut unnamed = Notes::default();
+    let mut found = Vec::new();
+    for (name, m) in entries(ctx, maildir, &mut unnamed)? {
+        let path = maildir.join(&name);
+        if (m.is_file() && rebuilt_by_dovecot(&name)) || (m.is_dir() && name == SEARCH_INDEX) {
+            found.push(path);
+        } else if m.is_dir() && name.starts_with('.') {
+            let files = entries(ctx, &path, &mut unnamed)?.into_iter();
+            found.extend(
+                files
+                    .filter(|(n, m)| m.is_file() && rebuilt_by_dovecot(n))
+                    .map(|(n, _)| path.join(n)),
+            );
+        }
+    }
+    for path in found {
+        set_aside(ctx.host(), &ctx.job.run, &path)
+            .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, e.to_string()))?;
     }
     Ok(())
 }

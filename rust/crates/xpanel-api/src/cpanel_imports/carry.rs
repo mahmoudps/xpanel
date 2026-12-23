@@ -600,7 +600,7 @@ pub(super) fn remote_hosts(
         }
         let entry = if host == "%" {
             report.not_carried(
-                "database-user",
+                "remote-access",
                 &subject,
                 Some(&raw),
                 "remote-mysql-any-host: this server never lets a database user connect from every host; add the hosts it needs in Remote Database Access",
@@ -608,7 +608,7 @@ pub(super) fn remote_hosts(
             continue;
         } else if source_ips.contains(host.as_str()) {
             report.converted(
-                "database-user",
+                "remote-access",
                 &subject,
                 Some(&raw),
                 here,
@@ -618,12 +618,12 @@ pub(super) fn remote_hosts(
         } else {
             match xpanel_os::db::assert_db_host(&host) {
                 Ok(h) => {
-                    report.same("database-user", &subject, Some(&raw), &h);
+                    report.same("remote-access", &subject, Some(&raw), &h);
                     h
                 }
                 Err(e) => {
                     report.not_carried(
-                        "database-user",
+                        "remote-access",
                         &subject,
                         Some(&raw),
                         &format!("remote-mysql-host-unusable: {}", e.message),
@@ -637,7 +637,7 @@ pub(super) fn remote_hosts(
         }
         if out.len() >= 100 {
             report.not_carried(
-                "database-user",
+                "remote-access",
                 &subject,
                 Some(&raw),
                 "remote-mysql-too-many: an account here lets at most 100 hosts connect",
@@ -1053,8 +1053,17 @@ pub(super) fn git_repositories(
 }
 
 /// What the import names and does not carry: signed zones' keys, this month's bandwidth, the
-/// applications the source ran.
+/// applications the source ran, and each certificate the reader left out (`certificatesLeft`:
+/// expired, foreign, unusable or unreadable), with its end date and the reader's reason.
 pub(super) fn not_carried(plan: &Value, report: &mut Report) {
+    for c in plan["certificatesLeft"].as_array().into_iter().flatten() {
+        report.not_carried(
+            "certificate",
+            c["domain"].as_str().unwrap_or_default(),
+            c["notAfter"].as_str(),
+            c["reason"].as_str().unwrap_or_default(),
+        );
+    }
     for z in plan["dnssec"].as_array().into_iter().flatten() {
         if z["signed"] == true {
             report.not_carried(
@@ -1476,5 +1485,34 @@ mod tests {
         report.append_to(&mut result);
         assert_eq!(result["mapping"].as_array().unwrap().len(), 2);
         assert_eq!(result["mapping"][1]["account"], "bob");
+    }
+
+    #[test]
+    fn a_certificate_the_reader_left_out_is_a_not_carried_row_with_its_end_date() {
+        let mut report = Report::new("bob");
+        not_carried(
+            &json!({ "certificatesLeft": [{
+                "domain": "blog.bob.example", "notAfter": "2025-12-01T00:00:00.000Z",
+                "reason": "ssl-cert-expired: it expired on 2025-12-01T00:00:00.000Z; AutoSSL issues one",
+            }] }),
+            &mut report,
+        );
+        let rows = serde_json::to_value(&report.rows).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+        assert_eq!(
+            (&rows[0]["kind"], &rows[0]["subject"], &rows[0]["state"]),
+            (
+                &json!("certificate"),
+                &json!("blog.bob.example"),
+                &json!("not-carried")
+            )
+        );
+        assert_eq!(rows[0]["source"], "2025-12-01T00:00:00.000Z");
+        assert!(
+            rows[0]["note"]
+                .as_str()
+                .unwrap()
+                .starts_with("ssl-cert-expired: it expired on 2025-12-01")
+        );
     }
 }

@@ -1733,6 +1733,9 @@
     "cleanUp": "Clean up",
     "keepOldPanelNow": "Keep the old panel for now",
     "accountMappingMappingcount": "Account mapping ({mappingCount})",
+    "warning": "Warning",
+    "noWarnings": "No warnings",
+    "warningsWarningscount": "Warnings ({warningsCount})",
     "checksCheckscount": "Checks ({checksCount})",
     "stepsStepscount": "Steps ({stepsCount})",
     "previousSetup": "the previous setup",
@@ -1758,6 +1761,7 @@
       "autoresponder": "Autoresponder",
       "database": "Database",
       "databaseUser": "Database user",
+      "remoteAccess": "Remote database access",
       "grant": "Database grant",
       "ftp": "FTP account",
       "cron": "Scheduled job",
@@ -1769,7 +1773,10 @@
       "cleanup": "Cleanup",
       "dns": "DNS",
       "smtp": "SMTP",
-      "imap": "IMAP"
+      "imap": "IMAP",
+      "login": "Password sign-in",
+      "service": "Service",
+      "mailAccepted": "Incoming mail"
     },
     "titles": {
       "verify": {

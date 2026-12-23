@@ -646,8 +646,9 @@ pub fn render_apache_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Re
             "Require all granted".to_string(),
         ],
     );
+    // A name no site can have: an account may host the server's own name.
     let mut default_vhost = vec![
-        format!("ServerName {hostname}"),
+        "ServerName default.invalid".to_string(),
         format!(
             "DocumentRoot {}",
             apache_quote(XP_DEFAULT_SITE_DIR, "Apache value")?
@@ -2049,6 +2050,16 @@ mod ols_tests {
         assert!(
             apache.contains("\nLimitRequestBody 4294967296\n"),
             "{apache}"
+        );
+        // The first virtual host leaves the server's own name to an account that hosts it.
+        let (server, first) = apache.split_once("<VirtualHost ").unwrap();
+        assert!(
+            server.contains("\nServerName srv.example.test\n"),
+            "{server}"
+        );
+        assert!(
+            first.contains("ServerName default.invalid\n") && !first.contains("srv.example.test"),
+            "{first}"
         );
         let processor = |tag: &str| {
             format!(

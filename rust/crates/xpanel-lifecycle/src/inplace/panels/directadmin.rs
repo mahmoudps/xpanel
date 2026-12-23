@@ -6,7 +6,7 @@
 
 use super::{exists, key_values, list_dir, read_text, valid_package, valid_user};
 use crate::error::Result;
-use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts};
+use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
 
 const USERS: &str = "/usr/local/directadmin/data/users";
 
@@ -68,6 +68,46 @@ pub const FACTS: PanelFacts = PanelFacts {
 };
 
 /// None: the version is named only by running DirectAdmin's program.
+/// The host name (`servername`) and nameservers (`ns1`, `ns2`) of `directadmin.conf`, and the
+/// `email` of the first administrator `admin.list` names.
+pub(super) fn identity(host: &dyn Host) -> ServerFacts {
+    let conf = read_text(host, "/usr/local/directadmin/conf/directadmin.conf")
+        .map(|t| key_values(&t))
+        .unwrap_or_default();
+    let get = |kv: &[(String, String)], key: &str| {
+        kv.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    let admin = read_text(host, "/usr/local/directadmin/data/admin/admin.list").and_then(|t| {
+        t.lines()
+            .map(str::trim)
+            .find(|a| valid_user(a))
+            .map(str::to_owned)
+    });
+    let user = admin
+        .and_then(|a| {
+            read_text(
+                host,
+                &format!("/usr/local/directadmin/data/users/{a}/user.conf"),
+            )
+        })
+        .map(|t| key_values(&t))
+        .unwrap_or_default();
+    ServerFacts {
+        hostname: get(&conf, "servername"),
+        nameservers: Some(
+            ["ns1", "ns2"]
+                .iter()
+                .filter_map(|k| get(&conf, k))
+                .collect(),
+        ),
+        admin_email: get(&user, "email"),
+        upload_mb: None,
+    }
+}
+
 pub(super) fn version(_host: &dyn Host) -> Option<String> {
     None
 }

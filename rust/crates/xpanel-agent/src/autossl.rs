@@ -915,6 +915,24 @@ mod tests {
             decide(&d, true, &p, "u", &[upload], now, &yes),
             Decision::Issue { reuse_id: None }
         );
+        // One carried from an old server after its end is renewed at the next run, whatever the
+        // window.
+        for renew_days in [1, 30] {
+            let p = AutoSslPolicy {
+                renew_days,
+                ..p.clone()
+            };
+            let carried = cert(
+                "u2",
+                &["s1.example.test"],
+                "2026-12-31T00:00:00.000Z",
+                CertificateSource::Upload,
+            );
+            assert_eq!(
+                decide(&d, true, &p, "u", &[carried], now, &yes),
+                Decision::Issue { reuse_id: None }
+            );
+        }
         assert_eq!(
             decide(&d, false, &p, "u", &[], now, &yes),
             Decision::Skip("suspended")

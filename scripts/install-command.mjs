@@ -29,6 +29,7 @@ export const SUPPLIED = [
 /** Real installer options the generator leaves to docs/INSTALL.md, each with the reason. */
 export const LEFT_OUT = {
   '--resume-prepared': 'resumes a stopped run with the same release inputs',
+  '--in-place-run': 'is given by the in-place engine when it installs xPanel',
   '--kernel-snapshot=': 'takes Ubuntu kernel modules from a dated archive snapshot',
   '--os-release=': 'reads another os-release file, for tests',
   '--el-source-build=': 'is run by the package job of an upgrade',
@@ -156,10 +157,10 @@ export function buildCommand(model, choices) {
   if (choices.ftp) args.push('--with-ftp')
   if (choices.mariadb) args.push('--with-mariadb')
   if (choices.modsecurity) args.push('--with-modsecurity')
-  // An install needs the name the panel answers on; a plan that changes nothing goes without it.
+  // An install and the plan of a conversion need the name the panel answers on; a dry run goes without it.
   const name = choices.hostname.trim()
   if ((choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
-  else if (name || choices.tls || !args.includes('--dry-run')) errors.push('hostname')
+  else if (name || choices.tls || choices.mode === 'convert' || !args.includes('--dry-run')) errors.push('hostname')
   if (choices.tls) {
     const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
     if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&

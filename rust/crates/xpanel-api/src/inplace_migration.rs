@@ -2,21 +2,21 @@
 //! each with its steps, checks and per-account mapping, and the verification, rollback and cleanup
 //! the agent runs as host jobs. Root only; the agent reads the root-only journal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use xpanel_core::ErrorCode;
 use xpanel_db::NewAuditEntry;
 
 use crate::AppState;
 use crate::routes::{
     ApiError, CallerContext, agent_reply, is_canonical_uuid, json_response, parse_json_object,
-    reject_unknown_keys, xwhm::require_root_admin,
+    reader_locale, reject_unknown_keys, translate_texts, xwhm::require_root_admin,
 };
 use crate::session::RequestMeta;
 
@@ -65,7 +65,7 @@ pub(crate) async fn runs(
     Ok(json_response(res))
 }
 
-/// `GET /api/server/inplace/runs/{id}`: one run with its steps, checks and mapping report.
+/// `GET /api/server/inplace/runs/{id}`: one run with its warnings, steps, checks and mapping report.
 pub(crate) async fn run(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -83,7 +83,7 @@ pub(crate) async fn run(
     )
     .await?;
     run_id(&id)?;
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -91,6 +91,7 @@ pub(crate) async fn run(
             None,
         )
         .await?;
+    translate_texts(&mut res, &["message"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -139,7 +140,7 @@ pub(crate) async fn cleanup(
         ));
     };
     if dry_run {
-        let res = state
+        let mut res = state
             .forward_agent_json(
                 Some(&caller),
                 Method::POST,
@@ -147,6 +148,7 @@ pub(crate) async fn cleanup(
                 Some(json!({ "dryRun": true })),
             )
             .await?;
+        translate_texts(&mut res, &["message"], reader_locale(&headers));
         return Ok(json_response(res));
     }
     act(
@@ -251,10 +253,12 @@ async fn engine_caller(
 }
 
 /// `PUT /api/server/inplace/runs/{id}/accounts/{user}`: puts the account the run adopted into
-/// xPanel's state through the import (`uid`, `home`, and `read`, the reader's plan file), applies
-/// it to the host and runs the import's host steps without its restore. Answers the account's
-/// import record with its mapping (`result.mapping`). Once the account is in state, the same
-/// request answers the record as it is.
+/// xPanel's state through the import (`uid`, `home`, and `read`, the reader's plan file with the
+/// certificates and their keys in `read.certificates`), applies it to the host and runs the
+/// import's host steps without its restore. Each PHP version its sites ran on that this system
+/// builds is installed first; one that could not be installed refuses the account. Answers the
+/// account's import record with its mapping (`result.mapping`). Once the account is in state, the
+/// same request answers the record as it is.
 pub(crate) async fn account_put(
     State(state): State<AppState>,
     Path((id, user)): Path<(String, String)>,
@@ -263,8 +267,9 @@ pub(crate) async fn account_put(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = engine_caller(&state, &headers, meta, &Method::PUT, &id, &user).await?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["uid", "home", "read"], "the account's state")?;
+    let pairs = certificate_pairs(&mut parsed)?;
     let store = state.store.clone();
     let (run, name) = (id.clone(), user.clone());
     let found = tokio::task::spawn_blocking(move || {
@@ -275,6 +280,27 @@ pub(crate) async fn account_put(
     .map_err(ApiError::from_xpanel)?;
     if let Some(rec) = found.filter(|r| r["state"] == "imported") {
         return Ok(json_response(json!({ "cpanelImport": rec })));
+    }
+    // Before the import settles each site on a version this host runs.
+    let wanted: BTreeSet<String> = parsed
+        .get("read")
+        .map(|read| &read["plan"]["domains"])
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["phpVersion"].as_str())
+        .map(str::to_owned)
+        .collect();
+    let missing: Vec<String> = crate::transfer_runs::install_php_versions(&state, &caller, &wanted)
+        .await
+        .into_iter()
+        .filter_map(|o| o.missing)
+        .collect();
+    if !missing.is_empty() {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            format!("{}; the account was not put into state", missing.join("; ")),
+        ));
     }
     let res = state
         .store_mutate(
@@ -302,14 +328,45 @@ pub(crate) async fn account_put(
         return Ok(json_response(json!({ "cpanelImport": rec })));
     }
     let rid = rec["id"].as_str().unwrap_or_default().to_owned();
-    let webmail = res["resumed"] != true;
-    match crate::cpanel_imports::inplace::finish(&state, &caller, &rid, webmail).await {
+    let fresh = res["resumed"] != true;
+    match crate::cpanel_imports::inplace::finish(&state, &caller, &rid, fresh, &pairs).await {
         Ok(done) => Ok(json_response(json!({ "cpanelImport": done }))),
         Err(err) => {
             crate::cpanel_imports::stop(&rid);
             Err(err)
         }
     }
+}
+
+/// Takes the certificates with their keys (`{domain, fullchainPem, privateKeyPem}` each) out of
+/// the reader's answer: they go to the host's certificate store only, never into the record.
+fn certificate_pairs(parsed: &mut Map<String, Value>) -> Result<Vec<Value>, ApiError> {
+    let Some(read) = parsed.get_mut("read").and_then(Value::as_object_mut) else {
+        return Ok(Vec::new());
+    };
+    let pairs = match read.remove("certificates") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(pairs)) => pairs,
+        Some(_) => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "read.certificates is a list",
+            ));
+        }
+    };
+    let keys = ["domain", "fullchainPem", "privateKeyPem"];
+    for pair in &pairs {
+        let whole = pair.as_object().is_some_and(|o| {
+            o.len() == keys.len() && keys.iter().all(|k| o.get(*k).is_some_and(Value::is_string))
+        });
+        if !whole {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "each certificate is its domain, fullchainPem and privateKeyPem",
+            ));
+        }
+    }
+    Ok(pairs)
 }
 
 /// `DELETE /api/server/inplace/runs/{id}/accounts/{user}`: takes the account the run put into

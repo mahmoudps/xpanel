@@ -48639,6 +48639,31 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "warnings": {
+                      "items": {
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "message",
+                          "subject"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -48647,7 +48672,8 @@
                     "mapping",
                     "rollback",
                     "run",
-                    "steps"
+                    "steps",
+                    "warnings"
                   ],
                   "type": "object"
                 }
@@ -48881,6 +48907,9 @@
                           },
                           "unit": {
                             "type": "string"
+                          },
+                          "user": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -49049,6 +49078,31 @@
                           "seq",
                           "startedAt",
                           "state"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "warnings": {
+                      "items": {
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "message",
+                          "subject"
                         ],
                         "type": "object"
                       },
