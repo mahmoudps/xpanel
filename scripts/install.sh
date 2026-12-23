@@ -464,7 +464,7 @@ else
 fi
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
-  PACKAGES+=(httpd-devel libcap-devel redhat-rpm-config make)
+  PACKAGES+=(httpd-devel libcap-devel redhat-rpm-config gcc make)
 fi
 
 XPANEL_DIRS=(
@@ -914,7 +914,7 @@ restore_dovecot_settings() {
     fi
   else
     rpm -q dovecot > /dev/null 2>&1 || return 0
-    dnf reinstall -y dovecot
+    dnf_command reinstall -y dovecot
   fi
   [[ -e /etc/dovecot/dovecot.conf ]] || die "Dovecot's package laid no dovecot.conf back."
 }
@@ -1156,6 +1156,22 @@ package_command() {
 
 apt_get() {
   package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
+}
+
+# dnf waits for another dnf too, but then runs the transaction it worked out before that one changed the
+# packages, and rpm refuses it. So it starts only when no other runs, as a new server's own first update.
+dnf_command() {
+  local deadline=$((SECONDS + 600)) said=0
+  while pgrep -x 'dnf|dnf-3|dnf-automatic|yum' > /dev/null; do
+    if ((SECONDS >= deadline)); then
+      echo "ERROR: another package job still runs after 10 minutes. Run this again once it ended." >&2
+      return 1
+    fi
+    ((said)) || echo "Waiting for another package job to end: dnf" >&2
+    said=1
+    sleep 5
+  done
+  dnf "$@"
 }
 
 # The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
@@ -1623,13 +1639,13 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
 else
-  dnf install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
+  dnf_command install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
   for repository in "${REPOSITORY_SOURCES[@]}"; do
-    dnf config-manager --set-enabled "$repository"
+    dnf_command config-manager --set-enabled "$repository"
   done
-  dnf install -y "${EPEL_PACKAGES[@]}"
-  dnf install -y "$REMI_RELEASE_PACKAGE"
-  dnf install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
+  dnf_command install -y "${EPEL_PACKAGES[@]}"
+  dnf_command install -y "$REMI_RELEASE_PACKAGE"
+  dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
 fi
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then

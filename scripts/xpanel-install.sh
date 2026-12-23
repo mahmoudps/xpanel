@@ -149,6 +149,22 @@ apt_get() {
   package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
 }
 
+# dnf waits for another dnf too, but then runs the transaction it worked out before that one changed the
+# packages, and rpm refuses it. So it starts only when no other runs, as a new server's own first update.
+dnf_command() {
+  local deadline=$((SECONDS + 600)) said=0
+  while pgrep -x 'dnf|dnf-3|dnf-automatic|yum' > /dev/null; do
+    if ((SECONDS >= deadline)); then
+      echo "ERROR: another package job still runs after 10 minutes. Run this again once it ended." >&2
+      return 1
+    fi
+    ((said)) || echo "Waiting for another package job to end: dnf" >&2
+    said=1
+    sleep 5
+  done
+  dnf "$@"
+}
+
 ensure_tools() {
   local tool missing=()
   for tool in curl openssl tar gzip sha256sum; do
@@ -160,7 +176,7 @@ ensure_tools() {
     apt_get update -q
     DEBIAN_FRONTEND=noninteractive apt_get install -y -q "${missing[@]}"
   else
-    dnf install -y -q "${missing[@]}"
+    dnf_command install -y -q "${missing[@]}"
   fi
 }
 

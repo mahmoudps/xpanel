@@ -93,6 +93,41 @@ test('a package command waits for the lock of another one, says so, and ends wit
   }))
 })
 
+const [dnfWait, dnfWaitToo] = [source, bootstrap].map((text) => text.match(/^dnf_command\(\) \{\n[\s\S]*?\n\}\n/m)?.[0])
+
+/** Runs dnf_command, with a limit of `limit` seconds, where pgrep finds another dnf the first `busy` times. */
+function busyDnf(busy, limit) {
+  const script = `set -euo pipefail
+left=${busy}
+pgrep() { ((left-- > 0)); }
+sleep() { SECONDS=$((SECONDS + $1)); }
+dnf() { echo "dnf $*"; }
+${dnfWait.replaceAll('600', String(limit))}
+dnf_command install -y nginx`
+  return spawnSync('bash', ['-c', script], { encoding: 'utf8' })
+}
+
+test('both installers start dnf only when no other package job runs', () => {
+  assert.ok(dnfWait, 'dnf_command is missing from install.sh')
+  assert.equal(dnfWait, dnfWaitToo)
+  for (const text of [source, bootstrap]) {
+    const direct = text.replace(/^dnf_command\(\) \{\n[\s\S]*?\n\}\n/m, '').split('\n').filter((line) => /(^|[\s;(])(dnf|yum) [a-z-]/.test(line) && !/^\s*#|echo |die /.test(line))
+    assert.deepEqual(direct, [])
+  }
+  const free = busyDnf(0, 600)
+  assert.deepEqual([free.status, free.stdout, free.stderr], [0, 'dnf install -y nginx\n', ''])
+  const waited = busyDnf(3, 600)
+  assert.deepEqual([waited.status, waited.stdout], [0, 'dnf install -y nginx\n'])
+  assert.equal(waited.stderr, 'Waiting for another package job to end: dnf\n')
+  const ended = busyDnf(1000, 20)
+  assert.deepEqual([ended.status, ended.stdout], [1, ''])
+  assert.match(ended.stderr, /ERROR: another package job still runs after .* Run this again once it ended\./)
+})
+
+test('the module built on Enterprise Linux brings its compiler, whatever services are chosen', () => {
+  assert.match(source, /"rhel" && "\$APACHE_MPM" == "itk" \]\]; then\n\s*PACKAGES\+=\([^)]*\bgcc\b[^)]*\bmake\b[^)]*\)/)
+})
+
 test('the DNS address check accepts an address the server holds, however much ip prints after it', { skip: process.platform !== 'linux' }, () => {
   assert.ok(assigned, 'assigned_address is missing from install.sh')
   // ip prints the held address first, then more than a pipe holds once grep has already found it.

@@ -359,7 +359,13 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::Nftables, str_vec(&["nftables"]));
     packages.insert(
         PackageRole::ApacheItk,
-        str_vec(&["httpd-devel", "libcap-devel", "redhat-rpm-config", "make"]),
+        str_vec(&[
+            "httpd-devel",
+            "libcap-devel",
+            "redhat-rpm-config",
+            "gcc",
+            "make",
+        ]),
     );
     packages.insert(PackageRole::ApacheSuexec, str_vec(&["httpd"]));
     packages.insert(PackageRole::ApacheFcgi, str_vec(&["mod_fcgid"]));
