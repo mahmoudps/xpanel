@@ -6,6 +6,7 @@ import { Card } from '../components/Card.tsx'
 import { formatDuration, formatNumber, formatPercent } from '../lib/formatters.ts'
 import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { setupApi, type Choices, type LogLine, type Run, type RunKind, type StageId, type StageState } from './api.ts'
+import { refusalKey } from './refusals.ts'
 import { StepBar, type NodeState } from './StepBar.tsx'
 import { Terminal } from './Terminal.tsx'
 
@@ -38,7 +39,12 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
   const Icon = outcome === 'done' ? PartyPopper : outcome === 'running' ? (stage ? ICONS[stage.id] : Wrench) : outcome === 'certificate' ? ShieldAlert : TriangleAlert
   const tone = { running: 'bg-accent-soft text-accent', done: 'bg-ok-soft text-ok', certificate: 'bg-warn-soft text-warn', failed: 'bg-bad-soft text-bad' }[outcome]
   const [busy, setBusy] = useState(false)
-  const again = (kind: RunKind) => { setBusy(true); void onAgain(kind).catch(() => undefined).finally(() => setBusy(false)) }
+  const [refusal, setRefusal] = useState<string | null>(null)
+  const again = (kind: RunKind) => {
+    setBusy(true)
+    setRefusal(null)
+    void onAgain(kind).catch((error: unknown) => setRefusal(refusalKey(error))).finally(() => setBusy(false))
+  }
   const whm = `https://whm.${choices.hostname}:2087/login`
 
   return (
@@ -114,6 +120,8 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
           </div>
         </Card>
       )}
+
+      {refusal && <p role="alert" className="rounded-control border border-bad-line bg-bad-soft p-4 text-[14px] leading-(--ds-lh-14) text-bad">{t(refusal)}</p>}
 
       <Terminal lines={lines} className={running || outcome === 'failed' ? 'h-[26rem]' : 'h-80'} />
     </div>

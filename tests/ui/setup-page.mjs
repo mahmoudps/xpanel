@@ -32,7 +32,7 @@ const ended = STAGES.map(id => ({ id, state: 'done', seconds: 5 }))
 
 /** Answers as the service does; `state` is what a test changes, `asked` what the page sent. */
 async function service() {
-  const state = { paired: false, names: 'here', overview: { survey, choices: null, run: null }, asked: [], streams: new Set() }
+  const state = { paired: false, names: 'here', refusal: null, overview: { survey, choices: null, run: null }, asked: [], streams: new Set() }
   const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.woff2': 'font/woff2' }
   const server = createServer(async (request, response) => {
     let text = ''
@@ -45,6 +45,7 @@ async function service() {
     if (pathname.startsWith('/api/') && !state.paired) return json(401, { code: 'unpaired', message: '' })
     if (pathname === '/api/overview') return json(200, state.overview)
     if (pathname === '/api/names') return json(200, { names: ['', 'whm.', 'mail.'].map(prefix => ({ name: prefix + body.hostname, state: state.names, addresses: state.names === 'elsewhere' ? ['198.51.100.7'] : [] })) })
+    if (pathname === '/api/review' && state.refusal) return json(422, { code: state.refusal })
     if (pathname === '/api/review') return json(200, { command: 'curl -fsSL https://example.invalid/xpanel-install.sh | sudo bash' })
     if (pathname === '/api/runs') return json(200, runOf(body.kind))
     if (pathname === '/api/password') return json(200, { password: 'first-one' })
@@ -127,6 +128,12 @@ try {
       await expect(page.getByRole('switch', { name: name('services.mail.name'), exact: true })).toBeChecked()
       await expect(page.getByRole('switch', { name: name('services.modsecurity.name') })).toBeDisabled()
       await sound('services')
+      // A refusal of the service reads in the page's language, whatever it is.
+      setup.state.refusal = 'address'
+      await next(page, lang)
+      await expect(page.getByRole('alert')).toHaveText(name('refusals.address'))
+      setup.state.refusal = null
+      await page.getByRole('button', { name: { ar: 'السابق', en: 'Back' }[lang], exact: true }).click()
       await next(page, lang)
 
       await expect(page.getByRole('heading', { name: name('review.title') })).toBeVisible()

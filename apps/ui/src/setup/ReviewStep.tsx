@@ -6,7 +6,8 @@ import { CodeBlock } from '../components/CodeBlock.tsx'
 import { StatusBadge } from '../components/StatusBadge.tsx'
 import { formatBytes, formatDuration } from '../lib/formatters.ts'
 import { loadNamespace, useI18n } from '../lib/i18n.tsx'
-import { setupApi, SetupError, type Choices, type LogLine, type Run, type RunKind, type Survey } from './api.ts'
+import { setupApi, type Choices, type LogLine, type Run, type RunKind, type Survey } from './api.ts'
+import { refusalKey } from './refusals.ts'
 import { SERVICES } from './ServicesStep.tsx'
 import { StepCard } from './StepCard.tsx'
 import { Terminal } from './Terminal.tsx'
@@ -32,15 +33,15 @@ export function ReviewStep({ survey, choices, plan, lines, onEdit, onStart, onBa
     setRefusal(null)
     setupApi.review(choices).then(
       answer => { if (current) setCommand(answer.command) },
-      (error: unknown) => { if (current) { setCommand(null); setRefusal(error instanceof SetupError && error.message ? error.message : t('setup.review.unread')) } },
+      (error: unknown) => { if (current) { setCommand(null); setRefusal(refusalKey(error)) } },
     )
     return () => { current = false }
-  }, [choices, t])
+  }, [choices])
   const start = (kind: RunKind) => {
     if (starting) return
     setStarting(kind)
     setRefusal(null)
-    onStart(kind).catch((error: unknown) => setRefusal(error instanceof SetupError && error.message ? error.message : t('setup.review.unread'))).finally(() => setStarting(null))
+    onStart(kind).catch((error: unknown) => setRefusal(refusalKey(error))).finally(() => setStarting(null))
   }
   const trying = plan?.state === 'running'
 
@@ -94,7 +95,7 @@ export function ReviewStep({ survey, choices, plan, lines, onEdit, onStart, onBa
           </section>
         ))}
 
-        {refusal && <p role="alert" className="rounded-control border border-bad-line bg-bad-soft p-4 text-[14px] leading-(--ds-lh-14) text-bad"><bdi>{refusal}</bdi></p>}
+        {refusal && <p role="alert" className="rounded-control border border-bad-line bg-bad-soft p-4 text-[14px] leading-(--ds-lh-14) text-bad">{t(refusal)}</p>}
 
         {plan && (
           <section className="space-y-4" aria-labelledby="setup-trial">

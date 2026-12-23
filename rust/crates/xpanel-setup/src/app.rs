@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::broadcast;
 
-use crate::choices::{Choices, is_panel_name, one_line};
+use crate::choices::{Choices, Refused, is_panel_name, one_line};
 use crate::job;
 use crate::pairing::{COOKIE, Pairing, token_of};
 use crate::progress::{Kind, Run, RunState};
@@ -56,7 +56,7 @@ impl Release {
         kind: Kind,
         choices: &Choices,
         args: Vec<String>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, Refused> {
         if kind == Kind::Certificate {
             let mut argv = vec![
                 self.program("xpanel-ctl"),
@@ -135,16 +135,21 @@ pub struct Glance {
 
 type Shared = Arc<App>;
 
-struct Refusal(StatusCode, &'static str, String);
+/// Why a request was refused. The page holds the words of each code, in its reader's language.
+struct Refusal(StatusCode, &'static str);
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "code": self.1, "message": self.2 }))).into_response()
+        (self.0, Json(json!({ "code": self.1 }))).into_response()
     }
 }
 
-fn invalid(message: String) -> Refusal {
-    Refusal(StatusCode::UNPROCESSABLE_ENTITY, "invalid", message)
+fn invalid(code: &'static str) -> Refusal {
+    Refusal(StatusCode::UNPROCESSABLE_ENTITY, code)
+}
+
+fn refused(choice: Refused) -> Refusal {
+    invalid(choice.code())
 }
 
 impl App {
@@ -221,27 +226,20 @@ impl App {
             .as_ref()
             .is_some_and(|r| r.state == RunState::Running)
         {
-            return Err(Refusal(
-                StatusCode::CONFLICT,
-                "running",
-                "An install is already running.".to_owned(),
-            ));
+            return Err(Refusal(StatusCode::CONFLICT, "running"));
         }
-        let survey = held
-            .survey
-            .as_ref()
-            .ok_or_else(|| invalid("The server was not measured yet.".to_owned()))?;
+        let survey = held.survey.as_ref().ok_or_else(|| invalid("unmeasured"))?;
         if kind != Kind::Certificate && survey.refuses() {
-            return Err(invalid("This server cannot take xPanel yet.".to_owned()));
+            return Err(invalid("server"));
         }
         if (kind == Kind::Certificate) != held.installed {
-            return Err(invalid("This is not the next step.".to_owned()));
+            return Err(invalid("step"));
         }
-        let args = choices.arguments(&survey.offer()).map_err(invalid)?;
+        let args = choices.arguments(&survey.offer()).map_err(refused)?;
         let argv = self
             .release
             .command(kind, &choices, args)
-            .map_err(invalid)?;
+            .map_err(refused)?;
         held.runs += 1;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -331,7 +329,7 @@ async fn guard(request: Request, next: Next) -> Response {
     let refused = request.method() != Method::GET && !from_this_page(request.headers());
     let api = request.uri().path().starts_with("/api/");
     let mut response = if refused {
-        Refusal(StatusCode::FORBIDDEN, "origin", String::new()).into_response()
+        Refusal(StatusCode::FORBIDDEN, "origin").into_response()
     } else {
         next.run(request).await
     };
@@ -377,7 +375,7 @@ async fn known(State(app): State<Shared>, request: Request, next: Next) -> Respo
     if paired {
         next.run(request).await
     } else {
-        Refusal(StatusCode::UNAUTHORIZED, "unpaired", String::new()).into_response()
+        Refusal(StatusCode::UNAUTHORIZED, "unpaired").into_response()
     }
 }
 
@@ -391,7 +389,7 @@ async fn pair(State(app): State<Shared>, Json(given): Json<Code>) -> Result<Resp
     let Some(token) = token else {
         // Each wrong try costs its connection a second; the right code never waits.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        return Err(Refusal(StatusCode::FORBIDDEN, "code_wrong", String::new()));
+        return Err(Refusal(StatusCode::FORBIDDEN, "code_wrong"));
     };
     let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict");
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
@@ -425,13 +423,7 @@ async fn overview(State(app): State<Shared>, headers: HeaderMap) -> Result<Respo
             let reached = reached(&headers);
             tokio::task::spawn_blocking(move || measure(&version, reached))
                 .await
-                .map_err(|e| {
-                    Refusal(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "unmeasured",
-                        e.to_string(),
-                    )
-                })?
+                .map_err(|_| Refusal(StatusCode::INTERNAL_SERVER_ERROR, "unread"))?
         }
     };
     let mut held = app.held();
@@ -446,10 +438,7 @@ struct Name {
 
 async fn names(State(app): State<Shared>, Json(asked): Json<Name>) -> Result<Response, Refusal> {
     if !is_panel_name(&asked.hostname) {
-        return Err(invalid(format!(
-            "{} is not a name for the panel",
-            asked.hostname
-        )));
+        return Err(refused(Refused::Name));
     }
     let own = app
         .held()
@@ -478,7 +467,7 @@ async fn names(State(app): State<Shared>, Json(asked): Json<Name>) -> Result<Res
         })
     })
     .await
-    .map_err(|e| Refusal(StatusCode::INTERNAL_SERVER_ERROR, "unread", e.to_string()))?;
+    .map_err(|_| Refusal(StatusCode::INTERNAL_SERVER_ERROR, "unread"))?;
     Ok(Json(json!({ "names": found })).into_response())
 }
 
@@ -492,7 +481,7 @@ async fn review(
         .as_ref()
         .map(Survey::offer)
         .unwrap_or_default();
-    let args = choices.arguments(&offer).map_err(invalid)?;
+    let args = choices.arguments(&offer).map_err(refused)?;
     Ok(Json(json!({ "command": one_line(&app.release.version, &args) })).into_response())
 }
 
@@ -511,13 +500,7 @@ async fn start(State(app): State<Shared>, Json(asked): Json<Start>) -> Result<Re
 /// The administrator's first password, for the page the terminal's code opened. The panel asks for a
 /// new one at the first sign-in.
 async fn password(State(app): State<Shared>) -> Result<Response, Refusal> {
-    let unavailable = || {
-        Refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            String::new(),
-        )
-    };
+    let unavailable = || Refusal(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     if !app.held().installed {
         return Err(unavailable());
     }

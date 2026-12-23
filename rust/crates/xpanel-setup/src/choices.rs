@@ -27,6 +27,29 @@ pub struct Choices {
     pub modsecurity: bool,
 }
 
+/// The choice that was refused. The page names it in the reader's language, by its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    Name,
+    Php,
+    Modsecurity,
+    Address,
+    /// The name, addresses or email the certificate step does not take, or terms not accepted.
+    Certificate,
+}
+
+impl Refused {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Php => "php",
+            Self::Modsecurity => "modsecurity",
+            Self::Address => "address",
+            Self::Certificate => "certificate",
+        }
+    }
+}
+
 /// What the server offers, which a choice may not go beyond.
 #[derive(Debug, Clone, Default)]
 pub struct Offer {
@@ -55,7 +78,7 @@ pub fn is_panel_name(name: &str) -> bool {
 
 impl Choices {
     /// The management options of the certificate step, all four together.
-    pub fn certificate_arguments(&self) -> Result<Vec<String>, String> {
+    pub fn certificate_arguments(&self) -> Result<Vec<String>, Refused> {
         validate_management_tls_config(&json!({
             "schemaVersion": 1,
             "hostname": self.hostname,
@@ -63,7 +86,7 @@ impl Choices {
             "acmeEmail": self.email,
             "acceptAcmeTerms": self.accept_terms,
         }))
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| Refused::Certificate)?;
         let mut args = vec![format!("--management-hostname={}", self.hostname)];
         args.extend(
             self.addresses
@@ -76,20 +99,20 @@ impl Choices {
     }
 
     /// The options of `scripts/install.sh` these choices stand for.
-    pub fn arguments(&self, offer: &Offer) -> Result<Vec<String>, String> {
+    pub fn arguments(&self, offer: &Offer) -> Result<Vec<String>, Refused> {
         let offered = |address: &str| {
             address
                 .parse::<IpAddr>()
                 .is_ok_and(|a| offer.addresses.contains(&a))
         };
         if !is_panel_name(&self.hostname) {
-            return Err(format!("{} is not a name for the panel", self.hostname));
+            return Err(Refused::Name);
         }
         if !offer.php.contains(&self.php) {
-            return Err(format!("PHP {} is not built for this system", self.php));
+            return Err(Refused::Php);
         }
         if self.modsecurity && !offer.modsecurity {
-            return Err("ModSecurity is not packaged for this system".to_owned());
+            return Err(Refused::Modsecurity);
         }
         let mut args = vec![format!("--php={}", self.php)];
         if self.mail {
@@ -97,10 +120,7 @@ impl Choices {
         }
         if self.dns {
             if !offered(&self.dns_address) {
-                return Err(format!(
-                    "{} is not an address of this server",
-                    self.dns_address
-                ));
+                return Err(Refused::Address);
             }
             args.push("--with-dns".to_owned());
             args.push(format!("--dns-address={}", self.dns_address));
@@ -115,8 +135,8 @@ impl Choices {
             args.push("--with-modsecurity".to_owned());
         }
         if self.certificate {
-            if let Some(other) = self.addresses.iter().find(|a| !offered(a)) {
-                return Err(format!("{other} is not an address of this server"));
+            if !self.addresses.iter().all(|a| offered(a)) {
+                return Err(Refused::Address);
             }
             args.extend(self.certificate_arguments()?);
         } else {
@@ -212,19 +232,32 @@ pub mod tests {
             };
             assert!(bad.arguments(&offer()).is_err(), "{hostname}");
         }
-        let changed: [fn(&mut Choices); 7] = [
-            |c| c.php = "8.4".to_owned(),
-            |c| c.dns_address = "198.51.100.1".to_owned(),
-            |c| c.dns_address = "203.0.113.10 --dry-run".to_owned(),
-            |c| c.addresses = vec!["198.51.100.1".to_owned()],
-            |c| c.email = "ops@example.com --x".to_owned(),
-            |c| c.accept_terms = false,
-            |c| c.addresses.clear(),
+        type Change = (fn(&mut Choices), Refused);
+        let changed: [Change; 7] = [
+            (|c| c.php = "8.4".to_owned(), Refused::Php),
+            (
+                |c| c.dns_address = "198.51.100.1".to_owned(),
+                Refused::Address,
+            ),
+            (
+                |c| c.dns_address = "203.0.113.10 --dry-run".to_owned(),
+                Refused::Address,
+            ),
+            (
+                |c| c.addresses = vec!["198.51.100.1".to_owned()],
+                Refused::Address,
+            ),
+            (
+                |c| c.email = "ops@example.com --x".to_owned(),
+                Refused::Certificate,
+            ),
+            (|c| c.accept_terms = false, Refused::Certificate),
+            (|c| c.addresses.clear(), Refused::Certificate),
         ];
-        for change in changed {
+        for (change, why) in changed {
             let mut bad = choices();
             change(&mut bad);
-            assert!(bad.arguments(&offer()).is_err(), "{bad:?}");
+            assert_eq!(bad.arguments(&offer()), Err(why), "{bad:?}");
         }
         let none = Offer {
             modsecurity: false,

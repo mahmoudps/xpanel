@@ -99,8 +99,8 @@ export interface LogLine {
 export class SetupError extends Error {
   readonly status: number
   readonly code: string
-  constructor(status: number, code: string, message: string) {
-    super(message)
+  constructor(status: number, code: string) {
+    super(code)
     this.status = status
     this.code = code
   }
@@ -114,9 +114,9 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, sig
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   })
-  const answer = await response.json().catch(() => null) as (T & { code?: string; message?: string }) | null
+  const answer = await response.json().catch(() => null) as (T & { code?: string }) | null
   if (!response.ok || answer === null) {
-    throw new SetupError(response.status, answer?.code ?? 'unreadable', answer?.message ?? '')
+    throw new SetupError(response.status, answer?.code ?? 'unread')
   }
   return answer
 }

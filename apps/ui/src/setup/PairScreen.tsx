@@ -29,7 +29,7 @@ export function PairScreen({ onPaired }: { readonly onPaired: () => Promise<void
           if (!code.trim()) { setError(t('setup.pair.missing')); return }
           setSending(true)
           setupApi.pair(code.trim()).then(onPaired, (reason: unknown) => {
-            setError(t(reason instanceof SetupError && reason.code === 'code_wrong' ? 'setup.pair.wrong' : 'setup.review.unread'))
+            setError(t(reason instanceof SetupError && reason.code === 'code_wrong' ? 'setup.pair.wrong' : 'setup.refusals.unread'))
           }).finally(() => setSending(false))
         }}
       >

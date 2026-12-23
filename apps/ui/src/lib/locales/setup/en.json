@@ -187,7 +187,6 @@
     "trying": "Trying…",
     "installed": "Will be installed",
     "left": "Left out",
-    "unread": "The server did not answer. Try again.",
     "command": "The same install as one command",
     "commandText": "Installs the same choices on another server without this page",
     "trial": {
@@ -260,5 +259,17 @@
     "copy": "Copy the log",
     "copied": "Copied",
     "empty": "Waiting for the first line…"
+  },
+  "refusals": {
+    "name": "The panel cannot use this name. Go back and correct it.",
+    "php": "This PHP version is not built for this system.",
+    "modsecurity": "The web application firewall is not available on this system.",
+    "address": "One of the chosen addresses is not assigned to this server. Measure the server again.",
+    "certificate": "The certificate needs a public name, a valid email and the accepted terms. Go back and correct them.",
+    "running": "An install is already running. Open this page again to see it.",
+    "unmeasured": "The server was not measured yet. Open this page again.",
+    "server": "The server check found a point that stops the install. Go back to the first step.",
+    "step": "This step does not fit the state of the server. Open this page again.",
+    "unread": "The server did not answer. Try again."
   }
 }
