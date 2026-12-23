@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.1.261",
+    "notes": [
+      "The library that cleans HTML mail before it is shown has its security repair of 2026-12-22 (RUSTSEC-2026-0716)."
+    ]
+  },
+  {
     "version": "0.1.260",
     "notes": [
       "PHP sites answer after a restart of the server. The folders their services need were gone after it, and the sites answered 503 until the next change.",
