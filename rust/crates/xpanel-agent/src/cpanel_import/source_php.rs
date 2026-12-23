@@ -18,8 +18,8 @@ pub(super) struct SourcePhp {
     pub(super) fixed: BTreeSet<String>,
     /// The version chosen in PHP Selector, or [`NATIVE`].
     selected: Option<String>,
-    /// The versions the account has PHP settings of its own for.
-    options: BTreeSet<String>,
+    /// The account's own PHP settings, by the version they are for.
+    options: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl SourcePhp {
@@ -31,9 +31,9 @@ impl SourcePhp {
             .strip_prefix("alt_")
             .and_then(|n| n.strip_suffix(".cfg"))
             .and_then(|n| php_version_hint(Some(n)))
-            && text.lines().any(is_setting)
         {
-            self.options.insert(v);
+            self.options
+                .insert(v, text.lines().filter_map(setting).collect());
         }
     }
 
@@ -43,9 +43,12 @@ impl SourcePhp {
     }
 }
 
-fn is_setting(line: &str) -> bool {
-    let line = line.trim();
-    !line.starts_with([';', '#', '[']) && line.contains('=')
+fn setting(line: &str) -> Option<(String, String)> {
+    let (key, value) = line.trim().split_once('=')?;
+    (!key.starts_with([';', '#', '['])).then(|| {
+        let value = value.trim().trim_matches(['"', '\'']);
+        (key.trim().to_owned(), value.to_owned())
+    })
 }
 
 /// The `php` of a PHP Selector `defaults.cfg`: a version or [`NATIVE`].
@@ -70,7 +73,8 @@ pub(crate) fn server_versions(files: &str) -> Value {
     json!({ "default": default, "selected": selected(files) })
 }
 
-/// Gives each domain of the plan the version it ran on. `server` is [`server_versions`] of the
+/// Gives each domain of the plan the version it ran on, and one that ran on the account's choice in
+/// PHP Selector the settings the account made for that version. `server` is [`server_versions`] of the
 /// source, or null where only an archive is at hand.
 pub(super) fn settle(read: &mut ReadResult, server: &Value) {
     let Some(source) = read
@@ -92,8 +96,11 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
     };
     let chosen = version(chosen);
     let is_fixed = |name: &Value| source["fixed"].as_array().is_some_and(|l| l.contains(name));
+    let options = chosen
+        .as_ref()
+        .and_then(|c| source["options"][c].as_object())
+        .filter(|o| !o.is_empty());
     let mut unsure = Vec::new();
-    let mut used = false;
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
         // An alias serves its parent's site.
         let alias = d["kind"] == "alias";
@@ -102,7 +109,9 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
         let own = named.is_some() && default.is_some() && named != default;
         let runs = match &chosen {
             Some(c) if !fixed && !own && (named.is_none() || default.is_some()) => {
-                used = true;
+                if let Some(options) = options {
+                    d["phpIni"] = json!(options);
+                }
                 Some(c.clone())
             }
             Some(c) if !fixed && !own && named.as_ref() != Some(c) => {
@@ -126,11 +135,7 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
             ),
         ));
     }
-    if (used || !unsure.is_empty())
-        && source["options"]
-            .as_array()
-            .is_some_and(|l| l.contains(&json!(chosen)))
-    {
+    if !unsure.is_empty() && options.is_some() {
         notices.push((
             "php-selector-options",
             format!(
@@ -152,7 +157,8 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
 mod tests {
     use super::*;
 
-    fn runs(php: &SourcePhp, server: Value) -> (Vec<Option<String>>, Vec<String>) {
+    /// The version of each domain with the memory limit it takes along, and the codes named.
+    fn carried(php: &SourcePhp, server: Value) -> (Vec<(Value, Value)>, Vec<String>) {
         let domain = |name: &str, kind: &str, version: Option<&str>| json!({ "name": name, "kind": kind, "parent": if kind == "alias" { json!("inherits.example") } else { Value::Null }, "phpVersion": version });
         let mut read = ReadResult {
             plan: json!({
@@ -177,7 +183,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|d| d["phpVersion"].as_str().map(str::to_owned))
+            .map(|d| (d["phpVersion"].clone(), d["phpIni"]["memory_limit"].clone()))
             .collect();
         let codes = read
             .unmapped
@@ -185,6 +191,12 @@ mod tests {
             .map(|u| u["code"].as_str().unwrap().to_owned())
             .collect();
         (versions, codes)
+    }
+
+    fn runs(php: &SourcePhp, server: Value) -> (Vec<Option<String>>, Vec<String>) {
+        let (domains, codes) = carried(php, server);
+        let version = |(v, _): &(Value, Value)| v.as_str().map(str::to_owned);
+        (domains.iter().map(version).collect(), codes)
     }
 
     fn account(defaults: &str) -> SourcePhp {
@@ -222,7 +234,7 @@ mod tests {
                     Some("5.6")
                 ])
             );
-            assert_eq!(codes, ["php-selector-options"]);
+            assert_eq!(codes.len(), 0);
         }
         // `native` is the server's own version, also where the server chose one for everybody.
         let everybody = json!({ "default": "7.4", "selected": "7.2" });
@@ -248,6 +260,26 @@ mod tests {
         );
         // No choice: a site that names no version ran on the default of its server.
         assert_eq!(runs(&account(""), server), (versions(own), Vec::new()));
+    }
+
+    #[test]
+    fn the_settings_of_the_selector_go_with_the_sites_it_decides_for() {
+        let server = json!({ "default": "7.4", "selected": null });
+        let (domains, _) = carried(&account("[versions]\nphp = 5.6\n"), server.clone());
+        let limits: Vec<_> = domains.iter().map(|(_, limit)| limit.as_str()).collect();
+        assert_eq!(
+            limits,
+            [Some("256M"), Some("256M"), None, None, Some("256M")]
+        );
+        // The file of the version chosen sets nothing.
+        let (domains, _) = carried(&account("[versions]\nphp = 7.2\n"), server);
+        assert!(domains.iter().all(|(_, limit)| limit.is_null()));
+        assert_eq!(setting("; memory_limit = 1M"), None);
+        assert_eq!(setting("[php]"), None);
+        assert_eq!(
+            setting("date.timezone = \"Asia/Gaza\""),
+            Some(("date.timezone".to_owned(), "Asia/Gaza".to_owned()))
+        );
     }
 
     #[test]

@@ -169,9 +169,7 @@ impl ReadState {
             self.cgi_used = true;
         }
         let name = rel.rsplit('/').next().unwrap_or(rel);
-        if e.kind != Kind::File
-            || e.size > HTACCESS_CAP
-            || !matches!(name, ".htaccess" | "php.ini" | ".user.ini")
+        if e.kind != Kind::File || e.size > HTACCESS_CAP || !matches!(name, ".htaccess" | "php.ini")
         {
             return Ok(None);
         }
@@ -190,6 +188,7 @@ impl ReadState {
                     return Ok(Some(kept));
                 }
             }
+        // cPanel writes the same settings to the `.user.ini` beside it, which PHP reads here.
         } else if raw
             .split(|b| *b == b'\n')
             .any(|line| line.trim_ascii() == PHP.as_bytes())

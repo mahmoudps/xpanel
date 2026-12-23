@@ -6113,10 +6113,14 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             Item::File("cpmove-bob/homedir/public_html/.htaccess", rules),
             Item::File(
                 "cpmove-bob/homedir/public_html/.user.ini",
-                b"; cPanel-generated php ini directives, do not edit\n",
+                b"; cPanel-generated php ini directives, do not edit\nmemory_limit = 512M\n",
             ),
             Item::File(
                 "cpmove-bob/homedir/public_html/php.ini",
+                b"; cPanel-generated php ini directives, do not edit\nmemory_limit = 512M\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/own/php.ini",
                 b"memory_limit = 512M",
             ),
             Item::Dir("cpmove-bob/homedir/public_html/cgi-bin"),
@@ -6131,7 +6135,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             ".cpanel",
             ".trash",
             "public_html/.htaccess",
-            "public_html/.user.ini",
+            "public_html/php.ini",
             "public_html/cgi-bin",
             "cpanel.bob.example A",
             "_cpanel-dcv.bob.example TXT",
@@ -6154,8 +6158,10 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert_eq!(home[&format!("{group}/files/public_html/.htaccess")], rules);
         assert_eq!(home[&format!("{group}/files/.trash/item")], b"keep");
         assert_eq!(home[&format!("{group}/files/.cpanel/cache")], b"old");
-        assert!(!home.contains_key("public_html/.user.ini"));
-        assert_eq!(home["public_html/php.ini"], b"memory_limit = 512M");
+        assert!(!home.contains_key("public_html/php.ini"));
+        // The settings a site runs with stay where PHP reads them.
+        assert!(home["public_html/.user.ini"].ends_with(b"\nmemory_limit = 512M\n"));
+        assert_eq!(home["public_html/own/php.ini"], b"memory_limit = 512M");
         let records: Vec<Value> =
             serde_json::from_slice(&home[&format!("{group}/dns.json")]).unwrap();
         assert_eq!(records.len(), 4, "{records:?}");
@@ -6163,7 +6169,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert!(
             staged_home(
                 &data,
-                &[json!({"kind":"file","target":"public_html/php.ini"})],
+                &[json!({"kind":"file","target":"public_html/own/php.ini"})],
                 false
             )
             .is_err()

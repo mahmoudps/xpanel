@@ -477,8 +477,9 @@ inspected archive.
 
 The cPanel reader offers old service DNS records, domain validation TXT records and name servers tied to the old
 address. Website and ordinary mail addresses still move to the destination IP. It also offers `.cpanel`, `.cphorde`,
-`.softaculous`, `.cagefs`, `.trash`, an empty `public_html/cgi-bin`, PHP configuration with the MultiPHP generated
-marker and complete cPanel PHP handler blocks in `.htaccess`. Ambiguous markers, custom PHP files and CGI folders
+`.softaculous`, `.cagefs`, `.trash`, an empty `public_html/cgi-bin`, a `php.ini` with the MultiPHP generated
+marker and complete cPanel PHP handler blocks in `.htaccess`. The `.user.ini` MultiPHP writes beside that file holds
+the same settings (`memory_limit`, upload sizes) and stays, because PHP-FPM reads it here. Ambiguous markers, custom PHP files and CGI folders
 with content stay in place. As with other managed files, PHP configuration and handlers above 64 KiB stay unread.
 A source `.trash` kept by the operator receives a unique `.source-trash-*` directory so it cannot change the
 destination's own Trash metadata.
@@ -1139,7 +1140,10 @@ A version in neither list and not installed is not built for this system.
 A cPanel source has two places for the version. The PHP Selector of CloudLinux counts only for a domain whose
 MultiPHP version is the server's default or inherited, and never for PHP-FPM, `alt-phpXX` or the selector's `native`
 choice. An SSH fetch reads the server's default and the account's selector (`sourcePhp`) with the archive, and a sync
-keeps what the fetch read.
+keeps what the fetch read. The settings the account made in the selector for its version (`alt_phpXX.cfg`) become the
+PHP settings of the sites the selector decided for; one this server does not take is named
+(`php-setting-not-carried`). An uploaded archive that leaves the version unsure names them instead
+(`php-selector-options`).
 
 A source that names no version and a version missing here are different lines of the review (`php-version-unknown`
 against `php-version-installable` and `php-version-not-built`; `php-versions-unread` for the unread host), so a
