@@ -2299,7 +2299,6 @@
     "started": "Archive fetch started",
     "unknownResult": "Could not confirm the result. Check the import list before trying again.",
     "methods": {
-      "rsync": "Settings and databases with pkgacct, home via rsync",
       "tar": "Settings and databases with pkgacct, home via tar",
       "site": "Site files from public_html",
       "panel": "The source panel's own account backup",

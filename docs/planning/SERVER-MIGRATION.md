@@ -269,11 +269,9 @@ sections of section 7 came on 2026-12-20.
   another review. Only an approved plan without blockers creates queued records. Each archive still needs inspection
   and separate approval before an account is created here.
 - The queue takes the smallest known accounts first. It uses two slots only when both servers have at least four
-  CPUs and 8 GiB RAM, sizes are known, the source has space for two exports and this server has scratch space
-  for two rsync copies. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
+  CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
   Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval.
-  The review shows the required free space here (`stagingRequiredBytes`), including the reserve and any
-  shared rsync scratch space. It checks free space again at approval. A queued account can be removed before
+  The review shows the required free space here (`stagingRequiredBytes`), including the reserve. It checks free space again at approval. A queued account can be removed before
   its turn. A panel restart records unfinished fetches as failed.
 - WHM reports rounded usage. A missing, zero or unreadable account size stays unknown (`diskBytes: null`).
   For each unknown size the destination check counts 50 GiB before adding the margin. A batch with unknown sizes runs one account at a time if it fits. Select fewer
@@ -283,9 +281,9 @@ sections of section 7 came on 2026-12-20.
   usable size, review blocks with `databaseSize` because its uncompressed dump uses space on the source.
   Check its statistics or leave it out and review again. Unselected databases do not affect the calculation.
 - A cPanel account is `pkgacct --skiphomedir` for its settings and databases and a separate stream of its home, read
-  by root: `pkgacct` leaves out the files the account itself cannot read. If both hosts support rsync and the destination has
-  enough scratch space, a sandboxed per-job service receives the home over pinned SSH and streams its contents
-  into the archive. Otherwise the source streams the home with tar. The source must have space for settings and
+  by root: `pkgacct` leaves out the files the account itself cannot read. The source sends the home with tar, so the reader
+  sees every link, mode and special file as it is and names the ones it cannot keep; no second copy is made on either
+  server. A failed stream is reported with the last words of its command. The source must have space for settings and
   database dumps. The archive part is checked against the source's SHA-256. The whole archive goes
   through the upload reader and the restored files are compared individually.
 - With no detected panel, the source lists owners with UID 1000 to 65533 who own both `/home/<user>` and
@@ -522,7 +520,7 @@ into an xPanel server in place (section 15).
 | Source | Uploaded backup | Over pinned SSH (root) | Short of space on the source | Sync changes before cut-over | Without root |
 |---|---|---|---|---|---|
 | xPanel (linked node) | its own package | not needed: HTTPS with a grant | live transfer streams, nothing is staged on the source | live transfer | a grant is the access |
-| cPanel | `cpmove-<user>` or `backup-<date>_<user>` | `pkgacct` | `pkgacct --skiphomedir`, home by rsync or tar stream | home delta and fresh dumps | account sign-in (14.3) |
+| cPanel | `cpmove-<user>` or `backup-<date>_<user>` | `pkgacct` | `pkgacct --skiphomedir`, home by tar stream | home delta and fresh dumps | account sign-in (14.3) |
 | HestiaCP, Plesk | the panel's own account backup | the panel's own backup tool | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | CyberPanel | its own website backup | the stream, always: its own backup leaves much of a site behind (14.5) | the same stream | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | DirectAdmin | its own account backup | its own backup tool | none: upload a backup made elsewhere | none: a new import of a new backup | upload of a backup the user made |

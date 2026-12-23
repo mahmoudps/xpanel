@@ -601,9 +601,19 @@ pub async fn load_into_database(
     .await;
     let _ = std::fs::remove_file(&cnf);
     let cleanup = retire_definer(exec, &db, &target).await;
-    result?;
+    result.map_err(|e| load_error(&db, e))?;
     cleanup?;
     Ok(db)
+}
+
+/// Names the database, and leaves out the whole statement the client repeats before its error.
+fn load_error(db: &str, mut e: xpanel_core::XpanelError) -> xpanel_core::XpanelError {
+    let said = e
+        .message
+        .find("\nERROR ")
+        .map_or(e.message.as_str(), |i| &e.message[i + 1..]);
+    e.message = format!("{db}: {}", said.replace(char::is_control, " "));
+    e
 }
 
 /// Ends the definer's sign-in. It stays, locked, only while something in `db` runs as it.
@@ -635,6 +645,24 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::{ErrorCode, LinuxHostExecutor, table_results};
+
+    #[test]
+    fn a_failed_load_names_the_database_and_the_error_alone() {
+        let said = "loading failed: --------------\nCREATE TABLE `goods` (\n  KEY ((lower(`name`)))\n)\n--------------\n\nERROR 1064 (42000) at line 38: You have an error near '(lower(`name`))'\n at line 2";
+        let e = super::load_error(
+            "bob_shop",
+            super::xpanel_err(ErrorCode::PreconditionFailed, said),
+        );
+        assert_eq!(
+            e.message,
+            "bob_shop: ERROR 1064 (42000) at line 38: You have an error near '(lower(`name`))'  at line 2"
+        );
+        let other = super::xpanel_err(ErrorCode::PreconditionFailed, "reading failed: no file");
+        assert_eq!(
+            super::load_error("bob_shop", other).message,
+            "bob_shop: reading failed: no file"
+        );
+    }
 
     #[test]
     fn a_rename_drops_only_the_copy_that_no_account_s_state_holds() {

@@ -191,7 +191,6 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         blocking.insert("tools");
     }
     let mut largest_export = 0;
-    let mut largest_scratch = 0;
     let mut largest_packed = 0;
     for user in &selection.users {
         let row = rows
@@ -255,16 +254,6 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
                 export_bytes = packed;
                 "panel"
             }
-        } else if has("rsync")
-            && bytes.is_some_and(|size| {
-                size > 0
-                    && source["rsyncFreeBytes"].as_u64().is_some_and(|scratch| {
-                        scratch >= size.saturating_mul(2).saturating_add(RESERVE)
-                    })
-            })
-        {
-            largest_scratch = largest_scratch.max(bytes.unwrap_or_default());
-            "rsync"
         } else {
             "tar"
         };
@@ -277,7 +266,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         if row["suspended"] == true {
             warnings.insert("suspended");
         }
-        if matches!(method, "rsync" | "tar") {
+        if method == "tar" {
             warnings.insert("metadata");
             // The settings and dumps are not measured: at most the account, twice while packed.
             largest_packed = largest_packed.max(bytes.unwrap_or_default().saturating_mul(2));
@@ -292,10 +281,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     if largest_export > free.saturating_sub(RESERVE) {
         blocking.insert("sourceSpace");
     }
-    let mut required = total.saturating_add(total / 10).saturating_add(RESERVE);
-    if source["sharedScratch"] != false {
-        required = required.saturating_add(largest_scratch);
-    }
+    let required = total.saturating_add(total / 10).saturating_add(RESERVE);
     if source["stagingFreeBytes"]
         .as_u64()
         .is_none_or(|n| n < required)
@@ -309,21 +295,10 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             .then_with(|| a["user"].as_str().cmp(&b["user"].as_str()))
     });
     let (accounts, sources): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
-    // Never run two unknown exports together, or two copies the scratch space cannot hold.
-    let room = |space: &Value, needed: u64| space.as_u64().is_some_and(|n| n >= needed);
-    let two_copies = largest_scratch == 0
-        || room(
-            &source["rsyncFreeBytes"],
-            largest_scratch.saturating_mul(4).saturating_add(RESERVE),
-        ) && (source["sharedScratch"] == false
-            || room(
-                &source["stagingFreeBytes"],
-                required.saturating_add(largest_scratch),
-            ));
+    // Never run two unknown exports together.
     let workers = if sources.len() > 1
         && source["workers"] == 2
         && !warnings.contains("size")
-        && two_copies
         && largest_export.max(largest_packed).saturating_mul(2) <= free.saturating_sub(RESERVE)
     {
         2
@@ -357,32 +332,25 @@ mod tests {
     }
 
     fn inventory() -> Value {
-        json!({"source":{"panel":"cpanel","os":"Linux","freeBytes":10_000_000_000u64, "stagingFreeBytes":20_000_000_000u64, "rsyncFreeBytes":8_000_000_000u64,
-            "importLimit":50_000_000_000u64, "workers":2, "tools":["pkgacct","whmapi1","tar","gzip","rsync","nice","ionice","sha256sum"]},
+        json!({"source":{"panel":"cpanel","os":"Linux","freeBytes":10_000_000_000u64, "stagingFreeBytes":20_000_000_000u64,
+            "importLimit":50_000_000_000u64, "workers":2, "tools":["pkgacct","whmapi1","tar","gzip","nice","ionice","sha256sum"]},
             "accounts":[{"user":"bob","domain":"bob.test","diskBytes":1000},{"user":"dave","domain":"dave.test","diskBytes":2000}]})
     }
 
     #[test]
-    fn a_cpanel_home_streams_by_rsync_or_tar_by_the_scratch_space_here() {
+    fn two_known_cpanel_accounts_run_together_while_the_source_has_the_space() {
         let mut inventory = inventory();
         let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
         let small = plan(&inventory);
         assert_eq!(small.workers, 2);
         assert_eq!(small.view["accounts"][0]["user"], "bob");
-        assert_eq!(small.queue["sources"][0]["method"], "rsync");
-        inventory["accounts"][1]["diskBytes"] = json!(2_000_000_000);
-        let streamed = plan(&inventory);
-        assert_eq!(streamed.workers, 1);
-        assert_eq!(streamed.queue["sources"][1]["method"], "rsync");
-        assert!(streamed.confirm(&small.view["digest"]).is_err());
+        assert_eq!(small.queue["sources"][0]["method"], "tar");
+        inventory["accounts"][1]["diskBytes"] = json!(3_000_000_000u64);
+        let large = plan(&inventory);
+        assert_eq!(large.workers, 1);
+        assert!(large.confirm(&small.view["digest"]).is_err());
         inventory["source"]["stagingFreeBytes"] = json!(3_000_000_000u64);
         assert_eq!(plan(&inventory).view["blocking"], json!(["stagingSpace"]));
-        inventory["source"]["sharedScratch"] = json!(false);
-        assert_eq!(plan(&inventory).view["blocking"], json!([]));
-        inventory["source"]["rsyncFreeBytes"] = Value::Null;
-        assert_eq!(plan(&inventory).queue["sources"][1]["method"], "tar");
-        inventory["source"]["freeBytes"] = json!(RESERVE + 1);
-        assert_eq!(plan(&inventory).queue["sources"][0]["method"], "tar");
     }
 
     #[test]
@@ -390,7 +358,6 @@ mod tests {
         let mut inventory = inventory();
         let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
         let limit = 1u64 << 30;
-        inventory["source"]["rsyncFreeBytes"] = Value::Null;
         inventory["source"]["importLimit"] = json!(limit);
         inventory["accounts"][1]["diskBytes"] = Value::Null;
         let required = limit + 1000 + (limit + 1000) / 10 + RESERVE;

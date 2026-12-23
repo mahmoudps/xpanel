@@ -5,7 +5,6 @@ use super::*;
 
 pub(super) enum Method<'a> {
     Tar,
-    Rsync,
     Site {
         uid: u32,
         domain: &'a str,
@@ -118,7 +117,6 @@ impl<'a> Method<'a> {
             }
             // A final sync always sends the delta, whichever way the account came.
             _ if sync => Ok(Self::Tar),
-            Some("rsync") => Ok(Self::Rsync),
             Some("tar") => Ok(Self::Tar),
             _ => Err(invalid("the transfer method is invalid")),
         }
@@ -509,17 +507,6 @@ tar --create --gzip --one-file-system --numeric-owner "${options[@]}" "--directo
 main "$@" </dev/null
 "#;
 
-// Receive in a per-job service, never in the account's live home. The private temporary
-// tree vanishes with the service. Only its tar stream enters the import reader.
-const RECEIVE: &str = r#"
-set -eu
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
-dir=$(mktemp -d /var/tmp/transfer.XXXXXXXX)
-transport="/usr/bin/ssh -F /dev/null -i $CREDENTIALS_DIRECTORY/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CREDENTIALS_DIRECTORY/hosts -o ConnectTimeout=20 -p $1"
-/usr/bin/rsync --recursive --times --links --safe-links --one-file-system --perms --chmod=Du+rwx,Fu+r --no-owner --no-group --no-devices --no-specials --protect-args --timeout=300 --rsync-path="/usr/bin/nice -n 19 /usr/bin/ionice -c 3 /usr/bin/rsync" -e "$transport" -- "root@$2:$3/" "$dir/" </dev/null >/dev/null
-exec /usr/bin/tar --create --gzip --one-file-system --numeric-owner --directory="$dir" "--transform=s,^\\.,cpmove-$4/homedir,rh" -- .
-"#;
-
 pub(super) fn home_command(
     method: &Method<'_>,
     source: &Source,
@@ -527,39 +514,7 @@ pub(super) fn home_command(
     home: &str,
     user: &str,
     changed_since: Option<u64>,
-) -> (Vec<String>, Option<&'static str>) {
-    if matches!(method, Method::Rsync) {
-        let argv = [
-            "/usr/bin/systemd-run",
-            "--quiet",
-            "--wait",
-            "--pipe",
-            "--collect",
-            "--property=DynamicUser=yes",
-            "--property=PrivateTmp=yes",
-            "--property=ProtectHome=yes",
-            "--property=ProtectSystem=strict",
-            "--property=PrivateDevices=yes",
-            "--property=NoNewPrivileges=yes",
-            "--property=RuntimeMaxSec=7200",
-            "--property=UMask=0077",
-            "--property=Nice=19",
-            "--property=IOSchedulingClass=idle",
-            &format!("--property=LoadCredential=key:{TRANSFER_SSH_KEY}"),
-            &format!("--property=LoadCredential=hosts:{}", known_hosts.display()),
-            "--",
-            "/bin/sh",
-            "-s",
-            "--",
-            &source.port.to_string(),
-            &source.host,
-            home,
-            user,
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        return (argv, Some(RECEIVE));
-    }
+) -> Vec<String> {
     let mut remote = vec![NICE, "-n", "19", IONICE, "-c", "3"];
     let (parent, base, mapped) = if matches!(method, Method::Site { .. }) {
         remote.extend(["/usr/sbin/runuser", "-u", user, "--"]);
@@ -584,7 +539,7 @@ pub(super) fn home_command(
     let transform = format!("'--transform=s,^{base},{mapped},rh'");
     let directory = format!("--directory={parent}");
     remote.extend([directory.as_str(), transform.as_str(), "--", base]);
-    (ssh_argv(source, known_hosts, &remote), None)
+    ssh_argv(source, known_hosts, &remote)
 }
 
 #[cfg(test)]
@@ -783,20 +738,21 @@ mod tests {
         };
         assert!(package_command("bob", "/root/path").contains(&"--skiphomedir"));
         let known = Path::new("/root/pin");
-        let (argv, script) = home_command(&Method::Rsync, &source, known, "/home/bob", "bob", None);
-        assert!(argv.contains(&"--property=DynamicUser=yes".to_owned()));
-        assert!(script.unwrap().contains("StrictHostKeyChecking=yes"));
-        let body = json!({"method":"rsync"});
+        let body = json!({"method":"tar"});
+        let whole = Method::parse("bob", &body, false).unwrap();
+        let argv = home_command(&whole, &source, known, "/home/bob", "bob", None);
+        assert!(argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
+        assert!(!argv.join(" ").contains("--newer-mtime"));
+        assert!(Method::parse("bob", &json!({"method":"rsync"}), false).is_err());
         let sync = Method::parse("bob", &body, true).unwrap();
-        let (argv, script) = home_command(&sync, &source, known, "/home/bob", "bob", Some(145));
-        assert!(script.is_none());
+        let argv = home_command(&sync, &source, known, "/home/bob", "bob", Some(145));
         assert!(argv.contains(&"--newer-mtime=@145".to_owned()));
         let site = Method::Site {
             uid: 1002,
             domain: "bob.example.test",
             databases: vec![],
         };
-        let (argv, _) = home_command(&site, &source, known, "/home/bob", "bob", None);
+        let argv = home_command(&site, &source, known, "/home/bob", "bob", None);
         assert!(argv.ends_with(&["--".to_owned(), "public_html".to_owned()]));
         assert!(argv.join(" ").contains("/usr/sbin/runuser -u bob --"));
     }

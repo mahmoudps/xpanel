@@ -24,7 +24,7 @@ awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print "os\t"$2;exit}' /etc/os-release |
 df -PB1 /root | awk 'NR==2 {print "free\t"$4}'
 printf 'cpu\t%s\n' "$(nproc)"
 awk '/^MemTotal:/ {print "memory\t"$2}' /proc/meminfo
-for tool in /usr/local/cpanel/scripts/pkgacct /usr/local/cpanel/bin/whmapi1 /usr/bin/rsync /usr/bin/tar /usr/bin/gzip /usr/bin/sha256sum /usr/bin/nice /usr/bin/ionice /usr/sbin/runuser /usr/bin/mariadb-dump /usr/bin/mysqldump; do
+for tool in /usr/local/cpanel/scripts/pkgacct /usr/local/cpanel/bin/whmapi1 /usr/bin/tar /usr/bin/gzip /usr/bin/sha256sum /usr/bin/nice /usr/bin/ionice /usr/sbin/runuser /usr/bin/mariadb-dump /usr/bin/mysqldump; do
     if [ -x "$tool" ]; then printf 'tool\t%s\n' "${tool##*/}"; fi
 done
 if [ "$panel" = linux ]; then
@@ -272,7 +272,6 @@ fn parse_probe(text: &str) -> Result<Value> {
                     *tool,
                     "pkgacct"
                         | "whmapi1"
-                        | "rsync"
                         | "tar"
                         | "gzip"
                         | "sha256sum"
@@ -414,19 +413,8 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         .as_u64()
         .unwrap_or(1)
         .min(capacity(cpus, memory));
-    let scratch = ["/usr/bin/rsync", "/usr/bin/systemd-run", TAR, SSH]
-        .iter()
-        .all(|p| Path::new(p).is_file())
-        .then(|| free_bytes(Path::new("/var/tmp")))
-        .flatten();
-    use std::os::unix::fs::MetadataExt;
-    let shared = std::fs::metadata("/var/tmp")
-        .and_then(|tmp| std::fs::metadata(state_root).map(|state| tmp.dev() == state.dev()))
-        .unwrap_or(true);
-    inventory["source"]["sharedScratch"] = json!(shared);
     inventory["source"]["workers"] = json!(workers);
     inventory["source"]["stagingFreeBytes"] = json!(free_bytes(state_root));
-    inventory["source"]["rsyncFreeBytes"] = json!(scratch);
     inventory["source"]["importLimit"] = json!(MAX_TOTAL_BYTES);
     Ok(inventory)
 }

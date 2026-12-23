@@ -1404,7 +1404,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       const { imports } = await apiGet<{ imports: readonly AccountReport[] }>(`/api/transfers/cpanel-imports/report${row ? `?id=${row.id}` : ''}`)
       downloadTextFile(
         transferReport(locale, imports, window.location.hostname, new Date()),
-        `transfer-report${row?.targetUsername ? `-${row.targetUsername}` : ''}.html`,
+        `transfer-report${row && imports[0]?.username ? `-${imports[0].username}` : ''}.html`,
         'text/html;charset=utf-8',
       )
     } catch (e) {

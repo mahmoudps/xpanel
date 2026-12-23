@@ -87912,6 +87912,9 @@
                                 "message": {
                                   "type": "string"
                                 },
+                                "missing": {
+                                  "type": "boolean"
+                                },
                                 "path": {
                                   "type": [
                                     "string",
@@ -88073,7 +88076,6 @@
                             "examples": [
                               "panel",
                               "panelStream",
-                              "rsync",
                               "site",
                               "tar"
                             ],

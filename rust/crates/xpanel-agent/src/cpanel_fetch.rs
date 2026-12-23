@@ -941,7 +941,7 @@ async fn copy_archive(
     let part = target_dir.join(format!("{id}.part"));
     let _guard = Removed(part.clone());
     job_progress::phase("copying");
-    let (mut child, stdout) = spawn_stream(
+    let (mut child, stdout, said) = spawn_stream(
         &ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]),
         false,
     )?;
@@ -958,7 +958,10 @@ async fn copy_archive(
     })?;
     copied.0?;
     if !copied.1.is_ok_and(|s| s.success()) {
-        return Err(fetch_failed("copying the archive", ""));
+        return Err(fetch_failed(
+            "copying the archive",
+            &said.await.unwrap_or_default(),
+        ));
     }
 
     if matches!(method, Method::Panel { .. }) {
@@ -967,16 +970,9 @@ async fn copy_archive(
     }
     // A second gzip part always names the files the way the account reader expects.
     job_progress::phase("home");
-    let (argv, script) =
-        export::home_command(method, source, known_hosts, &home, user, changed_since);
-    let (mut child, stdout) = spawn_stream(&argv, script.is_some())?;
+    let argv = export::home_command(method, source, known_hosts, &home, user, changed_since);
+    let (mut child, stdout, said) = spawn_stream(&argv, false)?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
-        if let (Some(script), Some(mut input)) = (script, child.stdin.take()) {
-            use tokio::io::AsyncWriteExt as _;
-            if let Err(e) = input.write_all(script.as_bytes()).await {
-                return (Err(io_err(e)), child.wait().await);
-            }
-        }
         let added = append_stream(stdout, &part, crate::cpanel_import::room(&part)).await;
         (added, child.wait().await)
     })
@@ -989,12 +985,11 @@ async fn copy_archive(
     })?;
     let added = streamed.0?;
     // tar exits 1 when a file changed while it was read: the copy is still whole.
-    if !streamed
-        .1
-        .is_ok_and(|s| s.success() || (script.is_none() && s.code() == Some(1)))
-        || added == 0
-    {
-        return Err(fetch_failed("copying the account home", ""));
+    if !streamed.1.is_ok_and(|s| s.success() || s.code() == Some(1)) || added == 0 {
+        return Err(fetch_failed(
+            "copying the account home",
+            &said.await.unwrap_or_default(),
+        ));
     }
     let (bytes, whole) = read_back(&part).await?;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
@@ -1020,7 +1015,7 @@ async fn store_script_output(
         .open(part)
         .map_err(io_err)?;
     job_progress::phase("copying");
-    let (mut child, stdout) = spawn_stream(&ssh_argv(source, known_hosts, words), true)?;
+    let (mut child, stdout, _) = spawn_stream(&ssh_argv(source, known_hosts, words), true)?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         if let Some(mut input) = child.stdin.take() {
             use tokio::io::AsyncWriteExt as _;
@@ -1055,10 +1050,14 @@ async fn store_script_output(
     read_back(part).await
 }
 
-fn spawn_stream(
-    argv: &[String],
-    script: bool,
-) -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
+/// The command, its output, and the end of what it says about itself once it is over.
+type Stream = (
+    tokio::process::Child,
+    tokio::process::ChildStdout,
+    tokio::task::JoinHandle<String>,
+);
+
+fn spawn_stream(argv: &[String], script: bool) -> Result<Stream> {
     LinuxHostExecutor::validate_argv(argv)?;
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
@@ -1071,15 +1070,28 @@ fn spawn_stream(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "ssh has no output"))?;
-    Ok((child, stdout))
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "ssh has no output",
+        ));
+    };
+    Ok((child, stdout, tokio::spawn(last_words(stderr))))
+}
+
+/// The last 300 bytes of `from`, which is read to its end so that the writer never waits.
+async fn last_words(mut from: impl tokio::io::AsyncRead + Unpin) -> String {
+    use tokio::io::AsyncReadExt as _;
+    let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
+    while let Ok(n @ 1..) = from.read(&mut buf).await {
+        kept.extend_from_slice(&buf[..n]);
+        kept.drain(..kept.len().saturating_sub(300));
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 /// The home folder in a `getent passwd` line, when it is a plain absolute path. Its parts go

@@ -40,7 +40,7 @@ it('shows an account only when the reply names its lists and one of the two meth
     mailboxes: null, diskUsedBytes: null, quotaFreeBytes: null,
   }
   expect(completeInventory({ account, method: 'stream' })).toBe(true)
-  expect(completeInventory({ account, method: 'rsync' } as unknown as AccountInventory)).toBe(false)
+  expect(completeInventory({ account, method: 'tar' } as unknown as AccountInventory)).toBe(false)
   expect(completeInventory({ account: { ...account, databases: null }, method: 'backup' } as unknown as AccountInventory)).toBe(false)
   expect(completeInventory({ method: 'backup' } as unknown as AccountInventory)).toBe(false)
 })

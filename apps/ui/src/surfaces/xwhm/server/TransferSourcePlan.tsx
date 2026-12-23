@@ -38,7 +38,7 @@ export interface SourceInventory {
 
 interface PlannedAccount extends Omit<SourceAccount, 'databases'> {
   readonly databases: readonly string[] | null
-  readonly method: 'rsync' | 'tar' | 'site' | 'panel' | 'panelStream'
+  readonly method: 'tar' | 'site' | 'panel' | 'panelStream'
 }
 
 interface TransferReview {
@@ -164,7 +164,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
   reviewColumns.push({
     id: 'method', header: t('xwhmServer.sourcePlan.method'), mobileRole: 'secondary',
     cell: row => <div className="grid gap-1">
-      <span><IsolatedText text={t(`xwhmServer.sourcePlan.methods.${row.method}`)} tokens={['pkgacct', 'rsync', 'tar', 'public_html']} /></span>
+      <span><IsolatedText text={t(`xwhmServer.sourcePlan.methods.${row.method}`)} tokens={['pkgacct', 'tar', 'public_html']} /></span>
       {row.databases && (row.databases.length ? row.databases.map(db => <Bdi key={db}>{db}</Bdi>) : t('xwhmServer.sourcePlan.filesOnly'))}
     </div>,
   })
