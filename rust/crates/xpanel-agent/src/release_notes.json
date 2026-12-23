@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.1.251",
+    "notes": [
+      "A new server installed with the one-line command opens its panel. The command left a lock only root could read, and the panel stayed closed behind it.",
+      "The installer asks for the name the panel answers on before it changes the server, always starts the panel, and says how to add the certificate later when it was not issued."
+    ]
+  },
+  {
     "version": "0.1.250",
     "notes": [
       "The installer, the software center, PHP versions and database changes wait up to ten minutes for another package job, as a new server's own first update, and say which one, instead of failing at once.",
