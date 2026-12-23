@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -225,6 +225,12 @@ impl Fixture {
     fn simulate(&self, argv: &[String], input: &str) -> Output {
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
         match args.as_slice() {
+            // A write-protected folder stands in for `chattr +i`, which only root can set.
+            ["chattr", "-R", "-f", "-i", "-a", path] => {
+                fs::set_permissions(self.path(Path::new(path)), Permissions::from_mode(0o755))
+                    .unwrap();
+                ok(String::new())
+            }
             // The moved database's tables lie in its new name until the rollback renames them.
             [_, _, "--batch", "--skip-column-names"]
                 if input.starts_with("SELECT 'schema', SCHEMA_NAME") =>
@@ -2225,6 +2231,23 @@ fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
         .filter(|c| c[0] == "userdel")
         .collect();
     assert_eq!(removed, [["userdel", "bob_docs"], ["userdel", "_imunify"]]);
+}
+
+/// cPanel sets `chattr +a` on its logs, and root cannot remove such a file either.
+#[test]
+fn cleanup_removes_what_the_old_panel_protected() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    let folder = host.root.join(quarantine(&id, "usr/local/cpanel"));
+    let run_folder = host.root.join(format!("{}/{id}", &QUARANTINE_BASE[1..]));
+    let file = run_folder.join("protected.log");
+    assert!(folder.exists());
+    fs::write(&file, "line\n").unwrap();
+    fs::set_permissions(&run_folder, Permissions::from_mode(0o555)).unwrap();
+    cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
+    assert_eq!(state(&host, &id), RunState::Cleaned);
+    assert!(!run_folder.exists());
 }
 
 /// A bind mount shows the home's own files on the home's own filesystem: removing the folder it

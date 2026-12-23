@@ -7,6 +7,7 @@
 //! before any is made; the final checks decide whether the run is `cleaned`.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -419,27 +420,39 @@ fn mount_below(host: &dyn Host, real: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// Removes a file, or a folder with all it holds.
 fn remove_tree(host: &dyn Host, path: &Path) -> Result<()> {
     let real = host.path(path);
     let Ok(meta) = fs::symlink_metadata(&real) else {
         return Ok(());
     };
-    if !meta.is_dir() {
-        return fs::remove_file(&real).map_err(LifecycleError::io_with(format!(
-            "remove {}",
-            path.display()
-        )));
-    }
-    if mount_below(host, &real)?.is_some() {
+    if meta.is_dir() && mount_below(host, &real)?.is_some() {
         return Err(LifecycleError::prerequisite(
             "INPLACE_MOUNT_BELOW",
             format!("something is mounted below {}", path.display()),
         ));
     }
-    fs::remove_dir_all(&real).map_err(LifecycleError::io_with(format!(
-        "remove {}",
-        path.display()
-    )))
+    let gone = || {
+        if meta.is_dir() {
+            fs::remove_dir_all(&real)
+        } else {
+            fs::remove_file(&real)
+        }
+    };
+    gone()
+        .or_else(|e| {
+            if e.kind() != ErrorKind::PermissionDenied {
+                return Err(e);
+            }
+            // Root is refused only by `chattr +i` or `+a`, which cPanel sets on its logs.
+            let name = real.to_string_lossy();
+            let _ = run(host, &["chattr", "-R", "-f", "-i", "-a", name.as_ref()]);
+            gone()
+        })
+        .map_err(LifecycleError::io_with(format!(
+            "remove {}",
+            path.display()
+        )))
 }
 
 /// Takes the lines that hold the mark out of a crontab, keeping its mode and owner.
