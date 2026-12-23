@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use xpanel_core::Result;
 use xpanel_state::GenerationStatus;
+use xpanel_state::types::GenerationIdentity;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -399,5 +400,38 @@ pub fn list_generations(db: &Db, limit: Option<usize>) -> Result<Vec<ConfigGener
             out.push(r.map_db()?);
         }
         Ok(out)
+    })
+}
+
+/// Every generation, for the retention rule.
+pub fn generation_identities(db: &Db) -> Result<Vec<GenerationIdentity>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT id, status, checksum FROM config_generations")
+            .map_db()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(GenerationIdentity {
+                    id: row.get::<_, i64>(0)? as u64,
+                    status: parse_status(&row.get::<_, String>(1)?),
+                    checksum: row.get(2)?,
+                })
+            })
+            .map_db()?;
+        rows.collect::<rusqlite::Result<_>>().map_db()
+    })
+}
+
+/// Takes generations off the list, never the active one. Their ids are not used again
+/// (`AUTOINCREMENT`).
+pub fn remove_generations(db: &Db, ids: &[u64]) -> Result<()> {
+    db.transaction(|tx| {
+        let mut stmt = tx
+            .prepare("DELETE FROM config_generations WHERE id = ?1 AND status <> 'active'")
+            .map_db()?;
+        for id in ids {
+            stmt.execute(params![*id as i64]).map_db()?;
+        }
+        Ok(())
     })
 }

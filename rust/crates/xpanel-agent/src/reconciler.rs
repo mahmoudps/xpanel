@@ -3,6 +3,7 @@
 
 use crate::Reconciler;
 use crate::crypto_util::{base64url_encode, sha256_hex};
+use crate::db_adapter::run_blocking;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{ConfigTestSpec, HostAction, LinuxHostExecutor};
 use crate::ports::{
@@ -276,15 +277,25 @@ impl ReconcilerJournal {
 
     pub fn save_journal(&self, record: &mut ReconcileJournalRecord) -> Result<()> {
         record.updated_at = now_iso_utc();
+        let ended = matches!(
+            record.phase.as_str(),
+            "committed" | "rolled_back" | "failed"
+        );
+        if ended {
+            // What undoes a generation is of no use after its end, and it is the previous
+            // generation's: the files of an account this one removed would stay in it.
+            record.previous_manifest = None;
+            record.diff = ManifestDiff::default();
+            record.previous_files_backup.clear();
+            record.removed_file_paths.clear();
+            record.stopped_obsolete_units.clear();
+        }
         atomic_write_json(
             &self.history_journal_path(record.generation_id),
             record,
             0o600,
         )?;
-        if matches!(
-            record.phase.as_str(),
-            "committed" | "rolled_back" | "failed"
-        ) {
+        if ended {
             let _ = fs::remove_file(self.active_journal_path());
         } else {
             atomic_write_json(&self.active_journal_path(), record, 0o600)?;
@@ -1460,6 +1471,8 @@ impl HostReconciler {
             repaired_drift_count = drift.items.len();
         }
 
+        // A change that fails leaves its generation too, however often it is tried.
+        self.apply_retention().await;
         let pending_gen = self.db.create_generation(&files_checksum, actor).await?;
         self.emit_stage(
             pending_gen.id,
@@ -1961,6 +1974,49 @@ impl HostReconciler {
             tracing::warn!(error = %e.message, "the disk limits were not applied");
         }
         self.release_verified_ips().await;
+        self.apply_retention().await;
+    }
+
+    /// Removes the old generations. A failure never fails the change it follows: the next one
+    /// tries again.
+    async fn apply_retention(&self) {
+        match self.remove_old_generations().await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(generations = removed, "removed old generations"),
+            Err(e) => {
+                tracing::warn!(error = %e.message, "old generations were not all removed")
+            }
+        }
+    }
+
+    /// Removes the generations [`xpanel_state::kept_generations`] leaves out: from the list
+    /// first, so one a crash leaves half on the disk is already gone for every reader.
+    async fn remove_old_generations(&self) -> Result<usize> {
+        let listed = self.db.generation_identities().await?;
+        let root = self.store.root_dir().to_path_buf();
+        let (listed, kept) = run_blocking(move || {
+            let kept = xpanel_state::kept_generations(&root, &listed)?;
+            Ok((listed, kept))
+        })
+        .await?;
+        let Some(kept) = kept else {
+            return Ok(0);
+        };
+        let mut old: Vec<u64> = listed.iter().map(|g| g.id).collect();
+        old.retain(|id| kept.is_old(*id));
+        if !old.is_empty() {
+            self.db.remove_generations(old).await?;
+        }
+        let root = self.store.root_dir().to_path_buf();
+        run_blocking(move || {
+            let removed = xpanel_state::remove_old_generation_files(&root, &kept)?;
+            if !kept.settled_accounts.is_empty() {
+                xpanel_state::StateStore::from_root(&root)
+                    .forget_removed_accounts(&kept.settled_accounts)?;
+            }
+            Ok(removed)
+        })
+        .await
     }
 
     async fn release_verified_ips(&self) {
@@ -2383,12 +2439,12 @@ impl HostReconciler {
         ) {
             self.db.mark_failed(gen_id, &reason).await?;
         }
+        let checked_files = record.previous_files_backup.len();
         record.pre_actions_need_verification = false;
         record.phase = "failed".to_string();
         record.error = Some(reason);
         self.journal.save_journal(&mut record)?;
         self.journal.cleanup_staging_dir(gen_id);
-        let checked_files = record.previous_files_backup.len();
         let mut detail = BTreeMap::new();
         detail.insert("generationId".into(), serde_json::json!(gen_id));
         detail.insert(
@@ -2426,10 +2482,12 @@ impl HostReconciler {
         let pending_journal = self.journal.read_active_journal()?.is_some();
         let mut eligible = Vec::new();
         if let Some(ref act) = active {
-            for candidate_id in (1..act.id).rev().take(10) {
-                if let Ok(Some(gen_rec)) = self.db.get_generation(candidate_id).await
-                    && self.store.read_generation_snapshot(candidate_id)?.is_some()
-                {
+            let listed = self
+                .db
+                .list_generations(2 * xpanel_state::generation::KEPT_GENERATIONS)
+                .await?;
+            for gen_rec in listed.into_iter().filter(|g| g.id < act.id).take(10) {
+                if self.store.read_generation_snapshot(gen_rec.id)?.is_some() {
                     eligible.push(serde_json::json!({
                         "generationId": gen_rec.id,
                         "checksum": gen_rec.checksum,
@@ -2452,6 +2510,13 @@ impl HostReconciler {
         actor: &str,
         expected_revision: Option<u64>,
     ) -> Result<ReconcileOutcome> {
+        if self.db.get_generation(gen_id).await?.is_none() {
+            return Err(xpanel_err_detail(
+                ErrorCode::NotFound,
+                format!("generation {gen_id} is no longer kept and cannot be restored"),
+                &[("stateChanged", serde_json::json!(false))],
+            ));
+        }
         self.store.rollback_generation(
             &gen_id.to_string(),
             &xpanel_state::MutationOptions {
@@ -5606,6 +5671,8 @@ mod recovery_tests {
             .unwrap()
             .unwrap();
         assert_eq!(history.phase, "rolled_back");
+        // The files it backed up served the rollback; they are not kept for later.
+        assert!(history.previous_files_backup.is_empty());
         assert_eq!(fx.status(fx.candidate).await, GenerationStatus::RolledBack);
         assert_eq!(fx.status(fx.active).await, GenerationStatus::Active);
         let audit = fx.audit_detail("reconcile.recovered");
@@ -5753,5 +5820,123 @@ mod recovery_tests {
             fx.audit_detail("reconcile.attention_resolved")["preActionsAttestedByOperator"],
             true
         );
+    }
+
+    impl Fixture {
+        /// Takes generations up to `last` live one after another, each stored whole, with
+        /// `accounts` in the snapshots.
+        async fn live_until(&self, last: u64, accounts: &[&str]) {
+            let snapshot = serde_json::json!({
+                "accounts": accounts.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>(),
+            });
+            let folder = self.dir.join("state/generations");
+            fs::create_dir_all(folder.join("manifests")).unwrap();
+            fs::create_dir_all(folder.join("journal")).unwrap();
+            loop {
+                let id = self
+                    .rec
+                    .db
+                    .create_generation(&"c".repeat(64), "root")
+                    .await
+                    .unwrap()
+                    .id;
+                self.rec.db.mark_tested(id).await.unwrap();
+                self.rec.db.activate_generation(id).await.unwrap();
+                fs::write(folder.join(format!("{id}.json")), snapshot.to_string()).unwrap();
+                for dir in ["manifests", "journal"] {
+                    fs::write(folder.join(format!("{dir}/gen-{id}.json")), "{}").unwrap();
+                }
+                if id == last {
+                    return;
+                }
+            }
+        }
+
+        async fn listed(&self) -> Vec<u64> {
+            let mut ids: Vec<u64> = self
+                .rec
+                .db
+                .generation_identities()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        }
+
+        fn stored(&self) -> Vec<u64> {
+            xpanel_state::list_generation_ids(&self.dir.join("state")).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_pass_over_hundreds_of_generations_keeps_the_newest_and_the_ids_go_on() {
+        let fx = Fixture::new(true).await;
+        fx.live_until(448, &[]).await;
+        assert_eq!(fx.stored().len(), 446);
+        fx.rec.apply_retention().await;
+        let newest: Vec<u64> = (399..=448).collect();
+        assert_eq!(fx.listed().await, newest);
+        assert_eq!(fx.stored(), newest);
+
+        let gone = fx
+            .rec
+            .rollback_to_generation(200, "root", None)
+            .await
+            .unwrap_err();
+        assert_eq!(gone.code, ErrorCode::NotFound);
+        assert_eq!(
+            gone.message,
+            "generation 200 is no longer kept and cannot be restored"
+        );
+        assert_eq!(gone.detail["stateChanged"], false);
+
+        // Even with the newest one off the list, its id is not given again.
+        for expected in [449, 450] {
+            let next = fx.rec.db.create_generation(&"d".repeat(64), "root").await;
+            assert_eq!(next.unwrap().id, expected);
+            fx.rec.db.remove_generations(vec![expected]).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_fails_leaves_the_change_alone_and_is_done_later() {
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fixture::new(true).await;
+        fx.live_until(60, &[]).await;
+        let folder = fx.dir.join("state/generations");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        fx.rec.apply_retention().await;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        // Off the list, so no reader sees one whose manifest is gone already.
+        assert_eq!(fx.listed().await, (11..=60).collect::<Vec<_>>());
+        assert_eq!(fx.stored().len(), 58);
+        assert_eq!(fx.status(60).await, GenerationStatus::Active);
+        fx.rec.apply_retention().await;
+        assert_eq!(fx.stored(), (11..=60).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_account_leaves_the_list_and_the_disk_once_a_generation_without_it_is_live() {
+        let fx = Fixture::new(true).await;
+        fx.live_until(4, &["bob"]).await;
+        fx.live_until(7, &["bob", "alice"]).await;
+        let record = fx
+            .dir
+            .join("state")
+            .join(xpanel_state::paths::REMOVED_ACCOUNTS_FILE);
+        fs::write(&record, r#"["alice"]"#).unwrap();
+        fx.rec.apply_retention().await;
+        assert_eq!(fx.stored(), [3, 4, 5, 6, 7]);
+        fx.live_until(8, &["bob"]).await;
+        fx.rec.apply_retention().await;
+        assert_eq!(fx.stored(), [3, 4, 8]);
+        assert_eq!(fx.listed().await, [3, 4, 8]);
+        assert_eq!(fs::read_to_string(&record).unwrap().trim(), "[]");
     }
 }

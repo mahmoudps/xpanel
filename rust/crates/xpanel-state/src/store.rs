@@ -21,7 +21,7 @@ use crate::atomic::{
 use crate::generation::{
     detect_config_drift, list_generation_ids, parse_generation_id, read_applied_generation,
     read_drift_report, read_generation_manifest, read_validated_generation_snapshot,
-    record_applied_generation, restore_snapshot_with_lock, save_drift_report,
+    record_applied_generation, removed_accounts, restore_snapshot_with_lock, save_drift_report,
     save_generation_manifest, save_generation_snapshot,
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
@@ -2463,19 +2463,39 @@ impl StateStore {
         collect_rel_files_in_dir(&self.config.root, &acc_dir, &mut backup)?;
 
         // The account folder holds everything the account owns: its zones, certificates,
-        // settings and the preferences of its sign-ins go with it.
+        // settings and the preferences of its sign-ins go with it. The generations that still
+        // hold the account go by its id once a generation without it is live.
+        backup.push(crate::paths::REMOVED_ACCOUNTS_FILE.to_owned());
         self.run_locked_mutation_value(op, opts, |lease| {
+            let mut removed = removed_accounts(&self.config.root)?;
+            removed.insert(acc.id.clone());
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent(op, Vec::new(), &backup_refs)?;
-            if acc_dir.exists()
-                && let Err(err) = lease.remove_state_path(&acc_dir)
-            {
+            let done = self
+                .path_for(crate::paths::REMOVED_ACCOUNTS_FILE)
+                .and_then(|path| lease.write_state_json(&path, &removed, 0o600))
+                .and_then(|()| lease.remove_state_path(&acc_dir));
+            if let Err(err) = done {
                 let _ = lease.rollback_intent();
                 return Err(err);
             }
             Ok(())
         })?;
         Ok(())
+    }
+
+    /// Drops deleted accounts no stored generation holds any more from the record of them.
+    pub fn forget_removed_accounts(&self, settled: &BTreeSet<Id>) -> Result<()> {
+        let mut lease = self.lock.acquire()?;
+        let mut removed = removed_accounts(&self.config.root)?;
+        removed.retain(|id| !settled.contains(id));
+        crate::lock::write_setting_under(
+            &mut lease,
+            crate::paths::REMOVED_ACCOUNTS_FILE,
+            &removed,
+            0o600,
+        )?;
+        lease.release()
     }
 
     // -----------------------------------------------------------------------

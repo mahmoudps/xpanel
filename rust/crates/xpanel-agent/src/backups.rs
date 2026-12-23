@@ -1070,6 +1070,9 @@ pub async fn create_panel_backup(
             format!("--file={target_str}"),
             format!("--directory={state_str}"),
             "--exclude=./.lock".to_string(),
+            // Generations are this host's own history, listed in its control database. Old ones
+            // are removed at any time, which would fail the archive.
+            "--exclude=./generations".to_string(),
             "--".to_string(),
             ".".to_string(),
         ])
@@ -1247,7 +1250,14 @@ pub async fn restore_panel_snapshot(
         ));
     }
 
-    let never_restored: BTreeSet<&str> = [".lock", "authority.json", "control.db"].into();
+    let never_restored: BTreeSet<&str> = [
+        ".lock",
+        "authority.json",
+        "control.db",
+        "generations",
+        xpanel_state::paths::REMOVED_ACCOUNTS_FILE,
+    ]
+    .into();
     let mut files_to_restore = Vec::new();
     let mut skipped = 0usize;
     let mut skipped_items = Vec::new();
@@ -2738,6 +2748,86 @@ mod schedule_tests {
             assert_eq!(err.code, xpanel_core::ErrorCode::Conflict);
         }
         assert!(!root.exists());
+    }
+
+    #[tokio::test]
+    async fn a_panel_snapshot_neither_takes_nor_brings_back_generations() {
+        use super::{Arc, FileDesiredStateStore, LinuxHostExecutor, PANEL_BACKUP_SUBDIR, fs};
+        use xpanel_state::paths;
+        let dir = crate::test_dir::TestDir::new("xpanel-panel-snapshot");
+        let state = dir.join("state");
+        let write = |rel: &str, text: &str| {
+            let path = state.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let resolvers = paths::server_file(paths::RESOLVERS_FILE);
+        write(&resolvers, "{}");
+        write("generations/1.json", "{}");
+        write(paths::REMOVED_ACCOUNTS_FILE, "[]");
+        let executor = Arc::new(LinuxHostExecutor::default());
+        let made = super::create_panel_backup(&executor, &dir, &state)
+            .await
+            .unwrap();
+        let archive = dir.join(PANEL_BACKUP_SUBDIR).join(&made.file);
+        let tar = |args: &[&str]| {
+            let out = std::process::Command::new("/usr/bin/tar")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let archive = archive.to_str().unwrap();
+        let held = tar(&["-tzf", archive]);
+        assert!(held.contains(&resolvers), "{held}");
+        assert!(!held.contains("generations"), "{held}");
+
+        // An archive of an earlier release holds them; a restore leaves this host's own.
+        tar(&["-czf", archive, "-C", state.to_str().unwrap(), "."]);
+        fs::remove_file(state.join(&resolvers)).unwrap();
+        fs::remove_file(state.join("generations/1.json")).unwrap();
+        write(paths::REMOVED_ACCOUNTS_FILE, r#"["alice"]"#);
+        // An open journal stops the apply after the restore, so the test touches no host.
+        write("generations/journal/active-journal.json", "{");
+        let store = Arc::new(FileDesiredStateStore::new(&state));
+        let reconciler = crate::reconciler::HostReconciler::new(
+            store.clone(),
+            Arc::new(crate::state_store::LocalAgentDb::new(
+                std::path::Path::new(":memory:"),
+                &state,
+            )),
+            executor.clone(),
+            xpanel_os::SupportedOs {
+                family: xpanel_core::OsFamily::Debian,
+                id: xpanel_os::SupportedOsId::Ubuntu,
+                version_id: "24.04".to_owned(),
+                major: 24,
+                codename: "noble".to_owned(),
+            },
+        );
+        let done = super::restore_panel_snapshot(
+            &executor,
+            &store,
+            &reconciler,
+            &dir,
+            &made.file,
+            true,
+            "root",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (&done["restored"], &done["reconcile"]),
+            (&1.into(), &"failed".into())
+        );
+        assert!(state.join(&resolvers).is_file());
+        assert!(!state.join("generations/1.json").exists());
+        assert!(
+            xpanel_state::removed_accounts(&state)
+                .unwrap()
+                .contains("alice")
+        );
     }
 
     #[test]

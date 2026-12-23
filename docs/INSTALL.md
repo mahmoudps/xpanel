@@ -258,7 +258,7 @@ Installation does not qualify the host. Native qualification of a release is a s
 | `/etc/xpanel` | Runtime and API environment (`runtime.env`, `api.env`), protected credentials, release trust, management TLS configuration |
 | `/var/lib/xpanel/state` | Desired hosting state: accounts, domains, plans, resellers and server settings |
 | `/var/lib/xpanel/control.db` | SQLite control database: identity, sessions, MFA, tokens, jobs, audit and the derived index |
-| `/var/lib/xpanel/generations` | Configuration generations used for rollback |
+| `/var/lib/xpanel/state/generations` | Configuration generations used for rollback |
 | `/var/lib/xpanel-lifecycle` | Installation receipt, lifecycle journal and upgrade snapshots |
 | `/run/xpanel/`, `/run/xpanel-api/`, `/run/xpanel-lifecycle/` | Runtime sockets (`agent.sock`, `xuapi.sock`/`xwhmapi.sock`, `upgrade.sock`/`operator.sock`) |
 | `/var/log/xpanel` and the systemd journal | Logs; each account's logs in `/var/log/xpanel/accounts/<username>/` ([state layout](STATE-LAYOUT.md#logs-of-each-account)) |

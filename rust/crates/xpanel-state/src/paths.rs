@@ -22,6 +22,10 @@ pub const ACCOUNTS_DIR: &str = "accounts";
 /// desired state, so it stays at the root beside `authority.json`.
 pub const UID_ALLOCATOR_FILE: &str = "uid-allocator.json";
 
+/// The ids of accounts deleted for good that a stored generation may still hold: store-wide
+/// bookkeeping like the UID allocator, emptied as those generations are removed.
+pub const REMOVED_ACCOUNTS_FILE: &str = "removed-accounts.json";
+
 /// The owner a file belongs to: its scope folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope<'a> {

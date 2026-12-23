@@ -7,11 +7,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use nix::unistd::{Gid, Group, Uid, User};
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use serde::Deserialize;
+use xpanel_core::{ErrorCode, Id, Result, XpanelError};
 
 use crate::atomic::{
     atomic_write_json, confined_state_path, ensure_state_dir, list_json_files, now_iso_utc,
-    read_json_if_exists, sha256_hex,
+    read_json_if_exists, read_json_value_if_exists, sha256_hex,
 };
 use crate::lock::WriterLock;
 use crate::paths::Scope;
@@ -608,6 +609,189 @@ pub fn save_drift_report(
 
 pub fn read_drift_report(root: &Path) -> Result<Option<ConfigDriftReport>> {
     read_json_if_exists(&drift_report_path(root))
+}
+
+// ---------------------------------------------------------------------------
+// Retention
+// ---------------------------------------------------------------------------
+
+/// How many generations that went live stay, and at most as many failed ones among them. Fifty
+/// covers every generation the agent and the panel list, so what a reader sees is there to roll
+/// back to, and keeps the folder to a few tens of megabytes on a small host.
+pub const KEPT_GENERATIONS: usize = 50;
+
+/// What [`kept_generations`] decided.
+#[derive(Debug, PartialEq, Eq)]
+pub struct KeptGenerations {
+    /// The newest listed generation, never removed: the ids go on from it.
+    pub newest: u64,
+    pub ids: BTreeSet<u64>,
+    /// The accounts deleted for good that no kept generation holds.
+    pub settled_accounts: BTreeSet<Id>,
+}
+
+impl KeptGenerations {
+    pub fn is_old(&self, id: u64) -> bool {
+        id < self.newest && !self.ids.contains(&id)
+    }
+}
+
+#[derive(Deserialize)]
+struct SnapshotAccounts {
+    accounts: Vec<SnapshotAccount>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotAccount {
+    id: Id,
+}
+
+/// The accounts a stored snapshot holds; `None` when it is missing or cannot be read as one.
+fn snapshot_accounts(root: &Path, generation_id: u64) -> Result<Option<BTreeSet<Id>>> {
+    match read_json_if_exists::<SnapshotAccounts>(&generation_snapshot_path(root, generation_id)?) {
+        Ok(found) => Ok(found.map(|s| s.accounts.into_iter().map(|a| a.id).collect())),
+        Err(e) if e.code == ErrorCode::Validation => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The accounts deleted for good that a stored generation may still hold.
+pub fn removed_accounts(root: &Path) -> Result<BTreeSet<Id>> {
+    Ok(read_json_if_exists(&root.join(crate::paths::REMOVED_ACCOUNTS_FILE))?.unwrap_or_default())
+}
+
+/// The one rule of which `listed` generations stay; `None` before one is live, when all do.
+/// Always: the live one, the newest, and what an open reconciliation names. Then the newest
+/// [`KEPT_GENERATIONS`] that went live, with the failed ones among them. One without its snapshot
+/// restores nothing and goes. One that holds an account deleted for good goes whole: its
+/// checksums cover every record, so none can be taken out of it, and a rollback to it would bring
+/// the records back without the user, files and databases.
+pub fn kept_generations(
+    root: &Path,
+    listed: &[GenerationIdentity],
+) -> Result<Option<KeptGenerations>> {
+    let mut newest_first: Vec<&GenerationIdentity> = listed.iter().collect();
+    newest_first.sort_unstable_by_key(|g| std::cmp::Reverse(g.id));
+    let Some(active) = newest_first
+        .iter()
+        .find(|g| g.status == crate::GenerationStatus::Active)
+        .map(|g| g.id)
+    else {
+        return Ok(None);
+    };
+    let newest = newest_first[0].id;
+    let open = read_json_value_if_exists(&root.join("generations/journal/active-journal.json"))?
+        .unwrap_or_default();
+    let mut ids = BTreeSet::from([active, newest]);
+    ids.extend(
+        ["generationId", "previousActiveGenerationId"]
+            .iter()
+            .filter_map(|key| open[key].as_u64()),
+    );
+
+    let mut deleted = removed_accounts(root)?;
+    if !deleted.is_empty() {
+        // An account the live generation still holds waits for the one that replaces it.
+        match snapshot_accounts(root, active)? {
+            Some(live) => deleted.retain(|id| !live.contains(id)),
+            None => deleted.clear(),
+        }
+    }
+    let mut settled_accounts = deleted.clone();
+    if !deleted.is_empty() {
+        for id in &ids {
+            match snapshot_accounts(root, *id)? {
+                Some(held) => settled_accounts.retain(|account| !held.contains(account)),
+                None => settled_accounts.clear(),
+            }
+        }
+    }
+
+    let stored: BTreeSet<u64> = list_generation_ids(root)?.into_iter().collect();
+    let (mut went_live, mut failed) = (0, 0);
+    for generation in newest_first {
+        let count = match generation.status {
+            crate::GenerationStatus::Active | crate::GenerationStatus::Superseded => &mut went_live,
+            _ => &mut failed,
+        };
+        if !ids.contains(&generation.id) {
+            if *count == KEPT_GENERATIONS
+                || !stored.contains(&generation.id)
+                || (!deleted.is_empty()
+                    && !snapshot_accounts(root, generation.id)?
+                        .is_some_and(|held| held.is_disjoint(&deleted)))
+            {
+                continue;
+            }
+            ids.insert(generation.id);
+        }
+        *count += 1;
+        if went_live == KEPT_GENERATIONS {
+            break;
+        }
+    }
+    Ok(Some(KeptGenerations {
+        newest,
+        ids,
+        settled_accounts,
+    }))
+}
+
+/// Removes the snapshot, manifest, journal and staged files of every old generation, listed or
+/// not: the list names none of them by now, so what a crash or a failure leaves behind goes the
+/// next time. Answers how many generations went.
+pub fn remove_old_generation_files(root: &Path, kept: &KeptGenerations) -> Result<usize> {
+    let mut removed = BTreeSet::new();
+    let mut failed = None;
+    for (dir, prefix, suffix) in [
+        ("generations", "", ".json"),
+        ("generations/manifests", "gen-", ".json"),
+        ("generations/journal", "gen-", ".json"),
+        ("generations/staging", "gen-", ""),
+    ] {
+        let dir = root.join(dir);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("failed to list directory {}: {e}", dir.display()),
+                ));
+            }
+        };
+        for entry in entries.flatten() {
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(prefix)?.strip_suffix(suffix))
+                .and_then(|id| parse_generation_id(id).ok())
+                .filter(|id| kept.is_old(*id))
+            else {
+                continue;
+            };
+            let path = entry.path();
+            // Not synced one by one: a removal the disk loses is repeated the next time.
+            let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            match gone {
+                Ok(()) => {
+                    removed.insert(id);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    failed.get_or_insert(XpanelError::new(
+                        ErrorCode::ServiceUnavailable,
+                        format!("failed to remove file {}: {e}", path.display()),
+                    ));
+                }
+            }
+        }
+    }
+    failed.map_or(Ok(removed.len()), Err)
 }
 
 // ---------------------------------------------------------------------------

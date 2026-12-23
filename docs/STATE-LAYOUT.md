@@ -40,8 +40,9 @@ page describes the tree, the rules every reader and writer follows, and the one-
 ```text
 authority.json                         revision, fencing token, references (store-wide)
 uid-allocator.json                     every account's system UID (store-wide bookkeeping, no owner)
+removed-accounts.json                  ids of accounts deleted for good that a stored generation may still hold
 .lock/, .writer-mutex.flock, .reconcile-mutex.flock   the writer lease and its write intent
-generations/<id>.json                  generation snapshots
+generations/<id>.json                  generation snapshots, with manifests/, journal/ and staging/ beside them
 server/
   settings.json                        server settings (was server.json)
   firewall.json, ip-pool.json, ip-ranges.json, mail-ips.json
@@ -149,6 +150,25 @@ response shapes did not change.
 - A generation snapshot holds data, not paths: a rollback rebuilds the account files from the snapshot through the same
   path functions. `runtime.json` is not part of a snapshot and a rollback leaves it alone
   (`paths::is_generation_managed_account_file`).
+
+## Which generations stay
+
+One rule decides, `generation::kept_generations`. The agent applies it when a generation is live, and before it makes
+a new one, since a failed change leaves a generation too.
+
+- The newest 50 generations that went live stay, and at most 50 failed ones among them. Fifty covers every generation
+  the agent and xWHM list.
+- The live generation, the newest, and the ones an open reconciliation names (`journal/active-journal.json`, which
+  waits for the operator after a failed rollback) stay whatever their age.
+- A generation goes whole: its line in the control database first, then its snapshot, manifest, journal and staged
+  files. What a crash or a failed removal leaves on the disk is on no list and goes the next time. A failure is logged
+  and never fails the change. Ids go on counting.
+- An account deleted for good is recorded in `removed-accounts.json` in the same write as its removal. Once a
+  generation without it is live, every stored generation that still holds it is removed, and then the record. The
+  checksums of a generation cover all its records, so none can be taken out of it. Until then a rollback to such a
+  generation is refused, because the user, files and databases of the account are gone. An account that only a
+  rollback took out of the state is not deleted: the generations that hold it stay, to go forward to again.
+- The journal of a generation that ended keeps no copy of the previous generation's files.
 
 ## The move from the old layout
 

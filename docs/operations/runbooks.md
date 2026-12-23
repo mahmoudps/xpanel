@@ -16,7 +16,7 @@ No credential values belong in commands, process arguments, examples, logs, or r
 | Socket API CLIs | `/opt/xpanel/bin/xuapi`, `/opt/xpanel/bin/xwhmapi` (`rust/bin/xpanel-cli`) | `SO_PEERCRED` clients over `/run/xpanel-api/{xuapi,xwhmapi}.sock` |
 | Control database | `/var/lib/xpanel/control.db` | Bundled SQLite (`xpanel-db` / `rusqlite`), identity/session/audit state; `xpanel:xpanel`, mode `0660` |
 | Desired state | `/var/lib/xpanel/state` | Managed by `xpanel-state` (`flock(2)` locks, fencing tokens); cannot substitute for identity database backup |
-| Generations | `/var/lib/xpanel/generations` | Retain together with corresponding desired state and database |
+| Generations | `/var/lib/xpanel/state/generations` | Retain together with corresponding desired state and database |
 | Logs | `/var/log/xpanel` and systemd journal; each account's logs in `/var/log/xpanel/accounts/<username>/` | Sanitize diagnostic exports |
 | Shared runtime environment | `/etc/xpanel/runtime.env` | Root-owned configuration, installed group `xpanel`, mode `0640` |
 | API environment | `/etc/xpanel/api.env` | Three exact public HTTPS origins, explicit loopback bind and reserved private ports; existing files require explicit migration |

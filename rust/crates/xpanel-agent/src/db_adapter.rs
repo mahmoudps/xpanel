@@ -22,6 +22,7 @@ use xpanel_db::repos::reindex::{
 use xpanel_db::repos::upgrades;
 use xpanel_db::{AuditFileRecord, NewAuditEntry};
 use xpanel_state::GenerationStatus;
+use xpanel_state::types::GenerationIdentity;
 
 use crate::error::xpanel_err;
 use crate::ports::{
@@ -257,7 +258,7 @@ fn map_durable_job(j: jobs::DurableJobRecord) -> DurableJobRecord {
     }
 }
 
-fn run_blocking<F, T>(f: F) -> BoxFuture<'static, Result<T>>
+pub(crate) fn run_blocking<F, T>(f: F) -> BoxFuture<'static, Result<T>>
 where
     F: FnOnce() -> Result<T> + Send + 'static,
     T: Send + 'static,
@@ -307,6 +308,16 @@ impl AgentDbPort for SqliteAgentDb {
                 .map(map_gen)
                 .collect())
         })
+    }
+
+    fn generation_identities(&self) -> BoxFuture<'_, Result<Vec<GenerationIdentity>>> {
+        let db = self.db.clone();
+        run_blocking(move || generations::generation_identities(&db))
+    }
+
+    fn remove_generations(&self, ids: Vec<u64>) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        self.run_write(move || generations::remove_generations(&db, &ids))
     }
 
     fn create_generation(
@@ -924,6 +935,14 @@ mod tests {
         let still_active = agent_db.latest_active_generation().await.unwrap().unwrap();
         assert_eq!(still_active.id, g1.id);
         assert_eq!(still_active.status, GenerationStatus::Active);
+
+        // Whoever asks, the active one stays on the list.
+        agent_db
+            .remove_generations(vec![g1.id, g2.id])
+            .await
+            .unwrap();
+        let listed = agent_db.generation_identities().await.unwrap();
+        assert_eq!(listed.iter().map(|g| g.id).collect::<Vec<_>>(), [g1.id]);
 
         drop(agent_db);
     }

@@ -684,6 +684,37 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
 }
 
 #[test]
+fn rollback_refuses_a_generation_that_holds_a_permanently_deleted_account() {
+    let dir = TempStateDir::new("xpanel-state-gen-deleted");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let opts = MutationOptions::default();
+    store.snapshot_generation("4").unwrap();
+
+    // Only a rollback took this account out, so its user and files are there to come back to.
+    let account = dir.path().join("accounts/xpa1");
+    let aside = dir.path().join("aside");
+    fs::rename(&account, &aside).unwrap();
+    store.rollback_generation("4", &opts).unwrap();
+    assert!(account.join("account.json").is_file());
+    fs::remove_dir_all(&aside).unwrap();
+
+    let saved = xpanel_state::StateStore::from_root(dir.path());
+    let id = saved.get_account("xpa1").unwrap().unwrap().id;
+    saved.delete_account(&id, &opts).unwrap();
+    let revision = store.get_revision().unwrap();
+    let err = store.rollback_generation("4", &opts).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert!(
+        err.message.contains("permanently deleted account"),
+        "{}",
+        err.message
+    );
+    assert!(!account.exists());
+    assert_eq!(store.get_revision().unwrap(), revision);
+}
+
+#[test]
 fn rollback_preserves_full_ts_generation_snapshot_fields() {
     let dir = TempStateDir::new("xpanel-state-ts-gen");
     seed_canonical_tree(dir.path());

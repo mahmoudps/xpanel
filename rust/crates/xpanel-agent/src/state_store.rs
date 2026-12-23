@@ -24,6 +24,7 @@ use tokio::sync::Mutex;
 use xpanel_core::{Account, AuditOutcome, ErrorCode, GENESIS_AUDIT_HASH, Result};
 use xpanel_db::{AuditFileRecord, NewAuditEntry, OPERATIONAL_SCHEMA_VERSION};
 use xpanel_state::paths::{self, Scope, ServerRecord};
+use xpanel_state::types::GenerationIdentity;
 use xpanel_state::{
     DesiredStateStore, GenerationStatus, MutationOptions, StateAuthorityMetadata, UidAllocation,
     UidAllocatorState, WriterLease,
@@ -1140,12 +1141,19 @@ impl DesiredStateStore for FileDesiredStateStore {
             .root
             .join("generations")
             .join(format!("{gen_num}.json"));
-        let Some(snap) = read_json_if_exists::<StateSnapshot>(&gen_path)? else {
+        // Read once: the retention may remove the file while the rollback runs.
+        let Some(raw_val) = read_json_if_exists::<serde_json::Value>(&gen_path)? else {
             return Err(xpanel_err(
                 ErrorCode::NotFound,
                 "generation snapshot not found",
             ));
         };
+        let snap: StateSnapshot = serde_json::from_value(raw_val.clone()).map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("malformed JSON in {}: {e}", gen_path.display()),
+            )
+        })?;
         // Rollback must not resurrect or remove a retained account, nor undo
         // a later restoration. Check before writing any file from the snapshot.
         let retained = |accounts: &[AccountRecord]| -> BTreeMap<_, _> {
@@ -1161,14 +1169,26 @@ impl DesiredStateStore for FileDesiredStateStore {
                 })
                 .collect()
         };
-        if retained(&self.list_account_records()?) != retained(&snap.accounts) {
+        let current = self.list_account_records()?;
+        if retained(&current) != retained(&snap.accounts) {
             return Err(xpanel_err(
                 ErrorCode::Conflict,
                 "generation crosses an account trash change",
             ));
         }
-        let raw_val =
-            read_json_if_exists::<serde_json::Value>(&gen_path)?.unwrap_or(serde_json::Value::Null);
+        // Its user, files and databases are gone: the records alone would be half an account.
+        let mut deleted = xpanel_state::removed_accounts(&self.root)?;
+        deleted.retain(|id| !current.iter().any(|a| a.account.id == *id));
+        if snap
+            .accounts
+            .iter()
+            .any(|a| deleted.contains(&a.account.id))
+        {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "this generation holds a permanently deleted account and cannot be restored",
+            ));
+        }
 
         let raw_array_by_key =
             |field: &str, key_field: &str| -> BTreeMap<String, serde_json::Value> {
@@ -1861,6 +1881,33 @@ impl AgentDbPort for LocalAgentDb {
             gens.sort_by_key(|g| std::cmp::Reverse(g.id));
             gens.truncate(limit);
             Ok(gens)
+        })
+    }
+
+    fn generation_identities(&self) -> BoxFuture<'_, Result<Vec<GenerationIdentity>>> {
+        Box::pin(async move {
+            let _lock = self.guard.lock().await;
+            Ok(self
+                .read_tables_sync()?
+                .generations
+                .into_iter()
+                .map(|g| GenerationIdentity {
+                    id: g.id,
+                    status: g.status,
+                    checksum: g.checksum,
+                })
+                .collect())
+        })
+    }
+
+    fn remove_generations(&self, ids: Vec<u64>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let _lock = self.guard.lock().await;
+            let mut tables = self.read_tables_sync()?;
+            tables
+                .generations
+                .retain(|g| g.status == GenerationStatus::Active || !ids.contains(&g.id));
+            self.write_tables_sync(&tables)
         })
     }
 

@@ -1874,6 +1874,9 @@ fn names_held_in_the_trash_are_refused_by_name_until_the_account_is_purged() {
     let old_uid = store.get_account("alice").unwrap().unwrap().uid;
     store.purge_account(&alice, &opts).unwrap();
     assert!(!tmp.path().join("accounts/alice").exists());
+    // Both deletions stay on record for the generations that hold the accounts.
+    let mut removed = xpanel_state::removed_accounts(tmp.path()).unwrap();
+    assert!(removed.remove(&alice) && removed.remove(&bob.id) && removed.is_empty());
     store
         .create_account(&new_account("alice", &plan), &opts)
         .unwrap();

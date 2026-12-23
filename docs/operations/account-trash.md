@@ -59,6 +59,9 @@ the other homes before its files are deleted, so a new account can take the
 name while the job still runs; the next deletion removes one that a stopped
 agent left. A failed job names what stayed on the server.
 
+Configuration generations that still hold the account are removed too, once
+one without it is live, and are no longer there to roll back to.
+
 ## Server requests
 
 Read the current list and numeric revision from GET `/api/accounts` or

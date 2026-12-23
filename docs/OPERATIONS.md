@@ -161,6 +161,8 @@ Held packages come from `apt-mark showhold`, or from `dnf versionlock list` on E
 
 Configuration generations and releases are separate: a generation rollback never changes the installed release, and a release rewind restores its own snapshot.
 
+The newest 50 generations that went live are kept, with at most 50 failed ones among them; older ones are removed by themselves, and a rollback to a removed one answers `404`. The live generation and one that needs operator attention always stay. Permanently deleting an account also removes the kept generations that still hold it, as soon as a generation without it is live, so they are no longer there to roll back to ([which generations stay](STATE-LAYOUT.md#which-generations-stay)). A removal that fails is logged by the agent (`old generations were not all removed`) and repeated with the next change.
+
 ## Release retention
 
 Installed releases live side by side under `/opt/xpanel/releases`. After an upgrade settles successfully, `xpanel-ctl releases prune` removes releases nothing needs any more. It never prunes after a failed or rolled-back upgrade. A release stays when a verified record or live reference names it: the current release, the rollback target, an open transition, a newer or unfinished prepared release, a newer staged release that was never installed here, a unit file, or a running process.
@@ -283,7 +285,7 @@ A scheduled run sends each archive to every enabled destination of the schedule,
 The control plane is recovered as one consistent set:
 
 - `/var/lib/xpanel/control.db` with its `-wal` and `-shm` files: identity, sessions, MFA, tokens, jobs and audit;
-- `/var/lib/xpanel/state` and `/var/lib/xpanel/generations`: desired state and configuration generations;
+- `/var/lib/xpanel/state`: desired state, with the configuration generations in `generations/`. The scheduled control snapshot leaves the generations out: they belong to this server and its `control.db`;
 - `/etc/xpanel`: environments, protected credentials (`agent.token`, `server.secret`, `ingress.secret`), release trust and management TLS configuration;
 - `/var/lib/xpanel-lifecycle`: installation receipt, lifecycle journal and upgrade snapshots.
 
@@ -478,7 +480,7 @@ Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what th
 
 ## Diagnostics
 
-- Disk full: check `df -h` and `df -i` for `/`, `/var/lib/xpanel` and `/home` before cleaning anything; keep current and rollback generations, the database with its WAL, backups and audit.
+- Disk full: check `df -h` and `df -i` for `/`, `/var/lib/xpanel` and `/home` before cleaning anything; keep the database with its WAL, backups and audit. Do not remove generations by hand: the agent keeps only the newest ones (see [Rollback and recovery](#rollback-and-recovery)).
 - Agent unreachable: compare `systemctl status xpanel-agent.service`, `journalctl -u xpanel-agent.service`, and `stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock`. Never widen the socket permissions.
 - Every step-by-step procedure is in the [operational runbooks](operations/runbooks.md).
 

@@ -12,6 +12,7 @@ use xpanel_core::{
 };
 use xpanel_db::{AuditFileRecord, NewAuditEntry};
 use xpanel_state::GenerationStatus;
+use xpanel_state::types::GenerationIdentity;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -748,6 +749,8 @@ pub trait AgentDbPort: Send + Sync {
     fn latest_active_generation(&self) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>>;
     fn get_generation(&self, id: u64) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>>;
     fn list_generations(&self, limit: usize) -> BoxFuture<'_, Result<Vec<ConfigGenerationRecord>>>;
+    fn generation_identities(&self) -> BoxFuture<'_, Result<Vec<GenerationIdentity>>>;
+    fn remove_generations(&self, ids: Vec<u64>) -> BoxFuture<'_, Result<()>>;
     fn create_generation(
         &self,
         checksum: &str,
