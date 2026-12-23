@@ -671,8 +671,7 @@ impl DdnsHost for AgentDdnsHost<'_> {
     }
 
     async fn apply(&self) -> Result<()> {
-        let outcome = self
-            .0
+        self.0
             .reconciler
             .reconcile_async(
                 false,
@@ -680,9 +679,6 @@ impl DdnsHost for AgentDdnsHost<'_> {
                 crate::ports::LiveEventScope::default(),
             )
             .await?;
-        if outcome.status == "failed" {
-            return Err(crate::routes::apply_failure(&outcome));
-        }
         Ok(())
     }
 }

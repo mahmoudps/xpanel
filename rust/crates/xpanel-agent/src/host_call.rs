@@ -23,8 +23,8 @@ use crate::error::{json_no_store, xpanel_err_detail};
 use crate::peer_auth::{AgentCallerIdentity, CallerRole, VerifiedRequestPeer};
 use crate::ports::LiveEventScope;
 use crate::routes::{
-    AgentAppState, RECONCILE_ROUTE_TIMEOUT_MS, RouteError, acquire_inflight, apply_failure,
-    parse_json_value, require_root, with_route_timeout,
+    AgentAppState, RECONCILE_ROUTE_TIMEOUT_MS, RouteError, acquire_inflight, parse_json_value,
+    require_root, with_route_timeout,
 };
 use crate::state_store::{read_json_if_exists, write_state_setting};
 
@@ -88,14 +88,10 @@ impl HostCall {
 
     /// Applies what is saved to the host.
     pub async fn apply(&self) -> Result<()> {
-        let outcome = self
-            .state
+        self.state
             .reconciler
             .reconcile_async(false, &self.caller.actor, LiveEventScope::default())
             .await?;
-        if outcome.status == "failed" {
-            return Err(apply_failure(&outcome));
-        }
         Ok(())
     }
 

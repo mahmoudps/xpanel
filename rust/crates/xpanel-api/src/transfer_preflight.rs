@@ -24,6 +24,8 @@ pub(crate) struct Facts {
     pub php: Option<BTreeSet<String>>,
     /// PHP versions this system's package source builds that are not installed yet.
     pub php_installable: BTreeSet<String>,
+    /// PostgreSQL runs here; `None` when it could not be asked.
+    pub postgresql: Option<bool>,
     pub local_version: String,
     /// Available in the saved allocation pool. Host interface binding is not observed here.
     pub dedicated_ipv4: Option<usize>,
@@ -227,6 +229,34 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
         }
         None => {}
     }
+    let using = |wanted: fn(Option<u64>) -> bool| -> String {
+        let names: Vec<&str> = accounts
+            .iter()
+            .filter(|a| wanted(a.postgresql_databases))
+            .map(|a| a.username.as_str())
+            .collect();
+        names.join(", ")
+    };
+    let users = using(|count| count.is_some_and(|n| n > 0));
+    if !users.is_empty() && facts.postgresql != Some(true) {
+        blocking.push(problem(
+            "postgresql_missing",
+            if facts.postgresql.is_some() {
+                format!("PostgreSQL does not run on this server; {users} use it")
+            } else {
+                format!("PostgreSQL on this server could not be checked; {users} use it")
+            },
+            "install and start PostgreSQL here, or select other accounts",
+        ));
+    }
+    let silent = using(|count| count.is_none());
+    if !silent.is_empty() {
+        warnings.push(problem(
+            "postgresql_unverified",
+            format!("the source did not say whether {silent} use PostgreSQL databases"),
+            "upgrade xPanel on the source first; an earlier version leaves those databases behind",
+        ));
+    }
     if let Some(src) = &session.source
         && crate::server_nodes::same_major(&facts.local_version, &src.version).is_err()
     {
@@ -289,6 +319,16 @@ pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Se
             .filter_map(|v| v["version"].as_str().map(str::to_owned))
             .collect()
     });
+    let postgresql = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/databases/postgresql",
+            None,
+        )
+        .await
+        .ok()
+        .and_then(|p| p["running"].as_bool());
     let review = crate::transfer_sessions::build_review(session);
     let mut shared_only_plans = BTreeSet::new();
     let dedicated_ipv4 = if review
@@ -324,6 +364,7 @@ pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Se
         filesystems,
         php,
         php_installable,
+        postgresql,
         dedicated_ipv4,
         shared_only_plans,
         local_version: xpanel_os::panel_release::version(),
@@ -355,10 +396,10 @@ mod tests {
             "auth":{"kind":"api-token","url":"https://source.test:2087","tokenId":"t","tlsFingerprint":null},
             "source":null, "inventory":{"accounts":[
                 {"username":"bob","uid":20000,"primaryDomain":"bob.test","domains":["bob.test"],
-                 "plan":"Pro","diskBytes":5,"databases":[],"mailboxes":0,"phpVersions":[],
+                 "plan":"Pro","diskBytes":5,"databases":[],"postgresqlDatabases":0,"mailboxes":0,"phpVersions":[],
                  "dedicatedIpv4":true,"primaryZoneTtl":7200},
                 {"username":"carol","uid":20001,"primaryDomain":"carol.test","domains":["carol.test"],
-                 "plan":"Pro","diskBytes":5,"databases":[],"mailboxes":0,"phpVersions":[],
+                 "plan":"Pro","diskBytes":5,"databases":[],"postgresqlDatabases":0,"mailboxes":0,"phpVersions":[],
                  "dedicatedIpv4":true,"primaryZoneTtl":300}
             ],"plans":[{"name":"Pro"}]},
             "local":{"usernames":[],"domains":[],"uids":[],"plans":["Pro"]},
@@ -388,6 +429,53 @@ mod tests {
         let unavailable = evaluate(&session, &review, &facts);
         assert_eq!(unavailable["blocking"][0]["code"], "dedicated_ipv4");
         assert_eq!(unavailable["warnings"][0]["code"], "dns_unverified");
+    }
+
+    #[test]
+    fn postgresql_databases_need_postgresql_here() {
+        let account = |name: &str, count: Value| {
+            json!({ "username": name, "uid": 20000, "primaryDomain": format!("{name}.test"),
+                "domains": [format!("{name}.test")], "plan": "Pro", "diskBytes": 1, "databases": [],
+                "postgresqlDatabases": count, "mailboxes": 0, "phpVersions": [] })
+        };
+        let codes = |count: Value, postgresql: Option<bool>| {
+            let session: Session = serde_json::from_value(json!({
+                "id": "s", "actor": "root", "createdAt": "", "updatedAt": "", "state": "reviewed",
+                "auth": { "kind": "api-token", "url": "https://source.test:2087", "tokenId": "t", "tlsFingerprint": null },
+                "source": null, "inventory": { "accounts": [account("bob", count)], "plans": [{ "name": "Pro" }] },
+                "local": { "usernames": [], "domains": [], "uids": [], "plans": ["Pro"] },
+                "selection": { "accounts": ["bob"], "plans": [] },
+                "conflicts": [], "resolutions": {}, "reviewDigest": null, "log": [], "error": null,
+            }))
+            .unwrap();
+            let facts = Facts {
+                filesystems: Some(vec![("/".to_owned(), 1 << 40)]),
+                local_version: env!("CARGO_PKG_VERSION").to_owned(),
+                postgresql,
+                ..Facts::default()
+            };
+            let out = evaluate(
+                &session,
+                &crate::transfer_sessions::build_review(&session),
+                &facts,
+            );
+            let has = |list: &str, code: &str| {
+                out[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["code"] == code)
+            };
+            (
+                has("blocking", "postgresql_missing"),
+                has("warnings", "postgresql_unverified"),
+            )
+        };
+        assert_eq!(codes(json!(2), Some(true)), (false, false));
+        assert_eq!(codes(json!(2), Some(false)), (true, false));
+        assert_eq!(codes(json!(2), None), (true, false));
+        assert_eq!(codes(json!(0), Some(false)), (false, false));
+        assert_eq!(codes(Value::Null, Some(false)), (false, true));
     }
 
     #[test]

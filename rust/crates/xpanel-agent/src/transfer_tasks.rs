@@ -271,16 +271,6 @@ pub async fn package(
 ) -> Result<Value> {
     let dir = root.join("source").join(id);
     private_dir(&dir)?;
-    // shortcut: PostgreSQL databases stay on the source (the account model creates MariaDB only).
-    let mariadb: Vec<DatabaseRecord> = databases
-        .iter()
-        .filter(|d| {
-            d.account_id == account.account.id
-                && d.trashed_at.is_none()
-                && matches!(d.engine.as_str(), "" | "mariadb" | "mysql")
-        })
-        .cloned()
-        .collect();
     let level = match live {
         true => Some(stage_level(executor, root, &account.account.username, base).await?),
         false => None,
@@ -291,7 +281,7 @@ pub async fn package(
             &dir,
             account,
             false,
-            &mariadb,
+            databases,
             &crate::backups::ArchiveContent {
                 level: level.as_ref().map(|l| l.to_string_lossy().into_owned()),
                 ..Default::default()
@@ -317,8 +307,12 @@ pub async fn package(
     std::fs::rename(made_dir.join(&made.file), &archive).map_err(io_err)?;
     let _ = std::fs::remove_dir(&made_dir);
     let sha256 = crate::backups::sha256_file_hex(&archive)?;
-    let mut names: Vec<String> = mariadb.into_iter().map(|d| d.name).collect();
-    names.sort();
+    let mut names: Vec<&str> = databases
+        .iter()
+        .filter(|d| d.account_id == account.account.id && d.trashed_at.is_none())
+        .map(|d| d.name.as_str())
+        .collect();
+    names.sort_unstable();
     Ok(json!({
         "artifacts": [{ "name": ARCHIVE, "bytes": made.bytes, "sha256": sha256 }],
         "databases": names,
@@ -496,7 +490,7 @@ pub fn compare_argv(staged: &str, home: &str) -> Vec<String> {
 }
 
 /// Root reads one database dump out of the root-only archive, for the confined loader.
-pub fn dump_reader_argv(archive: &str, source_database: &str) -> Vec<String> {
+pub fn dump_reader_argv(archive: &str, engine: &str, source_database: &str) -> Vec<String> {
     vec![
         "/usr/bin/tar".to_owned(),
         "--extract".to_owned(),
@@ -504,7 +498,7 @@ pub fn dump_reader_argv(archive: &str, source_database: &str) -> Vec<String> {
         "--gzip".to_owned(),
         format!("--file={archive}"),
         "--".to_owned(),
-        crate::backup_restore::dump_member("mariadb", source_database),
+        crate::backup_restore::dump_member(engine, source_database),
     ]
 }
 
@@ -532,17 +526,26 @@ pub fn parse_database_map(raw: &Value) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// Every target of a database map is a saved MariaDB database of `account`. Asked before the
-/// restore writes or empties anything: an incremental restore empties its targets first.
-fn assert_targets_owned(
+/// The engine of each target of a database map, every one a saved database of `account`. Asked
+/// before the restore writes or empties anything: an incremental restore empties its targets.
+fn target_engines(
     account: &AccountRecord,
     databases: &[DatabaseRecord],
     map: &[(String, String)],
-) -> Result<()> {
-    for (_, target) in map {
-        crate::mariadb_ops::owned_database(account, databases, target)?;
-    }
-    Ok(())
+) -> Result<Vec<&'static str>> {
+    map.iter()
+        .map(|(_, target)| {
+            databases
+                .iter()
+                .find(|d| {
+                    d.name == *target
+                        && d.account_id == account.account.id
+                        && d.trashed_at.is_none()
+                })
+                .and_then(|d| crate::backup_restore::dump_engine(&d.engine))
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "database not found"))
+        })
+        .collect()
 }
 
 async fn exec(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
@@ -706,7 +709,7 @@ pub async fn restore(
     incremental: bool,
 ) -> Result<Value> {
     crate::backups::assert_backup_account_target(account)?;
-    assert_targets_owned(account, databases, map)?;
+    let engines = target_engines(account, databases, map)?;
     let fetched = succeeded(root, fetch_id, "fetch").await?;
     if fetched.username != account.account.username {
         return Err(invalid("the fetched package belongs to another account"));
@@ -725,10 +728,10 @@ pub async fn restore(
     verify_artifact(&archive, signed)?;
     let members = crate::backup_restore::list_members(executor, &archive, ARCHIVE).await?;
     let archived = crate::backup_restore::archived_databases(&members);
-    for (source, _) in map {
+    for ((source, _), wanted) in map.iter().zip(&engines) {
         if !archived
             .iter()
-            .any(|(engine, name, _)| engine == "mariadb" && name == source)
+            .any(|(engine, name, _)| engine == wanted && name == source)
         {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -853,13 +856,21 @@ pub async fn restore(
         .await;
     home?;
     let mut loaded = Vec::new();
-    for (source, target) in map {
-        let reader = dump_reader_argv(&archive_s, source);
-        if incremental {
-            empty_database(executor, target).await?;
-        }
-        crate::mariadb_ops::load_into_database(executor, account, databases, target, &reader, None)
+    for ((source, target), engine) in map.iter().zip(engines) {
+        let reader = dump_reader_argv(&archive_s, engine, source);
+        if engine == "postgresql" {
+            // This load replaces what the database holds.
+            crate::postgres::load_into_database(executor, account, databases, target, &reader)
+                .await?;
+        } else {
+            if incremental {
+                empty_database(executor, target).await?;
+            }
+            crate::mariadb_ops::load_into_database(
+                executor, account, databases, target, &reader, None,
+            )
             .await?;
+        }
         loaded.push(json!({ "name": target }));
     }
     std::fs::remove_dir_all(&dir).map_err(io_err)?;
@@ -1151,6 +1162,7 @@ mod tests {
         assert_eq!(
             dump_reader_argv(
                 "/var/lib/xpanel/transfers/incoming/i/account.tar.gz",
+                "mariadb",
                 "carol_shop"
             ),
             [
@@ -1248,17 +1260,19 @@ mod tests {
                 .map(|t| ("src".to_owned(), (*t).to_owned()))
                 .collect()
         };
-        assert!(assert_targets_owned(&account, &saved, &map(&["alice_shop", "wordpress"])).is_ok());
-        assert!(assert_targets_owned(&account, &saved, &[]).is_ok());
-        for other in [
-            "bob_shop",
-            "alice_old",
-            "alice_pg",
-            "alice_unsaved",
-            "mysql",
-        ] {
+        assert_eq!(
+            target_engines(
+                &account,
+                &saved,
+                &map(&["alice_shop", "wordpress", "alice_pg"])
+            )
+            .unwrap(),
+            ["mariadb", "mariadb", "postgresql"]
+        );
+        assert!(target_engines(&account, &saved, &[]).unwrap().is_empty());
+        for other in ["bob_shop", "alice_old", "alice_unsaved", "mysql"] {
             assert!(
-                assert_targets_owned(&account, &saved, &map(&["alice_shop", other])).is_err(),
+                target_engines(&account, &saved, &map(&["alice_shop", other])).is_err(),
                 "{other}"
             );
         }

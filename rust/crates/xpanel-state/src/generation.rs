@@ -19,10 +19,9 @@ use crate::paths::Scope;
 use crate::types::{
     AppliedGenerationState, ConfigDriftItem, ConfigDriftReason, ConfigDriftReport, CronJobState,
     Database, DnsZoneState, Domain, DomainCustomConfig, FeatureList, FileMetaExpectation,
-    GenerationActiveRef, GenerationDesiredState, GenerationIdentity, GenerationManifest,
-    GenerationRollbackAdmission, GenerationRollbackRequest, GenerationTargetRef, Plan,
-    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
-    StoredReseller, StoredServiceUser, UidAllocation, UidAllocatorState,
+    GenerationDesiredState, GenerationIdentity, GenerationManifest, Plan, StateSnapshot,
+    StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState, StoredReseller,
+    StoredServiceUser, UidAllocation, UidAllocatorState,
 };
 use crate::validate::{
     assert_sha256_hex, checksum_state_tree, effective_plan, validate_account_file,
@@ -795,135 +794,6 @@ pub fn remove_old_generation_files(root: &Path, kept: &KeptGenerations) -> Resul
 }
 
 // ---------------------------------------------------------------------------
-// Rollback helpers (parity with packages/state/src/generation-rollback.ts)
-// ---------------------------------------------------------------------------
-
-pub fn parse_generation_rollback_request(
-    req: &GenerationRollbackRequest,
-) -> Result<GenerationRollbackRequest> {
-    if req.expected_current_generation_id == 0 {
-        return Err(validation("expectedCurrentGenerationId must be >= 1"));
-    }
-    let expected_target_checksum =
-        assert_sha256_hex(&req.expected_target_checksum, "expectedTargetChecksum")?;
-    Ok(GenerationRollbackRequest {
-        expected_current_generation_id: req.expected_current_generation_id,
-        expected_current_state_revision: req.expected_current_state_revision,
-        expected_target_checksum,
-    })
-}
-
-pub fn generation_source_checksum(root: &Path, generation_id: u64) -> Result<Option<String>> {
-    let Some(snapshot) = read_validated_generation_snapshot(root, generation_id)? else {
-        return Ok(None);
-    };
-    Ok(Some(snapshot.checksum))
-}
-
-pub fn generation_source_is_linked(
-    root: &Path,
-    generation_id: u64,
-    expected_checksum: &str,
-) -> Result<bool> {
-    let Some(actual) = generation_source_checksum(root, generation_id)? else {
-        return Ok(false);
-    };
-    Ok(actual == expected_checksum.trim().to_ascii_lowercase())
-}
-
-pub fn assert_generation_rollback_preconditions(
-    target: &GenerationIdentity,
-    active_generation: Option<&GenerationIdentity>,
-    current_state_revision: u64,
-    target_source_linked: bool,
-    request: &GenerationRollbackRequest,
-) -> Result<()> {
-    let Some(active) = active_generation else {
-        return Err(conflict(
-            "no active generation is recorded for rollback comparison",
-        ));
-    };
-    if target.id == active.id {
-        return Err(validation(
-            "cannot rollback to the already active generation",
-        ));
-    }
-    if target.status == crate::GenerationStatus::Failed
-        || target.status == crate::GenerationStatus::Pending
-    {
-        return Err(conflict(format!(
-            "generation {} has status {:?} and is not eligible for rollback",
-            target.id, target.status
-        )));
-    }
-    if !target_source_linked {
-        return Err(conflict(format!(
-            "generation {} snapshot is missing or fails checksum verification",
-            target.id
-        )));
-    }
-    if request.expected_current_generation_id != active.id {
-        return Err(conflict(format!(
-            "active generation changed (expected {}, current {})",
-            request.expected_current_generation_id, active.id
-        )));
-    }
-    if request.expected_current_state_revision != current_state_revision {
-        return Err(conflict(format!(
-            "state revision changed (expected {}, current {current_state_revision})",
-            request.expected_current_state_revision
-        )));
-    }
-    if request.expected_target_checksum != target.checksum.to_ascii_lowercase() {
-        return Err(conflict(format!(
-            "target generation {} checksum mismatch",
-            target.id
-        )));
-    }
-    Ok(())
-}
-
-pub fn build_generation_rollback_admission(
-    generations: &[GenerationIdentity],
-    source_revision: Option<u64>,
-    linked_source_ids: &BTreeSet<u64>,
-) -> GenerationRollbackAdmission {
-    let active = generations
-        .iter()
-        .find(|g| g.status == crate::GenerationStatus::Active)
-        .map(|g| GenerationActiveRef {
-            id: g.id,
-            checksum: g.checksum.clone(),
-        });
-
-    let active_id = active.as_ref().map(|a| a.id);
-    let eligible_targets: Vec<GenerationTargetRef> = generations
-        .iter()
-        .filter(|g| {
-            Some(g.id) != active_id
-                && g.status != crate::GenerationStatus::Failed
-                && g.status != crate::GenerationStatus::Pending
-                && linked_source_ids.contains(&g.id)
-        })
-        .map(|g| GenerationTargetRef {
-            generation_id: g.id,
-            checksum: g.checksum.clone(),
-        })
-        .collect();
-
-    let can_rollback = active.is_some() && !eligible_targets.is_empty();
-    GenerationRollbackAdmission {
-        guard_version: 1,
-        source: "reconcile-checkpoint".to_owned(),
-        executor: "agent".to_owned(),
-        can_rollback,
-        active_generation: active,
-        source_revision,
-        eligible_targets,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Snapshot restore entries & transactional restore
 // ---------------------------------------------------------------------------
 
@@ -1377,6 +1247,14 @@ fn collect_existing_managed_rel_paths(
     Ok(existing)
 }
 
+/// The accounts in the Trash, with what each keeps to be restored.
+fn trashed(accounts: &[StoredAccount]) -> BTreeMap<&str, (&str, &crate::AccountTrash)> {
+    accounts
+        .iter()
+        .filter_map(|a| Some((a.id.as_str(), (a.username.as_str(), a.trash.as_ref()?))))
+        .collect()
+}
+
 /// Restores a validated desired-state snapshot transactionally under the
 /// writer lease lock, recording a write intent journal for crash recovery and
 /// returning the committed revision number.
@@ -1399,8 +1277,20 @@ pub fn restore_snapshot_with_lock(
         )));
     }
 
-    if validated.accounts.iter().any(|a| a.trash.is_some()) {
-        return Err(conflict("snapshot contains accounts in the trash"));
+    let current = crate::StateStore::from_root(root).list_stored_accounts(None)?;
+    // A rollback neither brings back nor removes an account in the Trash, nor undoes a later
+    // restoration.
+    if trashed(&current) != trashed(&validated.accounts) {
+        return Err(conflict("generation crosses an account trash change"));
+    }
+    // The user, files and databases of an account deleted for good are gone: its records alone
+    // would be half an account.
+    let mut deleted = removed_accounts(root)?;
+    deleted.retain(|id| !current.iter().any(|a| a.id == *id));
+    if validated.accounts.iter().any(|a| deleted.contains(&a.id)) {
+        return Err(conflict(
+            "this generation holds a permanently deleted account and cannot be restored",
+        ));
     }
     let current_uids: Option<UidAllocatorState> =
         read_json_if_exists(&root.join(crate::paths::UID_ALLOCATOR_FILE))?;

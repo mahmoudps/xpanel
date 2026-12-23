@@ -77,21 +77,6 @@ async fn systemd_status(
     ))
 }
 
-fn detect_installed_php_versions() -> Vec<String> {
-    xpanel_os::validate::SUPPORTED_PHP_VERSIONS
-        .iter()
-        .filter(|ver| Path::new(&format!("/usr/bin/php{ver}")).exists() || fpm_binary_present(ver))
-        .map(|ver| (*ver).to_owned())
-        .collect()
-}
-
-/// The PHP-FPM binary this host's packages install for the version (Debian or Remi layout).
-fn fpm_binary_present(version: &str) -> bool {
-    let compact = version.replace('.', "");
-    Path::new(&format!("/usr/sbin/php-fpm{version}")).exists()
-        || Path::new(&format!("/opt/remi/php{compact}/root/usr/sbin/php-fpm")).exists()
-}
-
 /// Host PHP observation. The default version, assignments, php.ini values, pool defaults and
 /// function exceptions are desired state the panel saves and the compiler renders into the pools.
 pub async fn dispatch_php(
@@ -115,40 +100,41 @@ pub async fn dispatch_php(
 }
 
 async fn handle_php_inventory(state: &AgentAppState) -> Result<Value> {
-    let detected = detect_installed_php_versions();
+    let profile = crate::host_packages::profile(state)?;
     let mut versions = Vec::new();
-    for v in &detected {
-        let fpm_path = format!("/usr/sbin/php-fpm{v}");
-        let cli_path = format!("/usr/bin/php{v}");
-        let mods = if Path::new(&cli_path).exists() {
-            state
-                .executor
-                .run_command(&[cli_path, "-m".to_owned()])
-                .await
-                .ok()
-                .filter(|r| r.ok)
-                .map(|r| {
-                    r.stdout
-                        .lines()
-                        .filter(|l| !l.is_empty() && !l.starts_with('['))
-                        .map(str::trim)
-                        .map(str::to_owned)
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default()
+    for v in xpanel_os::validate::SUPPORTED_PHP_VERSIONS {
+        let cli = profile.php_binary(v)?;
+        let fpm_installed = Path::new(&profile.php_fpm_binary(v)?).exists();
+        let cli_installed = Path::new(&cli).exists();
+        if !fpm_installed && !cli_installed {
+            continue;
+        }
+        let listed = if cli_installed {
+            let argv = [cli, "-m".to_owned()];
+            state.executor.run_command(&argv).await.ok()
         } else {
-            Vec::new()
+            None
         };
+        let modules: Vec<&str> = listed
+            .iter()
+            .filter(|r| r.ok)
+            .flat_map(|r| r.stdout.lines())
+            .filter(|l| !l.is_empty() && !l.starts_with('['))
+            .map(str::trim)
+            .collect();
         versions.push(json!({
             "version": v,
             "installed": true,
-            "fpmInstalled": Path::new(&fpm_path).exists(),
-            "modules": mods,
+            "fpmInstalled": fpm_installed,
+            "modules": modules,
         }));
     }
     Ok(json!({
         "state": "read",
-        "source": "dpkg",
+        "source": match profile.package_manager {
+            xpanel_os::PackageManager::Apt => "dpkg",
+            xpanel_os::PackageManager::Dnf => "rpm",
+        },
         "observedAt": now_iso_millis_utc(),
         "versions": versions,
     }))

@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use xpanel_agent::ports::StateSnapshot;
 use xpanel_agent::state_store::FileDesiredStateStore;
 use xpanel_core::ErrorCode;
 use xpanel_state::paths::{self, Scope, ServerRecord};
@@ -190,7 +189,7 @@ fn seed_canonical_tree(root: &Path) {
         &json!({
             "id": reseller_id,
             "username": "res1",
-            "acl": ["accounts.create"],
+            "acl": ["create-account"],
             "maxAccounts": 20,
             "totalDiskMb": 50000,
             "totalBandwidthMb": 500000,
@@ -611,8 +610,7 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
     assert!(dir.path().join("generations/4.json").is_file());
     assert!(!dir.path().join("generations/snapshots/gen-4.json").exists());
 
-    let loaded_gen = store
-        .read_generation_snapshot(4)
+    let loaded_gen = xpanel_state::read_generation_snapshot(dir.path(), 4)
         .expect("read generation 4")
         .expect("generation 4 exists");
     assert_eq!(loaded_gen.accounts.len(), 1);
@@ -715,52 +713,69 @@ fn rollback_refuses_a_generation_that_holds_a_permanently_deleted_account() {
 }
 
 #[test]
-fn rollback_preserves_full_ts_generation_snapshot_fields() {
-    let dir = TempStateDir::new("xpanel-state-ts-gen");
+fn a_rollback_gives_back_whole_records_and_refuses_a_copy_that_lacks_a_field() {
+    let dir = TempStateDir::new("xpanel-state-gen-whole");
     seed_canonical_tree(dir.path());
+    let uids = |names: &[(u32, &str)]| {
+        let allocated: Vec<_> = names
+            .iter()
+            .map(|(uid, name)| {
+                json!({ "uid": uid, "username": name, "allocatedAt": "2026-12-01T00:00:00.000Z" })
+            })
+            .collect();
+        json!({ "nextUid": 20000 + names.len(), "allocated": allocated })
+    };
     write_json(
         dir.path(),
         paths::UID_ALLOCATOR_FILE,
-        &json!({
-            "nextUid": 20002,
-            "allocated": [
-                { "uid": 20000, "username": "xpa1", "allocatedAt": "2026-12-01T00:00:00.000Z" },
-                { "uid": 20001, "username": "burntuser", "allocatedAt": "2026-12-10T00:00:00.000Z" }
-            ]
-        }),
+        &uids(&[(20000, "xpa1")]),
     );
-
     let store = FileDesiredStateStore::new(dir.path());
-    let mut snap: StateSnapshot = store.read_snapshot().expect("read snapshot");
-    snap.checksum = "0".repeat(64);
-    let mut ts_val = serde_json::to_value(&snap).expect("to value");
-    ts_val["uidAllocator"] = json!({
-        "nextUid": 20001,
-        "allocated": [
-            { "uid": 20000, "username": "xpa1", "allocatedAt": "2026-12-01T00:00:00.000Z" }
-        ]
-    });
+    let opts = MutationOptions::default();
+    store.snapshot_generation("4").unwrap();
+
+    let plan = paths::plan(Scope::Server, "22222222-2222-4222-8222-222222222222");
     let settings = paths::server_record(ServerRecord::Settings);
-    ts_val["server"] = read_json(dir.path(), &settings);
-    write_json(dir.path(), "generations/5.json", &ts_val);
+    let saved = [&plan, &settings].map(|rel| read_json(dir.path(), rel));
+    let mut changed = saved.clone();
+    changed[0]["dedicatedIp"] = json!(true);
+    changed[1]["settings"]["panelPort"] = json!(2443);
+    write_json(dir.path(), &plan, &changed[0]);
+    write_json(dir.path(), &settings, &changed[1]);
+    // A user id once given is never given again, so the list of them only grows.
+    let given = uids(&[(20000, "xpa1"), (20001, "left")]);
+    write_json(dir.path(), paths::UID_ALLOCATOR_FILE, &given);
 
-    store
-        .rollback_generation(
-            "5",
-            &MutationOptions {
-                expected_revision: Some(42),
-                fencing_token: None,
-            },
-        )
-        .expect("rollback gen 5");
+    // Earlier releases left out the fields the host does not need.
+    let mut lacking = read_json(dir.path(), "generations/4.json");
+    lacking["plans"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("dedicatedIp")
+        .unwrap();
+    write_json(dir.path(), "generations/3.json", &lacking);
+    let revision = store.get_revision().unwrap();
+    let refused = store.rollback_generation("3", &opts).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(
+        refused.message.contains("does not hold every setting"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(
+        [&plan, &settings].map(|rel| read_json(dir.path(), rel)),
+        changed
+    );
+    assert_eq!(store.get_revision().unwrap(), revision);
 
-    let srv = read_json(dir.path(), &settings);
-    assert_eq!(srv["setupCompletedAt"], "2026-12-01T00:00:00.000Z");
-    assert_eq!(srv["settings"]["panelPort"], 2087);
-
-    let uids = read_json(dir.path(), paths::UID_ALLOCATOR_FILE);
-    assert_eq!(uids["nextUid"], 20002);
-    assert_eq!(uids["allocated"].as_array().unwrap().len(), 2);
+    store.rollback_generation("4", &opts).unwrap();
+    for (rel, held) in [&plan, &settings].into_iter().zip(&saved) {
+        let back = read_json(dir.path(), rel);
+        for (field, value) in held.as_object().unwrap() {
+            assert_eq!(&back[field], value, "{rel} {field}");
+        }
+    }
+    assert_eq!(read_json(dir.path(), paths::UID_ALLOCATOR_FILE), given);
 }
 
 #[test]
@@ -1213,8 +1228,7 @@ fn an_addon_document_root_is_created_by_its_account() {
     .unwrap();
     assert!(compiled.pre_actions.iter().any(|a| matches!(
         a,
-        HostAction::Exec { argv, run_as_user: Some(user) }
-            if user == "xpa1" && argv == &["/usr/bin/mkdir", "-p", "-m", "0750", "--", "/home/xpa1/sites/b1"]
+        HostAction::MakeAccountDir { path, user } if user == "xpa1" && path == "/home/xpa1/sites/b1"
     )));
 }
 
@@ -1244,11 +1258,12 @@ fn the_folder_of_an_ftp_or_web_disk_login_is_created_by_its_account() {
         .unwrap()
     };
     let made = |compiled: &xpanel_agent::reconciler::CompiledGeneration, folder: &str| {
-        compiled.pre_actions.iter().any(|a| matches!(
-            a,
-            HostAction::Exec { argv, run_as_user: Some(user) }
-                if user == "xpa1" && argv == &["/usr/bin/mkdir", "-p", "-m", "0750", "--", folder]
-        ))
+        compiled.pre_actions.iter().any(|a| {
+            matches!(
+                a,
+                HostAction::MakeAccountDir { path, user } if user == "xpa1" && path == folder
+            )
+        })
     };
     let mut login = read_json(dir.path(), &rel);
     login["ftpDir"] = json!("uploads/shared");

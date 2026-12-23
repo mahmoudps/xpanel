@@ -14,10 +14,37 @@ use xpanel_state::{
     MailRoutingState, MutationOptions, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
     NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser, NginxWorkers,
     PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry, ServerSettings,
-    ServerWebSettings, ServiceUserServices, StateStore, TeamFile,
+    ServerWebSettings, ServiceUserServices, StateStore, StoredFirewallState, TeamFile,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+/// Every file a generation answers for, with what it holds.
+fn generation_files(root: &Path) -> BTreeMap<String, serde_json::Value> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, serde_json::Value>) {
+        // A scope without a record yet has no folder.
+        for entry in fs::read_dir(dir).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+                continue;
+            }
+            let rel = path.strip_prefix(root).unwrap().to_str().unwrap();
+            if paths::is_generation_managed_server_file(rel)
+                || paths::is_generation_managed_reseller_file(rel)
+                || paths::is_generation_managed_account_file(rel)
+            {
+                let held = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                out.insert(rel.to_owned(), held);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for scope in [paths::SERVER_DIR, paths::RESELLERS_DIR, paths::ACCOUNTS_DIR] {
+        walk(root, &root.join(scope), &mut out);
+    }
+    out
+}
 
 struct TempStateDir {
     path: PathBuf,
@@ -607,8 +634,15 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         assert!(tmp.path().join(rel).is_file(), "{rel} stays");
     }
 
+    // A server without a firewall record reads as one with no rules, and a rollback writes that.
+    store
+        .save_firewall_state(&StoredFirewallState::default(), &opts)
+        .expect("save the firewall");
+
     // Snapshot generation 1
     let gen1 = store.snapshot_generation_u64(1).expect("snapshot gen 1");
+    let files = generation_files(tmp.path());
+    assert!(files.len() > 12, "{:?}", files.keys());
     assert_eq!(gen1.accounts.len(), 1);
     assert_eq!(gen1.domains.len(), 2);
     assert_eq!(gen1.service_users.len(), 1);
@@ -683,13 +717,25 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .save_account_team(&bob.id, &TeamFile::default())
         .expect("save bob's team");
 
-    // Delete alice and verify directory + owned cert/zone removed cleanly
-    store.delete_account(&acc.id, &opts).expect("delete alice");
-    assert!(!tmp.path().join("accounts/alice").exists());
-    assert!(store.list_zones(Some(&acc.id)).unwrap().is_empty());
-    assert!(store.list_certificates(Some(&acc.id)).unwrap().is_empty());
+    // Remove what alice holds, one record at a time; the rollback brings each back.
+    store
+        .delete_postgresql_database(&pgdb.id, &opts)
+        .expect("delete pg db");
+    store
+        .delete_postgresql_user(&pgu.id, &opts)
+        .expect("delete pg user");
+    store
+        .delete_database_user(&dbu.id, &opts)
+        .expect("delete db user");
+    store.delete_database(&db.id, &opts).expect("delete db");
+    store
+        .delete_service_user(&su.id, &opts)
+        .expect("delete service user");
+    store
+        .delete_domain(&addon.id, &opts)
+        .expect("delete addon domain");
+    store.delete_cron_job(&cj1.id, &opts).expect("delete cron");
 
-    // Delete individual resources on remaining tests via rollback to gen 1
     store
         .rollback_generation_u64(1, &opts)
         .expect("rollback to gen 1");
@@ -721,6 +767,11 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     );
     assert!(tmp.path().join("accounts/alice/cron.json").is_file());
     assert!(!tmp.path().join("accounts/bob").exists());
+    assert_eq!(
+        generation_files(tmp.path()),
+        files,
+        "every record comes back whole"
+    );
     let snap_after = store.read_snapshot().expect("read snapshot after rollback");
     assert_eq!(snap_after.checksum, gen1.checksum);
     assert_eq!(snap_after.accounts.len(), 1);
@@ -738,7 +789,20 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .rollback_generation_u64(1, &opts)
         .expect("rollback to gen 1 again");
     assert!(team.is_file(), "a kept account keeps its settings");
-    let _ = (addon, db, dbu, pgdb);
+
+    // Deleting alice removes her folder, certificate and zone. Her system user, files and
+    // databases are gone with her, so no rollback brings back her records alone.
+    store.delete_account(&acc.id, &opts).expect("delete alice");
+    assert!(!tmp.path().join("accounts/alice").exists());
+    assert!(store.list_zones(Some(&acc.id)).unwrap().is_empty());
+    assert!(store.list_certificates(Some(&acc.id)).unwrap().is_empty());
+    let left = generation_files(tmp.path());
+    let refused = store.rollback_generation_u64(1, &opts).unwrap_err();
+    assert_eq!(
+        refused.message,
+        "this generation holds a permanently deleted account and cannot be restored"
+    );
+    assert_eq!(generation_files(tmp.path()), left, "nothing changed");
 }
 
 #[test]

@@ -243,6 +243,7 @@ fn config_test() -> ConfigTestSpec {
     ConfigTestSpec {
         name: "powerdns".to_owned(),
         argv: vec![PDNS_SERVER.to_owned(), "--config=check".to_owned()],
+        inputs: Vec::new(),
     }
 }
 

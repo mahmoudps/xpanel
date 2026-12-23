@@ -235,7 +235,7 @@ fn last_line(text: &str) -> String {
         .to_owned()
 }
 
-fn profile(state: &AgentAppState) -> Result<XpanelOsProfile> {
+pub(crate) fn profile(state: &AgentAppState) -> Result<XpanelOsProfile> {
     profile_for_supported_os(&state.os)
 }
 

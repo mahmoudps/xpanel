@@ -153,15 +153,12 @@ pub(crate) async fn start_engine(
         all.crs_disabled_files = rule_files(&crs_rules(state));
         call::save(state, FILE, &all).map_err(|e| e.message)?;
     }
-    let outcome = state
+    state
         .reconciler
         .reconcile_async(false, actor, LiveEventScope::default())
         .await
-        .map_err(|e| e.message)?;
-    if outcome.status == "failed" {
-        return Err(crate::routes::apply_failure(&outcome).message);
-    }
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| e.message)
 }
 
 fn crs_rules(state: &AgentAppState) -> PathBuf {

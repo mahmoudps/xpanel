@@ -289,12 +289,17 @@ impl SourcePages {
         let store = &state.store;
         let id = Some(account.id.as_str());
         let here = Destination {
-            databases: store.list_databases(id).ok().map(|dbs| {
-                dbs.into_iter()
-                    .filter(|db| db.trashed_at.is_none())
-                    .map(|db| db.name)
-                    .collect()
-            }),
+            databases: store
+                .list_databases(id)
+                .and_then(|dbs| Ok((dbs, store.list_postgresql_databases(id)?)))
+                .ok()
+                .map(|(dbs, postgresql)| {
+                    dbs.into_iter()
+                        .chain(postgresql)
+                        .filter(|db| db.trashed_at.is_none())
+                        .map(|db| db.name)
+                        .collect()
+                }),
             mailboxes: store.list_service_users(id).ok().map(|users| {
                 users
                     .into_iter()

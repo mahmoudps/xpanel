@@ -805,17 +805,20 @@ impl StateStore {
         generation_id: u64,
         opts: &MutationOptions,
     ) -> Result<u64> {
-        let Some(snapshot) = read_validated_generation_snapshot(&self.config.root, generation_id)?
-        else {
-            return Err(not_found(format!(
-                "generation snapshot {generation_id} not found"
-            )));
-        };
+        let snapshot = read_validated_generation_snapshot(&self.config.root, generation_id)
+            .map_err(|e| match e.code {
+                // A copy an earlier release saved lacks fields of its records.
+                ErrorCode::Validation => {
+                    conflict("this generation does not hold every setting and cannot be restored")
+                }
+                _ => e,
+            })?
+            .ok_or_else(|| not_found("generation snapshot not found"))?;
         restore_snapshot_with_lock(&self.lock, &self.config.root, &snapshot, opts)
     }
 
-    /// The mail routing an applied generation carried. The agent writes generation files in
-    /// its own snapshot shape, so only this field is read, never the whole snapshot.
+    /// The mail routing an applied generation carried. Only this field is read, so a copy that
+    /// an earlier release saved without every setting still answers.
     pub fn read_generation_mail_routing(
         &self,
         generation_id: u64,

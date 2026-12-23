@@ -26,8 +26,7 @@ use xpanel_db::{AuditFileRecord, NewAuditEntry, OPERATIONAL_SCHEMA_VERSION};
 use xpanel_state::paths::{self, Scope, ServerRecord};
 use xpanel_state::types::GenerationIdentity;
 use xpanel_state::{
-    DesiredStateStore, GenerationStatus, MutationOptions, StateAuthorityMetadata, UidAllocation,
-    UidAllocatorState, WriterLease,
+    DesiredStateStore, GenerationStatus, MutationOptions, StateAuthorityMetadata, WriterLease,
 };
 
 pub struct FileWriterLease {
@@ -415,69 +414,8 @@ fn read_collection_dir<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
     Ok(items)
 }
 
-fn remove_file_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("unable to remove {}: {e}", path.display()),
-        )),
-    }
-}
-
-fn remove_dir_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("unable to remove directory {}: {e}", path.display()),
-        )),
-    }
-}
-
-fn sync_json_dir(dir: &Path, items: &[(String, serde_json::Value)], mode: u32) -> Result<()> {
-    let mut expected = BTreeSet::new();
-    for (filename, value) in items {
-        if !is_safe_segment(filename) || !filename.ends_with(".json") {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                format!("invalid state filename '{filename}'"),
-            ));
-        }
-        expected.insert(filename.clone());
-        atomic_write_json(&dir.join(filename), value, mode)?;
-    }
-    for existing in list_json_files(dir)? {
-        if let Some(name) = existing.file_name().and_then(|s| s.to_str())
-            && !expected.contains(name)
-        {
-            remove_file_if_exists(&existing)?;
-        }
-    }
-    Ok(())
-}
-
-fn merge_uid_allocator_monotonically(
-    current: Option<&UidAllocatorState>,
-    target: &UidAllocatorState,
-) -> UidAllocatorState {
-    let Some(curr) = current else {
-        return target.clone();
-    };
-    let mut by_uid: BTreeMap<u32, UidAllocation> = BTreeMap::new();
-    for rec in &curr.allocated {
-        by_uid.insert(rec.uid, rec.clone());
-    }
-    for rec in &target.allocated {
-        by_uid.insert(rec.uid, rec.clone());
-    }
-    UidAllocatorState {
-        next_uid: curr.next_uid.max(target.next_uid),
-        allocated: by_uid.into_values().collect(),
-    }
-}
+/// How often a read of the whole state starts again when a change lands in the middle of it.
+const SNAPSHOT_READS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct FileDesiredStateStore {
@@ -501,6 +439,12 @@ impl FileDesiredStateStore {
             live: true,
             ..self.clone()
         }
+    }
+
+    /// The store that knows every field of every record. The records read here hold only what the
+    /// host needs, so a stored generation is written and restored there.
+    fn full_store(&self) -> xpanel_state::StateStore {
+        xpanel_state::StateStore::from_root(&self.root)
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -605,7 +549,39 @@ impl FileDesiredStateStore {
         self.snapshot_for_apply(None)
     }
 
-    pub(crate) fn snapshot_for_apply(
+    /// The state to apply, with the full copy its generation keeps: both of one revision. A state
+    /// the full store cannot read is applied all the same, only without a copy to return to.
+    pub(crate) fn snapshots_for_apply(
+        &self,
+        restore: Option<&crate::ports::AccountRestore>,
+    ) -> Result<(StateSnapshot, Option<xpanel_state::StateSnapshot>)> {
+        let mut reads = 0;
+        loop {
+            reads += 1;
+            let applied = self.snapshot_for_apply(restore)?;
+            let mut full = match self.full_store().read_snapshot() {
+                Ok(full) if full.revision == Some(applied.revision) => full,
+                Ok(_) if reads < SNAPSHOT_READS => continue,
+                other => {
+                    let why = other.map_or_else(|e| e.message, |_| "it kept changing".to_owned());
+                    tracing::warn!(error = %why, "this generation keeps no copy of the state");
+                    return Ok((applied, None));
+                }
+            };
+            if let Some(request) = restore
+                && let Some(account) = full
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == request.account_id)
+            {
+                request.project(&mut account.status, &mut account.trash)?;
+                full.checksum = xpanel_state::validate::checksum_state_tree(&full);
+            }
+            return Ok((applied, Some(full)));
+        }
+    }
+
+    fn snapshot_for_apply(
         &self,
         restore: Option<&crate::ports::AccountRestore>,
     ) -> Result<StateSnapshot> {
@@ -963,16 +939,6 @@ impl FileDesiredStateStore {
         Ok(srv.map(|s| s.settings))
     }
 
-    pub fn save_generation_snapshot(&self, gen_id: u64, snapshot: &StateSnapshot) -> Result<()> {
-        let path = self.root.join("generations").join(format!("{gen_id}.json"));
-        atomic_write_json(&path, snapshot, 0o600)
-    }
-
-    pub fn read_generation_snapshot(&self, gen_id: u64) -> Result<Option<StateSnapshot>> {
-        let path = self.root.join("generations").join(format!("{gen_id}.json"));
-        read_json_if_exists(&path)
-    }
-
     pub fn set_bandwidth_limits(
         &self,
         changes: &[(String, Option<String>)],
@@ -1116,639 +1082,11 @@ impl DesiredStateStore for FileDesiredStateStore {
     }
 
     fn snapshot_generation(&self, generation_id: &str) -> Result<()> {
-        let gen_num: u64 = generation_id
-            .parse()
-            .map_err(|_| xpanel_err(ErrorCode::Validation, "generation id must be numeric"))?;
-        let snap = self.read_snapshot()?;
-        self.save_generation_snapshot(gen_num, &snap)
+        self.full_store().snapshot_generation(generation_id)
     }
 
     fn rollback_generation(&self, generation_id: &str, opts: &MutationOptions) -> Result<()> {
-        let _lease = self.acquire_writer_lock()?;
-        let gen_num: u64 = generation_id
-            .parse()
-            .map_err(|_| xpanel_err(ErrorCode::Validation, "generation id must be numeric"))?;
-        let mut meta = self.read_authority_metadata()?;
-        if let Some(exp) = opts.expected_revision
-            && meta.revision != exp
-        {
-            return Err(xpanel_err(
-                ErrorCode::Conflict,
-                "state revision changed before rollback",
-            ));
-        }
-        let gen_path = self
-            .root
-            .join("generations")
-            .join(format!("{gen_num}.json"));
-        // Read once: the retention may remove the file while the rollback runs.
-        let Some(raw_val) = read_json_if_exists::<serde_json::Value>(&gen_path)? else {
-            return Err(xpanel_err(
-                ErrorCode::NotFound,
-                "generation snapshot not found",
-            ));
-        };
-        let snap: StateSnapshot = serde_json::from_value(raw_val.clone()).map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("malformed JSON in {}: {e}", gen_path.display()),
-            )
-        })?;
-        // Rollback must not resurrect or remove a retained account, nor undo
-        // a later restoration. Check before writing any file from the snapshot.
-        let retained = |accounts: &[AccountRecord]| -> BTreeMap<_, _> {
-            accounts
-                .iter()
-                .filter_map(|a| {
-                    a.extra.trash.as_ref().map(|t| {
-                        (
-                            a.account.id.clone(),
-                            (a.account.username.clone(), t.clone()),
-                        )
-                    })
-                })
-                .collect()
-        };
-        let current = self.list_account_records()?;
-        if retained(&current) != retained(&snap.accounts) {
-            return Err(xpanel_err(
-                ErrorCode::Conflict,
-                "generation crosses an account trash change",
-            ));
-        }
-        // Its user, files and databases are gone: the records alone would be half an account.
-        let mut deleted = xpanel_state::removed_accounts(&self.root)?;
-        deleted.retain(|id| !current.iter().any(|a| a.account.id == *id));
-        if snap
-            .accounts
-            .iter()
-            .any(|a| deleted.contains(&a.account.id))
-        {
-            return Err(xpanel_err(
-                ErrorCode::Conflict,
-                "this generation holds a permanently deleted account and cannot be restored",
-            ));
-        }
-
-        let raw_array_by_key =
-            |field: &str, key_field: &str| -> BTreeMap<String, serde_json::Value> {
-                raw_val
-                    .get(field)
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|item| {
-                                item.get(key_field)
-                                    .and_then(|k| k.as_str())
-                                    .map(|k| (k.to_string(), item.clone()))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-
-        let mut account_usernames_by_id: BTreeMap<String, String> = BTreeMap::new();
-        let mut kept_usernames = BTreeSet::new();
-        for acc in &snap.accounts {
-            if !is_safe_segment(&acc.account.username) {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    format!(
-                        "invalid account username '{}' in snapshot",
-                        acc.account.username
-                    ),
-                ));
-            }
-            account_usernames_by_id.insert(acc.account.id.clone(), acc.account.username.clone());
-            kept_usernames.insert(acc.account.username.clone());
-        }
-
-        // Server records
-        let settings = self.server_record(ServerRecord::Settings);
-        if let Some(raw_srv) = raw_val.get("server").filter(|v| v.is_object()) {
-            atomic_write_json(&settings, raw_srv, 0o640)?;
-        } else if let Some(srv) = &snap.server {
-            atomic_write_json(&settings, srv, 0o640)?;
-        } else {
-            remove_file_if_exists(&settings)?;
-        }
-
-        if let Some(raw_fw) = raw_val.get("firewall").filter(|v| v.is_object()) {
-            atomic_write_json(&self.server_record(ServerRecord::Firewall), raw_fw, 0o640)?;
-        } else if let Some(fw) = &snap.firewall {
-            atomic_write_json(&self.server_record(ServerRecord::Firewall), fw, 0o640)?;
-        }
-
-        let uid_allocator = self.root.join(paths::UID_ALLOCATOR_FILE);
-        if let Some(raw_uid) = raw_val.get("uidAllocator").filter(|v| v.is_object())
-            && let Ok(target_uids) = serde_json::from_value::<UidAllocatorState>(raw_uid.clone())
-        {
-            let current_uids: Option<UidAllocatorState> = read_json_if_exists(&uid_allocator)?;
-            let merged = merge_uid_allocator_monotonically(current_uids.as_ref(), &target_uids);
-            atomic_write_json(&uid_allocator, &merged, 0o640)?;
-        }
-
-        let ip_pool = self.server_record(ServerRecord::IpPool);
-        if !snap.ip_pool.is_empty() {
-            if let Some(raw_pool) = raw_val
-                .get("ipPool")
-                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-            {
-                atomic_write_json(&ip_pool, raw_pool, 0o640)?;
-            } else {
-                atomic_write_json(&ip_pool, &snap.ip_pool, 0o640)?;
-            }
-        } else {
-            remove_file_if_exists(&ip_pool)?;
-        }
-
-        let ip_ranges = self.server_record(ServerRecord::Ipv6Ranges);
-        if let Some(raw_ranges) = raw_val
-            .get("ipv6Ranges")
-            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-        {
-            atomic_write_json(&ip_ranges, raw_ranges, 0o640)?;
-        } else {
-            remove_file_if_exists(&ip_ranges)?;
-        }
-
-        let mail_ips = self.server_record(ServerRecord::MailIps);
-        if let Some(raw_mail_ips) = raw_val.get("mailIpConfig").filter(|v| v.is_object()) {
-            atomic_write_json(&mail_ips, raw_mail_ips, 0o640)?;
-        } else {
-            remove_file_if_exists(&mail_ips)?;
-        }
-
-        // Resellers: a folder each, holding its plans and feature lists.
-        let mut reseller_usernames_by_id: BTreeMap<&str, &str> = BTreeMap::new();
-        for r in &snap.resellers {
-            if !is_safe_segment(&r.username) {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    format!("invalid reseller username '{}' in snapshot", r.username),
-                ));
-            }
-            reseller_usernames_by_id.insert(r.id.as_str(), r.username.as_str());
-        }
-        for (existing_username, existing_dir) in
-            list_subdirs(&self.root.join(paths::RESELLERS_DIR))?
-        {
-            if !snap
-                .resellers
-                .iter()
-                .any(|r| r.username == existing_username)
-            {
-                remove_dir_if_exists(&existing_dir)?;
-            }
-        }
-        let raw_resellers = raw_array_by_key("resellers", "id");
-        for r in &snap.resellers {
-            let val = raw_resellers
-                .get(&r.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(r).unwrap_or(serde_json::Value::Null));
-            atomic_write_json(
-                &self.root.join(paths::reseller_file(&r.username)),
-                &val,
-                0o640,
-            )?;
-        }
-        let owner_scope = |owner_id: Option<&str>, what: &str, id: &str| match owner_id {
-            None => Ok(Scope::Server),
-            Some(rid) => reseller_usernames_by_id
-                .get(rid)
-                .map(|u| Scope::Reseller(u))
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!("{what} {id} references unknown reseller {rid}"),
-                    )
-                }),
-        };
-        let owner_scopes: Vec<Scope> = std::iter::once(Scope::Server)
-            .chain(snap.resellers.iter().map(|r| Scope::Reseller(&r.username)))
-            .collect();
-
-        let raw_fl = raw_array_by_key("featureLists", "id");
-        let mut fl_items: BTreeMap<String, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for fl in &snap.feature_lists {
-            let val = raw_fl
-                .get(&fl.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(fl).unwrap_or(serde_json::Value::Null));
-            let scope = owner_scope(fl.owner_id.as_deref(), "feature list", &fl.id)?;
-            fl_items
-                .entry(paths::feature_lists_dir(scope))
-                .or_default()
-                .push((format!("{}.json", fl.id), val));
-        }
-        let raw_plans = raw_array_by_key("plans", "id");
-        let mut plan_items: BTreeMap<String, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for p in &snap.plans {
-            let val = raw_plans
-                .get(&p.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(p).unwrap_or(serde_json::Value::Null));
-            let scope = owner_scope(p.owner_id.as_deref(), "plan", &p.id)?;
-            plan_items
-                .entry(paths::plans_dir(scope))
-                .or_default()
-                .push((format!("{}.json", p.id), val));
-        }
-        for &scope in &owner_scopes {
-            for (dir, items) in [
-                (paths::feature_lists_dir(scope), &fl_items),
-                (paths::plans_dir(scope), &plan_items),
-            ] {
-                let files = items.get(&dir).map_or(&[][..], Vec::as_slice);
-                sync_json_dir(&self.root.join(dir), files, 0o640)?;
-            }
-        }
-
-        // Zones and certificates: in the folder of their account, the server's when none.
-        let account_scope = |account_id: Option<&str>, what: &str, id: &str| match account_id {
-            None => Ok(Scope::Server),
-            Some(aid) => account_usernames_by_id
-                .get(aid)
-                .map(|u| Scope::Account(u))
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!("{what} {id} references unknown account {aid}"),
-                    )
-                }),
-        };
-        let raw_certs = raw_array_by_key("certificates", "id");
-        let mut cert_items: BTreeMap<String, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for c in &snap.certificates {
-            let val = raw_certs
-                .get(&c.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(c).unwrap_or(serde_json::Value::Null));
-            let scope = account_scope(c.account_id.as_deref(), "certificate", &c.id)?;
-            cert_items
-                .entry(paths::certificates_dir(scope))
-                .or_default()
-                .push((format!("{}.json", c.id), val));
-        }
-        let raw_zones = raw_array_by_key("zones", "name");
-        let mut zone_items: BTreeMap<String, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for z in &snap.zones {
-            let val = raw_zones
-                .get(&z.name)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(z).unwrap_or(serde_json::Value::Null));
-            let scope = account_scope(z.account_id.as_deref(), "zone", &z.name)?;
-            zone_items
-                .entry(paths::zones_dir(scope))
-                .or_default()
-                .push((format!("{}.json", z.name), val));
-        }
-        let holding_scopes: Vec<Scope> = std::iter::once(Scope::Server)
-            .chain(
-                snap.accounts
-                    .iter()
-                    .map(|a| Scope::Account(&a.account.username)),
-            )
-            .collect();
-        for &scope in &holding_scopes {
-            for (dir, items) in [
-                (paths::certificates_dir(scope), &cert_items),
-                (paths::zones_dir(scope), &zone_items),
-            ] {
-                let files = items.get(&dir).map_or(&[][..], Vec::as_slice);
-                sync_json_dir(&self.root.join(dir), files, 0o640)?;
-            }
-        }
-
-        let acl_items: Vec<(String, serde_json::Value)> = raw_val
-            .get("aclLists")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("name")
-                            .and_then(|n| n.as_str())
-                            .map(|name| (format!("{name}.json"), item.clone()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        sync_json_dir(&self.root.join(paths::acl_lists_dir()), &acl_items, 0o640)?;
-
-        // Per-account directories
-        for (existing_username, existing_dir) in
-            list_subdirs(&self.root.join(xpanel_state::paths::ACCOUNTS_DIR))?
-        {
-            if !kept_usernames.contains(&existing_username) {
-                remove_dir_if_exists(&existing_dir)?;
-            }
-        }
-
-        let raw_accounts = raw_array_by_key("accounts", "id");
-        let raw_domains = raw_array_by_key("domains", "id");
-        let raw_users = raw_array_by_key("serviceUsers", "id");
-        let raw_dbs = raw_array_by_key("databases", "id");
-        let raw_db_users = raw_array_by_key("databaseUsers", "id");
-        let raw_crons = raw_array_by_key("cronJobs", "id");
-
-        let mut domains_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for d in &snap.domains {
-            let username = account_usernames_by_id.get(&d.account_id).ok_or_else(|| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    format!(
-                        "domain {} references unknown account {}",
-                        d.id, d.account_id
-                    ),
-                )
-            })?;
-            let val = raw_domains
-                .get(&d.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(d).unwrap_or(serde_json::Value::Null));
-            domains_by_acc
-                .entry(username.as_str())
-                .or_default()
-                .push((format!("{}.json", d.name), val));
-        }
-
-        let mut users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for u in &snap.service_users {
-            let username = account_usernames_by_id.get(&u.account_id).ok_or_else(|| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    format!(
-                        "service user {} references unknown account {}",
-                        u.id, u.account_id
-                    ),
-                )
-            })?;
-            let val = raw_users
-                .get(&u.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(u).unwrap_or(serde_json::Value::Null));
-            users_by_acc
-                .entry(username.as_str())
-                .or_default()
-                .push((format!("{}.json", u.id), val));
-        }
-
-        let has_separate_pg = raw_val
-            .get("postgresqlDatabases")
-            .and_then(|v| v.as_array())
-            .is_some()
-            || raw_val
-                .get("postgresqlUsers")
-                .and_then(|v| v.as_array())
-                .is_some();
-
-        let mut dbs_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        let mut pg_dbs_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for db in &snap.databases {
-            let username = account_usernames_by_id.get(&db.account_id).ok_or_else(|| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    format!(
-                        "database {} references unknown account {}",
-                        db.id, db.account_id
-                    ),
-                )
-            })?;
-            let val = raw_dbs
-                .get(&db.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(db).unwrap_or(serde_json::Value::Null));
-            if !has_separate_pg && db.engine.eq_ignore_ascii_case("postgresql") {
-                pg_dbs_by_acc
-                    .entry(username.as_str())
-                    .or_default()
-                    .push((format!("{}.json", db.name), val));
-            } else {
-                dbs_by_acc
-                    .entry(username.as_str())
-                    .or_default()
-                    .push((format!("{}.json", db.name), val));
-            }
-        }
-        if let Some(raw_pg_dbs) = raw_val
-            .get("postgresqlDatabases")
-            .and_then(|v| v.as_array())
-        {
-            for item in raw_pg_dbs {
-                if let (Some(aid), Some(name)) = (
-                    item.get("accountId").and_then(|v| v.as_str()),
-                    item.get("name").and_then(|v| v.as_str()),
-                ) && let Some(username) = account_usernames_by_id.get(aid)
-                {
-                    pg_dbs_by_acc
-                        .entry(username.as_str())
-                        .or_default()
-                        .push((format!("{name}.json"), item.clone()));
-                }
-            }
-        }
-
-        let mut db_users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        let mut pg_users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        for dbu in &snap.database_users {
-            let username = account_usernames_by_id
-                .get(&dbu.account_id)
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!(
-                            "database user {} references unknown account {}",
-                            dbu.id, dbu.account_id
-                        ),
-                    )
-                })?;
-            let val = raw_db_users
-                .get(&dbu.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(dbu).unwrap_or(serde_json::Value::Null));
-            if !has_separate_pg && dbu.engine.eq_ignore_ascii_case("postgresql") {
-                pg_users_by_acc
-                    .entry(username.as_str())
-                    .or_default()
-                    .push((format!("{}.json", dbu.name), val));
-            } else {
-                db_users_by_acc
-                    .entry(username.as_str())
-                    .or_default()
-                    .push((format!("{}.json", dbu.name), val));
-            }
-        }
-        if let Some(raw_pg_users) = raw_val.get("postgresqlUsers").and_then(|v| v.as_array()) {
-            for item in raw_pg_users {
-                if let (Some(aid), Some(name)) = (
-                    item.get("accountId").and_then(|v| v.as_str()),
-                    item.get("name").and_then(|v| v.as_str()),
-                ) && let Some(username) = account_usernames_by_id.get(aid)
-                {
-                    pg_users_by_acc
-                        .entry(username.as_str())
-                        .or_default()
-                        .push((format!("{name}.json"), item.clone()));
-                }
-            }
-        }
-
-        let mut userdata_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        if let Some(raw_cfgs) = raw_val
-            .get("domainCustomConfigs")
-            .and_then(|v| v.as_array())
-        {
-            for item in raw_cfgs {
-                if let (Some(aid), Some(did)) = (
-                    item.get("accountId").and_then(|v| v.as_str()),
-                    item.get("domainId").and_then(|v| v.as_str()),
-                ) && let Some(username) = account_usernames_by_id.get(aid)
-                {
-                    userdata_by_acc
-                        .entry(username.as_str())
-                        .or_default()
-                        .push((format!("{did}.json"), item.clone()));
-                }
-            }
-        }
-
-        let mut crons_by_acc: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
-        for cj in &snap.cron_jobs {
-            let username = account_usernames_by_id.get(&cj.account_id).ok_or_else(|| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    format!(
-                        "cron job {} references unknown account {}",
-                        cj.id, cj.account_id
-                    ),
-                )
-            })?;
-            let val = raw_crons
-                .get(&cj.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(cj).unwrap_or(serde_json::Value::Null));
-            crons_by_acc.entry(username.as_str()).or_default().push(val);
-        }
-
-        for acc in &snap.accounts {
-            let uname = acc.account.username.as_str();
-            let acc_val = raw_accounts
-                .get(&acc.account.id)
-                .cloned()
-                .unwrap_or_else(|| serde_json::to_value(acc).unwrap_or(serde_json::Value::Null));
-            atomic_write_json(
-                &self.root.join(xpanel_state::paths::account_file(uname)),
-                &acc_val,
-                0o640,
-            )?;
-
-            sync_json_dir(
-                &self
-                    .root
-                    .join(xpanel_state::paths::account_domains_dir(uname)),
-                domains_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-            sync_json_dir(
-                &self
-                    .root
-                    .join(xpanel_state::paths::account_users_dir(uname)),
-                users_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-            sync_json_dir(
-                &self.root.join(xpanel_state::paths::account_databases_dir(
-                    uname,
-                    xpanel_state::paths::DatabaseEngine::Mariadb,
-                )),
-                dbs_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-            sync_json_dir(
-                &self
-                    .root
-                    .join(xpanel_state::paths::account_database_users_dir(
-                        uname,
-                        xpanel_state::paths::DatabaseEngine::Mariadb,
-                    )),
-                db_users_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-            sync_json_dir(
-                &self.root.join(xpanel_state::paths::account_databases_dir(
-                    uname,
-                    xpanel_state::paths::DatabaseEngine::Postgresql,
-                )),
-                pg_dbs_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-            sync_json_dir(
-                &self
-                    .root
-                    .join(xpanel_state::paths::account_database_users_dir(
-                        uname,
-                        xpanel_state::paths::DatabaseEngine::Postgresql,
-                    )),
-                pg_users_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-            sync_json_dir(
-                &self
-                    .root
-                    .join(xpanel_state::paths::account_userdata_dir(uname)),
-                userdata_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
-                0o640,
-            )?;
-
-            let cron_path = self.root.join(xpanel_state::paths::account_cron(uname));
-            if let Some(jobs) = crons_by_acc.get(uname).filter(|j| !j.is_empty()) {
-                atomic_write_json(&cron_path, jobs, 0o640)?;
-            } else {
-                remove_file_if_exists(&cron_path)?;
-            }
-        }
-
-        // Mail routing: every record in the files of the account that owns it.
-        let routing_val = raw_val
-            .get("mailRouting")
-            .filter(|v| v.is_object())
-            .or(snap.mail_routing.as_ref());
-        let routing: xpanel_state::MailRoutingState = match routing_val {
-            Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    format!("generation snapshot holds unreadable mail routing: {e}"),
-                )
-            })?,
-            None => xpanel_state::MailRoutingState::default(),
-        };
-        let owners = xpanel_state::account_mail::MailOwners::new(
-            snap.accounts
-                .iter()
-                .map(|a| (a.account.id.as_str(), a.account.username.as_str())),
-            snap.domains
-                .iter()
-                .map(|d| (d.name.as_str(), d.account_id.as_str())),
-        );
-        let mail_files = xpanel_state::account_mail::split(&routing, &owners)?.files;
-        for (rel, value) in &mail_files {
-            atomic_write_json(
-                &self.root.join(rel),
-                value,
-                xpanel_state::account_mail::MAIL_FILE_MODE,
-            )?;
-        }
-        for rel in xpanel_state::account_mail::existing_files(&self.root)? {
-            if !mail_files.contains_key(&rel) {
-                remove_file_if_exists(&self.root.join(rel))?;
-            }
-        }
-
-        meta.revision = meta.revision.saturating_add(1);
-        meta.updated_at = now_iso_utc();
-        atomic_write_json(&self.root.join("authority.json"), &meta, 0o640)?;
-        Ok(())
+        self.full_store().rollback_generation(generation_id, opts)
     }
 }
 

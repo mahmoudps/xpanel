@@ -152,6 +152,11 @@ export function transferReport(locale: LocaleCode, reports: readonly AccountRepo
   const count = (kind: ArrivalCheck['kind'], report: AccountReport) => {
     const all = report.checks.filter(c => c.kind === kind)
     if (!all.length) return '—'
+    // One check counts every file of the home; the other parts have a check each.
+    const [home] = all
+    if (kind === 'files' && typeof home?.source === 'number') {
+      return technical(`${typeof home.here === 'number' ? formatCount(home.here, locale) : '?'}/${formatCount(home.source, locale)}`)
+    }
     return technical(`${formatCount(all.filter(c => c.state === 'passed').length, locale)}/${formatCount(all.length, locale)}`)
   }
   const verdict = (report: AccountReport) => {

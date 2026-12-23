@@ -125,14 +125,11 @@ pub use atomic::{
     read_text_if_exists, sha256_hex,
 };
 pub use generation::{
-    assert_generation_rollback_preconditions, build_generation_rollback_admission,
-    compute_generation_desired_state, detect_config_drift, generation_source_checksum,
-    generation_source_is_linked, kept_generations, list_generation_ids, parse_generation_id,
-    parse_generation_rollback_request, read_applied_generation, read_drift_report,
-    read_generation_manifest, read_generation_snapshot, read_validated_generation_snapshot,
-    record_applied_generation, remove_old_generation_files, removed_accounts,
-    restore_snapshot_with_lock, save_drift_report, save_generation_manifest,
-    save_generation_snapshot, validate_snapshot,
+    compute_generation_desired_state, detect_config_drift, kept_generations, list_generation_ids,
+    parse_generation_id, read_applied_generation, read_drift_report, read_generation_manifest,
+    read_generation_snapshot, read_validated_generation_snapshot, record_applied_generation,
+    remove_old_generation_files, removed_accounts, restore_snapshot_with_lock, save_drift_report,
+    save_generation_manifest, save_generation_snapshot, validate_snapshot,
 };
 pub use lock::{
     FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,

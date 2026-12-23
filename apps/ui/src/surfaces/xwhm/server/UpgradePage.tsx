@@ -129,9 +129,6 @@ interface GenerationRow {
 
 interface GenerationsResponse {
   readonly generations: readonly GenerationRow[]
-  readonly currentGeneration?: number | null
-  readonly canRollback?: boolean
-  readonly rollbackEligibleGenerationIds?: readonly number[]
 }
 
 interface ReleasePackagesResponse {
@@ -340,7 +337,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
   }
 
   const activeGenerationId = useMemo(
-    () => generations?.currentGeneration ?? generations?.generations?.find((g) => g.status === 'active')?.id ?? null,
+    () => generations?.generations?.find((g) => g.status === 'active')?.id ?? null,
     [generations],
   )
 
@@ -413,22 +410,13 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const generationActions: readonly RowAction<GenerationRow>[] = [
     {
       id: 'rollback',
-      action: (row) => {
-          const eligible = Array.isArray(generations?.rollbackEligibleGenerationIds)
-            ? generations.rollbackEligibleGenerationIds.includes(row.id)
-            : row.id !== activeGenerationId && (row.status === 'tested' || row.status === 'retired' || row.status === 'succeeded')
-          return (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={!eligible || activeGenerationId === row.id}
-              onClick={() => setRollbackTarget(row)}
-            >
-              <RotateCcw className="size-4 me-1" />
-              {translate(locale, 'xwhmServer.upgrade.rollback')}
-            </Button>
-          )
-        },
+      // Only settings that were live and then replaced: the others were never live, or were taken back.
+      action: (row) => (
+        <Button size="sm" variant="ghost" disabled={row.status !== 'superseded'} onClick={() => setRollbackTarget(row)}>
+          <RotateCcw className="size-4 me-1" />
+          {translate(locale, 'xwhmServer.upgrade.rollback')}
+        </Button>
+      ),
     },
   ]
 

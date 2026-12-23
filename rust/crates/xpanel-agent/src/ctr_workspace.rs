@@ -1746,7 +1746,11 @@ async fn reconcile_ok(state: &AgentAppState, actor: &str, account_id: Option<&st
         account_id: account_id.map(str::to_owned),
         reseller_id: None,
     };
-    matches!(state.reconciler.reconcile_async(false, actor, scope).await, Ok(o) if o.status != "failed")
+    state
+        .reconciler
+        .reconcile_async(false, actor, scope)
+        .await
+        .is_ok()
 }
 
 fn undone(clean: bool) -> XpanelError {

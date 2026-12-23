@@ -466,7 +466,7 @@ impl ClusterHost for AgentClusterHost<'_> {
             .reconciler
             .reconcile_async(false, "system:dns-cluster", scope)
             .await
-            .is_ok_and(|o| o.status != "failed")
+            .is_ok()
     }
 
     async fn soa_serial(&self, address: &str, zone: &str) -> Option<u32> {

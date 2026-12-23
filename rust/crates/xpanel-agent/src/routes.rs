@@ -115,26 +115,6 @@ impl RouteError {
     }
 }
 
-/// The error of a reconcile whose generation was rolled back, with what the caller must know.
-pub(crate) fn apply_failure(outcome: &crate::reconciler::ReconcileOutcome) -> XpanelError {
-    let mut err = xpanel_err(
-        ErrorCode::ConfigTestFailed,
-        outcome
-            .error
-            .clone()
-            .unwrap_or_else(|| "the configuration change was rolled back".to_owned()),
-    );
-    err.detail.insert(
-        "rolledBack".to_owned(),
-        serde_json::json!(outcome.rolled_back),
-    );
-    if outcome.verification_required == Some(true) {
-        err.detail
-            .insert("verificationRequired".to_owned(), serde_json::json!(true));
-    }
-    err
-}
-
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         AgentProblem::from_xpanel_error(&self.err, self.instance).into_response()
@@ -150,10 +130,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/state/apply", post(state_apply_handler))
         // Generations
         .route("/generations", get(generations_list_handler))
-        .route(
-            "/generations/rollback-admission",
-            get(generations_rollback_admission_handler),
-        )
         .route(
             "/generations/{gen_id}/rollback",
             post(generation_rollback_handler),
@@ -1588,16 +1564,7 @@ async fn reconcile_handler(
                 .reconcile_async(parsed.force, &caller.actor, scope)
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
-            if outcome.status == "failed" {
-                return Err(RouteError::from_err(apply_failure(&outcome), &uri));
-            }
-            revoke_inactive_terminals(&state).await;
-            // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
-            let store = crate::autossl::open_store(&state);
-            crate::postgres::apply_all(&state.executor, &store, scope_account.as_deref(), None)
-                .await
-                .map_err(|e| RouteError::from_err(e, &uri))?;
-            Ok(json_response(StatusCode::OK, &outcome))
+            finish_apply(&state, &uri, &outcome, scope_account.as_deref(), None).await
         },
     )
     .await
@@ -1644,25 +1611,34 @@ async fn state_apply_handler(
                 .apply_with_restore(false, &caller.actor, scope, parsed.restore.as_ref())
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
-            // a rolled-back generation is a failed apply, never a 200
-            if outcome.status == "failed" {
-                return Err(RouteError::from_err(apply_failure(&outcome), &uri));
-            }
-            revoke_inactive_terminals(&state).await;
-            // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
-            let store = crate::autossl::open_store(&state);
-            crate::postgres::apply_all(
-                &state.executor,
-                &store,
+            finish_apply(
+                &state,
+                &uri,
+                &outcome,
                 scope_account.as_deref(),
                 parsed.restore.as_ref(),
             )
             .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-            Ok(json_response(StatusCode::OK, &outcome))
         },
     )
     .await
+}
+
+/// What an applied state changes outside its generation, then the answer to the request.
+async fn finish_apply(
+    state: &AgentAppState,
+    uri: &Uri,
+    outcome: &crate::reconciler::ReconcileOutcome,
+    account_id: Option<&str>,
+    restore: Option<&crate::ports::AccountRestore>,
+) -> RouteResult<Response> {
+    revoke_inactive_terminals(state).await;
+    // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
+    let store = crate::autossl::open_store(state);
+    crate::postgres::apply_all(&state.executor, &store, account_id, restore)
+        .await
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    Ok(json_response(StatusCode::OK, outcome))
 }
 
 async fn revoke_inactive_terminals(state: &AgentAppState) {
@@ -3713,9 +3689,6 @@ async fn account_purge_handler(
             .reconcile_async(true, &caller.actor, LiveEventScope::default())
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        if outcome.status == "failed" {
-            return Err(RouteError::from_err(apply_failure(&outcome), &uri));
-        }
         Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({
@@ -6050,9 +6023,6 @@ async fn host_accounts_repair_run_handler(
             .reconcile_async(true, &caller.actor, LiveEventScope::default())
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        if outcome.status == "failed" {
-            return Err(RouteError::from_err(apply_failure(&outcome), &uri));
-        }
         Some(outcome.status)
     } else {
         None
@@ -7193,22 +7163,6 @@ async fn generations_list_handler(
     ))
 }
 
-async fn generations_rollback_admission_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let admission = state
-        .reconciler
-        .rollback_admission()
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &admission))
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GenerationRollbackBody {
@@ -7238,7 +7192,7 @@ async fn generation_rollback_handler(
                 .rollback_to_generation(gen_id, &caller.actor, parsed.expected_revision)
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
-            Ok(json_response(StatusCode::OK, &outcome))
+            finish_apply(&state, &uri, &outcome, None, None).await
         },
     )
     .await
@@ -10522,13 +10476,12 @@ async fn save_boxtrapper(
         )
     };
     let failure = match apply().await {
-        Ok(outcome) if outcome.status != "failed" => {
+        Ok(_) => {
             let op = "webmail.boxtrapper.read";
             let mut view = dispatch_mailbox_op(&state.executor, &state.store, op, payload).await?;
             view["stateChanged"] = serde_json::json!(true);
             return Ok(view);
         }
-        Ok(outcome) => apply_failure(&outcome),
         Err(e) => e,
     };
     let restored = match previous {
@@ -12122,19 +12075,6 @@ pub(crate) mod tests {
             &Method::GET,
             "/host/schedulers"
         ));
-    }
-
-    #[test]
-    fn a_rolled_back_generation_is_an_error_with_its_reason() {
-        let outcome: crate::reconciler::ReconcileOutcome = serde_json::from_value(serde_json::json!({
-            "status": "failed", "rolledBack": true, "error": "sievec failed (exit 1): line 3: error"
-        }))
-        .unwrap();
-        let err = super::apply_failure(&outcome);
-        assert_eq!(err.code, ErrorCode::ConfigTestFailed);
-        assert!(err.message.contains("sievec failed"));
-        assert_eq!(err.detail["rolledBack"], serde_json::json!(true));
-        assert!(!err.detail.contains_key("verificationRequired"));
     }
 
     use super::{

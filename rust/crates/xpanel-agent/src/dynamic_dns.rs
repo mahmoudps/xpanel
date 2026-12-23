@@ -391,14 +391,10 @@ impl NicHost for AgentNicHost<'_> {
             account_id: Some(account_id.to_owned()),
             reseller_id: None,
         };
-        let outcome = self
-            .0
+        self.0
             .reconciler
             .reconcile_async(false, "system:dynamic-dns", scope)
             .await?;
-        if outcome.status == "failed" {
-            return Err(crate::routes::apply_failure(&outcome));
-        }
         Ok(())
     }
 

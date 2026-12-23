@@ -393,6 +393,21 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
             json!({ "name": u.name, "authPlugin": u.auth_plugin, "authString": u.auth_string, "grants": grants })
         })
         .collect();
+    // A role and its databases travel with the verifier and the owner the source saved.
+    let postgresql_users: Vec<Value> = snap
+        .postgresql_users
+        .iter()
+        .flatten()
+        .filter(|u| own(&u.account_id))
+        .map(|u| json!({ "name": u.name, "authString": u.auth_string }))
+        .collect();
+    let postgresql_databases: Vec<Value> = snap
+        .postgresql_databases
+        .iter()
+        .flatten()
+        .filter(|d| own(&d.account_id) && d.trashed_at.is_none())
+        .map(|d| json!({ "name": d.name, "owner": d.owner }))
+        .collect();
     let mailboxes: Vec<Value> = snap
         .service_users
         .iter()
@@ -428,6 +443,8 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
         "domains": domains,
         "databases": databases.iter().map(|d| json!({ "name": d.name })).collect::<Vec<_>>(),
         "databaseUsers": users,
+        "postgresqlDatabases": postgresql_databases,
+        "postgresqlUsers": postgresql_users,
         "mailboxes": mailboxes,
         "zones": zones,
         "cron": cron,
@@ -530,6 +547,10 @@ pub(crate) fn verify_manifest(
         && bounded(&b["domains"], 5000)
         && bounded(&b["databases"], 10_000)
         && bounded(&b["databaseUsers"], 10_000)
+        // A source of an earlier version does not name them.
+        && ["postgresqlDatabases", "postgresqlUsers"]
+            .iter()
+            .all(|k| b[*k].is_null() || bounded(&b[*k], 10_000))
         && bounded(&b["mailboxes"], 100_000)
         && bounded(&b["zones"], 5000)
         && bounded(&b["cron"], 1000);
@@ -860,6 +881,41 @@ fn build(
             store.set_database_user_grants(&created.id, grants, &opts)?;
         }
     }
+    let roles = list(&b["postgresqlUsers"]);
+    for role in &roles {
+        store.create_postgresql_user(
+            &aid,
+            &rename_prefixed(
+                role["name"].as_str().unwrap_or_default(),
+                source,
+                &target,
+                DB_USER_MAX,
+            )?,
+            role["authString"].as_str().unwrap_or_default(),
+            &opts,
+        )?;
+    }
+    let mut names_here: Vec<String> = databases.into_values().map(|(name, _)| name).collect();
+    for db in list(&b["postgresqlDatabases"]) {
+        let owner = rename_prefixed(
+            db["owner"].as_str().unwrap_or_default(),
+            source,
+            &target,
+            DB_USER_MAX,
+        )?;
+        let name = rename_prefixed(
+            db["name"].as_str().unwrap_or_default(),
+            source,
+            &target,
+            DB_NAME_MAX,
+        )?;
+        names_here.push(
+            store
+                .create_postgresql_database(&aid, &name, Some(&owner), &opts)?
+                .name,
+        );
+    }
+    names_here.sort();
     let mailboxes: Vec<Value> = list(&b["mailboxes"])
         .into_iter()
         .filter(|m| {
@@ -929,8 +985,8 @@ fn build(
     Ok(json!({
         "domains": names,
         "droppedDomains": dropped,
-        "databases": databases.values().map(|(n, _)| n).collect::<Vec<_>>(),
-        "databaseUsers": users.len(),
+        "databases": names_here,
+        "databaseUsers": users.len() + roles.len(),
         "mailboxes": mailboxes.iter().filter(|m| m["services"]["email"] == true).count(),
         "zones": zones,
         "cronJobs": cron.len(),
@@ -1900,11 +1956,12 @@ async fn run_account(
         if let Some(acc) = &created {
             set_phase(state, caller, id, source, "reconciling", None, Some(json!({ "createdAccountId": acc.id }))).await.map_err(api)?;
         }
-        let map: Vec<Value> = list(&manifest["bundle"]["databases"])
+        let map: Vec<Value> = ["databases", "postgresqlDatabases"]
             .iter()
-            .filter_map(|d| d["name"].as_str())
+            .flat_map(|engine| list(&manifest["bundle"][*engine]))
+            .filter_map(|d| d["name"].as_str().map(str::to_owned))
             .map(|n| {
-                rename_prefixed(n, source, &account.target, DB_NAME_MAX)
+                rename_prefixed(&n, source, &account.target, DB_NAME_MAX)
                     .map(|t| json!({ "source": n, "target": t }))
             })
             .collect::<Result<_>>()
@@ -2346,9 +2403,7 @@ mod tests {
         (dir, store, Db::open_test().unwrap())
     }
 
-    #[test]
-    fn a_transfer_makes_the_first_feature_list_and_takes_it_back_on_failure() {
-        let (_dir, store, _db) = scratch();
+    fn shared_address(store: &StateStore) {
         store
             .save_ip_pool(
                 &[xpanel_state::ServerIpEntry {
@@ -2370,7 +2425,10 @@ mod tests {
                 &MutationOptions::default(),
             )
             .unwrap();
-        let plan = serde_json::to_value(NewPlan {
+    }
+
+    fn source_plan() -> Value {
+        serde_json::to_value(NewPlan {
             name: String::new(),
             owner_id: None,
             feature_list_id: String::new(),
@@ -2383,7 +2441,74 @@ mod tests {
             updated_at: None,
             updated_by: None,
         })
+        .unwrap()
+    }
+
+    #[test]
+    fn postgresql_databases_and_their_roles_move_with_the_account() {
+        let opts = MutationOptions::default();
+        let moved = |target: &str, bundle: &Value| {
+            json!({ "source": "shop", "target": target, "plan": "moved", "createPlan": true,
+                    "dedicatedIpv4": false, "bundle": bundle })
+        };
+        let (_dir, old, _db) = scratch();
+        shared_address(&old);
+        let made = import_account(
+            &old,
+            &moved("shop", &json!({ "account": { "primaryDomain": "shop.example.test" }, "plan": source_plan() })),
+        )
         .unwrap();
+        let aid = made["account"]["id"].as_str().unwrap();
+        let verifier = format!(
+            "SCRAM-SHA-256$4096:{}==${key}=:{key}=",
+            "A".repeat(22),
+            key = "B".repeat(43)
+        );
+        old.create_postgresql_user(aid, "shop_app", &verifier, &opts)
+            .unwrap();
+        old.create_postgresql_database(aid, "shop_orders", Some("shop_app"), &opts)
+            .unwrap();
+        let trashed = old
+            .create_postgresql_database(aid, "shop_gone", Some("shop_app"), &opts)
+            .unwrap();
+        old.set_postgresql_database_trashed(
+            &trashed.id,
+            Some(crate::session::now_iso_utc()),
+            &opts,
+        )
+        .unwrap();
+        let bundle = source_bundle(&old, "shop").unwrap();
+
+        let (_dir, new, _db) = scratch();
+        shared_address(&new);
+        let out = import_account(&new, &moved("shop2", &bundle)).unwrap();
+        assert_eq!(out["result"]["databases"], json!(["shop2_orders"]));
+        assert_eq!(out["result"]["databaseUsers"], 1);
+        let roles = new.list_stored_postgresql_users(None).unwrap();
+        assert_eq!(
+            (roles[0].name.as_str(), &roles[0].auth_string),
+            ("shop2_app", &verifier)
+        );
+        let databases = new.list_postgresql_databases(None).unwrap();
+        assert_eq!(databases.len(), 1);
+        assert_eq!(databases[0].owner.as_deref(), Some("shop2_app"));
+
+        // A source of an earlier version names neither: the account still moves.
+        let mut earlier = bundle;
+        for key in ["postgresqlDatabases", "postgresqlUsers"] {
+            earlier.as_object_mut().unwrap().remove(key);
+        }
+        let (_dir, new, _db) = scratch();
+        shared_address(&new);
+        let out = import_account(&new, &moved("shop", &earlier)).unwrap();
+        assert_eq!(out["result"]["databases"], json!([]));
+    }
+
+    #[test]
+    fn a_transfer_makes_the_first_feature_list_and_takes_it_back_on_failure() {
+        let (_dir, store, _db) = scratch();
+        shared_address(&store);
+        let plan = source_plan();
         let params = |dedicated: bool| {
             json!({
                 "source": "shop", "target": "shop", "plan": "moved", "createPlan": true,

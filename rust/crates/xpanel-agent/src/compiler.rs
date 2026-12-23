@@ -3138,6 +3138,7 @@ pub(crate) fn compile_mail_stack(
         tests.push(ConfigTestSpec {
             name: t.name,
             argv: t.argv,
+            inputs: Vec::new(),
         });
     }
 
@@ -3368,6 +3369,7 @@ fn push_mail_policy(
         tests.push(ConfigTestSpec {
             name: "postfix".to_string(),
             argv: vec!["/usr/sbin/postfix".to_string(), "check".to_string()],
+            inputs: Vec::new(),
         });
     }
     if rendered.files.iter().any(|f| f.section == "server")
@@ -3376,6 +3378,7 @@ fn push_mail_policy(
         tests.push(ConfigTestSpec {
             name: "dovecot".to_string(),
             argv: vec!["/usr/bin/doveconf".to_string(), "-n".to_string()],
+            inputs: Vec::new(),
         });
     }
     if !rendered.engine_files {
@@ -3391,6 +3394,7 @@ fn push_mail_policy(
     tests.push(ConfigTestSpec {
         name: "spam-filter".to_string(),
         argv: test.into_iter().map(str::to_owned).collect(),
+        inputs: Vec::new(),
     });
     if matches!(engine, Some(SpamEngine::SpamAssassin { .. })) && rendered.engine_restart {
         post_actions.push(HostAction::SystemdDaemonReload);
@@ -4657,6 +4661,7 @@ server {{\n\
             tests.push(ConfigTestSpec {
                 name: t.name,
                 argv: t.argv,
+                inputs: Vec::new(),
             });
         }
 
@@ -4692,6 +4697,7 @@ server {{\n\
                 tests.push(ConfigTestSpec {
                     name: t.name,
                     argv: t.argv,
+                    inputs: Vec::new(),
                 });
             }
         }
@@ -4751,6 +4757,7 @@ server {{\n\
                 "-f".to_string(),
                 nft_path.clone(),
             ],
+            inputs: Vec::new(),
         });
         post_actions.push(HostAction::Exec {
             argv: vec!["/usr/sbin/nft".to_string(), "-f".to_string(), nft_path],
@@ -4794,6 +4801,7 @@ server {{\n\
                     "-f".to_string(),
                     os_prof.paths.sshd_config.clone(),
                 ],
+                inputs: Vec::new(),
             });
         }
         files.push(sshd_dropin);
@@ -4952,11 +4960,9 @@ server {{\n\
                     && d.doc_root != public_html
                     && d.doc_root.starts_with(&format!("{}/", acc.account.home))
             }) {
-                pre_actions.push(HostAction::Exec {
-                    argv: ["/usr/bin/mkdir", "-p", "-m", "0750", "--", &dom.doc_root]
-                        .map(str::to_owned)
-                        .to_vec(),
-                    run_as_user: Some(acc.account.username.clone()),
+                pre_actions.push(HostAction::MakeAccountDir {
+                    path: dom.doc_root.clone(),
+                    user: acc.account.username.clone(),
                 });
                 dirs.push(dom.doc_root.clone());
             }
@@ -4970,11 +4976,9 @@ server {{\n\
                 if rel.is_empty() || dirs.contains(&folder) {
                     continue;
                 }
-                pre_actions.push(HostAction::Exec {
-                    argv: ["/usr/bin/mkdir", "-p", "-m", "0750", "--", &folder]
-                        .map(str::to_owned)
-                        .to_vec(),
-                    run_as_user: Some(acc.account.username.clone()),
+                pre_actions.push(HostAction::MakeAccountDir {
+                    path: folder.clone(),
+                    user: acc.account.username.clone(),
                 });
                 dirs.push(folder);
             }
@@ -4984,15 +4988,9 @@ server {{\n\
                 // A new directory takes its parent's home_root_t, and every file the account then writes inherits
                 // it, which httpd may not read. Only these directories are relabelled, never their contents.
                 // As the account, as every relabel of a tenant-writable tree (docs/decisions/2026-11-07-el-account-home-contexts.md).
-                let mut argv = vec![
-                    "/usr/sbin/restorecon".to_string(),
-                    "-F".to_string(),
-                    "--".to_string(),
-                ];
-                argv.extend(dirs);
-                pre_actions.push(HostAction::Exec {
-                    argv,
-                    run_as_user: Some(acc.account.username.clone()),
+                pre_actions.push(HostAction::LabelAccountDirs {
+                    paths: dirs,
+                    user: acc.account.username.clone(),
                 });
             }
         }
@@ -5297,18 +5295,19 @@ server {{\n\
                             pool_inputs.push(master_file.path.clone());
                             push_rendered(&mut files, master_file, "root", &acc.account.username);
                         }
+                        if let Ok(t) = fpm_config_test(&acc.account, &ver, &os_prof) {
+                            tests.push(ConfigTestSpec {
+                                name: t.name,
+                                argv: t.argv,
+                                inputs: pool_inputs.clone(),
+                            });
+                        }
                         if let Some(unit_file) =
                             render_fpm_service_unit(acc, &ver, &os_prof, has_probe, &host_tuning)
                         {
                             pool_inputs.push(unit_file.path.clone());
                             files.push(unit_file);
                             needs_daemon_reload = true;
-                        }
-                        if let Ok(t) = fpm_config_test(&acc.account, &ver, &os_prof) {
-                            tests.push(ConfigTestSpec {
-                                name: t.name,
-                                argv: t.argv,
-                            });
                         }
                         let unit = format!("xpanel-php-fpm-{}-{ver}.service", acc.account.username);
                         if acc.account.status == AccountStatus::Active {
@@ -5566,6 +5565,7 @@ server {{\n\
             tests.push(ConfigTestSpec {
                 name: t.name,
                 argv: t.argv,
+                inputs: Vec::new(),
             });
         }
         post_actions.extend(web_backend_actions(

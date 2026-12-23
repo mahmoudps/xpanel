@@ -287,6 +287,7 @@ pub fn render(
         vec![ConfigTestSpec {
             name: "sudoers".into(),
             argv: vec![VISUDO.into(), "-cf".into(), SUDOERS.into()],
+            inputs: Vec::new(),
         }],
     ))
 }

@@ -1296,7 +1296,7 @@ mod tests {
     async fn a_job_that_cannot_be_read_has_an_unknown_outcome() {
         let (_, transport) = replies(vec![
             (202, backup_job("running", json!({}))),
-            (503, json!({})),
+            (500, json!({})),
         ]);
         let mut io = MockIo::new(None, Some("alice"));
         let code = run_cli_api(
@@ -1312,6 +1312,54 @@ mod tests {
                 .contains("it may still be running: job 6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11")
         );
         assert!(io.stdout.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panel_that_restarts_under_its_job_is_waited_for() {
+        let job = |status: &str| Ok((200, backup_job(status, json!({ "result": {} }))));
+        let away = || Err("No such file or directory (os error 2)");
+        let watch = async |answers: Vec<std::result::Result<(u16, Value), &'static str>>| {
+            let mut answers = answers.into_iter();
+            let mut io = MockIo::new(None, None);
+            let code = run_cli_api(
+                CliApiCommand::Xwhmapi,
+                &s(&["POST", "/api/server/upgrade/start"]),
+                &mut io,
+                move |_| {
+                    std::future::ready(match answers.next().unwrap_or_else(away) {
+                        Ok((status, body)) => Ok(CliResponse {
+                            status,
+                            content_type: "application/json".to_string(),
+                            body: body.to_string().into_bytes(),
+                        }),
+                        Err(message) => Err(CliTransportError::new(message)),
+                    })
+                },
+            )
+            .await;
+            (code, io.stderr)
+        };
+        let started = || Ok((202, backup_job("running", json!({}))));
+
+        let (code, said) = watch(vec![
+            started(),
+            away(),
+            Ok((503, json!({}))),
+            job("running"),
+            job("succeeded"),
+        ])
+        .await;
+        assert_eq!(code, EXIT_OK, "{said}");
+        assert_eq!(
+            said.matches("waiting for it to come back").count(),
+            1,
+            "{said}"
+        );
+
+        // One that stays away leaves the outcome unknown.
+        let (code, said) = watch(vec![started()]).await;
+        assert_eq!(code, EXIT_FAILED);
+        assert!(said.contains("it may still be running: job"), "{said}");
     }
 
     #[test]

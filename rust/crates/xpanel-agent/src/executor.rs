@@ -12,11 +12,12 @@ use nix::{
     unistd::{UnlinkatFlags, geteuid, unlinkat},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt, fchown};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -69,6 +70,18 @@ fn slice_usage(memory: &str, pids: &str) -> Option<(u64, u64)> {
 pub struct ConfigTestSpec {
     pub name: String,
     pub argv: Vec<String>,
+    /// The files the test reads when it reads only those, as an account's PHP-FPM test does.
+    /// Empty for a test of a whole service.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+
+impl ConfigTestSpec {
+    /// Whether the change of `changed` can alter the result: the files of an account the change
+    /// leaves alone passed the same test when they were written.
+    pub fn covers(&self, changed: &BTreeSet<&str>) -> bool {
+        self.inputs.is_empty() || self.inputs.iter().any(|p| changed.contains(p.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +115,19 @@ pub enum HostAction {
         mode: u32,
         owner: String,
         group: String,
+    },
+    /// A folder the account makes itself, so nothing in its tree is root's. One that is there
+    /// stays as it is.
+    MakeAccountDir {
+        path: String,
+        user: String,
+    },
+    /// Gives the account's own folders the SELinux types of the policy, never their contents. As
+    /// the account, as every relabel of a tree it can write to. Folders that hold no type a new
+    /// folder is born with stay as they are.
+    LabelAccountDirs {
+        paths: Vec<String>,
+        user: String,
     },
     WriteFile {
         path: String,
@@ -777,6 +803,8 @@ impl LinuxHostExecutor {
         .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "writeFile task failed"))?
     }
 
+    /// Writes `content` whole or not at all. A file that already holds it with this mode and
+    /// owner is left alone, so a change costs only the files it changes.
     pub async fn write_file(
         &self,
         path: &str,
@@ -811,6 +839,9 @@ impl LinuxHostExecutor {
                 )
             })?;
             let (uid, gid) = resolve_owner_group(&owner_owned, &group_owned)?;
+            if holds_already(target, content_owned.as_bytes(), mode, uid, gid) {
+                return Ok(());
+            }
             let tmp = parent.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
             {
                 let mut opts = OpenOptions::new();
@@ -1189,6 +1220,42 @@ impl LinuxHostExecutor {
                 .await
                 .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "ensure-dir task failed"))?
             }
+            HostAction::MakeAccountDir { path, user } => {
+                if fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+                    return Ok(());
+                }
+                Box::pin(
+                    self.run_action(&HostAction::Exec {
+                        argv: ["/usr/bin/mkdir", "-p", "-m", "0750", "--", path]
+                            .map(str::to_owned)
+                            .to_vec(),
+                        run_as_user: Some(user.clone()),
+                    }),
+                )
+                .await
+            }
+            HostAction::LabelAccountDirs { paths, user } => {
+                let unlabelled = paths.iter().any(|path| {
+                    inherited_type(
+                        selinux_type(path).as_deref(),
+                        crate::ports::is_account_home(path, user),
+                    )
+                });
+                if !unlabelled {
+                    return Ok(());
+                }
+                Box::pin(
+                    self.run_action(&HostAction::Exec {
+                        argv: ["/usr/sbin/restorecon", "-F", "--"]
+                            .map(str::to_owned)
+                            .into_iter()
+                            .chain(paths.iter().cloned())
+                            .collect(),
+                        run_as_user: Some(user.clone()),
+                    }),
+                )
+                .await
+            }
             HostAction::WriteFile {
                 path,
                 content,
@@ -1452,6 +1519,48 @@ fn account_umask(cmd: &mut Command, argv: &[String]) {
     }
 }
 
+/// The SELinux type of `path` itself, or `None` where it has no label.
+fn selinux_type(path: &str) -> Option<String> {
+    let path = CString::new(path).ok()?;
+    let mut label = [0u8; 256];
+    let len = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            c"security.selinux".as_ptr(),
+            label.as_mut_ptr().cast(),
+            label.len(),
+        )
+    };
+    let label = std::str::from_utf8(label.get(..usize::try_from(len).ok()?)?).ok()?;
+    label
+        .trim_end_matches('\0')
+        .split(':')
+        .nth(2)
+        .map(str::to_owned)
+}
+
+/// Whether a folder of an account still has the type it was created with: `/home`'s own, the
+/// home's for a folder below it, or none. A label that cannot be read counts, so the folder is
+/// relabelled as before.
+fn inherited_type(label: Option<&str>, home: bool) -> bool {
+    match label {
+        None | Some("home_root_t" | "default_t" | "unlabeled_t") => true,
+        Some("user_home_dir_t") => !home,
+        Some(_) => false,
+    }
+}
+
+/// Whether `path` is a file of its own (no link of any kind) with this content, mode and owner.
+fn holds_already(path: &Path, content: &[u8], mode: u32, uid: u32, gid: u32) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| {
+        m.is_file()
+            && m.nlink() == 1
+            && m.mode() & 0o7777 == mode
+            && (m.uid(), m.gid()) == (uid, gid)
+            && m.len() == content.len() as u64
+    }) && fs::read(path).is_ok_and(|held| held == content)
+}
+
 fn read_regular_file(path: &Path) -> Result<Option<String>> {
     let unreadable = |why: &str| {
         xpanel_err(
@@ -1500,6 +1609,71 @@ fn read_regular_file(path: &Path) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::LinuxHostExecutor;
+
+    #[tokio::test]
+    async fn a_file_that_holds_the_content_already_is_left_alone() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = crate::test_dir::TestDir::new("xpanel-write");
+        let path = dir.join("a.conf");
+        let name = path.to_string_lossy().into_owned();
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let ex = LinuxHostExecutor::default();
+        let write = async |content: &str, mode: u32| {
+            ex.write_file(&name, content, mode, &uid.to_string(), &gid.to_string())
+                .await
+                .unwrap();
+            let meta = std::fs::metadata(&name).unwrap();
+            (meta.ino(), meta.mode() & 0o7777)
+        };
+        let (first, _) = write("one", 0o640).await;
+        // The inode stays while a second file holds every free number below it.
+        let _held = std::fs::File::create(dir.join("other")).unwrap();
+        assert_eq!(write("one", 0o640).await, (first, 0o640));
+        let (second, _) = write("two", 0o640).await;
+        assert_ne!(second, first);
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "two");
+        // A wrong mode or a second name of the file is put right by a new file.
+        std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let (third, mode) = write("two", 0o640).await;
+        assert!(third != second && mode == 0o640);
+        std::fs::hard_link(&name, dir.join("second-name")).unwrap();
+        assert_ne!(write("two", 0o640).await.0, third);
+    }
+
+    #[test]
+    fn only_a_folder_with_the_type_it_was_born_with_is_relabelled() {
+        use super::inherited_type;
+
+        for born in [None, Some("home_root_t"), Some("default_t")] {
+            assert!(
+                inherited_type(born, true) && inherited_type(born, false),
+                "{born:?}"
+            );
+        }
+        // Right for the home, and what a folder made directly in it inherits.
+        assert!(!inherited_type(Some("user_home_dir_t"), true));
+        assert!(inherited_type(Some("user_home_dir_t"), false));
+        for policy in ["httpd_sys_rw_content_t", "user_home_t"] {
+            assert!(!inherited_type(Some(policy), false), "{policy}");
+        }
+    }
+
+    #[test]
+    fn a_test_of_one_account_covers_only_a_change_of_its_files() {
+        use super::ConfigTestSpec;
+        use std::collections::BTreeSet;
+
+        let test = |inputs: &[&str]| ConfigTestSpec {
+            name: "t".to_owned(),
+            argv: Vec::new(),
+            inputs: inputs.iter().map(|p| (*p).to_owned()).collect(),
+        };
+        let changed = BTreeSet::from(["/etc/a/pool.conf", "/etc/nginx.conf"]);
+        assert!(test(&["/etc/a/pool.conf", "/etc/a/master.conf"]).covers(&changed));
+        assert!(!test(&["/etc/b/pool.conf"]).covers(&changed));
+        assert!(test(&[]).covers(&changed) && test(&[]).covers(&BTreeSet::new()));
+    }
 
     #[test]
     fn an_existing_user_with_its_own_uid_and_gid_is_kept_and_only_its_passwd_entry_changes() {

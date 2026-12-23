@@ -1567,40 +1567,6 @@ pub struct GenerationIdentity {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GenerationRollbackRequest {
-    pub expected_current_generation_id: u64,
-    pub expected_current_state_revision: u64,
-    pub expected_target_checksum: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GenerationTargetRef {
-    pub generation_id: u64,
-    pub checksum: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GenerationActiveRef {
-    pub id: u64,
-    pub checksum: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GenerationRollbackAdmission {
-    pub guard_version: u32,
-    pub source: String,
-    pub executor: String,
-    pub can_rollback: bool,
-    pub active_generation: Option<GenerationActiveRef>,
-    pub source_revision: Option<u64>,
-    pub eligible_targets: Vec<GenerationTargetRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct OwnedFileEntry {
     pub path: String,
     pub sha256: String,

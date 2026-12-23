@@ -10,15 +10,18 @@ use crate::ports::{
     AgentDbPort, ConfigGenerationRecord, LiveEvent, LiveEventScope, StateSnapshot, now_iso_utc,
 };
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
+use crate::unit_states::UnitStates;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, broadcast};
-use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result};
+use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result, XpanelError};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::SupportedOs;
 use xpanel_os::account_config::{self, Part};
@@ -172,7 +175,6 @@ pub struct ReconcileJournalRecord {
     pub started_at: String,
     pub updated_at: String,
     pub candidate_manifest: GenerationManifest,
-    pub previous_manifest: Option<GenerationManifest>,
     pub diff: ManifestDiff,
     pub previous_files_backup: Vec<PreviousFileBackup>,
     pub completed_pre_actions: usize,
@@ -211,16 +213,21 @@ pub struct ReconcileOutcome {
     pub removed_files_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repaired_drift_count: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rolled_back: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restored_generation_id: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failed_test: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification_required: Option<bool>,
+}
+
+/// The answer to a change the host refused: why, and whether the configuration that ran before
+/// it is back.
+fn refused_change(why: &str, restored: bool) -> XpanelError {
+    let mut err = xpanel_err_detail(
+        ErrorCode::ConfigTestFailed,
+        why,
+        &[("rolledBack", serde_json::json!(restored))],
+    );
+    if !restored {
+        err.detail
+            .insert("verificationRequired".to_owned(), serde_json::json!(true));
+    }
+    err
 }
 
 pub struct ReconcilerJournal {
@@ -284,7 +291,6 @@ impl ReconcilerJournal {
         if ended {
             // What undoes a generation is of no use after its end, and it is the previous
             // generation's: the files of an account this one removed would stay in it.
-            record.previous_manifest = None;
             record.diff = ManifestDiff::default();
             record.previous_files_backup.clear();
             record.removed_file_paths.clear();
@@ -319,7 +325,19 @@ impl ReconcilerJournal {
         })?;
         for f in files {
             let staged = self.staged_file_path(gen_id, &f.path);
-            crate::state_store::atomic_write_bytes(&staged, f.content.as_bytes(), 0o600)?;
+            // Nothing reads the folder after a crash, so its files need no sync to the disk.
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&staged)
+                .and_then(|mut file| file.write_all(f.content.as_bytes()))
+                .map_err(|e| {
+                    xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("failed writing staged file: {e}"),
+                    )
+                })?;
         }
         self.verify_staged_integrity(gen_id, manifest)?;
         Ok(())
@@ -620,10 +638,22 @@ fn generation_units<'a>(paths: impl Iterator<Item = &'a str>, post: &[HostAction
     units.into_iter().collect()
 }
 
-/// Whether `systemctl show --property=NeedDaemonReload --value` names a unit the manager runs
-/// from an older file than the one on disk.
-fn holds_stale_unit(show_output: &str) -> bool {
-    show_output.lines().any(|line| line.trim() == "yes")
+/// The files whose live content is not the candidate's: what the generation changes, and what
+/// was edited or removed on the host since the last one.
+fn changed_files<'a>(diff: &'a ManifestDiff, backups: &[PreviousFileBackup]) -> BTreeSet<&'a str> {
+    let live: BTreeMap<_, _> = backups
+        .iter()
+        .map(|file| (file.path.as_str(), file.sha256.as_deref()))
+        .collect();
+    diff.added
+        .iter()
+        .chain(&diff.updated)
+        .chain(&diff.removed)
+        .chain(diff.unchanged.iter().filter(|file| {
+            live.get(file.path.as_str()).copied().flatten() != Some(file.sha256.as_str())
+        }))
+        .map(|file| file.path.as_str())
+        .collect()
 }
 
 /// Folders of the account configuration tree the candidate leaves without a file or a folder
@@ -1346,7 +1376,8 @@ impl HostReconciler {
                 .await?;
             (None, previous)
         };
-        for test in &compiled.tests {
+        let repaired = BTreeSet::from([path]);
+        for test in compiled.tests.iter().filter(|t| t.covers(&repaired)) {
             let res = self.executor.run_test(test).await;
             if res.as_ref().is_ok_and(|r| r.ok) {
                 continue;
@@ -1406,7 +1437,7 @@ impl HostReconciler {
 
         self.admit_reconcile().await?;
 
-        let snapshot = self.store.snapshot_for_apply(restore)?;
+        let (snapshot, full) = self.store.snapshots_for_apply(restore)?;
         // signing keys exist before the compile publishes their DNS records
         crate::opendkim::ensure_signing(&self.executor, &mail_domains(&snapshot)).await?;
         // without the drop-in directory the generation leaves the transfer settings out, and the
@@ -1466,11 +1497,6 @@ impl HostReconciler {
                     duration_ms: None,
                     removed_files_count: None,
                     repaired_drift_count: None,
-                    rolled_back: None,
-                    restored_generation_id: None,
-                    failed_test: None,
-                    error: None,
-                    verification_required: None,
                 });
             }
             repaired_drift_count = drift.items.len();
@@ -1486,8 +1512,10 @@ impl HostReconciler {
             &scope,
             Some(&format!("Rendering {} files", compiled.files.len())),
         );
-        self.store
-            .save_generation_snapshot(pending_gen.id, &snapshot)?;
+        if let Some(full) = &full {
+            let root = self.store.root_dir();
+            xpanel_state::save_generation_snapshot(root, pending_gen.id, full, None)?;
+        }
 
         let mut candidate_manifest = build_generation_manifest(
             pending_gen.id,
@@ -1535,6 +1563,14 @@ impl HostReconciler {
             &previous_files_backup,
             &os_prof,
         );
+        let changed = changed_files(&diff, &previous_files_backup);
+        // The record is written several times: it holds the content only of the files it may have
+        // to put back, and the unchanged ones by their checksum in the manifest.
+        for backup in &mut previous_files_backup {
+            if !changed.contains(backup.path.as_str()) {
+                backup.content = None;
+            }
+        }
         let now = now_iso_utc();
         let mut journal_record = ReconcileJournalRecord {
             schema_version: 1,
@@ -1548,8 +1584,10 @@ impl HostReconciler {
             started_at: now.clone(),
             updated_at: now,
             candidate_manifest: candidate_manifest.clone(),
-            previous_manifest: previous_manifest.clone(),
-            diff: diff.clone(),
+            diff: ManifestDiff {
+                unchanged: Vec::new(),
+                ..diff.clone()
+            },
             previous_files_backup,
             completed_pre_actions: 0,
             switched_file_paths: Vec::new(),
@@ -1626,7 +1664,6 @@ impl HostReconciler {
             for action in &compiled.pre_actions {
                 self.executor.run_action(action).await?;
                 journal_record.completed_pre_actions += 1;
-                self.journal.save_journal(&mut journal_record)?;
             }
             if journal_record.pre_actions_need_verification {
                 journal_record.pre_actions_need_verification = false;
@@ -1636,7 +1673,9 @@ impl HostReconciler {
                 self.executor
                     .write_file(&f.path, &f.content, f.mode, &f.owner, &f.group)
                     .await?;
-                journal_record.switched_file_paths.push(f.path.clone());
+                if changed.contains(f.path.as_str()) {
+                    journal_record.switched_file_paths.push(f.path.clone());
+                }
             }
             // An obsolete unit stops while its files still exist: systemd reads the unit's
             // environment file to run its stop command, and a stop it cannot run waits out the
@@ -1672,8 +1711,19 @@ impl HostReconciler {
             ) {
                 self.executor.remove_path(&dir).await?;
             }
-            for test in &compiled.tests {
-                let res = self.executor.run_test(test).await?;
+            // A change to the server's PHP tests the pool of every account. The tests only read,
+            // so as many run at once as the server has processors.
+            let at_once = std::thread::available_parallelism().map_or(1, usize::from);
+            let due: Vec<_> = compiled
+                .tests
+                .iter()
+                .filter(|t| t.covers(&changed))
+                .collect();
+            let runs: Vec<_> = due.iter().map(|t| self.executor.run_test(t)).collect();
+            let runs = futures::stream::iter(runs).buffered(at_once);
+            let mut results = futures::stream::iter(due).zip(runs);
+            while let Some((test, res)) = results.next().await {
+                let res = res?;
                 candidate_manifest
                     .test_results
                     .push(RecordedConfigTestResult {
@@ -1708,13 +1758,6 @@ impl HostReconciler {
                     .await;
             }
             post_started = true;
-            let changed: BTreeSet<&str> = diff
-                .added
-                .iter()
-                .chain(&diff.updated)
-                .chain(&diff.removed)
-                .map(|f| f.path.as_str())
-                .collect();
             let units = generation_units(
                 diff.added
                     .iter()
@@ -1732,16 +1775,19 @@ impl HostReconciler {
                     .await?;
                 reloaded = true;
             }
+            let mut states = self.unit_states(&units).await;
             for action in &compiled.post_actions {
                 match action {
+                    HostAction::Systemd { verb, unit } if states.already(verb, unit) => {}
                     // A reload that follows another with no file change between them reads
                     // nothing new.
                     HostAction::SystemdDaemonReload if reloaded => {}
                     // A generation that wrote no unit file reloads only for a unit the manager
                     // still runs from an older file (an activation stopped before its reload).
                     HostAction::SystemdDaemonReload => {
-                        if self.manager_is_stale(&units).await {
+                        if states.any_stale() {
                             self.executor.run_action(action).await?;
+                            states = self.unit_states(&units).await;
                         }
                         reloaded = true;
                     }
@@ -1762,7 +1808,6 @@ impl HostReconciler {
                             .is_ok_and(|r| r.ok);
                         if enabled == (verb == "enable") {
                             journal_record.completed_post_actions += 1;
-                            self.journal.save_journal(&mut journal_record)?;
                             continue;
                         }
                         let res = self
@@ -1783,17 +1828,18 @@ impl HostReconciler {
                         }
                     }
                     HostAction::RestartOnChange { unit, inputs } => {
-                        let active = self
-                            .executor
-                            .run_command(&[
-                                "/usr/bin/systemctl".to_string(),
-                                "is-active".to_string(),
-                                "--quiet".to_string(),
-                                "--".to_string(),
-                                unit.clone(),
-                            ])
-                            .await
-                            .is_ok_and(|r| r.ok);
+                        let active = states.already("start", unit)
+                            || self
+                                .executor
+                                .run_command(&[
+                                    "/usr/bin/systemctl".to_string(),
+                                    "is-active".to_string(),
+                                    "--quiet".to_string(),
+                                    "--".to_string(),
+                                    unit.clone(),
+                                ])
+                                .await
+                                .is_ok_and(|r| r.ok);
                         if !active || inputs.iter().any(|p| changed.contains(p.as_str())) {
                             self.executor.run_action(action).await?;
                         }
@@ -1809,11 +1855,18 @@ impl HostReconciler {
                             reloaded = false;
                         }
                         self.executor.run_action(action).await?;
+                        // A command or a stop can end units other than its own.
+                        if matches!(action, HostAction::Exec { .. })
+                            || matches!(action, HostAction::Systemd { verb, .. } if verb == "stop")
+                        {
+                            let question = UnitStates::activity_question();
+                            let now = self.executor.run_command(&question).await;
+                            let now = now.ok().filter(|res| res.ok);
+                            states.refresh_activity(now.as_ref().map(|res| res.stdout.as_str()));
+                        }
                     }
                 }
                 journal_record.completed_post_actions += 1;
-                // Progress on disk names the step a stalled or interrupted activation reached.
-                self.journal.save_journal(&mut journal_record)?;
             }
             Ok(())
         })
@@ -1861,21 +1914,8 @@ impl HostReconciler {
             };
             journal_record.error = Some(err_msg.clone());
             let _ = self.journal.save_journal(&mut journal_record);
-            let rb_gen = self.db.mark_rolled_back(pending_gen.id).await?;
-            return Ok(ReconcileOutcome {
-                status: "failed".to_string(),
-                generation: Some(rb_gen),
-                state_checksum: None,
-                files_count: None,
-                duration_ms: None,
-                removed_files_count: None,
-                repaired_drift_count: None,
-                rolled_back: Some(rb_ok),
-                restored_generation_id: current_gen.map(|g| g.id),
-                failed_test: Some("switch".to_string()),
-                error: Some(err_msg),
-                verification_required: if rb_ok { None } else { Some(true) },
-            });
+            self.db.mark_rolled_back(pending_gen.id).await?;
+            return Err(refused_change(&err_msg, rb_ok));
         }
 
         self.emit_stage(pending_gen.id, "switch", "passed", &scope, None);
@@ -1962,11 +2002,6 @@ impl HostReconciler {
             duration_ms: Some(duration_ms),
             removed_files_count: Some(diff.removed.len()),
             repaired_drift_count: Some(repaired_drift_count),
-            rolled_back: None,
-            restored_generation_id: None,
-            failed_test: None,
-            error: None,
-            verification_required: None,
         })
     }
 
@@ -2056,28 +2091,19 @@ impl HostReconciler {
         }
     }
 
-    /// Whether the manager runs one of `units` from an older file than the one on disk. A
-    /// manager that cannot answer counts as stale: one reload too many costs less than a unit
-    /// left running its old file.
-    async fn manager_is_stale(&self, units: &[String]) -> bool {
+    /// What systemd holds of `units` now. A manager that cannot answer counts as stale: one
+    /// reload too many costs less than a unit left running its old file.
+    async fn unit_states(&self, units: &[String]) -> UnitStates {
         if units.is_empty() {
-            return false;
+            return UnitStates::read(units, Some(""));
         }
-        let argv: Vec<String> = [
-            "/usr/bin/systemctl",
-            "show",
-            "--property=NeedDaemonReload",
-            "--value",
-            "--",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(units.iter().cloned())
-        .collect();
-        self.executor
-            .run_command(&argv)
+        let answer = self
+            .executor
+            .run_command(&UnitStates::question(units))
             .await
-            .map_or(true, |res| !res.ok || holds_stale_unit(&res.stdout))
+            .ok()
+            .filter(|res| res.ok);
+        UnitStates::read(units, answer.as_ref().map(|res| res.stdout.as_str()))
     }
 
     /// Puts the previous generation's files back over a failed or interrupted activation, runs
@@ -2252,6 +2278,7 @@ impl HostReconciler {
             let touched: BTreeSet<&str> = record
                 .previous_files_backup
                 .iter()
+                .filter(|b| b.content.is_some() || !b.existed)
                 .map(|b| b.path.as_str())
                 .collect();
             let stopped: Vec<String> = record
@@ -2481,34 +2508,6 @@ impl HostReconciler {
         }))
     }
 
-    pub async fn rollback_admission(&self) -> Result<serde_json::Value> {
-        let active = self.db.latest_active_generation().await?;
-        let rev = self.store.get_revision()?;
-        let pending_journal = self.journal.read_active_journal()?.is_some();
-        let mut eligible = Vec::new();
-        if let Some(ref act) = active {
-            let listed = self
-                .db
-                .list_generations(2 * xpanel_state::generation::KEPT_GENERATIONS)
-                .await?;
-            for gen_rec in listed.into_iter().filter(|g| g.id < act.id).take(10) {
-                if self.store.read_generation_snapshot(gen_rec.id)?.is_some() {
-                    eligible.push(serde_json::json!({
-                        "generationId": gen_rec.id,
-                        "checksum": gen_rec.checksum,
-                        "createdAt": gen_rec.created_at,
-                    }));
-                }
-            }
-        }
-        Ok(serde_json::json!({
-            "canRollback": active.is_some() && !pending_journal && !eligible.is_empty(),
-            "sourceRevision": rev,
-            "activeGeneration": active,
-            "eligibleTargets": eligible,
-        }))
-    }
-
     pub async fn rollback_to_generation(
         &self,
         gen_id: u64,
@@ -2603,13 +2602,13 @@ mod tests {
     use super::{
         GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, PreviousFileBackup,
         RenderedConfigFile, build_generation_manifest, compile_desired_generation_for_root,
-        diff_manifests, emptied_account_dirs, generation_units, holds_stale_unit, is_unit_file,
+        diff_manifests, emptied_account_dirs, generation_units, is_unit_file, refused_change,
         select_service_reloads, stops_when_obsolete,
     };
     use crate::executor::HostAction;
     use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
     use std::fs;
-    use xpanel_core::{Account, AccountStatus, OsFamily, ShellAccess};
+    use xpanel_core::{Account, AccountStatus, ErrorCode, OsFamily, ShellAccess};
     use xpanel_os::{SupportedOs, SupportedOsId};
 
     #[test]
@@ -2702,19 +2701,74 @@ mod tests {
     }
 
     #[test]
-    fn only_a_unit_on_an_older_file_needs_a_manager_reload() {
-        assert!(!holds_stale_unit("no\n\nno\n\nno\n"));
-        assert!(holds_stale_unit("no\n\nyes\n"));
-        assert!(!holds_stale_unit(""));
-        // Every requested reload is gated by the manager's own answer, never run blindly.
+    fn a_change_the_host_refused_is_an_error_with_its_reason() {
+        let err = refused_change("sievec failed (exit 1): line 3: error", true);
+        assert_eq!(err.code, ErrorCode::ConfigTestFailed);
+        assert!(err.message.contains("sievec failed"));
+        assert_eq!(err.detail["rolledBack"], serde_json::json!(true));
+        assert!(!err.detail.contains_key("verificationRequired"));
+        let left = refused_change("nginx failed (exit 1)", false);
+        assert_eq!(left.detail["rolledBack"], serde_json::json!(false));
+        assert_eq!(left.detail["verificationRequired"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn every_requested_reload_is_gated_by_the_managers_own_answer() {
         let src = include_str!("reconciler.rs");
-        let gate = src
-            .find(concat!("if self.manager_is_", "stale(&units).await {"))
-            .unwrap();
+        let gate = src.find(concat!("if states.any_", "stale() {")).unwrap();
         let arm = src[..gate]
             .rfind("HostAction::SystemdDaemonReload => {")
             .unwrap();
         assert!(gate - arm < 250);
+    }
+
+    #[test]
+    fn a_generation_changes_its_own_files_and_those_edited_on_the_host() {
+        let entry = |path: &str, sha: &str| OwnedFileEntry {
+            path: path.to_string(),
+            sha256: sha.to_string(),
+            mode: 0o644,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+            size_bytes: 0,
+            logical_owner: String::new(),
+            service: String::new(),
+            dependent_units: Vec::new(),
+        };
+        let live = |path: &str, sha: Option<&str>| super::PreviousFileBackup {
+            path: path.to_string(),
+            existed: sha.is_some(),
+            content: None,
+            sha256: sha.map(str::to_string),
+            mode: 0o644,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        };
+        let diff = super::ManifestDiff {
+            added: vec![entry("/new", "1")],
+            updated: vec![entry("/updated", "2")],
+            unchanged: vec![
+                entry("/same", "3"),
+                entry("/edited", "4"),
+                entry("/gone", "5"),
+            ],
+            removed: vec![entry("/removed", "6")],
+            ..Default::default()
+        };
+        let backups = [
+            live("/new", None),
+            live("/updated", Some("old")),
+            live("/same", Some("3")),
+            live("/edited", Some("by hand")),
+            live("/gone", None),
+            live("/removed", Some("6")),
+        ];
+        assert_eq!(
+            super::changed_files(&diff, &backups)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["/edited", "/gone", "/new", "/removed", "/updated"]
+        );
     }
 
     #[test]
@@ -5394,11 +5448,16 @@ mod tests {
                     assert!(!inside(path), "{a:?}");
                 }
                 HostAction::Exec { argv, run_as_user } if argv.iter().any(|x| inside(x)) => {
-                    assert_eq!(run_as_user.as_deref(), Some("bob"), "{argv:?}");
+                    panic!("{argv:?} as {run_as_user:?}");
+                }
+                HostAction::LabelAccountDirs { paths, user } => {
                     assert!(
-                        ["/usr/bin/mkdir", "/usr/sbin/restorecon"].contains(&argv[0].as_str()),
-                        "{argv:?}"
+                        user != "bob" || paths.iter().all(|p| inside(p)),
+                        "{paths:?}"
                     );
+                }
+                HostAction::MakeAccountDir { path, user } if inside(path) => {
+                    assert_eq!(user, "bob", "{path}");
                 }
                 _ => {}
             }
@@ -5608,7 +5667,6 @@ mod recovery_tests {
                 started_at: String::new(),
                 updated_at: String::new(),
                 candidate_manifest: manifest,
-                previous_manifest: None,
                 diff: ManifestDiff::default(),
                 previous_files_backup: vec![backup("a.conf", Some("old")), backup("b.conf", None)],
                 completed_pre_actions: 0,

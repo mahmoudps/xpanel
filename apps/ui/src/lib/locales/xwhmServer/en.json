@@ -182,7 +182,7 @@
     "upgradeXpanel": "Upgrade xPanel?",
     "panelRestartsServerServicesMay": "The panel restarts and server services may restart while the new version starts. This page cannot undo the upgrade; returning to the previous version is done from the server command line.",
     "rollbackGeneration": "Rollback to generation",
-    "serverSettingsReturnGenerationReplace": "The server settings return to this generation and replace the current ones. Services may restart. You can return to the current generation the same way.",
+    "serverSettingsReturnGenerationReplace": "Everything the panel manages returns to how it was at this generation. Accounts, sites, mailboxes and settings added after it leave the panel; their files, databases and mail stay on the server. Services may restart. You can return to the current generation the same way.",
     "readinessUnread": "Upgrade state not read",
     "noPublisherKey": "No publisher key",
     "noPublisherKeyReason": "The server has no key to check a release's signature, so no upgrade can start.",

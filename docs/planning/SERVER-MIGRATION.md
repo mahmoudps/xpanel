@@ -131,7 +131,7 @@ is suspended. After the final sync and host apply, the destination is probed aga
 A mismatch or incomplete check blocks cutover. A successful live transfer retains
 the first verification and reports the final one separately. Archive comparison covers restored members,
 including changed members in the final archive. The database check compares the reported loaded names with
-the saved, non-trashed destination databases. The mail check compares expected logins with email-enabled
+the saved, non-trashed destination databases, MariaDB and PostgreSQL. The mail check compares expected logins with email-enabled
 service users. The DNS check compares imported zones and their A, AAAA and MX records after address mapping.
 Missing reads are unverified even for empty lists. These checks do not test database sign-in or table
 contents, count messages or query public DNS.

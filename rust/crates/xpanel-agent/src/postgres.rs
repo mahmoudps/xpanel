@@ -4,9 +4,11 @@
 //! trash mark; `apply` converges the server to it through `psql` (statements on stdin, run as
 //! the `postgres` superuser). Drops happen first on the server, then in the desired state.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
-use xpanel_state::StateStore;
+use xpanel_state::{Database, StateStore, StoredAccount, StoredPostgresqlUser};
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -126,12 +128,21 @@ pub(crate) async fn psql(exec: &LinuxHostExecutor, sql: &str) -> Result<String> 
     Ok(res.stdout)
 }
 
+/// Drops every schema a dump can hold and every large object. A schema that belongs to an
+/// extension stays: PostgreSQL refuses to drop it alone, and no dump holds it.
+const EMPTY_DATABASE: &str = "DO $empty$ DECLARE s name; BEGIN \
+FOR s IN SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.nspname !~ '^pg_' \
+AND n.nspname <> 'information_schema' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
+WHERE d.classid = 'pg_catalog.pg_namespace'::pg_catalog.regclass AND d.objid = n.oid \
+AND d.deptype = 'e') LOOP EXECUTE pg_catalog.format('DROP SCHEMA %I CASCADE', s); END LOOP; \
+PERFORM pg_catalog.lo_unlink(oid) FROM pg_catalog.pg_largeobject_metadata; END $empty$;";
+
 /// The psql writer that loads a plain `pg_dump` into `database` as its owner role, in one
-/// transaction: the public schema is recreated for the owner, so the load replaces the
-/// database's objects, and any error rolls everything back.
+/// transaction: the database is emptied and its public schema made again for the owner, so the
+/// load replaces what the database holds, and any error rolls everything back.
 pub fn restore_argv(database: &str, owner: &str) -> Vec<String> {
     let prepare = format!(
-        "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public AUTHORIZATION {o}; SET ROLE {o};",
+        "{EMPTY_DATABASE} CREATE SCHEMA public AUTHORIZATION {o}; SET ROLE {o};",
         o = ident(owner)
     );
     [
@@ -205,24 +216,63 @@ pub async fn load_into_database(
 pub async fn apply(
     exec: &LinuxHostExecutor,
     store: &StateStore,
-    acc: &xpanel_state::StoredAccount,
+    acc: &StoredAccount,
 ) -> Result<Value> {
     let users = store.list_stored_postgresql_users(Some(&acc.id))?;
     let dbs = store.list_postgresql_databases(Some(&acc.id))?;
     if users.is_empty() && dbs.is_empty() {
         return Ok(json!({ "state": "not-needed" }));
     }
-    let active = acc.status == xpanel_core::AccountStatus::Active;
+    psql(exec, &desired_sql(std::slice::from_ref(acc), &users, &dbs)?).await?;
+    Ok(json!({ "state": "applied", "roles": users.len(), "databases": dbs.len() }))
+}
+
+/// Converges every account (or the one given) that has PostgreSQL roles or databases, so a
+/// suspension or unsuspension takes effect on the server with the rest of the state apply.
+/// The saved state is read once and the server is asked once, however many accounts there are.
+pub(crate) async fn apply_all(
+    exec: &LinuxHostExecutor,
+    store: &StateStore,
+    account_id: Option<&str>,
+    restore: Option<&crate::ports::AccountRestore>,
+) -> Result<()> {
+    let users = store.list_stored_postgresql_users(account_id)?;
+    let dbs = store.list_postgresql_databases(account_id)?;
+    if users.is_empty() && dbs.is_empty() {
+        return Ok(());
+    }
+    let mut accounts = store.list_stored_accounts(None)?;
+    if let Some(request) = restore {
+        for acc in accounts.iter_mut().filter(|a| a.id == request.account_id) {
+            request.project(&mut acc.status, &mut acc.trash)?;
+        }
+    }
+    psql(exec, &desired_sql(&accounts, &users, &dbs)?)
+        .await
+        .map(|_| ())
+}
+
+/// The script for these roles and databases; a role may log in only while its account is active.
+fn desired_sql(
+    accounts: &[StoredAccount],
+    users: &[StoredPostgresqlUser],
+    dbs: &[Database],
+) -> Result<String> {
+    let active: BTreeSet<&str> = accounts
+        .iter()
+        .filter(|a| a.status == xpanel_core::AccountStatus::Active)
+        .map(|a| a.id.as_str())
+        .collect();
     let roles: Vec<Role<'_>> = users
         .iter()
         .map(|u| Role {
             name: &u.name,
             verifier: &u.auth_string,
-            login: active,
+            login: active.contains(u.account_id.as_str()),
         })
         .collect();
     let mut wanted = Vec::new();
-    for d in &dbs {
+    for d in dbs {
         let owner = d.owner.as_deref().ok_or_else(|| {
             xpanel_err(
                 ErrorCode::Validation,
@@ -235,28 +285,7 @@ pub async fn apply(
             trashed_at: d.trashed_at.as_deref(),
         });
     }
-    psql(exec, &converge_sql(&roles, &wanted)).await?;
-    Ok(json!({ "state": "applied", "roles": roles.len(), "databases": wanted.len() }))
-}
-
-/// Converges every account (or the one given) that has PostgreSQL roles or databases, so a
-/// suspension or unsuspension takes effect on the server with the rest of the state apply.
-pub(crate) async fn apply_all(
-    exec: &LinuxHostExecutor,
-    store: &StateStore,
-    account_id: Option<&str>,
-    restore: Option<&crate::ports::AccountRestore>,
-) -> Result<()> {
-    for mut acc in store.list_stored_accounts(None)? {
-        if let Some(request) = restore.filter(|r| r.account_id == acc.id) {
-            request.project(&mut acc.status, &mut acc.trash)?;
-        }
-        if account_id.is_some_and(|id| id != acc.id) {
-            continue;
-        }
-        apply(exec, store, &acc).await?;
-    }
-    Ok(())
+    Ok(converge_sql(&roles, &wanted))
 }
 
 /// Drops every PostgreSQL database and role of a terminated account. Usernames hold no `_`,
@@ -358,9 +387,10 @@ mod tests {
         assert!(argv.contains(&"--single-transaction".to_owned()));
         assert!(argv.contains(&"ON_ERROR_STOP=1".to_owned()));
         assert!(argv.contains(&"--dbname=al_pg".to_owned()));
-        assert!(argv.contains(
-            &"--command=DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public AUTHORIZATION \"al_r\"; SET ROLE \"al_r\";".to_owned()
-        ));
+        assert!(argv.contains(&format!(
+            "--command={} CREATE SCHEMA public AUTHORIZATION \"al_r\"; SET ROLE \"al_r\";",
+            super::EMPTY_DATABASE
+        )));
         assert_eq!(argv.last().unwrap(), "--file=-");
     }
 
@@ -398,6 +428,40 @@ mod tests {
         assert!(sql.contains("IS 'xpanel-trash:2026-12-16T00:00:00Z'"));
         assert_eq!(ident("a\"b"), "\"a\"\"b\"");
         assert_eq!(lit("o'k"), "'o''k'");
+    }
+
+    #[test]
+    fn a_role_logs_in_only_while_its_own_account_is_active() {
+        let account = |id: &str, username: &str, status: &str| -> StoredAccount {
+            serde_json::from_value(json!({
+                "id": id, "username": username, "uid": 20001, "gid": 20001,
+                "home": format!("/home/{username}"), "status": status, "planId": "p",
+                "primaryDomain": format!("{username}.example.com"), "ipv4": "192.0.2.10",
+                "contactEmail": "owner@example.com", "shell": "none",
+                "createdAt": "2026-12-23T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let user = |id: &str, name: &str| StoredPostgresqlUser {
+            id: format!("u-{name}"),
+            account_id: id.to_owned(),
+            name: name.to_owned(),
+            auth_plugin: "scram-sha-256".to_owned(),
+            auth_string: "v".to_owned(),
+        };
+        let accounts = [
+            account("a", "ann", "active"),
+            account("b", "ben", "suspended"),
+        ];
+        let users = [
+            user("a", "ann_r"),
+            user("b", "ben_r"),
+            user("gone", "old_r"),
+        ];
+        let sql = desired_sql(&accounts, &users, &[]).unwrap();
+        assert!(sql.contains("ALTER ROLE \"ann_r\" LOGIN "));
+        assert!(sql.contains("ALTER ROLE \"ben_r\" NOLOGIN "));
+        assert!(sql.contains("ALTER ROLE \"old_r\" NOLOGIN "));
     }
 
     #[test]

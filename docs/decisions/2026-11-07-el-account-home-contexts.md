@@ -40,7 +40,7 @@ Every relabel runs as the account through `runuser`. A home is tenant-writable, 
 
 - Fresh install: `configure_selinux` runs `scripts/selinux-account-homes.sh`.
 - Upgrade: the installer does not run, so the rules stay as the install wrote them. A release that changes `scripts/selinux-account-homes.sh` must ship the step that applies it to installed hosts.
-- New account: each generation runs `restorecon -F` on the home, `public_html`, `tmp`, `logs` and `mail`, as the account and without recursion, after creating them. Files the account then writes inherit the right type.
+- New account: the generation that creates it runs `restorecon -F` on the home, `public_html`, `tmp`, `logs` and `mail`, as the account and without recursion, after creating them. Files the account then writes inherit the right type. Later generations read the type of these folders and run it again only for an account with a folder that has the type it was created with (`home_root_t`, or `user_home_dir_t` below the home) or none, so a change does not start a program for every account.
 - New document root outside `public_html`: the account creates it with `mkdir -p`, and it is relabelled with the account's directories, without recursion. A document root pointed at a folder that already holds files keeps those files' labels until `restorecon -RF` runs on it.
 - Restore and transfer: the home is relabelled recursively after extraction, as the account.
 - Directory Privacy: when it creates a password file, `~/.htpasswds` is relabelled recursively, as the account, before the `.htaccess` block names the file. Without it Apache answers 500 (`AH01620`).

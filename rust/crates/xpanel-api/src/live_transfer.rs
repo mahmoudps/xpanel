@@ -645,7 +645,7 @@ async fn observe_impact(
         "mail": home.as_ref().map_or(json!("unknown"), |h| h["mail"].clone()),
         "files": home.as_ref().map_or(json!("unknown"), |h| h["files"].clone()),
         "databases": {
-            "onCopy": snap.databases.iter().filter(|d| d.account_id == target.id).count(),
+            "onCopy": snap.databases.iter().chain(snap.postgresql_databases.iter().flatten()).filter(|d| d.account_id == target.id).count(),
             "changes": "unknown",
         },
         "zones": zone_impact.unwrap_or(json!("unknown")),

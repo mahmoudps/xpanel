@@ -76,7 +76,10 @@ pub(crate) struct SourceAccount {
     pub domains: Vec<String>,
     pub plan: String,
     pub disk_bytes: u64,
+    /// Every database of the account, MariaDB and PostgreSQL.
     pub databases: Vec<String>,
+    /// How many of `databases` are PostgreSQL; a source of an earlier version does not say.
+    pub postgresql_databases: Option<u64>,
     pub mailboxes: u64,
     pub php_versions: Vec<String>,
     /// Observed address role, never inferred from plan entitlement or a count of sites.
@@ -1709,10 +1712,14 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
             .collect();
         let mut names: Vec<&str> = domains.iter().map(|d| d.name.as_str()).collect();
         names.sort_unstable();
+        let kept = |d: &&xpanel_state::Database| d.account_id == a.id && d.trashed_at.is_none();
+        let postgresql = snap.postgresql_databases.iter().flatten().filter(kept);
+        let postgresql_databases = postgresql.clone().count();
         let mut databases: Vec<&str> = snap
             .databases
             .iter()
-            .filter(|d| d.account_id == a.id && d.trashed_at.is_none())
+            .filter(kept)
+            .chain(postgresql)
             .map(|d| d.name.as_str())
             .collect();
         databases.sort_unstable();
@@ -1748,6 +1755,7 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
             "dedicatedIpv4": dedicated, "primaryZoneTtl": ttl,
             "username": a.username, "uid": a.uid, "primaryDomain": a.primary_domain,
             "domains": names, "plan": plan, "diskBytes": disk_bytes, "databases": databases,
+            "postgresqlDatabases": postgresql_databases,
             "mailboxes": snap.service_users.iter().filter(|u| u.account_id == a.id && u.services.email).count(),
             "phpVersions": php,
         }));
@@ -1773,6 +1781,7 @@ mod tests {
             plan: plan.into(),
             disk_bytes: 1000,
             databases: vec![format!("{name}_wp")],
+            postgresql_databases: Some(0),
             mailboxes: 2,
             php_versions: vec!["8.3".into(), "5.3".into()],
             dedicated_ipv4: Some(false),

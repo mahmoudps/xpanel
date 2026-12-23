@@ -191,16 +191,10 @@ async fn apply(state: &AgentAppState, account: &StoredAccount, actor: &str) -> R
         account_id: Some(account.id.clone()),
         reseller_id: account.owner_id.clone(),
     };
-    let outcome = state
+    state
         .reconciler
         .reconcile_async(false, actor, scope)
         .await?;
-    if outcome.status == "failed" {
-        return Err(xpanel_err(
-            ErrorCode::ServiceUnavailable,
-            "the host did not apply the account",
-        ));
-    }
     Ok(())
 }
 

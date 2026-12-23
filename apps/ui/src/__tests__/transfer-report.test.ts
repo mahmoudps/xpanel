@@ -36,6 +36,13 @@ describe('the report of a transfer', () => {
     expect(doc.body.textContent).not.toContain('arrived complete')
   })
 
+  it('counts the files themselves, and the checks of every other part', () => {
+    const cells = (over: Partial<AccountReport>) => [...page('en', [account(over)]).querySelectorAll('tbody td')].slice(2, 6).map(c => c.textContent)
+    expect(cells({ checks: [{ kind: 'files', state: 'passed', source: 26805, here: 26805 }, { kind: 'database', subject: 'bob_shop', state: 'passed', source: 4, here: 4 }] }))
+      .toEqual(['26,805/26,805', '1/1', '—', '—'])
+    expect(cells({ checks: [{ kind: 'files', state: 'unverified', source: 12, here: null }] })[0]).toBe('?/12')
+  })
+
   it('never says an account arrived when nothing was counted', () => {
     expect(page('en', [account({ checks: [] })]).querySelector('tbody')?.textContent).toContain('Not checked')
   })

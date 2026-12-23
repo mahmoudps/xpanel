@@ -1682,6 +1682,34 @@ mod error_message_tests {
         assert!(missing.is_empty(), "notes without Arabic: {missing:#?}");
     }
 
+    /// "{step} failed on the source: …": the step is a value of the pattern, so a missing one is
+    /// no missing pattern.
+    #[test]
+    fn every_step_a_copy_can_fail_at_has_arabic() {
+        let agent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../xpanel-agent/src");
+        let mut files = vec![agent.join("cpanel_fetch.rs")];
+        files.extend(
+            std::fs::read_dir(agent.join("cpanel_fetch"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path()),
+        );
+        let step =
+            Regex::new(r#"fetch_failed\(\s*"([^"]+)"|"([^"\\{}]* [^"\\{}]*)",?\s*\)\s*\.await"#)
+                .unwrap();
+        let mut steps = std::collections::BTreeSet::new();
+        for file in files {
+            let source = std::fs::read_to_string(file).unwrap();
+            let code = source.split("#[cfg(test)]").next().unwrap();
+            for c in step.captures_iter(code) {
+                steps.insert(c.get(1).or(c.get(2)).unwrap().as_str().to_owned());
+            }
+        }
+        assert!(steps.len() > 15, "{steps:?}");
+        steps.retain(|s| !embedded_ar_catalog().contains_key(s));
+        assert!(steps.is_empty(), "steps without Arabic: {steps:#?}");
+    }
+
     #[test]
     fn a_note_is_read_from_its_literal() {
         let source = "fn f(r: &mut R) {\n    r.converted(\"a\", \"shell-kept: a note nobody \\\n        translated\");\n    r.not_carried(&format!(\"limit-lost: nobody translated {key}\"));\n    Err(format!(\"the test \\\"{m}\\\" nobody translated\"))\n}\n#[cfg(test)]\nfn t() { g(\"only-here: in a test\"); }";

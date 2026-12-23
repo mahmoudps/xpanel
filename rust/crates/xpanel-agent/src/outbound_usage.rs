@@ -146,12 +146,11 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
     usage.unapplied = true;
     save_section(&store, &usage.holds, &snapshot)?;
     save_usage(&store, &usage)?;
-    let applied = matches!(
-        st.reconciler
-            .reconcile_async(false, ACTOR, Default::default())
-            .await,
-        Ok(ref o) if o.status == "applied" || o.status == "noop"
-    );
+    let applied = st
+        .reconciler
+        .reconcile_async(false, ACTOR, Default::default())
+        .await
+        .is_ok();
     if applied {
         let mut usage = read_usage(&store);
         usage.unapplied = false;

@@ -3896,11 +3896,11 @@ pub async fn mutate(
             .reconciler
             .reconcile_async(false, actor, scope.clone())
             .await;
-        if !matches!(&applied, Ok(o) if o.status != "failed") {
+        if applied.is_err() {
             // Restore the saved state so one bad entry can never block every later apply.
             write_registry(&root, &acc.account.username, &before)?;
             let restored = state.reconciler.reconcile_async(false, actor, scope).await;
-            let clean = matches!(&restored, Ok(o) if o.status != "failed");
+            let clean = restored.is_ok();
             let mut pairs = vec![("stateChanged", json!(!clean))];
             if !clean {
                 pairs.push(("verificationRequired", json!(true)));

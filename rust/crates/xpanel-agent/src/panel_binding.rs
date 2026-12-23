@@ -243,17 +243,13 @@ impl BindingHost for AgentAppState {
     }
 
     async fn apply_firewall(&self) -> Result<()> {
-        let outcome = self
-            .reconciler
+        self.reconciler
             .reconcile_async(
                 false,
                 "panel-binding",
                 crate::ports::LiveEventScope::default(),
             )
             .await?;
-        if outcome.status == "failed" {
-            return Err(crate::routes::apply_failure(&outcome));
-        }
         Ok(())
     }
 }

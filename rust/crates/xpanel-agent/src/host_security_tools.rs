@@ -293,15 +293,12 @@ async fn apply_dns_cluster(state: &AgentAppState, body: &Value, actor: &str) -> 
 
 /// Applies the saved state to the host: `None` when it runs, otherwise why the host refused it.
 async fn reconcile_refusal(state: &AgentAppState, actor: &str) -> Option<String> {
-    match state
+    state
         .reconciler
         .reconcile_async(false, actor, crate::ports::LiveEventScope::default())
         .await
-    {
-        Ok(o) if o.status != "failed" => None,
-        Ok(o) => Some(o.error.unwrap_or_default()),
-        Err(e) => Some(e.message),
-    }
+        .err()
+        .map(|e| e.message)
 }
 
 /// Saves `next` and applies it. A host that refuses it keeps running the previous generation, so

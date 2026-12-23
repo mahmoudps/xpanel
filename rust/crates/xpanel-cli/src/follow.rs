@@ -9,9 +9,12 @@ use crate::{
 use serde_json::{Value, json};
 use std::future::Future;
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// How often a running job is read again; the server keeps one row a job, so this stays light.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How long the panel may stay away while a job runs: an update of xPanel restarts it under its own job.
+const PANEL_AWAY: Duration = Duration::from_secs(600);
 /// A redrawn line longer than a narrow terminal would wrap and break the redraw.
 const LINE_CHARS: usize = 100;
 
@@ -56,6 +59,7 @@ where
     let redraw = !call.json && io.stderr_is_terminal();
     let mut shown = String::new();
     let mut first = true;
+    let mut away: Option<Instant> = None;
     // Ctrl-C ends the wait between two reads; the job itself goes on.
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
@@ -75,18 +79,32 @@ where
                 return interrupted(io, command, call.act_as.as_ref(), &id, redraw);
             }
         };
-        let next = match answer {
+        let why = match answer {
             Ok(res) if (200..300).contains(&res.status) => {
-                serde_json::from_slice::<Value>(&res.body)
-                    .map_or(Value::Null, |mut v| v["job"].take())
+                let next = serde_json::from_slice::<Value>(&res.body)
+                    .map_or(Value::Null, |mut v| v["job"].take());
+                if !next.is_object() {
+                    return lost(io, command, &id, redraw, "the reply holds no job");
+                }
+                away = None;
+                job = next;
+                continue;
             }
+            Ok(res) if matches!(res.status, 502..=504) => format!("HTTP {}", res.status),
             Ok(res) => return lost(io, command, &id, redraw, &format!("HTTP {}", res.status)),
-            Err(err) => return lost(io, command, &id, redraw, &err.message),
+            Err(err) => err.message,
         };
-        if !next.is_object() {
-            return lost(io, command, &id, redraw, "the reply holds no job");
+        let since = *away.get_or_insert_with(|| {
+            let line = if redraw { "\n" } else { "" };
+            io.write_stderr(&format!(
+                "{line}{}: the panel does not answer ({why}); waiting for it to come back\n",
+                command.as_str()
+            ));
+            Instant::now()
+        });
+        if since.elapsed() >= PANEL_AWAY {
+            return lost(io, command, &id, redraw, &why);
         }
-        job = next;
     }
     if redraw {
         io.write_stderr("\n");
