@@ -20121,15 +20121,6 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "canRollback": {
-                      "type": "boolean"
-                    },
-                    "currentGeneration": {
-                      "type": [
-                        "number",
-                        "null"
-                      ]
-                    },
                     "generations": {
                       "items": {
                         "properties": {
@@ -20158,12 +20149,6 @@
                           "status"
                         ],
                         "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "rollbackEligibleGenerationIds": {
-                      "items": {
-                        "type": "number"
                       },
                       "type": "array"
                     }

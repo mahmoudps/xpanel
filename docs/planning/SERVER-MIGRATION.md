@@ -64,9 +64,10 @@ The pasted root API token stays for sources that are not linked.
    and a row can override. Plans and packages missing here are copied or mapped.
 4. **Pre-flight**: blocking problems first, then warnings, each with the fix. Blocking: free space on the
    filesystem that holds `/home` and the database data directory below the selected disk total plus 10 %; an
-   incompatible major version; no free IP for an account that needs a dedicated one. Warnings: DNS of a domain not
-   served by either server, TTL above 1 h, mail held at the source, a PHP version an account uses that is not
-   installed here (section 16 says what the transfer does about it).
+   incompatible major version; no free IP for an account that needs a dedicated one; an account with PostgreSQL
+   databases while PostgreSQL does not run here. Warnings: DNS of a domain not served by either server, TTL above 1 h,
+   mail held at the source, a PHP version an account uses that is not installed here (section 16 says what the
+   transfer does about it), a source whose version does not say whether an account has PostgreSQL databases.
 5. **Run**: per-account table with phase, bytes copied, elapsed time and ETA; a log per account; stop after the
    current accounts. Defaults are the cPanel ones: live transfer on (the source keeps serving and proxies until DNS
    follows), DNS zones rewritten to this server's addresses.
