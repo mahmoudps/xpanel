@@ -3,7 +3,10 @@
     "version": "0.1.262",
     "notes": [
       "Another PHP version can be added on AlmaLinux, Rocky Linux, CentOS Stream and Enterprise Linux, and PHP extensions can be switched there. The panel refused to run the PHP programs of these systems, so the check of the configuration failed.",
-      "The check of PHP during a change to LiteSpeed or OpenLiteSpeed runs. It was refused for the same reason on every system."
+      "The check of PHP during a change to LiteSpeed or OpenLiteSpeed runs. It was refused for the same reason on every system.",
+      "A server installed without FTP can save its settings and create accounts. Every change failed there, because it also ran the steps of the FTP server.",
+      "The installer ends on AlmaLinux, Rocky Linux, CentOS Stream and Enterprise Linux when mail is left out. It stopped because the compiler its Apache module needs came only with the mail packages.",
+      "On the same systems the installer waits for a new server's own first update, up to ten minutes, instead of failing with it."
     ]
   },
   {
