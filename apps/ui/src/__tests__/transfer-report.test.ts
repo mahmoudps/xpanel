@@ -86,4 +86,13 @@ describe('the report of a transfer', () => {
     const named = page('ar', [account({ notices: [{ code: 'cron-paused', message: 'bob_shop: مهام متوقفة' }] })])
     expect(named.querySelector('.details bdi')?.getAttribute('dir')).toBe('rtl')
   })
+
+  it('keeps a command, a path and a file name in their own order inside an Arabic line', () => {
+    const parts = (message: string, path?: string) => [...page('ar', [account({ notices: [{ code: 'cron-paused', message, path }] })])
+      .querySelectorAll('.details bdi bdi[dir="ltr"]')].map(n => n.textContent)
+    expect(parts('راجع كل مهمة', '*/15 * * * * /usr/bin/php /home/bob/cron.php')).toEqual(['*/15 * * * * /usr/bin/php /home/bob/cron.php'])
+    expect(parts('لم تُضبط 404.shtml في الصفحات: لا يوجد تغيير', 'bob.example')).toEqual(['404.shtml', 'bob.example'])
+    expect(parts('كان لـ *.bob.example جذر خاص؛ صار يخدم public_html')).toEqual(['*.bob.example'])
+    expect(parts('لم يُستورد MySQL: 192.0.2.7 (bob_shop)؛ أضف event_scheduler = ON')).toEqual([])
+  })
 })

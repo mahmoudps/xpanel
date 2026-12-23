@@ -110,6 +110,12 @@ const missing = (report: AccountReport) => [...new Set(report.notices.filter(n =
 type Child = Node | string
 
 /**
+ * What an Arabic line shows out of order: a path or command after its last colon, and a word that
+ * begins with a digit or a sign, such as `404.shtml` or `*.example.com`.
+ */
+const TECHNICAL = /((?<=: )[^\p{Script=Arabic}]+$|(?<=\s)[*/.~@[\d][^\s()؛،:;,]*[A-Za-z][^\s()؛،:;,]*)/u
+
+/**
  * The report as one page that opens in any browser, prints, and needs no server. Names and messages
  * come from a foreign archive: each is set as text, never as markup.
  */
@@ -124,14 +130,17 @@ export function transferReport(locale: LocaleCode, reports: readonly AccountRepo
     node.append(...children)
     return node
   }
-  const isolated = (value: string, dir: 'ltr' | 'rtl') => {
-    const node = el('bdi', '', value)
+  const isolated = (dir: 'ltr' | 'rtl', ...children: readonly Child[]) => {
+    const node = el('bdi', '', ...children)
     node.dir = dir
     return node
   }
+  const technical = (value: string) => isolated('ltr', value)
   // An Arabic sentence that begins with a database or domain name still reads from the right.
-  const words = (value: string) => isolated(value, locale === 'ar' && /\p{Script=Arabic}/u.test(value) ? 'rtl' : 'ltr')
-  const technical = (value: string) => isolated(value, 'ltr')
+  const words = (value: string) => locale === 'ar' && /\p{Script=Arabic}/u.test(value)
+    // split() with one capture group puts the technical parts at the odd indexes.
+    ? isolated('rtl', ...value.split(TECHNICAL).map((part, index) => (index % 2 ? technical(part) : part)))
+    : technical(value)
   const charset = doc.createElement('meta')
   charset.setAttribute('charset', 'utf-8')
   const viewport = doc.createElement('meta')
