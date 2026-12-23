@@ -357,6 +357,8 @@ pub struct UserdataDomain {
     pub homedir: Option<String>,
     pub serveralias: Vec<String>,
     pub phpversion: Option<String>,
+    /// "Force HTTPS Redirect", which cPanel writes as `1`.
+    pub ssl_redirect: bool,
 }
 
 pub fn parse_userdata_domain(text: &str) -> std::result::Result<UserdataDomain, &'static str> {
@@ -374,6 +376,7 @@ pub fn parse_userdata_domain(text: &str) -> std::result::Result<UserdataDomain, 
             .map(str::to_ascii_lowercase)
             .collect(),
         phpversion: s("phpversion"),
+        ssl_redirect: s("ssl_redirect").as_deref() == Some("1"),
     })
 }
 
@@ -2534,6 +2537,8 @@ struct PlanDomain {
     redirect: Option<(String, u16, bool)>,
     /// The site was switched off at the source and arrives switched off.
     suspended: bool,
+    /// The source sent every visitor from HTTP to HTTPS.
+    force_https: bool,
 }
 
 impl PlanDomain {
@@ -2542,7 +2547,7 @@ impl PlanDomain {
             "name": self.name, "kind": self.kind, "parent": self.parent, "docRoot": self.doc_root,
             "serverAliases": self.server_aliases, "phpVersion": self.php_version, "wildcard": self.wildcard,
             "redirect": self.redirect.as_ref().map(|(to, code, keep_path)| json!({ "to": to, "code": code, "keepPath": keep_path })),
-            "suspended": self.suspended,
+            "suspended": self.suspended, "forceHttps": self.force_https,
         })
     }
 }
@@ -2635,6 +2640,7 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
             wildcard: false,
             redirect: None,
             suspended: false,
+            force_https: ud.ssl_redirect,
         });
     };
     add(s, &mut out, primary, "primary", None, primary);
@@ -2679,6 +2685,7 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
             wildcard: false,
             redirect: None,
             suspended: false,
+            force_https: false,
         });
     }
     for sub in &main.sub_domains {
@@ -5143,7 +5150,7 @@ mod tests {
 
     const CP: &[u8] = b"USER=bob\nDNS=bob.example\nDNS1=shop.example\nPLAN=basic\nCONTACTEMAIL=Owner@Bob.Example\nMAXSQL=5\nMAXPOP=unlimited\nBWLIMIT=1073741824\nIP=192.0.2.5\n";
     const MAIN: &[u8] = b"---\naddon_domains:\n  shop.example: shop.bob.example\nmain_domain: bob.example\nparked_domains:\n  - bob.net\nsub_domains:\n  - shop.bob.example\n  - blog.bob.example\n  - '*.bob.example'\n";
-    const UD: &[u8] = b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: ea-php82\nserveralias: www.bob.example mail.bob.example\nservername: bob.example\n";
+    const UD: &[u8] = b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: ea-php82\nserveralias: www.bob.example mail.bob.example\nservername: bob.example\nssl_redirect: 1\n";
     const GRANTS: &[u8] =
         b"GRANT USAGE ON *.* TO 'bob'@'localhost' IDENTIFIED BY PASSWORD '*AAA';\n\
 GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO 'bob_wpuser'@'localhost';\n\
@@ -5701,6 +5708,8 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         );
         assert_eq!(plan["domains"][0]["phpVersion"], "8.2");
         assert_eq!(plan["domains"][0]["wildcard"], true);
+        assert_eq!(plan["domains"][0]["forceHttps"], true);
+        assert_eq!(plan["domains"][1]["forceHttps"], false);
         assert_eq!(
             plan["domains"][0]["serverAliases"],
             json!(["www.bob.example", "mail.bob.example"])

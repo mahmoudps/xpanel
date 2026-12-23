@@ -925,6 +925,7 @@ pub(super) fn add_domain(
         wildcard: false,
         redirect: None,
         suspended: false,
+        force_https: false,
     });
 }
 
@@ -1931,6 +1932,7 @@ pub(super) mod tests {
             wildcard: false,
             redirect: None,
             suspended: false,
+            force_https: false,
         }
     }
 

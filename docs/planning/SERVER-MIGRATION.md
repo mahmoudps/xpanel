@@ -425,6 +425,10 @@ home is not created (`symlink-escape`). A link written as an absolute path into 
 (`/home/<user>/…`, `/home2/<user>/…`, a Plesk `/var/www/vhosts/<domain>/…`) is written relative to its own folder,
 so it reaches the same file in the home here; it is checked like any relative link after that.
 
+A site that sent every visitor from HTTP to HTTPS does so here too (`forceHttps`), once it has a certificate:
+cPanel's `ssl_redirect` in the domain's userdata, HestiaCP's `SSL_FORCE`, Plesk's `sslRedirect` and DirectAdmin's
+`force_ssl` are read where the source holds them; CyberPanel keeps its redirect in `.htaccess`, which moves with the site.
+
 Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
 `mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
 password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;

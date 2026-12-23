@@ -386,6 +386,12 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             &format!("domains/{d}/public_html"),
             php[d].clone(),
         );
+        let conf = h.domains.get(d);
+        if let Some(planned) = domains.iter_mut().find(|p| p.name == *d) {
+            planned.force_https = conf
+                .and_then(|c| c.get("force_ssl"))
+                .is_some_and(|v| v == "yes");
+        }
     }
     for d in &names {
         for label in h.subdomains.get(d).into_iter().flatten() {
@@ -693,7 +699,7 @@ mod tests {
             Item::File("backup/fred.example/ftp.passwd", ftp.as_bytes()),
             Item::File("backup/fred.example/email/quota", b"info:104857600\n"),
             Item::File("backup/fred.example/fred.example.db", zone),
-            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=2\n"),
+            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=2\nforce_ssl=yes\n"),
             Item::File("backup/fred_wp.sql", b"CREATE TABLE t (id int);\n"),
             Item::File("backup/fred_wp.conf", b"accesshosts=0=localhost\naccesshosts=1=192.0.2.99\nfred_wpu=alter_priv=Y&create_tmp_table_priv=Y&grant_priv=Y&passwd=%2A2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19&select_priv=Y&update_priv=N\ndb_collation=utf8mb4_general_ci&SCHEMA_NAME=fred_wp\n"),
             Item::File("backup/crontab.conf", b"MAILTO=fred@fred.example\nPATH=/usr/local/php82/bin:/usr/bin:/bin\n1=*/10 * * * * /usr/bin/php /home/fred/domains/fred.example/public_html/cron.php\n"),
@@ -719,6 +725,8 @@ mod tests {
         assert_eq!(d[0]["phpVersion"], "8.2");
         let shop = d.iter().find(|x| x["name"] == "shop.example").unwrap();
         assert_eq!(shop["phpVersion"], serde_json::Value::Null);
+        assert_eq!(shop["forceHttps"], true);
+        assert_eq!(d[0]["forceHttps"], false);
         let blog = d.iter().find(|x| x["name"] == "blog.fred.example").unwrap();
         assert_eq!(blog["docRoot"], "domains/fred.example/public_html/blog");
         assert_eq!(blog["phpVersion"], "8.2");

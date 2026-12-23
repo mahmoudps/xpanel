@@ -1643,6 +1643,7 @@ fn build(
                 wildcard: Some(p["wildcard"] == true),
                 redirect: planned_redirect(p).map(Some),
                 suspended: (p["suspended"] == true).then_some(true),
+                force_https: (p["forceHttps"] == true).then_some(Some(true)),
                 php,
                 ..DomainPatch::default()
             },
@@ -1687,7 +1688,7 @@ fn build(
                 ipv4: None,
                 ipv6: None,
                 proxy: None,
-                force_https: None,
+                force_https: (d["forceHttps"] == true).then_some(true),
                 site: None,
             },
             &opts,

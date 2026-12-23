@@ -393,14 +393,10 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         add_domain(s, &mut domains, d, kind, parent.as_deref(), &root, php);
         // Suspending a HestiaCP account switches each of its sites off as well: here the
         // account's own suspension holds them.
-        let site_off = web
-            .and_then(|w| w.get("SUSPENDED"))
-            .is_some_and(|v| v == "yes");
-        if site_off
-            && !account_off
-            && let Some(planned) = domains.iter_mut().find(|p| p.name == *d)
-        {
-            planned.suspended = true;
+        let on = |key: &str| web.and_then(|w| w.get(key)).is_some_and(|v| v == "yes");
+        if let Some(planned) = domains.iter_mut().find(|p| p.name == *d) {
+            planned.suspended = on("SUSPENDED") && !account_off;
+            planned.force_https = on("SSL") && on("SSL_FORCE");
         }
         if let Some(to) = web
             .and_then(|w| w.get("REDIRECT"))
@@ -782,7 +778,7 @@ mod tests {
         let bashrc = tar_of(&[Item::File(".bashrc", b"x")]);
         let my_cnf = tar_of(&[Item::File(".my.cnf", b"[client]")]);
         let web_conf = format!(
-            "DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example,bob-shop.example,*.bob.example' CUSTOM_DOCROOT='' FTP_USER='bob_deploy' FTP_MD5='{hash}' FTP_PATH='/public_html' BACKEND='PHP-8_2' SUSPENDED='no'\n"
+            "DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example,bob-shop.example,*.bob.example' CUSTOM_DOCROOT='' FTP_USER='bob_deploy' FTP_MD5='{hash}' FTP_PATH='/public_html' BACKEND='PHP-8_2' SSL='yes' SSL_FORCE='yes' SUSPENDED='no'\n"
         );
         let accounts = format!(
             "ACCOUNT='info' ALIAS='sales' AUTOREPLY='yes' FWD='boss@other.example' FWD_ONLY='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\nACCOUNT='old' ALIAS='' FWD='' MD5='{{BLF-CRYPT}}$2y$05$abc' QUOTA='unlimited'\n"
@@ -835,6 +831,8 @@ mod tests {
         assert!(!d.iter().any(|x| x["name"] == "www.bob.example"));
         // The wildcard alias is its site answering every name below it.
         assert_eq!(d[0]["wildcard"], true);
+        assert_eq!(d[0]["forceHttps"], true);
+        assert_eq!(d[1]["forceHttps"], false);
         assert!(!d.iter().any(|x| x["name"].as_str().unwrap().contains('*')));
         // The mailbox's autoreply is the text of its file, under the subject HestiaCP's Exim used.
         assert_eq!(

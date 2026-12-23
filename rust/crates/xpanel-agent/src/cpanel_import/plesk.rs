@@ -110,6 +110,8 @@ struct Site {
     protected: Vec<Pdir>,
     /// Switched off at the source.
     suspended: bool,
+    /// "Permanent SEO-safe 301 redirect from HTTP to HTTPS".
+    force_https: bool,
     /// Where a forwarding site sends its visitors, and with which status.
     forward: Option<(String, String)>,
     /// A site that shows another address inside a frame.
@@ -368,6 +370,9 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         suspended: kid(n, &["properties", "status"]).is_some_and(|st| {
             st.children()
                 .any(|c| c.is_element() && !c.has_tag_name("enabled"))
+        }),
+        force_https: kid(n, &["phosting"]).is_some_and(|p| {
+            p.attribute("https") == Some("true") && p.attribute("sslRedirect") == Some("true")
         }),
         forward: kid(n, &["shosting"]).and_then(|h| {
             let code = kid(h, &["httpcode"]).and_then(body_text);
@@ -1248,6 +1253,11 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     }
     for (base, root) in &wildcards {
         add_wildcard(s, &mut domains, base, Some(root));
+    }
+    for site in std::iter::once(&sub.site).chain(&sub.sites) {
+        if let Some(planned) = domains.iter_mut().find(|d| d.name == site.name) {
+            planned.force_https = site.force_https;
+        }
     }
     for alias in &sub.aliases {
         add_domain(
@@ -2589,8 +2599,8 @@ pub(super) mod tests {
       <ftpuser name="Deploy"><sysuser name="Deploy" home="/var/www/vhosts/wp1.example/blog.wp1.example/up"><password type="plain">ftp-secret</password></sysuser></ftpuser>
     </ftpusers>
     <sites>
-      <site name="blog.wp1.example"><phosting www-root="blog.wp1.example"><content><cid type="conf" path="sites/blog.wp1.example"><content-file>backup_conf_2612210815.tzst</content-file></cid></content></phosting></site>
-      <site name="susp.wp1.example"><properties><status><disabled-by name="admin"/></status></properties><phosting www-root="susp.wp1.example"/></site>
+      <site name="blog.wp1.example"><phosting www-root="blog.wp1.example" https="true" sslRedirect="true"><content><cid type="conf" path="sites/blog.wp1.example"><content-file>backup_conf_2612210815.tzst</content-file></cid></content></phosting></site>
+      <site name="susp.wp1.example"><properties><status><disabled-by name="admin"/></status></properties><phosting www-root="susp.wp1.example" https="false" sslRedirect="true"/></site>
       <site name="*.wp1.example"><phosting www-root="wildcard.wp1.example"/></site>
       <site name="go.wp1.example"><shosting><url>https://wp1.example/landing</url><httpcode>302</httpcode></shosting></site>
       <site name="frame.wp1.example"><fhosting><url>https://wp1.example/</url></fhosting></site>
@@ -2679,6 +2689,10 @@ pub(super) mod tests {
         );
         assert_eq!(domain("wp1.example")["wildcard"], true);
         assert_eq!(domain("wp1.example")["suspended"], false);
+        // The redirect to HTTPS works at the source only where HTTPS is on.
+        assert_eq!(domain("blog.wp1.example")["forceHttps"], true);
+        assert_eq!(domain("susp.wp1.example")["forceHttps"], false);
+        assert_eq!(domain("wp1.example")["forceHttps"], false);
         assert_eq!(domain("susp.wp1.example")["suspended"], true);
         assert_eq!(
             domain("go.wp1.example")["redirect"],

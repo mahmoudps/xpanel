@@ -8641,7 +8641,17 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
                 "contactEmail": "carol@carol.example.test", "sourcePlan": "default",
                 "shell": "none", "suspended": false,
             },
-            "domains": [{ "name": "carol.example.test", "docRoot": "public_html" }],
+            "domains": [
+                { "name": "carol.example.test", "docRoot": "public_html", "forceHttps": true },
+                {
+                    "name": "shop.carol.example.test", "kind": "subdomain", "parent": "carol.example.test",
+                    "docRoot": "public_html/shop", "forceHttps": true,
+                },
+                {
+                    "name": "old.carol.example.test", "kind": "subdomain", "parent": "carol.example.test",
+                    "docRoot": "public_html/old", "forceHttps": false,
+                },
+            ],
             "databases": [{ "name": "carol_wp", "sourceName": "carol_wp" }],
             "dbUsers": [], "mailboxes": [], "dnsZones": [],
         } },
@@ -8683,6 +8693,22 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
     let carol = store.get_account("carol").unwrap().unwrap();
     assert_eq!((carol.uid, carol.gid), (47_321, 47_321));
     assert_eq!(carol.home, "/srv/home/carol");
+    // Each site the source sent to HTTPS goes on doing so, the main one and the others.
+    let mut https: Vec<(String, Option<bool>)> = store
+        .list_domains(Some(&carol.id))
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.name, d.force_https))
+        .collect();
+    https.sort();
+    assert_eq!(
+        https,
+        [
+            ("carol.example.test".to_owned(), Some(true)),
+            ("old.carol.example.test".to_owned(), None),
+            ("shop.carol.example.test".to_owned(), Some(true)),
+        ]
+    );
     let reached = agent_log(&fix)[before.len()..].to_owned();
     assert!(!reached.contains("/restore"), "{reached}");
     assert!(!reached.contains("/databases/"), "{reached}");
