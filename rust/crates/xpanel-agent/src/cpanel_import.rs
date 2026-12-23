@@ -36,16 +36,24 @@ mod generic;
 mod hestia;
 mod inbox;
 pub mod live;
+mod mail_store;
+mod names;
 mod php_directives;
 mod plesk;
+mod proof;
+pub(crate) mod source_php;
 mod tar_links;
 
 pub use db_names::ServerNames;
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
-pub const MAX_ENTRIES: u64 = 500_000;
-pub const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+/// Far above a real account: they stop an archive that never ends. What an account may really
+/// take is the free space of this server, checked before each copy of it.
+pub const MAX_ENTRIES: u64 = 10_000_000;
+pub const MAX_TOTAL_BYTES: u64 = 1 << 40;
+/// Kept free on a disk an account is copied to: a full disk stops the sites already here.
+const DISK_RESERVE: u64 = 1 << 30;
 const META_CAP: u64 = 4 * 1024 * 1024;
 const GRANTS_CAP: u64 = 32 * 1024 * 1024;
 const PEM_CAP: u64 = 256 * 1024;
@@ -812,6 +820,8 @@ struct ReadState {
     zones: BTreeMap<String, String>,
     grants: Option<String>,
     db_auth: Option<String>,
+    /// Each database the source began to dump, whether or not the dump is here.
+    dumped: BTreeSet<String>,
     sql: BTreeMap<String, SqlRef>,
     mail_passwd: BTreeMap<String, Vec<String>>,
     mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
@@ -825,6 +835,10 @@ struct ReadState {
     source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
     inbox_messages: u64,
+    /// The account's own inbox is an mdbox store, whose messages only Dovecot can count.
+    inbox_store: bool,
+    /// The pages cPanel shows for an error, `<code>.shtml`, by the folder they lie in.
+    error_pages: BTreeMap<String, BTreeSet<u16>>,
     inbox_bytes: u64,
     cleanup: Vec<Value>,
     cleanup_index: BTreeMap<(String, String), usize>,
@@ -885,15 +899,16 @@ struct ReadState {
     source_owner: Option<String>,
     /// An in-place read: what each entry of the home needs where it lies. None for an archive.
     recorder: Option<live::Recording>,
+    php: source_php::SourcePhp,
 }
 
 impl ReadState {
     fn warn(&mut self, code: &str, message: impl Into<String>, path: Option<&str>) {
         self.warning_count += 1;
         if self.warnings.len() < MAX_WARNINGS {
-            let mut w = json!({ "code": code, "message": message.into() });
+            let mut w = json!({ "code": code, "message": names::shown(&message.into()) });
             if let Some(p) = path {
-                w["path"] = json!(clip(p, 512));
+                w["path"] = json!(clip(&names::shown(p), 512));
             }
             self.warnings.push(w);
         }
@@ -986,7 +1001,7 @@ impl Sink {
             h.set_size(f.body.len() as u64);
             h.set_entry_type(EntryType::Regular);
             self.home
-                .append_data(&mut h, &f.rel, f.body.as_slice())
+                .append_data(&mut h, names::on_disk(&f.rel), f.body.as_slice())
                 .map_err(io_err)?;
         }
         Ok(())
@@ -1032,20 +1047,15 @@ fn text_of(s: &mut ReadState, r: &mut impl Read, cap: u64, path: &str) -> Result
     }
 }
 
-/// Relative archive path without `.` and empty segments. `Ok(None)` for a name this import
-/// cannot represent (not UTF-8, control characters); an absolute name or `..` refuses the archive.
+/// Relative archive path without `.` and empty segments, as [`names::text`] writes it; `Ok(None)`
+/// for the archive's own root. An absolute name or `..` refuses the archive.
 fn clean_path(raw: &[u8]) -> Result<Option<String>> {
-    let Ok(text) = std::str::from_utf8(raw) else {
-        return Ok(None);
-    };
-    if text.starts_with('/') || text.split('/').any(|seg| seg == "..") || text.contains('\\') {
+    let text = names::text(raw);
+    if text.starts_with('/') || text.split('/').any(|seg| seg == "..") {
         return Err(invalid(format!(
             "archive entry {} is outside the archive; nothing was imported",
-            clip(text, 200)
+            clip(&names::shown(&text), 200)
         )));
-    }
-    if has_control(text) {
-        return Ok(None);
     }
     let segs: Vec<&str> = text
         .split('/')
@@ -1444,10 +1454,30 @@ fn on_home(
             LeechHtaccess::None => replaced = Some(read),
         }
     }
+    if folder == source_php::SELECTOR_DIR && e.kind == Kind::File && e.size <= HTACCESS_CAP {
+        let bytes = read_capped(body, HTACCESS_CAP)?.unwrap_or_default();
+        s.php.note(name, &String::from_utf8_lossy(&bytes));
+        replaced = Some(bytes);
+    }
+    if let Some(code) = error_page(&e).filter(|_| s.error_pages.len() < MAX_ERROR_PAGE_FOLDERS) {
+        s.error_pages
+            .entry(folder.clone())
+            .or_default()
+            .insert(code);
+    }
     s.note_inbox(&e);
     note_mail_store(s, rel);
     let link = linked.or_else(|| e.link.clone());
     store_home(s, &e, link, replaced, body, sink)
+}
+
+const MAX_ERROR_PAGE_FOLDERS: usize = 2_000;
+
+/// The status a file is cPanel's page for: `404.shtml` in a site's folder.
+fn error_page(e: &HomeEntry<'_>) -> Option<u16> {
+    let name = e.rel.rsplit('/').next()?.strip_suffix(".shtml")?;
+    let code = name.parse().ok().filter(|c| (400..600).contains(c))?;
+    (e.kind == Kind::File && name.len() == 3 && !e.rel.starts_with("mail/")).then_some(code)
 }
 
 /// Whether PHP reads a home path's settings: not in the mail store or the old panel's trash.
@@ -1559,6 +1589,7 @@ fn store_home(
         );
     }
     let (dest, mode) = match sink.inbox_path(s, e) {
+        Some(destination) if e.kind == Kind::Dir => (destination, 0o700),
         Some(destination) => (destination, 0o600),
         None => (sink.destination(s, e.rel)?, e.mode & 0o777),
     };
@@ -1576,7 +1607,7 @@ fn store_home(
         s.php_ini.entry(parent_dir(e.rel)).or_default().held = Some((mode, e.mtime, bytes));
         return Ok(());
     }
-    let rel = dest.as_str();
+    let rel = names::on_disk(&dest);
     let link = match (e.kind, link) {
         (Kind::Hardlink, Some(path)) => Some(sink.destination(s, &path)?),
         (_, link) => link,
@@ -1598,7 +1629,7 @@ fn store_home(
             } else {
                 EntryType::Link
             });
-            w.append_link(&mut h, rel, target)
+            w.append_link(&mut h, rel, names::on_disk(&target))
         }
         Kind::File => {
             h.set_entry_type(EntryType::Regular);
@@ -1637,6 +1668,10 @@ fn on_meta_file(
     }
     if dir == "mysql" && flat {
         let Some(db) = name.strip_suffix(".sql") else {
+            // cPanel writes this file first, then the dump.
+            if let Some(db) = name.strip_suffix(".create") {
+                s.dumped.insert(db.to_owned());
+            }
             return Ok(());
         };
         let ok = !db.is_empty()
@@ -1664,7 +1699,16 @@ fn on_meta_file(
     }
     if dir == "userdata" && flat {
         let n = name.to_ascii_lowercase();
-        let domain_file = is_domain(&n) || n.strip_prefix("_wildcard_.").is_some_and(is_domain);
+        // cPanel names the file of `*.<domain>` either way.
+        let n = match n.strip_prefix("_wildcard_.") {
+            Some(base) => format!("*.{base}"),
+            None => n,
+        };
+        if let Some(site) = n.strip_suffix(".php-fpm.yaml") {
+            s.php.fpm.insert(site.to_owned());
+            return Ok(());
+        }
+        let domain_file = is_domain(n.strip_prefix("*.").unwrap_or(&n));
         if name != "main" && !domain_file {
             return Ok(());
         }
@@ -2118,7 +2162,9 @@ fn read_live(
         on_home(&mut s, entry, &mut body, None)
     })?;
     tree.lend_databases(&mut s);
-    finalize(s, now_iso)
+    let mut read = finalize(s, now_iso)?;
+    source_php::settle(&mut read, &Value::Null);
+    Ok(read)
 }
 
 /// The name an entry of the nested home archive would have in an inline `homedir/`.
@@ -2179,12 +2225,6 @@ fn walk(
         };
         let named = home_name(&entry.path_bytes(), home.then_some(s.top.as_str()));
         let Some(path) = clean_path(&named)? else {
-            let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
-            s.skip(
-                &clip(&raw.replace(char::is_control, "?"), 200),
-                "control-chars",
-                "the entry name has control characters or is not UTF-8",
-            );
             continue;
         };
         if s.top.is_empty() {
@@ -2231,12 +2271,9 @@ fn walk(
         let mut link = None;
         if matches!(kind, Kind::Symlink | Kind::Hardlink) {
             s.links.insert(path.clone());
-            let target = entry
-                .link_name_bytes()
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
+            let target = entry.link_name_bytes().unwrap_or_default().into_owned();
             if kind == Kind::Hardlink {
-                let t = home_name(target.as_bytes(), home.then_some(s.top.as_str()));
+                let t = home_name(&target, home.then_some(s.top.as_str()));
                 let t = clean_path(&t)?.unwrap_or_default();
                 if !t.starts_with(&format!("{top}/homedir/")) || !in_home {
                     return Err(invalid(format!(
@@ -2247,7 +2284,7 @@ fn walk(
                 link = Some(t);
             } else if in_home {
                 let home_rel = &rel["homedir/".len().min(rel.len())..];
-                let Some(target) = home_symlink(s, &path, home_rel, target) else {
+                let Some(target) = home_symlink(s, &path, home_rel, names::text(&target)) else {
                     continue;
                 };
                 link = Some(target);
@@ -2574,6 +2611,14 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 fallback
             }
         };
+        if s.php.fpm.contains(ud_name)
+            || ud
+                .phpversion
+                .as_deref()
+                .is_some_and(|v| v.starts_with("alt-"))
+        {
+            s.php.fixed.insert(name.to_owned());
+        }
         out.push(PlanDomain {
             name: name.to_owned(),
             kind,
@@ -2649,7 +2694,7 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 continue;
             };
             out[idx].wildcard = true;
-            let wild = s.userdata.get(&format!("_wildcard_.{base}")).cloned();
+            let wild = s.userdata.get(sub).cloned();
             if let Some(dr) = wild.and_then(|w| w.documentroot)
                 && rebase_docroot(Some(&dr), &old_homes(s, base), &new_home).as_deref()
                     != Some(out[idx].doc_root.as_str())
@@ -2730,6 +2775,15 @@ const LOCAL_HOSTS: &[&str] = &["localhost", "127.0.0.1", "::1"];
 fn build_databases(s: &mut ReadState) -> (Vec<Value>, BTreeMap<String, String>) {
     let mut map = BTreeMap::new();
     let mut out = Vec::new();
+    for db in std::mem::take(&mut s.dumped) {
+        if !s.sql.contains_key(&db) {
+            s.warn(
+                "database-skipped",
+                format!("{}: the source wrote no dump of it", clip(&db, 80)),
+                None,
+            );
+        }
+    }
     for (src, sql) in s.sql.clone() {
         let Some(name) = map_prefixed(s, &src, "database", 64) else {
             continue;
@@ -3684,7 +3738,21 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         ftp_accounts,
         mail,
     };
-    assemble(s, planned, now_iso)
+    let php = s.php.to_json();
+    // cPanel names these pages for every site in its web server's settings, so no file of the site
+    // says it.
+    let pages: Vec<Value> = planned
+        .domains
+        .iter()
+        .filter_map(|d| {
+            let codes = s.error_pages.get(&d.doc_root)?;
+            Some(json!({ "domain": d.name, "codes": codes }))
+        })
+        .collect();
+    let mut read = assemble(s, planned, now_iso)?;
+    read.plan["phpSource"] = php;
+    read.plan["errorPages"] = json!(pages);
+    Ok(read)
 }
 
 /// What a format's reader made from its own records; `assemble` adds what every format shares.
@@ -4057,6 +4125,7 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
     let mut read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
     db_names::settle(&mut read, server)?;
     php_directives::note_large_uploads(&mut read, server.upload_mb);
+    source_php::settle(&mut read, &body["sourcePhp"]);
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
@@ -4319,6 +4388,7 @@ pub const RESTORE_STEPS: &[&str] = &[
     "databases",
     "certificates",
     "dkim",
+    "mail",
 ];
 
 /// A restore request checked before its job starts, with the archive it reads.
@@ -4420,6 +4490,7 @@ pub const SYNC_STEPS: &[&str] = &[
     "verify",
     "databases",
     "dkim",
+    "mail",
 ];
 
 /// Whether the source's clock, read as its export began, is no earlier than the last copy.
@@ -4543,6 +4614,29 @@ async fn stage_restore(
     Ok((read, trash))
 }
 
+/// How many bytes a copy of an account may still take on the disk of `path`.
+pub(crate) fn room(path: &Path) -> u64 {
+    crate::website_backups::free_bytes(path)
+        .map_or(MAX_TOTAL_BYTES, |free| free.saturating_sub(DISK_RESERVE))
+        .min(MAX_TOTAL_BYTES)
+}
+
+fn needs_room(path: &Path, bytes: u64) -> Result<()> {
+    let room = room(path);
+    if bytes > room {
+        return Err(xpanel_err(
+            ErrorCode::LimitExceeded,
+            format!(
+                "the account needs {} MB on the disk of {} and {} MB can be used there",
+                bytes.div_ceil(1 << 20),
+                path.display(),
+                room >> 20
+            ),
+        ));
+    }
+    Ok(())
+}
+
 async fn restore_in(
     executor: &LinuxHostExecutor,
     store: &crate::state_store::FileDesiredStateStore,
@@ -4555,6 +4649,10 @@ async fn restore_in(
     let acc = &account.account;
     let user = acc.username.clone();
     crate::job_progress::phase("unpack");
+    let packed = std::fs::metadata(archive)
+        .map_err(|e| before_restore(io_err(e)))?
+        .len();
+    needs_room(Path::new(IMPORT_STAGING_DIR), packed).map_err(before_restore)?;
     // The bytes are the home's tarball as the reader writes it into the staging folder.
     let (read, trash) = crate::job_progress::watch_size(
         &stage.join("home.tar.gz"),
@@ -4570,6 +4668,8 @@ async fn restore_in(
         .map_err(before_restore)?;
     verify_restore_account(&acc.id, current.as_ref().map(|a| a.account.id.as_str()))
         .map_err(before_restore)?;
+    let unpacked = read.plan["home"]["bytes"].as_u64().unwrap_or_default();
+    needs_room(Path::new(&acc.home), unpacked).map_err(before_restore)?;
     let home_s = stage.join("home.tar.gz").to_string_lossy().into_owned();
     crate::job_progress::phase("files");
     run(
@@ -4629,6 +4729,13 @@ async fn restore_in(
     }
     let settle = crate::transfer_tasks::folders_to_settle(Path::new(&acc.home), &modes);
     crate::transfer_tasks::settle_folders(executor, &home_s, &acc.home, &user, &settle).await?;
+    crate::selinux::relabel_home(executor, &user, &acc.home).await;
+    let mut checks = vec![json!({
+        "kind": "files",
+        "state": "passed",
+        "source": read.plan["home"]["files"],
+        "here": read.plan["home"]["files"],
+    })];
     let mut loaded = Vec::new();
     crate::job_progress::phase("databases");
     let count = req.databases.len() as u64;
@@ -4649,6 +4756,7 @@ async fn restore_in(
         ];
         crate::mariadb_ops::load_into_database(executor, account, databases, target, &reader, None)
             .await?;
+        checks.push(proof::database(executor, &dump, target).await?);
         loaded.push(json!({ "name": target }));
     }
     crate::job_progress::units(count, Some(count), "databases");
@@ -4695,8 +4803,11 @@ async fn restore_in(
             dkim.push(domain.clone());
         }
     }
+    crate::job_progress::phase("mail");
+    checks.extend(proof::mailboxes(executor, store, account).await?);
     Ok((
         json!({
+            "checks": checks,
             "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
             "databases": loaded,
             "certificates": certificates,
@@ -5760,6 +5871,10 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 "cpmove-bob/homedir/mail/.Sent/dovecot-keywords",
                 b"0 $Label1\n",
             ),
+            Item::File("cpmove-bob/shadow", b"$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            Item::Dir("cpmove-bob/homedir/mail/cur"),
+            Item::Dir("cpmove-bob/homedir/mail/tmp"),
+            Item::Dir("cpmove-bob/homedir/mail/.Drafts/cur"),
         ]);
         assert!(staged_home(&data, &[], false).is_err());
         let (plan, home, _) =
@@ -5770,8 +5885,18 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert_eq!(mailbox["mainInbox"], true);
         assert_eq!(mailbox["messageCount"], 3);
         assert_eq!(mailbox["mailboxBytes"], 11);
-        assert_eq!(mailbox["passwordResetRequired"], true);
-        assert!(mailbox.get("authString").is_none());
+        // The account signed in to this inbox with its own password.
+        assert_eq!(mailbox["passwordResetRequired"], false);
+        assert_eq!(mailbox["authString"], plan["account"]["authString"]);
+        assert!(mailbox["authString"].is_string());
+        // Dovecot lists no folder of an inbox that has no `cur`.
+        for folder in ["cur", "tmp", ".Drafts/cur"] {
+            assert!(
+                home.keys()
+                    .any(|p| p.trim_end_matches('/') == format!("mail/bob.example/bob/{folder}")),
+                "{folder}"
+            );
+        }
         for (folder, flags, data) in [
             ("cur", ":2,RS", "read"),
             ("new", "", "new"),
@@ -5796,6 +5921,128 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 data.as_bytes()
             );
             assert!(!home.contains_key(&format!("mail/{path}")));
+        }
+    }
+
+    #[test]
+    fn an_mdbox_store_goes_to_its_own_folder_for_dovecot_to_read() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File(
+                "cpmove-bob/homedir/etc/bob.example/passwd",
+                b"info:x:1:1::/home/bob/mail/bob.example/info:/home/bob\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/bob.example/info/storage/m.1",
+                b"mail",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/bob.example/info/mailboxes/INBOX/dbox-Mails/dovecot.index.log",
+                b"log",
+            ),
+            Item::File("cpmove-bob/homedir/mail/storage/m.1", b"own mail"),
+        ]);
+        let (plan, home, _) =
+            staged_with_inbox(&data, &[], false, Some("bob@bob.example")).unwrap();
+        assert_eq!(home[".mail-stores/bob.example/info/storage/m.1"], b"mail");
+        assert_eq!(
+            home[".mail-stores/bob.example/info/mailboxes/INBOX/dbox-Mails/dovecot.index.log"],
+            b"log"
+        );
+        assert_eq!(
+            home[".mail-stores/bob.example/bob/storage/m.1"],
+            b"own mail"
+        );
+        assert!(!home.keys().any(|p| p.starts_with("mail/")));
+        let own = &plan["mailboxes"][1];
+        assert_eq!(own["address"], "bob@bob.example");
+        assert!(own["messageCount"].is_null());
+    }
+
+    #[test]
+    fn a_database_the_source_could_not_dump_is_named() {
+        let data = sample(&[
+            Item::File("cpmove-bob/mysql/bob_wp.create", b"CREATE DATABASE"),
+            Item::File("cpmove-bob/mysql/bob_gone.create", b"CREATE DATABASE"),
+        ]);
+        let read = read_archive(data.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        let named: Vec<&str> = read
+            .unmapped
+            .iter()
+            .filter(|n| n["code"] == "database-skipped")
+            .filter_map(|n| n["message"].as_str())
+            .collect();
+        assert_eq!(named, ["bob_gone: the source wrote no dump of it"]);
+    }
+
+    #[test]
+    fn the_error_pages_of_a_site_are_named_and_no_other_shtml_file_is() {
+        let data = sample(&[
+            Item::File("cpmove-bob/homedir/public_html/404.shtml", b"lost"),
+            Item::File("cpmove-bob/homedir/public_html/503.shtml", b"busy"),
+            Item::File("cpmove-bob/homedir/public_html/200.shtml", b"fine"),
+            Item::File("cpmove-bob/homedir/public_html/deep/404.shtml", b"page"),
+        ]);
+        let plan = read_archive(data.as_slice(), None, Limits::default(), None, NOW)
+            .unwrap()
+            .plan;
+        let pages = plan["errorPages"].as_array().unwrap();
+        assert!(
+            pages.contains(&json!({ "domain": "bob.example", "codes": [404, 503] })),
+            "{pages:?}"
+        );
+        assert!(pages.iter().all(|p| p["codes"] == json!([404, 503])));
+    }
+
+    #[test]
+    fn a_file_keeps_a_name_that_is_not_utf8_or_holds_a_backslash() {
+        use std::os::unix::ffi::OsStrExt;
+        let names: [&[u8]; 3] = [
+            b"public_html/\xcf\xe5.txt",
+            b"public_html/a\\b.txt",
+            b"public_html/tab\t.txt",
+        ];
+        let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut put = |name: &[u8], data: &[u8]| {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, Path::new(std::ffi::OsStr::from_bytes(name)), data)
+                .unwrap();
+        };
+        put(b"cpmove-bob/cp/bob", CP);
+        for name in names {
+            put(&[b"cpmove-bob/homedir/", name].concat(), name);
+        }
+        let data = b.into_inner().unwrap().finish().unwrap();
+        use nix::sys::memfd::{MFdFlags, memfd_create};
+        use std::io::Seek;
+        let mut file =
+            std::fs::File::from(memfd_create("import-names", MFdFlags::MFD_CLOEXEC).unwrap());
+        let mut sink = Sink::new(file.try_clone().unwrap(), PathBuf::new());
+        let read = read_archive(
+            data.as_slice(),
+            None,
+            Limits::default(),
+            Some(&mut sink),
+            NOW,
+        )
+        .unwrap();
+        sink.finish().unwrap();
+        assert_eq!(read.plan["home"]["files"], 3);
+        file.rewind().unwrap();
+        let mut home = BTreeMap::new();
+        for entry in tar::Archive::new(flate2::read::GzDecoder::new(file))
+            .entries()
+            .unwrap()
+        {
+            let mut entry = entry.unwrap();
+            let mut bytes = vec![];
+            entry.read_to_end(&mut bytes).unwrap();
+            home.insert(entry.path_bytes().into_owned(), bytes);
+        }
+        for name in names {
+            assert_eq!(home[name], name);
         }
     }
 

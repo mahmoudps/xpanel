@@ -8,6 +8,7 @@
 mod carry;
 mod cleanup;
 mod mail;
+mod report;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -26,6 +27,8 @@ use xpanel_state::{
     NewAccount, NewDatabaseUser, NewDomain, NewServiceUser, ServiceUserServices, StateStore,
 };
 
+pub(crate) use report::report;
+
 use crate::routes::{ApiError, CallerContext};
 use crate::{AppState, default_php_settings, parse_mail_auth_options, provision_default_zone};
 
@@ -33,7 +36,7 @@ const DOC: &str = "transfers/cpanel-imports.json";
 const UPLOAD_DIR: &str = "transfers/cpanel";
 pub(crate) const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_IMPORTS: usize = 100;
+const MAX_IMPORTS: usize = 500;
 /// The most accounts one SSH fetch queues.
 const MAX_BATCH: usize = 50;
 const SYNC_REVIEW: &str = "the sync may have changed the account; verify it stopped and undo any partial changes before retrying";
@@ -187,6 +190,22 @@ fn update<T>(
     Ok(out)
 }
 
+/// Refuses `more` records past the limit. An in-place migration's records are its run's and take
+/// no place.
+fn has_place(imports: &[Value], more: usize) -> xpanel_core::Result<()> {
+    let kept = imports
+        .iter()
+        .filter(|r| r["origin"] != inplace::ORIGIN)
+        .count();
+    if kept + more <= MAX_IMPORTS {
+        return Ok(());
+    }
+    Err(XpanelError::new(
+        ErrorCode::LimitExceeded,
+        format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
+    ))
+}
+
 fn revision(rec: &Value) -> String {
     panel_config_revision("cpanel-import", rec)
 }
@@ -217,6 +236,27 @@ fn project(rec: &Value) -> Value {
     }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
+    out
+}
+
+/// A finished import as the workspace lists it. Its plan was carried out and its mapping belongs to
+/// the report: with hundreds of accounts they would be most of the page's answer.
+fn listed(rec: &Value) -> Value {
+    let mut out = project(rec);
+    if rec["state"] != "imported" {
+        return out;
+    }
+    if let Some(plan) = out.get_mut("plan").and_then(Value::as_object_mut) {
+        plan.retain(|k, _| matches!(k.as_str(), "format" | "cleanup" | "mail" | "mailboxes"));
+    }
+    if let Some(result) = out.get_mut("result").and_then(Value::as_object_mut) {
+        result.remove("mapping");
+        result.remove("checks");
+        result.insert("notArrived".to_owned(), json!(report::failed(rec)));
+    }
+    if let Some(sync) = out.get_mut("lastSync").and_then(Value::as_object_mut) {
+        sync.remove("checks");
+    }
     out
 }
 
@@ -271,7 +311,7 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
                     .as_str()
                     .is_some_and(|id| held.contains_key(id))
         })
-        .map(project)
+        .map(listed)
         .collect();
     out.sort_by(|a, b| b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
     Ok(out)
@@ -368,12 +408,7 @@ pub(crate) fn create(
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
     let mut imports = read_all(store)?;
-    if imports.len() >= MAX_IMPORTS {
-        return Err(XpanelError::new(
-            ErrorCode::LimitExceeded,
-            format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
-        ));
-    }
+    has_place(&imports, 1)?;
     let part = store.server_settings().resolve_rel(&part_rel(&id))?;
     if let Some(dir) = part.parent() {
         xpanel_state::atomic::ensure_state_dir(dir, store.state_gid())?;
@@ -473,12 +508,7 @@ pub(crate) fn fetch_create(
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
     let mut imports = read_all(store)?;
-    if imports.len() + records.len() > MAX_IMPORTS {
-        return Err(XpanelError::new(
-            ErrorCode::LimitExceeded,
-            format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
-        ));
-    }
+    has_place(&imports, records.len())?;
     let dir = store.server_settings().resolve_rel(UPLOAD_DIR)?;
     xpanel_state::atomic::ensure_state_dir(&dir, store.state_gid())?;
     imports.extend(records.iter().cloned());
@@ -554,12 +584,7 @@ pub(crate) fn account_create(
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
     let mut imports = read_all(store)?;
-    if imports.len() >= MAX_IMPORTS {
-        return Err(XpanelError::new(
-            ErrorCode::LimitExceeded,
-            format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
-        ));
-    }
+    has_place(&imports, 1)?;
     let dir = store.server_settings().resolve_rel(UPLOAD_DIR)?;
     xpanel_state::atomic::ensure_state_dir(&dir, store.state_gid())?;
     imports.push(rec.clone());
@@ -627,10 +652,14 @@ fn record_archive(rec: &mut Value, got: &Value) {
     rec["archiveSourceStartedAt"] = got["sourceStartedAt"].clone();
     // A backup the source would not remove after its download, named for the review.
     rec["sourceLeftover"] = got.get("sourceLeftover").cloned().unwrap_or(Value::Null);
+    // The PHP versions the source gives a site that names none; a sync does not read them again.
+    if let Some(php) = got.get("sourcePhp").filter(|v| v.is_object()) {
+        rec["sourcePhp"] = php.clone();
+    }
 }
 
 /// How long one of the host's jobs on an archive may run: as long as the archive is large.
-const HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+const HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// Asks the host to run `step` of an import: `fetch`, `inspect`, `restore` or `sync`. What the
 /// host can refuse it refuses at once; the step runs as a job, which the reply names.
@@ -833,8 +862,11 @@ pub(crate) async fn start_inspect(
     caller: &CallerContext,
     id: &str,
 ) -> std::result::Result<Value, ApiError> {
-    let target = saved_record(state, id).map_or(Value::Null, |r| r["targetUsername"].clone());
-    let request = json!({ "targetUsername": target });
+    let rec = saved_record(state, id).unwrap_or_default();
+    let mut request = json!({ "targetUsername": rec["targetUsername"] });
+    if rec["sourcePhp"].is_object() {
+        request["sourcePhp"] = rec["sourcePhp"].clone();
+    }
     start_or_fail(state, caller, id, "inspect", request).await
 }
 
@@ -2254,6 +2286,7 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
             rec["result"]["certificates"] = json!(0);
         }
         rec["result"]["home"] = restored["home"].clone();
+        rec["result"]["checks"] = restored["checks"].clone();
         rec["result"]["cleanupTrashId"] = restored["cleanupTrashId"].clone();
         rec["result"]["dkimKept"] = match &restored["dkimKept"] {
             Value::Array(a) => json!(a),
@@ -2436,8 +2469,11 @@ async fn restore_steps(
     // cannot take is named and the import goes on.
     let mut report = carry::Report::new(username);
     carry::webmail(state, plan, &mut report).await;
+    carry::error_pages(state, caller, &rec, &mut report).await;
     let mut mapping = json!({});
     report.append_to(&mut mapping);
+    let mut restored = restored.clone();
+    add_sites(state, caller, &rec, &mut restored).await;
     // Suspended last: the restore ran as the account, which a suspended account cannot.
     if plan["account"]["suspended"] == true {
         state
@@ -2460,6 +2496,14 @@ async fn restore_steps(
         )
         .await?;
     Ok(())
+}
+
+/// Adds the check of the account's sites to what the restore checked.
+async fn add_sites(state: &AppState, caller: &CallerContext, rec: &Value, done: &mut Value) {
+    let sites = report::sites(state, caller, rec).await;
+    if let Some(checks) = done["checks"].as_array_mut() {
+        checks.extend(sites);
+    }
 }
 
 /// Whether the source of an import can send what changed since its fetch: an account sign-in, a
@@ -2577,7 +2621,10 @@ pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, s
     // The job fetches, then restores: each may take as long as the archive is large.
     let outcome = async {
         let done = crate::routes::job_outcome(&state, &caller, &started, 2 * HOST_LIMIT).await?;
-        verified_sync(&saved_record(&state, &id)?, done)
+        let rec = saved_record(&state, &id)?;
+        let mut done = verified_sync(&rec, done)?;
+        add_sites(&state, &caller, &rec, &mut done).await;
+        Ok(done)
     }
     .await;
     settle_sync(&state, &id, outcome).await;
@@ -2629,6 +2676,7 @@ async fn settle_sync(state: &AppState, id: &str, outcome: std::result::Result<Va
                         "home": done["home"],
                         "cleanupTrashId": done["cleanupTrashId"],
                         "databases": done["databases"],
+                        "checks": done["checks"],
                     });
                     rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
                     rec["syncReviewRequired"] = json!(false);

@@ -1,0 +1,241 @@
+//! What a move leaves for a person: for each imported account, what was counted at the source and
+//! here, and every item that did not arrive as it was. The page makes the downloadable report of it.
+
+use std::collections::BTreeSet;
+
+use axum::http::Method;
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, XpanelError};
+use xpanel_state::StateStore;
+
+use crate::AppState;
+use crate::routes::CallerContext;
+
+/// Notices of files, databases or mail that did not arrive. Everything else is a setting or a
+/// service a person can set up again.
+const MISSING: &[&str] = &[
+    "home-missing",
+    "database-skipped",
+    "postgresql-unsupported",
+    "mailbox-skipped",
+    "not-in-backup",
+    "hardlink-skipped",
+    "unsupported-type",
+    "control-chars",
+];
+
+/// How long the sites of one account may take together.
+const SITES_BUDGET: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The address the source answers this account's sites at: the account's own when it is public,
+/// else the host the archive came from. An uploaded archive has none to ask.
+fn source_address(rec: &Value) -> Option<String> {
+    let host = rec["ssh"]["host"]
+        .as_str()
+        .or(rec["account"]["host"].as_str())?;
+    let own = rec["plan"]["account"]["sourceIps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|ip| ip.as_str()?.parse::<std::net::Ipv4Addr>().ok())
+        .find(|ip| !ip.is_private() && !ip.is_loopback() && !ip.is_link_local());
+    Some(own.map_or_else(|| host.to_owned(), |ip| ip.to_string()))
+}
+
+/// Opens each site of the account here and at the source, and compares the two pages.
+pub(super) async fn sites(state: &AppState, caller: &CallerContext, rec: &Value) -> Vec<Value> {
+    if rec["plan"]["account"]["suspended"] == true {
+        return Vec::new();
+    }
+    let source = source_address(rec);
+    let probe = |domain: &str, via: &str| {
+        state.forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/site-probe",
+            Some(json!({ "domain": domain, "via": via })),
+        )
+    };
+    let started = tokio::time::Instant::now();
+    let mut rows = Vec::new();
+    for domain in rec["plan"]["domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["suspended"] != true)
+        .filter_map(|d| d["name"].as_str())
+        .filter(|name| !name.starts_with('*'))
+    {
+        let (state, detail) = if started.elapsed() > SITES_BUDGET {
+            (
+                "unverified".to_owned(),
+                "not opened: the account has too many sites to open in one import".to_owned(),
+            )
+        } else {
+            let there = match &source {
+                Some(host) => probe(domain, host).await.unwrap_or(Value::Null),
+                None => Value::Null,
+            };
+            match probe(domain, "here").await {
+                Ok(here) => {
+                    let row = crate::transfer_verify::judge_web(domain, &here, &there);
+                    (
+                        row["state"].as_str().unwrap_or("unverified").to_owned(),
+                        row["detail"].as_str().unwrap_or_default().to_owned(),
+                    )
+                }
+                Err(_) => (
+                    "unverified".to_owned(),
+                    format!("{domain} could not be probed from this server"),
+                ),
+            }
+        };
+        rows.push(json!({ "kind": "site", "subject": domain, "state": state, "detail": detail }));
+    }
+    rows
+}
+
+/// A mapping note is `<code>: <text>`.
+fn split_note(note: &str) -> (&str, &str) {
+    note.split_once(": ")
+        .filter(|(code, _)| {
+            !code.is_empty()
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        .unwrap_or(("", note))
+}
+
+fn missing(notice: &Value) -> bool {
+    notice["code"]
+        .as_str()
+        .is_some_and(|c| MISSING.contains(&c))
+}
+
+/// The notices of the archive's review, then the mapping rows that are not here or changed form.
+/// A change named in both is listed once.
+fn notices(rec: &Value) -> Vec<Value> {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut out: Vec<Value> = list(&rec["unmapped"])
+        .iter()
+        .map(|n| json!({ "code": n["code"], "message": n["message"], "path": n["path"] }))
+        .collect();
+    let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for row in list(&rec["result"]["mapping"]) {
+        if row["state"] == "same" {
+            continue;
+        }
+        let (code, text) = split_note(row["note"].as_str().unwrap_or_default());
+        let subject = row["subject"].as_str().unwrap_or_default();
+        if seen.insert((code.to_owned(), text.to_owned(), subject.to_owned())) {
+            out.push(json!({ "code": code, "message": text, "path": subject }));
+        }
+    }
+    for notice in out.iter_mut().filter(|n| missing(n)) {
+        notice["missing"] = json!(true);
+    }
+    out
+}
+
+/// What the last run of an import checked: its last sync, else the import itself.
+fn checks(rec: &Value) -> &[Value] {
+    let of = |run: &'static str| rec[run]["checks"].as_array();
+    of("lastSync").or(of("result")).map_or(&[], Vec::as_slice)
+}
+
+/// How many files, databases, mailboxes and sites did not arrive as they should.
+pub(super) fn failed(rec: &Value) -> usize {
+    let left = rec["unmapped"].as_array().into_iter().flatten();
+    left.filter(|n| missing(n)).count()
+        + checks(rec)
+            .iter()
+            .filter(|row| row["state"] == "failed")
+            .count()
+}
+
+/// One record, or every one that ran: newest first.
+pub(crate) fn report(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str();
+    let rows: Vec<Value> = super::read_all(store)?
+        .iter()
+        .rev()
+        .filter(|r| {
+            id.map_or_else(
+                || {
+                    r["origin"] != super::inplace::ORIGIN
+                        && matches!(r["state"].as_str(), Some("imported" | "syncing" | "failed"))
+                },
+                |id| r["id"] == id,
+            )
+        })
+        .map(|r| {
+            json!({
+                "id": r["id"],
+                "filename": r["filename"],
+                "username": r["targetUsername"].as_str().or(r["plan"]["account"]["username"].as_str()),
+                "state": r["state"],
+                "error": r["syncError"].as_str().or(r["error"].as_str()),
+                "updatedAt": r["updatedAt"],
+                "checks": checks(r),
+                "notices": notices(r),
+            })
+        })
+        .collect();
+    if id.is_some() && rows.is_empty() {
+        return Err(XpanelError::new(ErrorCode::NotFound, "import not found"));
+    }
+    Ok(json!({ "imports": rows }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_is_compared_at_its_own_address_and_an_upload_has_none() {
+        let rec = |ips: Value, ssh: Value| json!({ "ssh": ssh, "plan": { "account": { "sourceIps": ips } } });
+        let ssh = json!({ "host": "old.example.com" });
+        assert_eq!(
+            source_address(&rec(json!(["203.0.113.9"]), ssh.clone())).unwrap(),
+            "203.0.113.9"
+        );
+        // Behind an address mapping the first address is the private one.
+        assert_eq!(
+            source_address(&rec(json!(["10.0.0.5", "203.0.113.9"]), ssh.clone())).unwrap(),
+            "203.0.113.9"
+        );
+        assert_eq!(
+            source_address(&rec(json!(["10.0.0.5"]), ssh)).unwrap(),
+            "old.example.com"
+        );
+        assert!(source_address(&rec(json!(["203.0.113.9"]), Value::Null)).is_none());
+    }
+
+    #[test]
+    fn a_report_names_what_is_not_here_once_and_leaves_out_what_arrived_as_it_was() {
+        let rec = json!({
+            "unmapped": [
+                { "tag": "skipped", "code": "database-skipped", "message": "a_old: no dump" },
+                { "tag": "skipped", "code": "duplicate-entry", "message": "twice", "path": "a/homedir/x" },
+            ],
+            "result": { "mapping": [
+                { "subject": "a@a.test", "state": "same" },
+                { "subject": "a_shop", "state": "converted", "note": "grant-converted: ALL" },
+                { "subject": "a_shop", "state": "converted", "note": "grant-converted: ALL" },
+                { "subject": "Ruby app", "state": "not-carried", "note": "app-not-carried: set it up again" },
+                { "subject": "old", "state": "not-carried", "note": "a note: without a code" },
+            ] },
+        });
+        assert_eq!(
+            notices(&rec),
+            vec![
+                json!({ "code": "database-skipped", "message": "a_old: no dump", "path": null, "missing": true }),
+                json!({ "code": "duplicate-entry", "message": "twice", "path": "a/homedir/x" }),
+                json!({ "code": "grant-converted", "message": "ALL", "path": "a_shop" }),
+                json!({ "code": "app-not-carried", "message": "set it up again", "path": "Ruby app" }),
+                json!({ "code": "", "message": "a note: without a code", "path": "old" }),
+            ]
+        );
+    }
+}

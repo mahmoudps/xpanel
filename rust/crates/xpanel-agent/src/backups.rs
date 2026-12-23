@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result};
+use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_state::types::BackupDestination;
 
@@ -849,7 +849,6 @@ pub async fn restore_account_backup(
     root: &Path,
     account: &AccountRecord,
     file: &str,
-    os_family: OsFamily,
 ) -> Result<serde_json::Value> {
     assert_backup_account_target(account)?;
     let acc = &account.account;
@@ -974,20 +973,7 @@ pub async fn restore_account_backup(
                 run_as_user: Some(acc.username.clone()),
             })
             .await?;
-        if os_family == OsFamily::Rhel && Path::new("/usr/sbin/restorecon").exists() {
-            // As the account: a root walk of a tenant-writable tree could follow a swapped symlink out of it.
-            let _ = executor
-                .run_action(&HostAction::Exec {
-                    argv: vec![
-                        "/usr/sbin/restorecon".to_string(),
-                        "-RF".to_string(),
-                        "--".to_string(),
-                        acc.home.clone(),
-                    ],
-                    run_as_user: Some(acc.username.clone()),
-                })
-                .await;
-        }
+        crate::selinux::relabel_home(executor, &acc.username, &acc.home).await;
         Ok(())
     }
     .await;

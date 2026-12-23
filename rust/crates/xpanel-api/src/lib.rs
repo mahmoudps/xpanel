@@ -5575,6 +5575,7 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
         "transfers.credentials.list" => workspace_views::build_transfers_credentials(store)?,
         // It leaves out the imports of the accounts in the Trash, so it must know them.
         "transfers.sessions.list" => workspace_views::build_transfers_sessions(held)?,
+        "transfers.cpanel_imports.report" => cpanel_imports::report(store, params)?,
         "transfers.source.inventory" => {
             transfer_sessions::source_inventory(store, params.get("disk").unwrap_or(&Value::Null))?
         }

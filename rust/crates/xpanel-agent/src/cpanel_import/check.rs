@@ -11,6 +11,7 @@ pub fn check_file(path: &Path) -> Result<Value> {
         .map_err(io_err)?
         .len();
     let mut read = formats::read_path(path, None, Limits::default(), None, &now_iso())?;
+    source_php::settle(&mut read, &Value::Null);
     drop_hashes(&mut read.plan);
     Ok(json!({ "bytes": bytes, "plan": read.plan, "unmapped": read.unmapped }))
 }

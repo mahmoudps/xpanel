@@ -142,6 +142,39 @@ redirect URL longer than 4,096 bytes is also unverified. Each report includes `w
 `webCoverage.probed` and `webCoverage.passed`. It saves at most ten individual site details with problems
 first. Both passes require complete coverage and matching results before cutover.
 
+### What an archive import proves
+
+An import counts what it restored against the source and keeps one line for each in `result.checks`:
+
+| Kind | Compared | `failed` means |
+|---|---|---|
+| `files` | The files of the home that were sent and are here | A file is missing |
+| `database` | The tables of each database, its dump against the server | A table is missing |
+| `mailbox` | The messages of each mailbox, the source's folders against what Dovecot reads here | Messages are missing |
+| `site` | The page of each domain here and at the source, by address and without DNS | The site does not answer here, or answers 4xx or 5xx |
+
+A line that could not be compared is `unverified` with its reason, never `passed`. A site that answers differently is
+`differs`. An uploaded archive has no source to ask, so its sites are `unverified` when they answer here. A sync
+repeats every check. Files, databases and mail are proven or named: an import with a failed line shows it in the list
+of archives, and the report puts it first.
+
+### The report of what is left by hand
+
+**Download the report** on an import, or **Report of all accounts** above the list, saves one HTML file from
+`GET /api/transfers/cpanel-imports/report` (`?id=` for one import). It names for each
+account, first, any file, database or mailbox that did not arrive, then the result of the checks, then the work a
+person has to do: permissions, settings and services that have no equal here, each group with the page where it is
+done and a box to tick. A notice the report has no group for is listed under its own words, so nothing is
+left out. The file opens without the panel and prints.
+
+### Mail that is not in Maildir
+
+cPanel can keep a mailbox in mdbox. The archive reader moves such a store to `~/.mail-stores/<domain>/<mailbox>`, and
+Dovecot reads it into the mailbox (`doveadm sync -1 -R`), which a repeated run does without duplicates. The messages
+are then counted in both, because `doveadm` also ends well on a damaged store. The store stays for a later sync, which
+sends only what changed; the report names it for removal after the last one. Messages cPanel compressed are read
+through Dovecot's compression plugin, which every mail server the panel sets up loads.
+
 ## 7. Server settings
 
 The source exposes its portable sections read-only to a granted node (`GET /api/server/nodes/peer/config/export`).
@@ -236,25 +269,24 @@ sections of section 7 came on 2026-12-20.
   another review. Only an approved plan without blockers creates queued records. Each archive still needs inspection
   and separate approval before an account is created here.
 - The queue takes the smallest known accounts first. It uses two slots only when both servers have at least four
-  CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Separate home copies always use
-  one slot. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
+  CPUs and 8 GiB RAM, sizes are known, the source has space for two exports and this server has scratch space
+  for two rsync copies. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
   Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval.
   The review shows the required free space here (`stagingRequiredBytes`), including the reserve and any
   shared rsync scratch space. It checks free space again at approval. A queued account can be removed before
   its turn. A panel restart records unfinished fetches as failed.
 - WHM reports rounded usage. A missing, zero or unreadable account size stays unknown (`diskBytes: null`).
-  For each unknown size the destination check counts the full archive limit (`source.importLimit`, 50 GiB)
-  before adding the margin. A batch with unknown sizes runs one account at a time if it fits. Select fewer
+  For each unknown size the destination check counts 50 GiB before adding the margin. A batch with unknown sizes runs one account at a time if it fits. Select fewer
   accounts or refresh the source measurements if it does not. This checks capacity without reserving blocks.
 - On a server without a panel, the plan uses the apparent size of each site and the reported data and index
   sizes of its selected databases. A measured empty database contributes zero. If a selected database has no
   usable size, review blocks with `databaseSize` because its uncompressed dump uses space on the source.
   Check its statistics or leave it out and review again. Unselected databases do not affect the calculation.
-- cPanel accounts up to 1 GiB with twice their estimated size available on the source use full `pkgacct`. Others
-  use `pkgacct --skiphomedir` and a separate home stream. If both hosts support rsync and the destination has
+- A cPanel account is `pkgacct --skiphomedir` for its settings and databases and a separate stream of its home, read
+  by root: `pkgacct` leaves out the files the account itself cannot read. If both hosts support rsync and the destination has
   enough scratch space, a sandboxed per-job service receives the home over pinned SSH and streams its contents
   into the archive. Otherwise the source streams the home with tar. The source must have space for settings and
-  database dumps in both cases. The archive part is checked against the source's SHA-256. The whole archive goes
+  database dumps. The archive part is checked against the source's SHA-256. The whole archive goes
   through the upload reader and the restored files are compared individually.
 - With no detected panel, the source lists owners with UID 1000 to 65533 who own both `/home/<user>` and
   `public_html` directly. Enter a domain for each site and explicitly choose MySQL or MariaDB databases from
@@ -1102,8 +1134,14 @@ A version in neither list and not installed is not built for this system.
 | installed here | that version | nothing |
 | not installed, built for this system | that version, once it is installed (16.3); until then the nearest installed | "PHP 7.2 is not installed here and this system can install it" |
 | not built for this system | the nearest installed version at or above it, else the highest installed below it | "PHP 5.6 is not built for this system, so old.example would run on PHP 7.4, the nearest version installed here" |
+| not named by the source, whose default is known (below) | the source's default, by the lines above | as above |
 | not named by the source | the server default | "the source names no PHP version for old.example: each would run on PHP 8.3, the default here" |
 | named, with the host's PHP unreadable | the server default for an import; the source's own version for a transfer | "the installed PHP versions could not be read, so old.example would run on PHP 8.3, the default here" |
+
+A cPanel source has two places for the version. The PHP Selector of CloudLinux counts only for a domain whose
+MultiPHP version is the server's default or inherited, and never for PHP-FPM, `alt-phpXX` or the selector's `native`
+choice. An SSH fetch reads the server's default and the account's selector (`sourcePhp`) with the archive, and a sync
+keeps what the fetch read.
 
 A source that names no version and a version missing here are different lines of the review (`php-version-unknown`
 against `php-version-installable` and `php-version-not-built`; `php-versions-unread` for the unread host), so a

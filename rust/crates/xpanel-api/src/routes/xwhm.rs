@@ -505,6 +505,10 @@ pub fn router() -> Router<AppState> {
             get(transfers_cpanel_imports_inbox),
         )
         .route(
+            "/api/transfers/cpanel-imports/report",
+            get(transfers_cpanel_imports_report),
+        )
+        .route(
             "/api/transfers/cpanel-imports/account",
             post(transfers_cpanel_imports_account),
         )
@@ -9370,6 +9374,37 @@ async fn transfers_cpanel_imports_account(
     let id = rec["id"].as_str().unwrap_or_default().to_owned();
     let source = crate::cpanel_imports::account_source(rec, &sign_in);
     cpanel_fetch_reply(&state, caller, &headers, id, source, res).await
+}
+
+/// What each import counted on both servers and what it left for a person: one import with `id`,
+/// else every one that ran.
+async fn transfers_cpanel_imports_report(
+    State(state): State<AppState>,
+    RawQuery(q): RawQuery,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/transfers/cpanel-imports/report",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let id = super::parse_query_pairs(q.as_deref())
+        .into_iter()
+        .find_map(|(key, value)| (key == "id").then_some(value));
+    let mut res = state
+        .store_read("transfers.cpanel_imports.report", json!({ "id": id }))
+        .await?;
+    translate_texts(
+        &mut res,
+        &["message", "error", "detail"],
+        reader_locale(&headers),
+    );
+    Ok(json_response(res))
 }
 
 /// The archives root placed in the server's inbox folder, and where that folder is.

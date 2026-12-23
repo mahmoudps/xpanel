@@ -4721,7 +4721,6 @@ async fn account_backup_restore_handler(
                 &acc,
                 &backup,
                 &parsed.expected_revision,
-                state.os.family,
             )
             .await?;
             Ok(serde_json::json!({ "backup": outcome }))
@@ -11461,7 +11460,6 @@ async fn transfers_task_start_handler(
                     &databases,
                     &fetch,
                     &map,
-                    st.os.family,
                     incremental,
                 )
                 .await

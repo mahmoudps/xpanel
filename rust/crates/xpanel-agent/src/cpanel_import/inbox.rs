@@ -57,6 +57,13 @@ impl ReadState {
             self.inbox_messages += 1;
             self.inbox_bytes = self.inbox_bytes.saturating_add(entry.size);
         }
+        if let Some((None, rest)) = mail_store::part(entry.rel) {
+            self.unstored.insert(entry.rel.to_owned());
+            if mail_store::holds_messages(rest) {
+                self.inbox_store = true;
+                self.inbox_bytes = self.inbox_bytes.saturating_add(entry.size);
+            }
+        }
     }
 
     pub(super) fn add_inbox(
@@ -66,7 +73,7 @@ impl ReadState {
         ftp: &[Value],
         mail: &[Value],
     ) -> Result<()> {
-        if self.inbox_messages == 0 {
+        if self.inbox_messages == 0 && !self.inbox_store {
             return Ok(());
         }
         if self.links.contains(&format!("{}/homedir/mail", self.top))
@@ -94,6 +101,11 @@ impl ReadState {
                 }
             }
         }
+        // The account signs in to this inbox with its own password.
+        let kept = self
+            .account_shadow
+            .as_deref()
+            .and_then(service_password::kept);
         let base = &self.source_user;
         for i in 0..=occupied.len() {
             let local = match i {
@@ -105,8 +117,8 @@ impl ReadState {
             if !occupied.contains(&address) && is_hosted_address(&address) {
                 mailboxes.push(json!({
                     "address":address, "mainInbox":true, "maildir":format!("mail/{primary}/{local}"),
-                    "hasMaildir":true, "messageCount":self.inbox_messages, "mailboxBytes":self.inbox_bytes,
-                    "passwordResetRequired":true,
+                    "hasMaildir":true, "messageCount":(!self.inbox_store).then_some(self.inbox_messages), "mailboxBytes":self.inbox_bytes,
+                    "passwordResetRequired":kept.is_none(), "authString":kept,
                 }));
                 return Ok(());
             }
@@ -213,6 +225,18 @@ impl Inbox {
         }))
     }
 
+    /// The inbox's own folders, empty ones too: without its `cur` Dovecot lists no folder.
+    fn folder(&self, rel: &str) -> Option<String> {
+        let path = rel.strip_prefix("mail/")?;
+        let maildir = match path.split_once('/') {
+            Some((label, dir)) if label.starts_with('.') && label.len() > 1 => dir,
+            None => path,
+            _ => return None,
+        };
+        matches!(maildir, "cur" | "new" | "tmp")
+            .then(|| maildir_on_disk(&format!("{}/{path}", self.path)))
+    }
+
     /// A Maildir name is an opaque unique key apart from the flags after ":2,".
     fn destination(&self, rel: &str) -> Option<String> {
         let Some((folder, name)) = message(rel) else {
@@ -235,10 +259,27 @@ impl Inbox {
 
 impl Sink {
     pub(super) fn inbox_path(&self, s: &ReadState, entry: &HomeEntry<'_>) -> Option<String> {
-        if !matches!(s.format, "cpmove" | "backup") || entry.kind != Kind::File {
+        if !matches!(s.format, "cpmove" | "backup") {
             return None;
         }
-        self.inbox.as_ref()?.destination(entry.rel)
+        if let Some((mailbox, rest)) = mail_store::part(entry.rel) {
+            let (domain, local) = match mailbox {
+                Some(named) => named,
+                None => self
+                    .inbox
+                    .as_ref()?
+                    .path
+                    .strip_prefix("mail/")?
+                    .split_once('/')?,
+            };
+            return Some(format!("{}/{rest}", mail_store::folder(domain, local)));
+        }
+        let inbox = self.inbox.as_ref()?;
+        match entry.kind {
+            Kind::File => inbox.destination(entry.rel),
+            Kind::Dir => inbox.folder(entry.rel),
+            _ => None,
+        }
     }
 
     pub(super) fn verify_inbox(&self, plan: &Value) -> Result<()> {

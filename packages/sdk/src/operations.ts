@@ -332,7 +332,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (853). */
+/** Operations of the xWHM server API (854). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -1157,6 +1157,7 @@ export const serverOperations = {
   "transfers.cpanel_imports_create": {"method":"POST","path":"/api/transfers/cpanel-imports","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports create"},
   "transfers.cpanel_imports_inbox_get": {"method":"GET","path":"/api/transfers/cpanel-imports/inbox","scope":"lifecycle:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Transfers: cpanel imports inbox get"},
   "transfers.cpanel_imports_replace": {"method":"PUT","path":"/api/transfers/cpanel-imports/{id}","scope":"lifecycle:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Transfers: cpanel imports replace"},
+  "transfers.cpanel_imports_report_get": {"method":"GET","path":"/api/transfers/cpanel-imports/report","scope":"lifecycle:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Transfers: cpanel imports report get"},
   "transfers.cpanel_imports_ssh": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh"},
   "transfers.cpanel_imports_ssh_accounts_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/accounts","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh accounts create"},
   "transfers.cpanel_imports_ssh_packages_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/packages","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh packages create"},

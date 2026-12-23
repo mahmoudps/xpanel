@@ -25,7 +25,7 @@ use xpanel_core::validation::{is_cpanel_user, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_os::crypto::base64_encode;
 
-use super::{MAX_TOTAL_BYTES, Removed, STEP_TIMEOUT, invalid, io_err, read_back};
+use super::{Removed, STEP_TIMEOUT, invalid, io_err, read_back, room};
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::job_progress;
@@ -429,7 +429,7 @@ async fn download(acc: &Account, spki: &str, file: &str, target: &Path) -> Resul
         &format!("/download?skipencode=1&file={}", q(file)),
         &[
             format!("output = \"{}\"", target.display()),
-            format!("max-filesize = {MAX_TOTAL_BYTES}"),
+            format!("max-filesize = {}", room(target)),
             format!("max-time = {}", STEP_TIMEOUT.as_secs()),
             "fail".to_owned(),
         ],
@@ -556,7 +556,7 @@ fn reroot_home(
 fn append_home(config: &str, archive: &Path, top: &str, changed_since: Option<u64>) -> Result<()> {
     use std::process::{Command, Stdio};
     let failed = |what: &str| refused(format!("the home could not be streamed: {what}"));
-    let room = MAX_TOTAL_BYTES.saturating_sub(std::fs::metadata(archive).map_err(io_err)?.len());
+    let room = room(archive);
     let out = std::fs::OpenOptions::new()
         .append(true)
         .custom_flags(libc::O_NOFOLLOW)

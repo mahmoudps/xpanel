@@ -27,8 +27,8 @@ use xpanel_core::{ErrorCode, Result};
 pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
 /// The bound of one command whose time grows with an account's data: packing, copying,
 /// extracting or comparing a home, loading a database. The default bound is for commands that
-/// answer at once.
-pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+/// answer at once. An account of hundreds of gigabytes takes hours over one network connection.
+pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(12 * 3600);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The file `/etc/os-release` links to on every supported system; `read_file` follows no link.

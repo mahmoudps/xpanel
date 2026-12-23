@@ -414,20 +414,13 @@ impl<'k> Walk<'k> {
                 continue;
             }
             let Some(path) = clean_path(&raw)? else {
-                let name = String::from_utf8_lossy(&raw).replace(char::is_control, "?");
-                self.s.skipped += 1;
-                self.s.warn(
-                    "control-chars",
-                    "the entry name has control characters or is not UTF-8",
-                    Some(&clip(&name, 200)),
-                );
                 continue;
             };
             let header = entry.header();
             let link = matches!(kind, Kind::Symlink | Kind::Hardlink).then(|| {
                 entry
                     .link_name_bytes()
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .map(|b| super::names::text(&b))
                     .unwrap_or_default()
             });
             let e = Entry {

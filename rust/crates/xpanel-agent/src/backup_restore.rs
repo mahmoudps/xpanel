@@ -1993,7 +1993,6 @@ pub async fn restore_home(
     account: &AccountRecord,
     file: &str,
     expected_revision: &str,
-    os_family: xpanel_core::OsFamily,
 ) -> Result<Value> {
     let unchanged = [("stateChanged", json!(false))];
     if !is_revision(expected_revision) {
@@ -2094,7 +2093,7 @@ pub async fn restore_home(
                 .await?;
             }
         }
-        crate::backups::restore_account_backup(executor, root, account, file, os_family).await
+        crate::backups::restore_account_backup(executor, root, account, file).await
     }
     .await;
     if restored.is_err() {
@@ -2694,7 +2693,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 &acc,
                 "xpanel-backup-alice-20261216T020000Z.tar.gz",
                 revision,
-                xpanel_core::OsFamily::Debian,
             )
             .await
             .unwrap_err();

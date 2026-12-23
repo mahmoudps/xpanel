@@ -18,10 +18,10 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { downloadTextFile } from '../../../lib/download.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyValueButton,
-  downloadTextFile,
   FactRow,
   FilesLoadError,
   FilesTableLoading,

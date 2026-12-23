@@ -4,7 +4,6 @@
 use super::*;
 
 pub(super) enum Method<'a> {
-    Full,
     Tar,
     Rsync,
     Site {
@@ -117,23 +116,31 @@ impl<'a> Method<'a> {
                     ))
                 }
             }
-            // A final sync always sends the delta, even after a full archive or rsync.
-            None | Some("pkgacct" | "rsync" | "tar") if sync => Ok(Self::Tar),
-            Some("pkgacct") => Ok(Self::Full),
+            // A final sync always sends the delta, whichever way the account came.
+            _ if sync => Ok(Self::Tar),
             Some("rsync") => Ok(Self::Rsync),
             Some("tar") => Ok(Self::Tar),
             _ => Err(invalid("the transfer method is invalid")),
         }
     }
+}
 
-    pub(super) fn package_command<'c>(&self, user: &'c str, dir: &'c str) -> Vec<&'c str> {
-        let mut cmd = vec![NICE, "-n", "19", IONICE, "-c", "3", PKGACCT, "--skipbwdata"];
-        if !matches!(self, Self::Full) {
-            cmd.push("--skiphomedir");
-        }
-        cmd.extend([user, dir]);
-        cmd
-    }
+/// The settings and databases of an account. Its home follows as a stream read by root: pkgacct
+/// leaves out the files the account itself cannot read.
+pub(super) fn package_command<'c>(user: &'c str, dir: &'c str) -> [&'c str; 11] {
+    [
+        NICE,
+        "-n",
+        "19",
+        IONICE,
+        "-c",
+        "3",
+        PKGACCT,
+        "--skipbwdata",
+        "--skiphomedir",
+        user,
+        dir,
+    ]
 }
 
 // Input reaches the remote shell only as individually checked words. Recheck the named
@@ -774,21 +781,12 @@ mod tests {
             host: "source.example.test".to_owned(),
             port: 2222,
         };
-        assert!(
-            !Method::Full
-                .package_command("bob", "/root/path")
-                .contains(&"--skiphomedir")
-        );
-        assert!(
-            Method::Rsync
-                .package_command("bob", "/root/path")
-                .contains(&"--skiphomedir")
-        );
+        assert!(package_command("bob", "/root/path").contains(&"--skiphomedir"));
         let known = Path::new("/root/pin");
         let (argv, script) = home_command(&Method::Rsync, &source, known, "/home/bob", "bob", None);
         assert!(argv.contains(&"--property=DynamicUser=yes".to_owned()));
         assert!(script.unwrap().contains("StrictHostKeyChecking=yes"));
-        let body = json!({"method":"pkgacct"});
+        let body = json!({"method":"rsync"});
         let sync = Method::parse("bob", &body, true).unwrap();
         let (argv, script) = home_command(&sync, &source, known, "/home/bob", "bob", Some(145));
         assert!(script.is_none());

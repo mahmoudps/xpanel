@@ -16,7 +16,7 @@ use crate::error::{host_gated, xpanel_err_detail};
 use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::mail_ops::ResolvedMailbox;
 
-const DOVEADM: &str = "/usr/bin/doveadm";
+pub(crate) const DOVEADM: &str = "/usr/bin/doveadm";
 const SENDMAIL: &str = "/usr/sbin/sendmail";
 /// The hierarchy separator of the inbox namespace xPanel renders for Dovecot.
 const DELIMITER: char = '.';
@@ -246,6 +246,20 @@ fn parse_status(row: &Map<String, Value>) -> Option<Status> {
         unseen: n("unseen")?,
         vsize: uint(row.get("vsize"))?,
     })
+}
+
+/// The messages Dovecot serves to `address`, in all its folders.
+pub(crate) async fn count(executor: &LinuxHostExecutor, address: &str) -> Result<u64> {
+    let mailbox = Dovecot {
+        executor,
+        user: address.to_owned(),
+    };
+    Ok(mailbox
+        .statuses()
+        .await?
+        .iter()
+        .map(|(_, status)| u64::from(status.messages))
+        .sum())
 }
 
 /// The mailbox as Dovecot serves it to its owner.

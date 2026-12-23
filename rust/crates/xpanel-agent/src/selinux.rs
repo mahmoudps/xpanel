@@ -1,5 +1,12 @@
 //! SELinux port labels: where SELinux enforces, a daemon binds only the ports its type owns.
 
+use std::path::Path;
+
+use xpanel_core::Result;
+
+use crate::executor::{HostAction, LinuxHostExecutor};
+
+const RESTORECON: &str = "/usr/sbin/restorecon";
 pub const ENFORCE: &str = "/sys/fs/selinux/enforce";
 const SEMANAGE: &str = "/usr/sbin/semanage";
 pub const PORT_LIST: [&str; 3] = [SEMANAGE, "port", "-l"];
@@ -43,6 +50,27 @@ pub fn label_argv(listing: &str, kind: &str, port: u16) -> Option<Vec<String>> {
     };
     let argv = [SEMANAGE, "port", mode, "-t", kind, "-p", "tcp", &port];
     Some(argv.map(str::to_owned).to_vec())
+}
+
+/// Gives a restored home the types Apache and PHP may read
+/// (docs/decisions/2026-11-07-el-account-home-contexts.md), where SELinux labels files.
+pub(crate) async fn relabel_home(executor: &LinuxHostExecutor, user: &str, home: &str) {
+    // The home may hold a folder of root, which the account cannot relabel: that alone ends the
+    // command with an error after every other file has its type.
+    let _ = relabel(executor, user, home).await;
+}
+
+/// As the account: a root walk of a tenant-writable tree could follow a swapped symlink out of it.
+pub(crate) async fn relabel(executor: &LinuxHostExecutor, user: &str, path: &str) -> Result<()> {
+    if !Path::new(RESTORECON).exists() || !Path::new(ENFORCE).exists() {
+        return Ok(());
+    }
+    executor
+        .run_action(&HostAction::Exec {
+            argv: [RESTORECON, "-RF", "--", path].map(str::to_owned).to_vec(),
+            run_as_user: Some(user.to_owned()),
+        })
+        .await
 }
 
 fn in_range(port: &str, from: &str, to: &str) -> bool {

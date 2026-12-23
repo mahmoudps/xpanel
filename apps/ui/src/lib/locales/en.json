@@ -731,6 +731,7 @@
       "unpack": "Unpacking the archive",
       "certificates": "Installing the archive certificates",
       "dkim": "Mail signing keys",
+      "mail": "Reading and counting the mail",
       "cleanup": "Moving the cleared items to the trash",
       "names": "Checking the names point here",
       "order": "Ordering and validating with the certificate authority",

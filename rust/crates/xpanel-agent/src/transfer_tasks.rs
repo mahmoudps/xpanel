@@ -27,7 +27,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, Result};
 
 use crate::crypto_util::{Sha256, hex_encode};
 use crate::error::xpanel_err;
@@ -703,7 +703,6 @@ pub async fn restore(
     databases: &[DatabaseRecord],
     fetch_id: &str,
     map: &[(String, String)],
-    os_family: OsFamily,
     incremental: bool,
 ) -> Result<Value> {
     crate::backups::assert_backup_account_target(account)?;
@@ -845,20 +844,7 @@ pub async fn restore(
         }
         let settle = folders_to_settle(Path::new(&acc.home), &modes);
         settle_folders(executor, &staged, &acc.home, user, &settle).await?;
-        if os_family == OsFamily::Rhel && Path::new("/usr/sbin/restorecon").exists() {
-            // As the account: a root walk of a tenant-writable tree could follow a swapped symlink out of it.
-            let _ = executor
-                .run_action(&HostAction::Exec {
-                    argv: vec![
-                        "/usr/sbin/restorecon".to_owned(),
-                        "-RF".to_owned(),
-                        "--".to_owned(),
-                        acc.home.clone(),
-                    ],
-                    run_as_user: Some(acc.username.clone()),
-                })
-                .await;
-        }
+        crate::selinux::relabel_home(executor, &acc.username, &acc.home).await;
         Ok(())
     }
     .await;

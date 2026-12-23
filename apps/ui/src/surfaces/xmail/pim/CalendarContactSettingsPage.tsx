@@ -30,6 +30,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { downloadTextFile } from '../../../lib/download.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
@@ -40,7 +41,6 @@ import {
   createContactGroup,
   deleteCalendar,
   deleteContactGroup,
-  downloadTextFile,
   exportCalendarIcs,
   fetchCalendarsWorkspace,
   fetchContactGroups,
@@ -394,7 +394,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
               onSelect: () => {
                 void exportCalendarIcs(row.id).then((res) => {
                   const slug = row.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'calendar'
-                  downloadTextFile(`${slug}.ics`, res.ics, 'text/calendar;charset=utf-8')
+                  downloadTextFile(res.ics, `${slug}.ics`, 'text/calendar;charset=utf-8')
                   pushToast({
                     title: t('xmailPim.cal.icsExported', { count: formatNumber(res.eventsCount, locale) }),
                     tone: 'ok',

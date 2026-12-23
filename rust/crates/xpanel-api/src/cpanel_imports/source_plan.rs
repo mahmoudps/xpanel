@@ -12,7 +12,8 @@ use xpanel_core::{ErrorCode, Result};
 use xpanel_state::validate::panel_config_revision;
 
 const RESERVE: u64 = 256 << 20;
-const FULL_LIMIT: u64 = 1 << 30;
+/// What an account of unknown size is counted as. Its copy still stops before the disk is full.
+const UNKNOWN_BYTES: u64 = 50 << 30;
 
 /// Whether the agent can send an account of `panel` as it lies on the source disk, with no
 /// backup packed there first: such an account needs no room on the source and can be synced.
@@ -191,6 +192,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     }
     let mut largest_export = 0;
     let mut largest_scratch = 0;
+    let mut largest_packed = 0;
     for user in &selection.users {
         let row = rows
             .iter()
@@ -253,11 +255,6 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
                 export_bytes = packed;
                 "panel"
             }
-        } else if let Some(size) = bytes.filter(|n| {
-            *n > 0 && *n <= FULL_LIMIT && n.saturating_mul(2) <= free.saturating_sub(RESERVE)
-        }) {
-            export_bytes = size.saturating_mul(2);
-            "pkgacct"
         } else if has("rsync")
             && bytes.is_some_and(|size| {
                 size > 0
@@ -282,10 +279,11 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         }
         if matches!(method, "rsync" | "tar") {
             warnings.insert("metadata");
+            // The settings and dumps are not measured: at most the account, twice while packed.
+            largest_packed = largest_packed.max(bytes.unwrap_or_default().saturating_mul(2));
         }
-        // A missing measurement stays null in the review. Each archive can
-        // still fill its entire enforced transfer limit on this filesystem.
-        total = total.saturating_add(bytes.unwrap_or(limit));
+        // A missing measurement stays null in the review.
+        total = total.saturating_add(bytes.unwrap_or(limit.min(UNKNOWN_BYTES)));
         largest_export = largest_export.max(export_bytes);
         job["method"] = json!(method);
         let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"], "sourceAccount": row["sourceAccount"]});
@@ -311,12 +309,22 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             .then_with(|| a["user"].as_str().cmp(&b["user"].as_str()))
     });
     let (accounts, sources): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
-    // Never run two unknown exports or two scratch-heavy copies together.
+    // Never run two unknown exports together, or two copies the scratch space cannot hold.
+    let room = |space: &Value, needed: u64| space.as_u64().is_some_and(|n| n >= needed);
+    let two_copies = largest_scratch == 0
+        || room(
+            &source["rsyncFreeBytes"],
+            largest_scratch.saturating_mul(4).saturating_add(RESERVE),
+        ) && (source["sharedScratch"] == false
+            || room(
+                &source["stagingFreeBytes"],
+                required.saturating_add(largest_scratch),
+            ));
     let workers = if sources.len() > 1
         && source["workers"] == 2
         && !warnings.contains("size")
-        && !warnings.contains("metadata")
-        && largest_export.saturating_mul(2) <= free.saturating_sub(RESERVE)
+        && two_copies
+        && largest_export.max(largest_packed).saturating_mul(2) <= free.saturating_sub(RESERVE)
     {
         2
     } else {
@@ -355,13 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn large_or_low_space_sources_stream_instead_of_building_full_archives() {
+    fn a_cpanel_home_streams_by_rsync_or_tar_by_the_scratch_space_here() {
         let mut inventory = inventory();
         let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
         let small = plan(&inventory);
         assert_eq!(small.workers, 2);
         assert_eq!(small.view["accounts"][0]["user"], "bob");
-        assert_eq!(small.queue["sources"][0]["method"], "pkgacct");
+        assert_eq!(small.queue["sources"][0]["method"], "rsync");
         inventory["accounts"][1]["diskBytes"] = json!(2_000_000_000);
         let streamed = plan(&inventory);
         assert_eq!(streamed.workers, 1);
@@ -382,6 +390,7 @@ mod tests {
         let mut inventory = inventory();
         let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
         let limit = 1u64 << 30;
+        inventory["source"]["rsyncFreeBytes"] = Value::Null;
         inventory["source"]["importLimit"] = json!(limit);
         inventory["accounts"][1]["diskBytes"] = Value::Null;
         let required = limit + 1000 + (limit + 1000) / 10 + RESERVE;

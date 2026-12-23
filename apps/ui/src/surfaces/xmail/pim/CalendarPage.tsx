@@ -29,13 +29,13 @@ import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { downloadTextFile } from '../../../lib/download.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
 import { EventDrawer } from './EventDrawer.tsx'
 import {
   dateFromDayNumber,
-  downloadTextFile,
   expandEventsForRange,
   exportCalendarIcs,
   fetchCalendarsWorkspace,
@@ -181,7 +181,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     try {
       const res = await exportCalendarIcs(target.id)
       const slug = target.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'calendar'
-      downloadTextFile(`${slug}.ics`, res.ics, 'text/calendar;charset=utf-8')
+      downloadTextFile(res.ics, `${slug}.ics`, 'text/calendar;charset=utf-8')
       pushToast({
         title: t('xmailPim.cal.icsExported', { count: formatNumber(res.eventsCount, locale) }),
         tone: 'ok',

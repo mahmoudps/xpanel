@@ -20377,7 +20377,8 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .find(|m| m["mainInbox"] == true)
         .unwrap();
     assert_eq!(inbox["address"], "bob@bobshop.example.test");
-    assert_eq!(inbox["passwordResetRequired"], true);
+    // It keeps the account's own password, which never leaves the server.
+    assert_eq!(inbox["passwordResetRequired"], false);
     assert!(inbox.get("authString").is_none());
     assert!(
         review["unmapped"]
@@ -20791,6 +20792,10 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
                 "id": cert_id, "names": ["bobshop.example.test", "www.bobshop.example.test"],
                 "notAfter": "2027-03-01T00:00:00Z" } }],
             "dkimKept": [],
+            "checks": [
+                { "kind": "files", "state": "passed", "source": 2, "here": 2 },
+                { "kind": "mailbox", "subject": "info@bobshop.example.test", "state": "failed", "source": 9, "here": 2 },
+            ],
         })
         .to_string(),
     )
@@ -20802,8 +20807,50 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
-    let done = wait_for("imported").await;
-    assert_eq!(done["state"], "imported", "{done}");
+    let listed = wait_for("imported").await;
+    assert_eq!(listed["state"], "imported", "{listed}");
+    // The list says that mail is missing; the rows and the mapping are the report's.
+    assert_eq!(listed["result"]["notArrived"], 1, "{listed}");
+    assert!(listed["result"].get("mapping").is_none());
+    let done = saved_json(&fix, "server/transfers/cpanel-imports.json")["imports"][0].clone();
+
+    let (st, report) = call(
+        Method::GET,
+        "/api/transfers/cpanel-imports/report".into(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{report}");
+    let account = &report["imports"][0];
+    assert_eq!(account["username"], "bobimp");
+    let checks = account["checks"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["kind"] == "mailbox" && c["state"] == "failed")
+    );
+    // Each site was opened after the restore; the uploaded archive has no source to compare with.
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["kind"] == "site" && c["state"] != "passed"),
+        "{report}"
+    );
+    assert!(
+        account["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["code"] == "remote-mysql-any-host"),
+        "{report}"
+    );
+    let (st, none) = call(
+        Method::GET,
+        "/api/transfers/cpanel-imports/report?id=6a1f3c2e-8d4b-4f7a-9c1e-2b3d4e5f6a7b".into(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{none}");
 
     let store = &fix.base_state.store;
     let acc = store.get_account("bobimp").unwrap().unwrap();
@@ -27554,7 +27601,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     let (st, preview) = root(Method::POST, path.into(), Some(confirmed.clone())).await;
     assert_eq!(st, StatusCode::OK, "{preview}");
     assert_eq!(preview["stateChanged"], false);
-    assert_eq!(preview["accounts"][0]["method"], "pkgacct");
+    assert_eq!(preview["accounts"][0]["method"], "tar");
     assert_eq!(preview["targetUsername"], "bobimp");
     confirmed["reviewDigest"] = preview["digest"].clone();
     let mut changed = confirmed.clone();
@@ -27598,7 +27645,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(review["source"], json!("bob"));
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"tar","port":22}}"#
     )), "{log}");
     assert!(
         log.contains(&format!(
@@ -27692,7 +27739,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     let syncs = format!("POST /transfers/cpanel-imports/{id}/sync ");
     assert_eq!(log.matches(&syncs).count(), 2, "{log}");
     assert_eq!(log.matches(&format!(
-        r#""source":{{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}}}"#
+        r#""source":{{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"tar","port":22}}}}"#
     )).count(), 2, "{log}");
     let restores = format!("POST /transfers/cpanel-imports/{id}/restore ");
     assert_eq!(log.matches(&restores).count(), 1, "{log}");

@@ -87240,6 +87240,9 @@
                                 "string",
                                 "null"
                               ]
+                            },
+                            "notArrived": {
+                              "type": "number"
                             }
                           },
                           "type": [
@@ -87824,6 +87827,171 @@
         "x-xpanel-scope": "lifecycle:read"
       }
     },
+    "/api/transfers/cpanel-imports/report": {
+      "get": {
+        "operationId": "transfers_cpanel_imports_report_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "imports": {
+                      "items": {
+                        "properties": {
+                          "checks": {
+                            "items": {
+                              "properties": {
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "here": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "kind": {
+                                  "examples": [
+                                    "database",
+                                    "files",
+                                    "mailbox",
+                                    "site"
+                                  ],
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "state": {
+                                  "examples": [
+                                    "differs",
+                                    "failed",
+                                    "passed",
+                                    "unverified"
+                                  ],
+                                  "type": "string"
+                                },
+                                "store": {
+                                  "type": "string"
+                                },
+                                "subject": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "filename": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "notices": {
+                            "items": {
+                              "properties": {
+                                "code": {
+                                  "type": "string"
+                                },
+                                "message": {
+                                  "type": "string"
+                                },
+                                "path": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "message"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "updatedAt": {
+                            "type": "string"
+                          },
+                          "username": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "checks",
+                          "error",
+                          "filename",
+                          "id",
+                          "notices",
+                          "state",
+                          "updatedAt",
+                          "username"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "imports"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:read"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports report get",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_report_get",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:read"
+      }
+    },
     "/api/transfers/cpanel-imports/ssh": {
       "post": {
         "operationId": "transfers_cpanel_imports_ssh",
@@ -87905,7 +88073,6 @@
                             "examples": [
                               "panel",
                               "panelStream",
-                              "pkgacct",
                               "rsync",
                               "site",
                               "tar"
@@ -89838,6 +90005,9 @@
                                   "string",
                                   "null"
                                 ]
+                              },
+                              "notArrived": {
+                                "type": "number"
                               }
                             },
                             "type": [

@@ -2,14 +2,16 @@
 //! mounted disk) and the import takes it from there with a rename, so a large archive is neither
 //! uploaded through a browser nor stored twice.
 
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
+use xpanel_state::atomic::{claim_state_ownership, ensure_state_dir};
 
 use crate::error::xpanel_err;
 
+const TRANSFERS_REL: &str = "server/transfers";
 /// Below the state root, on the filesystem of the import store.
 pub const INBOX_REL: &str = "server/transfers/inbox";
 const MAX_LISTED: usize = 200;
@@ -40,12 +42,20 @@ pub fn is_archive_name(name: &str) -> bool {
         && EXTENSIONS.iter().any(|x| name.ends_with(x))
 }
 
+/// A folder the panel keeps its own transfer records in. The agent may be the first to need it, and
+/// a folder left as root's alone would close every move to the panel, so it is handed over each time.
+fn panel_dir(dir: &Path) -> Result<()> {
+    ensure_state_dir(dir, None)?;
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o750)).map_err(io_err)?;
+    claim_state_ownership(dir, None)
+}
+
 /// The inbox, made on first use: root's alone, so nobody else can place or swap a file in it.
 fn inbox(state_root: &Path) -> Result<PathBuf> {
     let dir = state_root.join(INBOX_REL);
+    panel_dir(&state_root.join(TRANSFERS_REL))?;
     if std::fs::symlink_metadata(&dir).is_err() {
         std::fs::DirBuilder::new()
-            .recursive(true)
             .mode(0o700)
             .create(&dir)
             .map_err(io_err)?;
@@ -114,12 +124,8 @@ pub fn claim(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if !(meta.is_file() && meta.uid() == owner() && meta.nlink() == 1 && meta.len() > 0) {
         return Err(missing());
     }
-    let target_dir = state_root.join("server/transfers/cpanel");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o750)
-        .create(&target_dir)
-        .map_err(io_err)?;
+    let target_dir = state_root.join(TRANSFERS_REL).join("cpanel");
+    panel_dir(&target_dir)?;
     let target = target_dir.join(format!("{id}.tar.gz"));
     if std::fs::symlink_metadata(&target).is_ok() {
         return Err(xpanel_err(
@@ -143,8 +149,7 @@ pub fn claim(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             "the inbox file changed while it was read; copy it again",
         ));
     }
-    std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o640))
-        .map_err(io_err)?;
+    std::fs::set_permissions(&target, PermissionsExt::from_mode(0o640)).map_err(io_err)?;
     Ok(json!({ "archive": id, "bytes": meta.len(), "sha256": sha256, "sourceStartedAt": null }))
 }
 
@@ -173,6 +178,23 @@ mod tests {
         ] {
             assert!(!is_archive_name(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_first_look_leaves_the_transfer_folder_to_the_panel() {
+        let root = std::env::temp_dir().join(format!("xpanel-inbox-{}", uuid::Uuid::new_v4()));
+        let mode = |rel: &str| {
+            let meta = std::fs::metadata(root.join(rel)).unwrap();
+            meta.mode() & 0o777
+        };
+        list(&root).unwrap();
+        assert_eq!((mode(TRANSFERS_REL), mode(INBOX_REL)), (0o750, 0o700));
+        // A server whose first look closed the folder gets it back at the next one.
+        std::fs::set_permissions(root.join(TRANSFERS_REL), PermissionsExt::from_mode(0o700))
+            .unwrap();
+        list(&root).unwrap();
+        assert_eq!((mode(TRANSFERS_REL), mode(INBOX_REL)), (0o750, 0o700));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

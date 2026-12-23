@@ -1079,6 +1079,104 @@ pub(super) fn not_carried(plan: &Value, report: &mut Report) {
     }
 }
 
+/// The pages cPanel shows for an error (`404.shtml` in a site's folder), saved in the site's Error
+/// Pages, which on this server name each page. A code the site answers already keeps its answer.
+pub(super) async fn error_pages(
+    state: &crate::AppState,
+    caller: &crate::routes::CallerContext,
+    rec: &Value,
+    report: &mut Report,
+) {
+    let plan = &rec["plan"];
+    let Some(pages) = plan["errorPages"].as_array().filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let username = plan["account"]["username"].as_str().unwrap_or_default();
+    let store = state.store.clone();
+    let account = rec["createdAccountId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let domains = tokio::task::spawn_blocking(move || store.list_domains(Some(&account)))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    for site in pages {
+        let name = site["domain"].as_str().unwrap_or_default();
+        let codes: Vec<u64> = site["codes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        let shown = codes
+            .iter()
+            .map(|c| format!("{c}.shtml"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let subject = format!("{name} error pages");
+        let saved = match domains.iter().find(|d| d.name == name) {
+            Some(domain) => set_error_pages(state, caller, username, &domain.id, &codes).await,
+            None => Err("the site is not here".to_owned()),
+        };
+        match saved {
+            Ok(()) => report.converted(
+                "error-pages",
+                &subject,
+                Some(&shown),
+                &shown,
+                "error-pages-set: named in the site's Error Pages",
+            ),
+            Err(e) => report.not_carried(
+                "error-pages",
+                &subject,
+                Some(&shown),
+                &format!("error-page-not-set: {shown} not set in Error Pages: {e}"),
+            ),
+        }
+    }
+}
+
+/// `entries` of a site's Error Pages with a page for each code that has none.
+fn with_pages(entries: &Value, codes: &[u64]) -> Vec<Value> {
+    let mut out = entries.as_array().cloned().unwrap_or_default();
+    for code in codes {
+        if !out.iter().any(|e| e["code"] == *code) {
+            out.push(json!({ "code": code, "path": format!("/{code}.shtml") }));
+        }
+    }
+    out
+}
+
+async fn set_error_pages(
+    state: &crate::AppState,
+    caller: &crate::routes::CallerContext,
+    username: &str,
+    domain_id: &str,
+    codes: &[u64],
+) -> Result<(), String> {
+    let path = format!("/accounts/{username}/htaccess/{domain_id}");
+    let send = |body: Value| {
+        state.forward_agent_json(Some(caller), axum::http::Method::POST, &path, Some(body))
+    };
+    let view = send(json!({ "op": "directive", "feature": "error-pages" }))
+        .await
+        .map_err(|e| e.message)?;
+    if !view["conflict"].is_null() {
+        return Err("the site's .htaccess names its own error pages".to_owned());
+    }
+    send(json!({
+        "op": "directive",
+        "feature": "error-pages",
+        "model": { "entries": with_pages(&view["model"]["entries"], codes) },
+        "expectedRevision": view["document"]["revision"],
+    }))
+    .await
+    .map(|_| ())
+    .map_err(|e| e.message)
+}
+
 /// The source's webmail data (`webmail[]`: `mailbox`, `contacts` as vCard text, `identities`,
 /// `settings`) into each mailbox's address book and identities, through the host.
 pub(super) async fn webmail(state: &crate::AppState, plan: &Value, report: &mut Report) {
@@ -1167,6 +1265,18 @@ pub(super) async fn webmail(state: &crate::AppState, plan: &Value, report: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_the_site_names_itself_stays() {
+        let entries = json!([{ "code": 404, "path": "/lost.html" }]);
+        assert_eq!(
+            with_pages(&entries, &[404, 500]),
+            vec![
+                json!({ "code": 404, "path": "/lost.html" }),
+                json!({ "code": 500, "path": "/500.shtml" }),
+            ]
+        );
+    }
 
     #[test]
     fn a_login_shell_runs_jailed_and_a_refusing_shell_is_none() {

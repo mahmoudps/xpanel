@@ -1,4 +1,4 @@
-import { RefreshCw, Square, Trash2, Upload } from 'lucide-react'
+import { Download, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   Bdi,
@@ -57,6 +57,8 @@ import { TransferInbox } from './TransferInbox.tsx'
 import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
+import { downloadTextFile } from '../../../lib/download.ts'
+import { transferReport, type AccountReport } from './transfer-report.ts'
 import './messages.ts'
 
 interface CpanelImportRecord {
@@ -97,7 +99,11 @@ interface CpanelImportRecord {
       readonly passwordResetRequired: boolean
     }[]
   } | null
-  readonly result?: { readonly cleanupTrashId?: string | null } | null
+  readonly result?: {
+    readonly cleanupTrashId?: string | null
+    /** Files, databases or mailboxes that did not arrive complete, or sites that fail here. */
+    readonly notArrived?: number
+  } | null
   readonly revision: string
   readonly createdAt: string
 }
@@ -1374,6 +1380,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="space-y-1">
           <ArchiveState locale={locale} state={row.state} />
+          {row.state === 'imported' && Boolean(row.result?.notArrived) && (
+            <StatusBadge tone="bad" label={translate(locale, 'xwhmServer.transferReport.notComplete')} />
+          )}
           {row.state === 'imported' && row.syncReviewRequired && (
             <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.transferTool.syncOutcomeUnconfirmed')} />
           )}
@@ -1390,7 +1399,28 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
   ], [locale, t])
 
+  async function handleReport(row?: CpanelImportRecord) {
+    try {
+      const { imports } = await apiGet<{ imports: readonly AccountReport[] }>(`/api/transfers/cpanel-imports/report${row ? `?id=${row.id}` : ''}`)
+      downloadTextFile(
+        transferReport(locale, imports, window.location.hostname, new Date()),
+        `transfer-report${row?.targetUsername ? `-${row.targetUsername}` : ''}.html`,
+        'text/html;charset=utf-8',
+      )
+    } catch (e) {
+      pushToast({ title: translate(locale, 'xwhmServer.transferReport.downloadFailed'), description: e instanceof Error ? e.message : undefined, tone: 'bad' })
+    }
+  }
+
   const importActions: readonly RowAction<CpanelImportRecord>[] = [
+    {
+      id: 'report',
+      action: row => (row.state === 'imported' || row.state === 'failed') && (
+        <Button variant="ghost" size="sm" leadingIcon={<Download className="size-4" />} onClick={() => void handleReport(row)}>
+          {translate(locale, 'xwhmServer.transferReport.download')}
+        </Button>
+      ),
+    },
     {
       id: 'sync',
       action: row => row.sourceFetchedAt && row.state === 'imported' && (
@@ -1487,7 +1517,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     rowActions={importActions}
                     getRowId={r => r.id}
                     getRowLabel={r => r.filename}
-                    searchable={false}
+                    searchable={(workspace?.cpanelImports.length ?? 0) > 10}
+                    toolbarExtra={workspace?.cpanelImports.some(r => r.state === 'imported' || r.state === 'failed') && (
+                      <Button variant="secondary" size="sm" leadingIcon={<Download className="size-4" />} onClick={() => void handleReport()}>
+                        {translate(locale, 'xwhmServer.transferReport.downloadAll')}
+                      </Button>
+                    )}
                     emptyTitle={translate(locale, 'xwhmServer.transferTool.noCpanelImportsYet')}
                   />
                   <ConfirmDialog

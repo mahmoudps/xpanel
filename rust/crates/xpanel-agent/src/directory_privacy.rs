@@ -772,24 +772,14 @@ impl PrivacyFiles for ConfinedFiles<'_> {
             .ok_or_else(|| fail(ErrorCode::NotFound, "the folder does not exist"))
     }
     async fn relabel_passwords(&self) -> Result<()> {
-        if !(std::path::Path::new("/usr/sbin/restorecon").exists()
-            && std::path::Path::new("/sys/fs/selinux/enforce").exists())
-        {
-            return Ok(());
-        }
         // The helper creates the tree as the agent's domain, so it inherits the home's type, which
-        // Apache may not read (AH01620). As the account: the home is tenant-writable.
-        self.executor
-            .run_action(&crate::executor::HostAction::Exec {
-                argv: vec![
-                    "/usr/sbin/restorecon".to_owned(),
-                    "-RF".to_owned(),
-                    "--".to_owned(),
-                    format!("{}/{HTPASSWDS_DIR}", self.account.account.home),
-                ],
-                run_as_user: Some(self.account.account.username.clone()),
-            })
-            .await
+        // Apache may not read (AH01620).
+        crate::selinux::relabel(
+            self.executor,
+            &self.account.account.username,
+            &format!("{}/{HTPASSWDS_DIR}", self.account.account.home),
+        )
+        .await
     }
 }
 

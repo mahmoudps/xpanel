@@ -51,6 +51,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { downloadBlob } from '../../../lib/download.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useJobRun } from '../../../lib/jobs.ts'
@@ -65,7 +66,6 @@ import {
   detectEditorLanguage,
   DIR_MAX_MODE,
   encodeSingleByteText,
-  downloadBlob,
   FILE_MAX_BINARY_BYTES,
   FILE_MAX_EDIT_BYTES,
   FILE_MAX_MODE,

@@ -443,7 +443,8 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
     let executor = LinuxHostExecutor::with_limits(20_000, 300_000);
     let out = executor.run_command(&argv).await;
     let (page, tail) = match &out {
-        Ok(o) if o.ok => o.stdout.rsplit_once('\n').unwrap_or(("", &o.stdout)),
+        // 63: the page is larger than the limit; its status and address are read all the same.
+        Ok(o) if o.ok || o.code == 63 => o.stdout.rsplit_once('\n').unwrap_or(("", &o.stdout)),
         _ => return Ok(no_answer()),
     };
     let mut parts = tail.trim().splitn(3, ' ');

@@ -1,0 +1,79 @@
+// @vitest-environment jsdom
+import { beforeAll, describe, expect, it } from 'vitest'
+import { loadNamespace } from '../lib/i18n.tsx'
+import { manualWork, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
+
+const account = (over: Partial<AccountReport> = {}): AccountReport => ({
+  id: '1', filename: 'cpmove-bob.tar.gz', username: 'bob', state: 'imported', error: null, updatedAt: '2026-01-02T03:04:05Z',
+  checks: [
+    { kind: 'files', state: 'passed', source: 12, here: 12 },
+    { kind: 'database', subject: 'bob_shop', state: 'passed', source: 4, here: 4 },
+    { kind: 'mailbox', subject: 'info@bob.example', state: 'passed', source: 9, here: 9 },
+  ],
+  notices: [],
+  ...over,
+})
+const page = (locale: 'en' | 'ar', reports: readonly AccountReport[]) =>
+  new DOMParser().parseFromString(transferReport(locale, reports, 'panel.example.com', new Date('2026-01-02T03:04:05Z')), 'text/html')
+
+describe('the report of a transfer', () => {
+  beforeAll(async () => {
+    await loadNamespace('xwhmServer')
+  })
+
+  it('names mail that did not arrive before anything a person sets up by hand', () => {
+    const doc = page('en', [account({
+      checks: [
+        { kind: 'files', state: 'passed', source: 12, here: 12 },
+        { kind: 'mailbox', subject: 'info@bob.example', state: 'failed', source: 9, here: 2 },
+      ],
+      notices: [{ code: 'cron-paused', message: '3 cron jobs arrive paused', path: null }],
+    })])
+    const headings = [...doc.querySelectorAll('section h3')].map(h => h.textContent)
+    expect(headings).toEqual(['Not proven to have arrived. Check these first', 'To do by hand'])
+    expect(doc.querySelector('section ul')?.textContent).toContain('2/9')
+    expect(doc.querySelector('tbody')?.textContent).toContain('Check now')
+    expect(doc.body.textContent).not.toContain('arrived complete')
+  })
+
+  it('never says an account arrived when nothing was counted', () => {
+    expect(page('en', [account({ checks: [] })]).querySelector('tbody')?.textContent).toContain('Not checked')
+    expect(page('en', [account({ state: 'failed', checks: [], error: 'the disk is full' })]).body.textContent).toContain('the disk is full')
+  })
+
+  it('puts data that did not arrive first, never among the settings to make again', () => {
+    const lost = account({ notices: [{ code: 'database-skipped', message: 'bob_old: the source wrote no dump of it', missing: true }] })
+    const doc = page('en', [lost])
+    expect(doc.querySelector('section h3')?.textContent).toBe('Did not arrive. Take these from the old server')
+    expect(doc.querySelector('tbody')?.textContent).toContain('Check now')
+    expect(manualWork(lost)).toEqual([])
+  })
+
+  it('tells a site that could not be compared from one that fails', () => {
+    const site = (state: 'failed' | 'differs' | 'unverified') => account({ checks: [{ kind: 'site', subject: 'bob.example', state, detail: 'bob.example answers HTTP 200 here' }] })
+    expect(page('en', [site('unverified')]).querySelector('tbody')?.textContent).toContain('Arrived, with points to check')
+    expect(page('en', [site('differs')]).querySelector('tbody')?.textContent).toContain('Arrived, with points to check')
+    expect(page('en', [site('failed')]).querySelector('tbody')?.textContent).toContain('Check now')
+  })
+
+  it('leaves no notice out: an unknown code is listed under its own words', () => {
+    const work = manualWork(account({ notices: [
+      { code: 'made-up-later', message: 'something new' },
+      { code: 'grant-converted', message: 'ALL', path: 'bob_shop' },
+      { code: 'duplicate-entry', message: 'twice', path: 'cpmove-bob/homedir/video.mp4' },
+      { code: 'duplicate-entry', message: 'twice', path: 'cpmove-bob/homedir/video.mp4' },
+    ] }))
+    expect(work).toEqual([
+      { id: 'files', page: 'file-manager', details: ['twice: video.mp4'] },
+      { id: 'other', page: undefined, details: ['something new'] },
+    ])
+  })
+
+  it('sets a name from the archive as text and reads from the right in Arabic', () => {
+    const doc = page('ar', [account({ notices: [{ code: 'symlink-escape', message: '<img src=x onerror=alert(1)>', path: null }] })])
+    expect(doc.documentElement.dir).toBe('rtl')
+    expect(doc.querySelector('img, script')).toBeNull()
+    expect(doc.body.textContent).toContain('<img src=x onerror=alert(1)>')
+    expect(doc.querySelector('h1')?.textContent).toBe('العمل اليدوي بعد النقل')
+  })
+})

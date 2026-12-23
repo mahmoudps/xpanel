@@ -273,7 +273,9 @@ impl Sink {
         h.set_size(bytes.len() as u64);
         h.set_mtime(0);
         h.set_entry_type(EntryType::Regular);
-        self.home.append_data(&mut h, path, bytes).map_err(io_err)
+        self.home
+            .append_data(&mut h, names::on_disk(&path), bytes)
+            .map_err(io_err)
     }
 
     /// Never restore a foreign panel's files directly over xPanel Trash metadata.

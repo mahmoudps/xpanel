@@ -21,7 +21,7 @@ use tokio::process::Command;
 use xpanel_core::validation::{is_cpanel_user, is_host_key_fingerprint, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 
-use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES, sha256_of};
+use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES, room, sha256_of, source_php};
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::job_progress;
@@ -728,6 +728,27 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if !created.ok {
         return Err(fetch_failed("preparing the export folder", ""));
     }
+    // Only a whole cPanel account needs them: its archive does not carry the server's defaults.
+    let php = if changed_since.is_none()
+        && !matches!(method, Method::Site { .. })
+        && !matches!(method, Method::Panel { .. } | Method::PanelStream { .. })
+    {
+        let files = executor
+            .run_command(&ssh_argv(
+                &source,
+                &known_hosts,
+                &[
+                    "/usr/bin/cat",
+                    "/etc/cpanel/ea4/php.conf",
+                    "/etc/cl.selector/defaults.cfg",
+                ],
+            ))
+            .await?;
+        // A server without CloudLinux has no second file; what was read still counts.
+        source_php::server_versions(&files.stdout)
+    } else {
+        Value::Null
+    };
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
     let outcome = copy_archive(
@@ -751,7 +772,9 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         ))
         .await;
     let (bytes, sha256, started) = outcome?;
-    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started }))
+    Ok(
+        json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php }),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -881,7 +904,11 @@ async fn copy_archive(
             ));
         }
     } else {
-        run(method.package_command(user, remote_dir), "cPanel pkgacct").await?;
+        run(
+            export::package_command(user, remote_dir).to_vec(),
+            "cPanel pkgacct",
+        )
+        .await?;
     }
     let size = run(
         vec!["/usr/bin/stat", "-c", "%s", "--", remote_file],
@@ -892,11 +919,15 @@ async fn copy_archive(
         .trim()
         .parse()
         .map_err(|_| fetch_failed("reading the archive size", "unexpected answer"))?;
-    if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-        return Err(xpanel_err(
-            ErrorCode::LimitExceeded,
-            format!("the cPanel archive must be 1 to {MAX_TOTAL_BYTES} bytes"),
+    if bytes == 0 {
+        return Err(fetch_failed(
+            "reading the archive size",
+            "the archive is empty",
         ));
+    }
+    let room = room(target_dir);
+    if bytes > room {
+        return Err(no_room(room));
     }
     let digest = parse_remote_digest(
         &run(
@@ -930,7 +961,7 @@ async fn copy_archive(
         return Err(fetch_failed("copying the archive", ""));
     }
 
-    if matches!(method, Method::Full | Method::Panel { .. }) {
+    if matches!(method, Method::Panel { .. }) {
         std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
         return Ok((bytes, digest, started));
     }
@@ -946,7 +977,7 @@ async fn copy_archive(
                 return (Err(io_err(e)), child.wait().await);
             }
         }
-        let added = append_stream(stdout, &part, MAX_TOTAL_BYTES.saturating_sub(bytes)).await;
+        let added = append_stream(stdout, &part, crate::cpanel_import::room(&part)).await;
         (added, child.wait().await)
     })
     .await
@@ -997,7 +1028,7 @@ async fn store_script_output(
                 return (Err(io_err(e)), child.wait().await);
             }
         }
-        let stored = append_stream(stdout, part, MAX_TOTAL_BYTES).await;
+        let stored = append_stream(stdout, part, room(part)).await;
         (stored, child.wait().await)
     })
     .await
@@ -1069,6 +1100,16 @@ fn passwd_home(line: &str, user: &str) -> Option<String> {
     plain.then(|| home.to_owned())
 }
 
+fn no_room(room: u64) -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::LimitExceeded,
+        format!(
+            "the account needs more than the {} MB that can be used for it on this server's disk",
+            room >> 20
+        ),
+    )
+}
+
 /// Adds `reader` to the end of `target`, refusing more than `max` bytes.
 async fn append_stream<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
@@ -1089,10 +1130,7 @@ async fn append_stream<R: tokio::io::AsyncRead + Unpin>(
         }
         total += n as u64;
         if total > max {
-            return Err(xpanel_err(
-                ErrorCode::LimitExceeded,
-                format!("the account is larger than the import limit of {MAX_TOTAL_BYTES} bytes"),
-            ));
+            return Err(no_room(max));
         }
         file.write_all(&buf[..n]).map_err(io_err)?;
         // How much the source still sends is not known.

@@ -1,0 +1,216 @@
+import { formatDateTime } from '../../../lib/formatters.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
+import { colors } from '../../../tokens/tokens.json'
+import { formatCount } from './shared.tsx'
+import './messages.ts'
+
+/** What was counted at the source and here for one part of an account. */
+export interface ArrivalCheck {
+  readonly kind: 'files' | 'database' | 'mailbox' | 'site'
+  readonly subject?: string
+  readonly state: 'passed' | 'failed' | 'differs' | 'unverified'
+  readonly source?: number | null
+  readonly here?: number | null
+  readonly detail?: string
+  /** The old mail store the mailbox was read from, kept in the home for a later sync. */
+  readonly store?: string
+}
+
+export interface ReportNotice {
+  readonly code: string
+  readonly message: string
+  readonly path?: string | null
+  /** A file, a database or mail that did not arrive, not a setting to make again. */
+  readonly missing?: boolean
+}
+
+export interface AccountReport {
+  readonly id: string
+  readonly filename: string
+  readonly username: string | null
+  readonly state: string
+  readonly error: string | null
+  readonly updatedAt: string
+  readonly checks: readonly ArrivalCheck[]
+  readonly notices: readonly ReportNotice[]
+}
+
+/**
+ * The work each notice leaves, the most important first, and the page where it is done. A code that
+ * is in no list is shown under `other` with its own words: nothing is left out for being unknown.
+ */
+const WORK: readonly { readonly id: string; readonly page?: string; readonly codes: readonly string[] }[] = [
+  { id: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-events-off'] },
+  { id: 'databaseUsers', page: 'mariadb', codes: ['grant-dropped', 'grant-unparsed', 'grant-not-carried', 'grants-not-in-backup'] },
+  { id: 'files', page: 'file-manager', codes: ['duplicate-entry', 'symlink-escape', 'special-file', 'link-ignored'] },
+  { id: 'mailboxes', page: 'email-accounts', codes: ['maildir-orphan', 'mail-quota-unknown', 'mailbox-suspended'] },
+  { id: 'domains', page: 'domains', codes: ['domain-skipped', 'domain-without-site', 'pointer-not-imported', 'docroot-outside-home', 'wildcard-docroot', 'userdata-missing', 'userdata-unreadable', 'subscription-skipped', 'primary-domain-chosen'] },
+  { id: 'passwords', codes: ['password-not-kept', 'protected-directory-users'] },
+  { id: 'cron', page: 'cron', codes: ['cron-paused', 'cron-off-at-source', 'cron-source-program', 'cron-line-skipped', 'cron-variable-skipped', 'cron-mailto-not-carried', 'cron-notify-not-imported', 'scheduled-task-not-imported'] },
+  { id: 'php', page: 'php', codes: ['php-version-unknown', 'php-version-installable', 'php-version-not-built', 'php-versions-unread', 'php-selector-unsure', 'php-selector-options', 'php-settings-not-carried', 'php-settings-above-site', 'php-setting-not-carried', 'php-setting-limited', 'php-uploads-limited', 'htaccess-php-unread'] },
+  { id: 'remoteDatabase', page: 'remote-database-access', codes: ['remote-mysql-hosts', 'remote-mysql-any-host', 'remote-mysql-host-unusable', 'remote-mysql-own-address', 'remote-mysql-too-many'] },
+  { id: 'defaultAddress', page: 'forwarders', codes: ['default-address-skipped'] },
+  { id: 'forwarders', page: 'forwarders', codes: ['forwarder-skipped', 'forwarder-unsafe', 'forwarder-truncated', 'forwarder-keeps-copy', 'mail-routing-not-imported'] },
+  { id: 'filters', page: 'email-filters', codes: ['filters-not-imported', 'filter-not-imported', 'spam-not-carried'] },
+  { id: 'lists', page: 'mailing-lists', codes: ['mailing-list-not-imported'] },
+  { id: 'autoresponders', page: 'email-accounts', codes: ['autoresponder-not-imported', 'autoresponder-end-not-kept'] },
+  { id: 'webmail', codes: ['webmail-contacts-not-imported', 'webmail-identity-not-imported', 'webmail-identity-other-address', 'webmail-settings-not-carried'] },
+  { id: 'ftp', page: 'ftp', codes: ['ftp-account-skipped'] },
+  { id: 'certificates', page: 'ssl', codes: ['ssl-cert-expired', 'ssl-cert-foreign', 'ssl-cert-unbound', 'ssl-cert-unreadable', 'ssl-cert-unusable', 'ssl-key-missing', 'ssl-key-unreadable', 'certificate-key-missing', 'certificate-not-installed'] },
+  { id: 'dns', page: 'zone-editor', codes: ['dkim-keys-not-imported', 'dnssec-keys-not-imported', 'dns-record-skipped', 'zone-skipped', 'zone-unreadable'] },
+  { id: 'redirects', page: 'redirects', codes: ['redirect-not-imported', 'redirect-path-not-kept'] },
+  { id: 'protection', page: 'directory-privacy', codes: ['protected-directory-open', 'leech-protection-unreadable'] },
+  { id: 'webServer', page: 'error-pages', codes: ['web-config-not-imported', 'error-page-not-set'] },
+  { id: 'account', codes: ['account-suspended', 'site-suspended', 'shell-not-in-plan', 'shell-unknown', 'plan-name-unusable', 'customer-not-carried', 'reseller-created', 'reseller-not-created', 'reseller-name-unusable'] },
+  { id: 'apps', codes: ['app-not-carried', 'git-not-listed'] },
+]
+
+/** Carried in this server's form, or of use on the old server only: listed, with nothing to do. */
+const SETTLED: ReadonlySet<string> = new Set([
+  'account-password-kept', 'account-renamed', 'autoresponder-subject-changed', 'autoresponder-tags-kept', 'access-logs-skipped',
+  'bandwidth-not-seeded', 'cagefs-internal', 'certificate-renews', 'cpanel-internal', 'credentials-file-skipped', 'cron-mailto',
+  'database-collations', 'database-definers', 'database-renamed', 'database-user-renamed', 'feature-not-carried', 'feature-plan',
+  'filter-translated', 'ftp-account-renamed', 'grant-converted', 'htaccess-home-path', 'htaccess-php-settings', 'limit-converted',
+  'limit-not-carried', 'mail-auth-file', 'main-inbox', 'php-setting-converted', 'quota-converted', 'shell-converted', 'shell-jailed',
+  'shell-none', 'error-pages-set', 'spam-carried', 'special-mode-bits', 'ssl-key-unused', 'webmail-contacts',
+])
+
+const OTHER = 'other'
+const workOf = (code: string) => WORK.find(w => w.codes.includes(code))?.id ?? OTHER
+
+export interface WorkItem {
+  readonly id: string
+  readonly page?: string
+  readonly details: readonly string[]
+}
+
+/** What an account leaves for a person, in the order of [WORK]. */
+export function manualWork({ notices, checks }: Pick<AccountReport, 'notices' | 'checks'>): readonly WorkItem[] {
+  const open = notices.filter(n => !n.missing && !SETTLED.has(n.code))
+  const stores = checks.flatMap(c => (c.store && c.state === 'passed' ? [c.store] : []))
+  return [
+    ...[...WORK, { id: OTHER, page: undefined }].flatMap(({ id, page }) => {
+      const details = new Set(open.filter(n => workOf(n.code) === id).map(detail))
+      return details.size ? [{ id, page, details: [...details] }] : []
+    }),
+    ...(stores.length ? [{ id: 'mailStores', page: 'file-manager', details: stores }] : []),
+  ]
+}
+
+function detail(n: ReportNotice): string {
+  return n.path ? `${n.message}: ${n.path.replace(/^[^/]+\/homedir\//, '')}` : n.message
+}
+
+const problems = (report: AccountReport) => report.checks.filter(c => c.state !== 'passed')
+const missing = (report: AccountReport) => [...new Set(report.notices.filter(n => n.missing).map(detail))]
+
+type Child = Node | string
+
+/**
+ * The report as one page that opens in any browser, prints, and needs no server. Names and messages
+ * come from a foreign archive: each is set as text, never as markup.
+ */
+export function transferReport(locale: LocaleCode, reports: readonly AccountReport[], server: string, now: Date): string {
+  const text = (key: string, params?: Record<string, string>) => translate(locale, `xwhmServer.transferReport.${key}`, params)
+  const doc = document.implementation.createHTMLDocument(text('title'))
+  doc.documentElement.lang = locale
+  doc.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+  const el = (tag: string, className: string, ...children: readonly Child[]) => {
+    const node = doc.createElement(tag)
+    if (className) node.className = className
+    node.append(...children)
+    return node
+  }
+  // A notice may be in the reader's language or the source's; a bdi without a direction finds its own.
+  const words = (value: string) => el('bdi', '', value)
+  const technical = (value: string) => {
+    const node = words(value)
+    node.dir = 'ltr'
+    return node
+  }
+  const charset = doc.createElement('meta')
+  charset.setAttribute('charset', 'utf-8')
+  const viewport = doc.createElement('meta')
+  viewport.name = 'viewport'
+  viewport.content = 'width=device-width, initial-scale=1'
+  doc.head.prepend(charset, viewport)
+  doc.head.append(el('style', '', STYLE))
+
+  const count = (kind: ArrivalCheck['kind'], report: AccountReport) => {
+    const all = report.checks.filter(c => c.kind === kind)
+    if (!all.length) return '—'
+    return technical(`${formatCount(all.filter(c => c.state === 'passed').length, locale)}/${formatCount(all.length, locale)}`)
+  }
+  const verdict = (report: AccountReport) => {
+    if (report.state !== 'imported') return el('span', report.state === 'failed' ? 'bad' : 'warn', text(report.state === 'failed' ? 'notMoved' : 'notFinished'))
+    if (missing(report).length) return el('span', 'bad', text('checkNow'))
+    if (!report.checks.length) return el('span', 'warn', text('notChecked'))
+    if (problems(report).some(c => c.state === 'failed')) return el('span', 'bad', text('checkNow'))
+    return problems(report).length ? el('span', 'warn', text('arrivedToCheck')) : el('span', 'ok', text('arrived'))
+  }
+  const name = (report: AccountReport) => technical(report.username ?? report.filename)
+  const row = (cell: string, cells: readonly Child[]) => el('tr', '', ...cells.map(c => el(cell, '', c)))
+
+  doc.body.append(
+    el('h1', '', text('title')),
+    el('p', '', text('made'), ' ', technical(formatDateTime(now.toISOString(), locale)), ' · ', technical(server)),
+    el('p', '', text('intro')),
+    el('div', 'wide', el('table', '',
+      el('thead', '', row('th', ['account', 'result', 'files', 'databases', 'mailboxes', 'sites', 'toDo'].map(k => text(`columns.${k}`)))),
+      el('tbody', '', ...reports.map(r => row('td', [
+        name(r), verdict(r), count('files', r), count('database', r), count('mailbox', r), count('site', r),
+        technical(formatCount(manualWork(r).length, locale)),
+      ]))),
+    )),
+  )
+  for (const report of reports) {
+    const section = el('section', '', el('h2', '', name(report), ' ', verdict(report)))
+    if (report.error) section.append(el('p', 'bad', text('stopped'), ' ', words(report.error)))
+    const lost = missing(report)
+    if (lost.length) section.append(el('h3', 'bad', text('missing')), el('ul', '', ...lost.map(d => el('li', '', words(d)))))
+    const open = problems(report)
+    if (open.length) {
+      section.append(el('h3', 'bad', text('unproven')), el('ul', '', ...open.map(c => el('li', '',
+        text(`checks.${c.kind}`), ' ', technical(c.subject ?? ''), ': ', stateLabel(locale, c.state),
+        ...(typeof c.source === 'number' ? [' · ', text('counted'), ' ', technical(`${c.here ?? '?'}/${c.source}`)] : []),
+        ...(c.detail ? [' · ', words(c.detail)] : []),
+      ))))
+    } else if (report.checks.length) {
+      section.append(el('p', 'ok', text('allProven')))
+    }
+    const work = manualWork(report)
+    if (work.length) {
+      section.append(el('h3', '', text('byHand')), el('ol', '', ...work.map(w => el('li', '',
+        el('span', 'box'), text(`work.${w.id}`),
+        ...(w.page ? [' ', el('strong', '', `${text('page')} ${translate(locale, `nav.pages.xpanel.${w.page}`)}`)] : []),
+        el('ul', 'details', ...w.details.map(d => el('li', '', words(d)))),
+      ))))
+    } else if (report.state === 'imported') {
+      section.append(el('p', '', text('nothingByHand')))
+    }
+    const settled = [...new Set(report.notices.filter(n => SETTLED.has(n.code)).map(detail))]
+    if (settled.length) {
+      section.append(el('details', '', el('summary', '', text('settled')), el('ul', 'details', ...settled.map(d => el('li', '', words(d))))))
+    }
+    doc.body.append(section)
+  }
+  return `<!doctype html>\n${doc.documentElement.outerHTML}\n`
+}
+
+/** The page carries its colours with it: it is read without the panel's styles. */
+const { light, dark } = colors
+const either = (role: 'bg' | 'text' | 'line' | 'ok' | 'warn' | 'bad') => `light-dark(${light[role]},${dark[role]})`
+const STYLE = `
+:root{color-scheme:light dark}
+body{font:14px/24px system-ui,"Segoe UI",Tahoma,sans-serif;max-width:70rem;margin:0 auto;padding:24px 16px;background:${either('bg')};color:${either('text')}}
+h1{font-size:26px;line-height:36px;margin:0}h2{font-size:20px;line-height:28px;margin:0 0 8px}h3{font-size:16px;margin:16px 0 8px}
+section{border-top:1px solid ${either('line')};margin-top:32px;padding-top:24px}
+.wide{overflow-x:auto}table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid ${either('line')};padding:8px;text-align:start;vertical-align:top}
+h2 span{font-size:14px}.ok{color:${either('ok')}}.warn{color:${either('warn')}}.bad{color:${either('bad')}}
+ol>li{margin-block-end:12px}.details{font-size:13px;overflow-wrap:anywhere}
+.box{display:inline-block;inline-size:12px;block-size:12px;border:1px solid;margin-inline-end:8px}
+@media print{:root{color-scheme:light}body{background:none}section{break-inside:avoid-page}}
+`

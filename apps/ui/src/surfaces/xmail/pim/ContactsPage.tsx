@@ -26,6 +26,7 @@ import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { downloadTextFile } from '../../../lib/download.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
@@ -35,7 +36,6 @@ import { ContactDrawer } from './ContactDrawer.tsx'
 import { ContactShareDialog } from './ContactShareDialog.tsx'
 import {
   deleteContact,
-  downloadTextFile,
   exportAllContactsVcard,
   exportContactVcard,
   fetchContactGroups,
@@ -143,7 +143,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     try {
       const res = await exportContactVcard(contact.id)
       const slug = contact.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'contact'
-      downloadTextFile(`${slug}.vcf`, res.vcard, 'text/vcard;charset=utf-8')
+      downloadTextFile(res.vcard, `${slug}.vcf`, 'text/vcard;charset=utf-8')
       pushToast({
         title: t('xmailPim.contacts.exportedCount', { count: formatNumber(1, locale) }),
         description: contact.fullName,
@@ -161,7 +161,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const handleExportAll = async () => {
     try {
       const res = await exportAllContactsVcard()
-      downloadTextFile('contacts.vcf', res.vcard, 'text/vcard;charset=utf-8')
+      downloadTextFile(res.vcard, 'contacts.vcf', 'text/vcard;charset=utf-8')
       pushToast({
         title: t('xmailPim.contacts.exportedCount', { count: formatNumber(res.count, locale) }),
         tone: 'ok',
@@ -319,7 +319,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       label: t('xmailPim.contacts.exportSelected'),
       onAction: (selectedRows) => {
         const vcard = selectedRows.map(c => c.vcard).join('\r\n')
-        downloadTextFile('contacts-selected.vcf', vcard, 'text/vcard;charset=utf-8')
+        downloadTextFile(vcard, 'contacts-selected.vcf', 'text/vcard;charset=utf-8')
         pushToast({
           title: t('xmailPim.contacts.exportedCount', { count: formatNumber(selectedRows.length, locale) }),
           tone: 'ok',
