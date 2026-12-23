@@ -127,7 +127,8 @@ fn unit_files(host: &dyn Host, unit: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Whether a mail store still holds a message: a file in a Maildir's `cur` or `new` folder.
+/// Whether a mail store still holds a customer's data: a message, which is a file in a Maildir's
+/// `cur` or `new` folder, or a filter of the mailbox, which no import translates.
 fn holds_mail(host: &dyn Host, root: &Path) -> Result<bool> {
     let real = host.path(root);
     if fs::symlink_metadata(&real).is_err() {
@@ -139,7 +140,7 @@ fn holds_mail(host: &dyn Host, root: &Path) -> Result<bool> {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|n| n == "cur" || n == "new");
-        found |= meta.is_file() && in_mail;
+        found |= meta.is_file() && (in_mail || rel.extension().is_some_and(|x| x == "sieve"));
         Ok(())
     })?;
     Ok(found)
@@ -253,7 +254,9 @@ pub fn removals(
             // A folder of the system such as `/var/mail` stays; the adoption emptied it.
             lists.kept.push(mail.kept("it is a folder of the system"));
         } else if planned || holds_mail(host, root)? {
-            lists.kept.push(mail.kept("it still holds mail"));
+            lists
+                .kept
+                .push(mail.kept("it still holds mail or mail filters"));
         } else {
             lists.removals.push(mail);
         }
@@ -338,8 +341,22 @@ fn deferred_wait(
 fn check(planner: &Planner<'_>, list: &[Removal]) -> Result<()> {
     let host = planner.host;
     // Removing a path can harm only what is there: a mailbox the cutover moved away is not.
+    // `removals` lists a mail store only when it holds nothing of a customer any more, so neither
+    // it nor an emptied mailbox folder in it is kept.
+    let accounts = &planner.plan.inventory.accounts;
+    let emptied = |p: &Path| {
+        list.iter()
+            .filter(|r| r.kind == "mail-root")
+            .filter_map(|r| r.path.as_deref())
+            .any(|root| {
+                let mailbox = || {
+                    (accounts.iter().flat_map(|a| &a.mailboxes)).any(|m| m.maildir.as_path() == p)
+                };
+                p == root || (p.starts_with(root) && mailbox())
+            })
+    };
     let mut protected = planner.protected(true);
-    protected.retain(|p| exists(host, p));
+    protected.retain(|p| exists(host, p) && !emptied(p));
     let account_databases: Vec<String> = planner
         .plan
         .inventory

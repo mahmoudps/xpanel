@@ -2233,6 +2233,28 @@ fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
     assert_eq!(removed, [["userdel", "bob_docs"], ["userdel", "_imunify"]]);
 }
 
+/// Plesk's mail store is adopted as a whole, and a mailbox whose mail moved leaves its folder in
+/// it. A mailbox's filter script is the customer's, so the store with one stays.
+#[test]
+fn cleanup_removes_an_adopted_mail_store_only_without_mail_and_filters() {
+    for filter in [false, true] {
+        let host = Fixture::new();
+        let mut p = plan();
+        let mut store = p.adopted[0].clone();
+        store.path = Some("/var/vmail".into());
+        p.adopted.push(store);
+        let parts = Fake::new(p);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        fs::create_dir_all(host.root.join("var/vmail/a.test/info/Maildir/cur")).unwrap();
+        if filter {
+            host.write("var/vmail/a.test/info/sieve/rules.sieve", "keep;\n");
+        }
+        cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
+        assert_eq!(state(&host, &id), RunState::Cleaned);
+        assert_eq!(host.exists("var/vmail"), filter);
+    }
+}
+
 /// cPanel sets `chattr +a` on its logs, and root cannot remove such a file either.
 #[test]
 fn cleanup_removes_what_the_old_panel_protected() {
@@ -2526,7 +2548,7 @@ fn a_cleanup_dry_run_lists_its_removals_and_what_it_keeps() {
         reasons,
         [
             "its customers' rows are not shown carried",
-            "it still holds mail",
+            "it still holds mail or mail filters",
             "it is a folder of the system",
             "a backup archive is never removed"
         ]
