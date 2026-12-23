@@ -1774,12 +1774,13 @@ fn build(
             if here == privileges {
                 report.same("grant", &subject, Some(&source), &source);
             } else {
+                let granted = here.join(", ");
                 report.converted(
                     "grant",
                     &subject,
                     Some(&source),
-                    &here.join(", "),
-                    "grant-converted: written as this server grants it",
+                    &granted,
+                    &format!("grant-converted: {granted}"),
                 );
             }
             grants.push(DatabaseGrant {

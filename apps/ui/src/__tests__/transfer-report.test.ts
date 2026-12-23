@@ -38,7 +38,15 @@ describe('the report of a transfer', () => {
 
   it('never says an account arrived when nothing was counted', () => {
     expect(page('en', [account({ checks: [] })]).querySelector('tbody')?.textContent).toContain('Not checked')
-    expect(page('en', [account({ state: 'failed', checks: [], error: 'the disk is full' })]).body.textContent).toContain('the disk is full')
+  })
+
+  it('gives an account that did not move its reason alone, with no work to do by hand', () => {
+    const doc = page('en', [account({
+      state: 'failed', checks: [], error: 'the disk is full',
+      notices: [{ code: 'cron-paused', message: '3 cron jobs arrive paused' }, { code: 'grant-converted', message: 'ALL' }],
+    })])
+    expect(doc.querySelector('section')?.textContent).toContain('the disk is full')
+    expect(doc.querySelector('section :is(h3, ol, details)')).toBeNull()
   })
 
   it('puts data that did not arrive first, never among the settings to make again', () => {
@@ -75,5 +83,7 @@ describe('the report of a transfer', () => {
     expect(doc.querySelector('img, script')).toBeNull()
     expect(doc.body.textContent).toContain('<img src=x onerror=alert(1)>')
     expect(doc.querySelector('h1')?.textContent).toBe('العمل اليدوي بعد النقل')
+    const named = page('ar', [account({ notices: [{ code: 'cron-paused', message: 'bob_shop: مهام متوقفة' }] })])
+    expect(named.querySelector('.details bdi')?.getAttribute('dir')).toBe('rtl')
   })
 })

@@ -86,8 +86,9 @@ export interface WorkItem {
   readonly details: readonly string[]
 }
 
-/** What an account leaves for a person, in the order of [WORK]. */
-export function manualWork({ notices, checks }: Pick<AccountReport, 'notices' | 'checks'>): readonly WorkItem[] {
+/** What an account leaves for a person, in the order of [WORK]. One that did not move is moved again first. */
+export function manualWork({ state, notices, checks }: Pick<AccountReport, 'state' | 'notices' | 'checks'>): readonly WorkItem[] {
+  if (state === 'failed') return []
   const open = notices.filter(n => !n.missing && !SETTLED.has(n.code))
   const stores = checks.flatMap(c => (c.store && c.state === 'passed' ? [c.store] : []))
   return [
@@ -123,13 +124,14 @@ export function transferReport(locale: LocaleCode, reports: readonly AccountRepo
     node.append(...children)
     return node
   }
-  // A notice may be in the reader's language or the source's; a bdi without a direction finds its own.
-  const words = (value: string) => el('bdi', '', value)
-  const technical = (value: string) => {
-    const node = words(value)
-    node.dir = 'ltr'
+  const isolated = (value: string, dir: 'ltr' | 'rtl') => {
+    const node = el('bdi', '', value)
+    node.dir = dir
     return node
   }
+  // An Arabic sentence that begins with a database or domain name still reads from the right.
+  const words = (value: string) => isolated(value, locale === 'ar' && /\p{Script=Arabic}/u.test(value) ? 'rtl' : 'ltr')
+  const technical = (value: string) => isolated(value, 'ltr')
   const charset = doc.createElement('meta')
   charset.setAttribute('charset', 'utf-8')
   const viewport = doc.createElement('meta')
@@ -191,7 +193,7 @@ export function transferReport(locale: LocaleCode, reports: readonly AccountRepo
       section.append(el('p', '', text('nothingByHand')))
     }
     const settled = [...new Set(report.notices.filter(n => SETTLED.has(n.code)).map(detail))]
-    if (settled.length) {
+    if (settled.length && report.state !== 'failed') {
       section.append(el('details', '', el('summary', '', text('settled')), el('ul', 'details', ...settled.map(d => el('li', '', words(d))))))
     }
     doc.body.append(section)
