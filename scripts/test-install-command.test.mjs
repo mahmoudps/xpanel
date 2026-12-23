@@ -168,6 +168,18 @@ test('install.sh takes the certificate step with every management option but the
   assert.equal(status('--management-hostname=panel.example.com', '--accept-acme-terms'), 0)
 })
 
+test('the last words of an install say how to get the certificate that is missing', linux, () => {
+  const note = readFileSync(installer, 'utf8').match(/^closing_note\(\) \{\n[\s\S]*?^\}/m)?.[0]
+  assert.ok(note, 'closing_note is missing from install.sh')
+  const say = (state) => spawnSync('bash', ['-c', `${note}\nMANAGEMENT_NAME=panel.example.com ROOT_PASSWORD_FILE=/root/password
+MANAGEMENT_TLS_ARGS=(--management-hostname=panel.example.com --management-address=192.0.2.10); closing_note "$1"`, 'bash', state], { encoding: 'utf8' }).stdout
+  assert.doesNotMatch(say('issued'), /tls apply|no certificate/)
+  assert.match(say('later'), /tls apply --management-hostname=panel\.example\.com --management-address=<public address>/)
+  assert.match(say('refused'), /no certificate yet: the reason is above/)
+  assert.match(say('refused'), /tls apply --management-hostname=panel\.example\.com --management-address=192\.0\.2\.10\n/)
+  for (const state of ['issued', 'later', 'refused']) assert.match(say(state), /Sign in at https:\/\/whm\.panel\.example\.com:2087\/login as root/)
+})
+
 test('the page is the one the generator writes', () => {
   assert.equal(readFileSync(PAGE_PATH, 'utf8'), renderPage(), 'run node scripts/install-command.mjs page')
 })

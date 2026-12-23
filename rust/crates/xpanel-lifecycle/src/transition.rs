@@ -1042,13 +1042,10 @@ pub fn db_migrate(db_path: &Path, check_only: bool) -> Result<LifecycleOutcome> 
     ))
 }
 
-/// Acquire an exclusive `flock(LOCK_EX)` on `writer.lock` with bounded timeout.
-pub fn acquire_exclusive_writer_lock(lock_path: &Path) -> Result<Flock<File>> {
-    let parent = lock_path.parent().ok_or_else(|| {
-        LifecycleError::prerequisite("LIFECYCLE_LOCK_INVALID", "lock path has no parent")
-    })?;
-    ensure_dir_mode(parent, 0o755)?;
-    let mut file = OpenOptions::new()
+/// Opens `writer.lock`, made when it is missing. The API and the agent admit writes only through a
+/// lock of mode 0644, and the mode a file is made with loses the bits of the caller's umask.
+pub(crate) fn open_writer_lock(lock_path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -1056,6 +1053,18 @@ pub fn acquire_exclusive_writer_lock(lock_path: &Path) -> Result<Flock<File>> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(lock_path)
         .map_err(|e| LifecycleError::io(format!("open {}", lock_path.display()), e))?;
+    file.set_permissions(fs::Permissions::from_mode(0o644))
+        .map_err(|e| LifecycleError::io(format!("set the mode of {}", lock_path.display()), e))?;
+    Ok(file)
+}
+
+/// Acquire an exclusive `flock(LOCK_EX)` on `writer.lock` with bounded timeout.
+pub fn acquire_exclusive_writer_lock(lock_path: &Path) -> Result<Flock<File>> {
+    let parent = lock_path.parent().ok_or_else(|| {
+        LifecycleError::prerequisite("LIFECYCLE_LOCK_INVALID", "lock path has no parent")
+    })?;
+    ensure_dir_mode(parent, 0o755)?;
+    let mut file = open_writer_lock(lock_path)?;
     let deadline = Instant::now() + Duration::from_secs(WRITER_LOCK_WAIT_SECS);
     loop {
         match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
@@ -3005,6 +3014,19 @@ mod tests {
             execute_host_commands: false,
         };
         (root, paths)
+    }
+
+    /// The API and the agent refuse a lock of any other mode, so one made under a strict umask kept
+    /// a fresh install closed for good.
+    #[test]
+    fn the_writer_lock_is_readable_whatever_mode_it_was_made_with() {
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(&paths.lifecycle_root).unwrap();
+        let lock = paths.writer_lock_path();
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        drop(acquire_exclusive_writer_lock(&lock).unwrap());
+        assert_eq!(fs::metadata(&lock).unwrap().mode() & 0o7777, 0o644);
     }
 
     #[test]

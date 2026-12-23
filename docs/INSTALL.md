@@ -205,6 +205,8 @@ The installer runs in numbered phases and records each one in `/var/lib/xpanel/i
 
 Before selecting an existing release directory the installer verifies its complete file inventory, modes and digests against the signed archive. If a file is missing, changed, linked or unexpected, preserve the directory for investigation.
 
+An install that ends with status 4 is complete and running, and only its certificate is missing: the installer prints the reason and the `xpanel-ctl tls apply` command that asks for it again.
+
 If the run stops after the release was prepared, resume it with `--resume-prepared` and the same release inputs instead of `--new-install`.
 
 ## 6. First start

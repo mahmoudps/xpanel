@@ -3018,14 +3018,7 @@ pub fn prune_releases_with_host(
 
     // Production/host removal: quarantine under lifecycle lock, then delete.
     let lock_path = host.at("/var/lib/xpanel-lifecycle/writer.lock");
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .mode(0o600)
-        .open(&lock_path)
-        .map_err(|e| LifecycleError::io("open retention lock", e))?;
+    let lock_file = crate::transition::open_writer_lock(&lock_path)?;
     // The API and agent hold the lock shared for each request: wait for them as other writers do.
     let deadline = std::time::Instant::now()
         + std::time::Duration::from_secs(crate::transition::WRITER_LOCK_WAIT_SECS);

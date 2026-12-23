@@ -5,6 +5,8 @@
 #   - Debian 12 (bookworm) & Debian 13 (trixie) via apt-get
 #   - CentOS Stream 9/10, AlmaLinux 9/10, Rocky Linux 9/10 via dnf
 set -euo pipefail
+# Every file gets the mode this script means, whatever umask it was started with (xpanel-install.sh runs with 077).
+umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 DRY_RUN=0
@@ -967,6 +969,21 @@ management_hostname() {
   done
 }
 
+# The last words of an install. $1 is the state of the panel's certificate: issued, refused or later.
+closing_note() {
+  local apply="--management-hostname=$MANAGEMENT_NAME --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+  echo "xPanel pure-Rust provisioning completed."
+  if [[ "$1" == refused ]]; then
+    apply="${MANAGEMENT_TLS_ARGS[*]}"
+    echo "The panel is installed and running, but it has no certificate yet: the reason is above."
+  fi
+  if [[ "$1" != issued ]]; then
+    echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. Point $MANAGEMENT_NAME, whm.$MANAGEMENT_NAME and mail.$MANAGEMENT_NAME at this server and open port 80, then run:"
+    echo "  xpanel-ctl tls apply $apply"
+  fi
+  echo "Sign in at https://whm.$MANAGEMENT_NAME:2087/login as root with the password in $ROOT_PASSWORD_FILE, then set a new one."
+}
+
 render_api_env() {
   local host
   host="$(management_hostname)"
@@ -1718,18 +1735,16 @@ if management_tls_planned; then
   "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
 fi
 systemctl enable xpanel.slice xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+certificate=later
 if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" && -n "$KEY_ID" ]]; then
   "$CTL_BIN" install --apply --yes \
     --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
     --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
   systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
   if management_tls_planned; then
-    "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
+    if "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null; then certificate=issued; else certificate=refused; fi
   fi
 fi
-echo "xPanel pure-Rust provisioning completed."
-if ! management_tls_planned; then
-  echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. Point $MANAGEMENT_NAME, whm.$MANAGEMENT_NAME and mail.$MANAGEMENT_NAME at this server, then run:"
-  echo "  xpanel-ctl tls apply --management-hostname=$MANAGEMENT_NAME --management-address=<public address> --acme-email=<email> --accept-acme-terms"
-fi
-echo "Sign in at https://whm.$MANAGEMENT_NAME:2087/login as root with the password in $ROOT_PASSWORD_FILE, then set a new one."
+closing_note "$certificate"
+# 4: installed and running, and only the certificate is missing.
+[[ "$certificate" != refused ]] || exit 4
