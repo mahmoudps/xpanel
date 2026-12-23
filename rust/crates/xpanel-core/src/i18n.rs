@@ -966,7 +966,8 @@ struct MessagePattern {
     english: String,
     names: Vec<String>,
     arabic: String,
-    /// The pattern's own words; the longest wins when several match.
+    /// The pattern's own words; the longest wins when several match, after those whose first value
+    /// is a name and not the start of another sentence.
     literal_len: usize,
 }
 
@@ -1316,18 +1317,21 @@ impl<'a> Translator<'a> {
     /// into the Arabic one, each translated itself when it is a message of the catalog.
     fn pattern_translation(&self, message: &str) -> Option<String> {
         let (set, patterns) = embedded_ar_patterns();
-        let (regex, pattern) = set
+        let (found, pattern) = set
             .matches(message)
             .into_iter()
-            .map(|i| &patterns[i])
-            .max_by_key(|(_, p)| p.literal_len)?;
-        let found = regex.captures(message)?;
+            .filter_map(|i| Some((patterns[i].0.captures(message)?, &patterns[i].1)))
+            .max_by_key(|(found, p)| {
+                let swallows = p.english.starts_with('{')
+                    && (found[1].contains(": ") || found[1].contains("; "));
+                (!swallows, p.literal_len)
+            })?;
         let mut values = BTreeMap::new();
         for (i, name) in pattern.names.iter().enumerate() {
             let value = &found[i + 1];
             values
                 .entry(name.as_str())
-                .or_insert_with(|| self.translation(value).unwrap_or_else(|| value.to_owned()));
+                .or_insert_with(|| self.value_translation(value));
         }
         let filled = placeholder_re().replace_all(&pattern.arabic, |c: &regex::Captures| {
             values
@@ -1336,6 +1340,20 @@ impl<'a> Translator<'a> {
                 .unwrap_or_else(|| c[0].to_owned())
         });
         Some(normalize_ascii_digits(&filled))
+    }
+
+    /// A value inside a message: a reason of its own, or several joined with `; `.
+    fn value_translation(&self, value: &str) -> String {
+        value
+            .contains("; ")
+            .then(|| {
+                let parts: Option<Vec<_>> =
+                    value.split("; ").map(|v| self.translation(v)).collect();
+                parts.map(|p| p.join("؛ "))
+            })
+            .flatten()
+            .or_else(|| self.translation(value))
+            .unwrap_or_else(|| value.to_owned())
     }
 
     pub fn t(&self, message: &str) -> String {

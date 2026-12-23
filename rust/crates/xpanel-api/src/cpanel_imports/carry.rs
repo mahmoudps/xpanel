@@ -1142,15 +1142,17 @@ pub(super) async fn error_pages(
     }
 }
 
-/// `entries` of a site's Error Pages with a page for each code that has none.
-fn with_pages(entries: &Value, codes: &[u64]) -> Vec<Value> {
+/// `entries` of a site's Error Pages with a page for each code that has none; `None` when every
+/// code has one, as on an alias, which shares the folder of a site that came before it.
+fn with_pages(entries: &Value, codes: &[u64]) -> Option<Vec<Value>> {
     let mut out = entries.as_array().cloned().unwrap_or_default();
+    let before = out.len();
     for code in codes {
         if !out.iter().any(|e| e["code"] == *code) {
             out.push(json!({ "code": code, "path": format!("/{code}.shtml") }));
         }
     }
-    out
+    (out.len() > before).then_some(out)
 }
 
 async fn set_error_pages(
@@ -1170,10 +1172,13 @@ async fn set_error_pages(
     if !view["conflict"].is_null() {
         return Err("the site's .htaccess names its own error pages".to_owned());
     }
+    let Some(entries) = with_pages(&view["model"]["entries"], codes) else {
+        return Ok(());
+    };
     send(json!({
         "op": "directive",
         "feature": "error-pages",
-        "model": { "entries": with_pages(&view["model"]["entries"], codes) },
+        "model": { "entries": entries },
         "expectedRevision": view["document"]["revision"],
     }))
     .await
@@ -1275,11 +1280,12 @@ mod tests {
         let entries = json!([{ "code": 404, "path": "/lost.html" }]);
         assert_eq!(
             with_pages(&entries, &[404, 500]),
-            vec![
+            Some(vec![
                 json!({ "code": 404, "path": "/lost.html" }),
                 json!({ "code": 500, "path": "/500.shtml" }),
-            ]
+            ])
         );
+        assert_eq!(with_pages(&entries, &[404]), None);
     }
 
     #[test]

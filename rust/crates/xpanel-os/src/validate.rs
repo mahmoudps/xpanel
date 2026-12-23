@@ -3485,6 +3485,40 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_a_php_setting_is_refused_for_has_arabic() {
+        let arabic = xpanel_core::i18n::translator(xpanel_core::i18n::Locale::Ar);
+        for (ini, reason) in [
+            (
+                vec![("extension_dir", "/opt/alt")],
+                "يدير الخادم الإعداد extension_dir ولا يمكن ضبطه لكل موقع",
+            ),
+            (vec![("other", "1")], "الإعداد other غير مسموح به"),
+            (
+                vec![("memory_limit", "")],
+                "يحتاج الإعداد memory_limit إلى قيمة صالحة",
+            ),
+            (
+                vec![("max_input_vars", "many"), ("other", "1")],
+                "قيمة الإعداد max_input_vars غير صالحة؛ الإعداد other غير مسموح به",
+            ),
+            (
+                vec![("upload_max_filesize", "64M"), ("post_max_size", "8M")],
+                "يجب ألا يتجاوز upload_max_filesize قيمة post_max_size",
+            ),
+        ] {
+            let map = ini
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let refused = sanitize_php_ini(&map, None).unwrap_err().message;
+            assert_eq!(
+                arabic.translation(&refused).as_deref(),
+                Some(format!("إعدادات php.ini غير صالحة: {reason}").as_str())
+            );
+        }
+    }
+
+    #[test]
     fn the_panel_tools_and_lsphp_ranges_are_known_versions() {
         for v in PANEL_TOOL_PHP_VERSIONS.iter().chain(LSPHP_VERSIONS) {
             assert!(is_php_version(v), "{v}");
