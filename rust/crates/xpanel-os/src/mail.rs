@@ -371,8 +371,9 @@ language en {
 pub fn render_dovecot_quota_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
     let content = match os.dovecot_syntax() {
         DovecotSyntax::Unnamed => {
-            "# managed by xPanel: count quota with virtual sizes, then the plugins of each protocol
-mail_plugins = $mail_plugins quota
+            "# managed by xPanel: count quota with virtual sizes and read compressed mail that came from another
+# server, then the plugins of each protocol
+mail_plugins = $mail_plugins quota zlib
 
 protocol imap {
   mail_plugins = $mail_plugins imap_quota
@@ -388,9 +389,11 @@ plugin {
 }\n"
         }
         DovecotSyntax::Named => {
-            "# managed by xPanel: count quota with virtual sizes, then the settings of each protocol
+            "# managed by xPanel: count quota with virtual sizes and read compressed mail that came from another
+# server, then the settings of each protocol
 mail_plugins {
   quota = yes
+  mail_compress = yes
 }
 
 protocol imap {
@@ -978,7 +981,7 @@ mod tests {
         assert_eq!(quota.path, "/etc/dovecot/conf.d/99-xpanel-quota.conf");
         let global = quota
             .content
-            .find("mail_plugins = $mail_plugins quota\n")
+            .find("mail_plugins = $mail_plugins quota zlib\n")
             .unwrap();
         let lmtp = quota
             .content
