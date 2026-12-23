@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.1.263",
+    "notes": [
+      "FTP accounts sign in on Ubuntu 24.04 again. 0.1.262 took the FTP server there for a missing one and left out its steps, so new accounts, changed passwords and removed accounts had no effect.",
+      "The .htaccess editor, the web directives and Error Pages can be saved on Ubuntu and Debian. The panel refused the Apache program there because its name is a link.",
+      "A cPanel account moves whole over SSH: its home is streamed as it is, without a free space need on the old server, and a copy that fails names its cause.",
+      "After a transfer the panel compares files, databases, mailboxes and sites with the source, and a report to view or download lists what arrived and what is left to do by hand, in Arabic and English.",
+      "A moved cPanel site keeps the PHP settings of MultiPHP INI Editor and PHP Selector, and the account's own mailbox keeps its password.",
+      "Messages compressed by the old mail server can be read on every system."
+    ]
+  },
+  {
     "version": "0.1.262",
     "notes": [
       "Another PHP version can be added on AlmaLinux, Rocky Linux, CentOS Stream and Enterprise Linux, and PHP extensions can be switched there. The panel refused to run the PHP programs of these systems, so the check of the configuration failed.",
