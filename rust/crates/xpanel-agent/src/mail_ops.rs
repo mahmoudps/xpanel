@@ -3791,6 +3791,13 @@ mod tests {
             identity_revision(&identity),
             "e51f5acf7e042f6872aa011c8049c4448c532b7109448b846c28c86ad1062d65"
         );
+        // SVG animation can set a link's address after the clean: nothing of it may stay (RUSTSEC-2026-0716).
+        let drawn = sanitize_signature_html(
+            "<svg><a><set attributeName=\"href\" to=\"javascript:x()\"/><text>B</text></a></svg><math><set></math>",
+        );
+        for left in ["svg", "set", "javascript", "math"] {
+            assert!(!drawn.contains(left), "{drawn}");
+        }
         let clean = sanitize_signature_html("<b onclick=\"x()\">A</b><script>x()</script>");
         assert_eq!(clean, "<b>A</b>");
     }
