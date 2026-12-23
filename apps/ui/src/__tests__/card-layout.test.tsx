@@ -16,7 +16,7 @@ describe('StatStrip', () => {
 
   it('never leaves one card alone in a row of a wide strip', () => {
     for (let count = 2; count <= 24; count++) {
-      const columns = Number(strip(count).match(/@min-\[(?:44|60)rem\]:grid-cols-(\d)/)?.[1])
+      const columns = Number(strip(count).match(/@min-\[(?:44|56)rem\]:grid-cols-(\d)/)?.[1])
       expect(columns, `${count} cards`).toBeGreaterThan(1)
       expect(count % columns, `${count} cards in ${columns} columns`).not.toBe(1)
     }

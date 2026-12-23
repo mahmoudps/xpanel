@@ -508,6 +508,7 @@ const KEPT = [
   { route: '/whm/support', signal: 'uneven-peers', size: 44, reason: 'a support contact nobody has set yet is shorter than the list beside it' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
+  { route: '/whm/server/nodes', signal: 'uneven-peers', size: 30, reason: 'only a server with a single member' },
   { route: '/whm/server/trusted-proxies', signal: 'outer-gap', size: 303, reason: 'no active range to list' },
   { route: '/whm/server/terminal', signal: 'inner-gap', size: 397, reason: 'the console is empty before sign-in' },
 ]

@@ -50,6 +50,7 @@ export function TeamActivity() {
     {
       id: 'caller',
       header: translate(locale, 'xpanelGeneral.teamActivity.user'),
+      className: 'sm:min-w-36',
       mobileRole: 'secondary',
       cell: row => <span><Bdi>{row.caller}</Bdi> ({row.kind === 'owner' ? translate(locale, 'xpanelGeneral.teamActivity.owner') : translate(locale, 'xpanelGeneral.teamActivity.team')})</span>,
     },

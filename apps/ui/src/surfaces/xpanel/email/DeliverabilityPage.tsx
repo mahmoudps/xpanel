@@ -333,7 +333,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   ]
   const columns: DataTableColumn<Row>[] = [
     {
-      id: 'domain', header: t('xpanelEmail.common.domain'), mobileRole: 'primary', sortValue: multiple ? row => row.domain : undefined,
+      id: 'domain', header: t('xpanelEmail.common.domain'), mobileRole: 'primary', className: 'sm:min-w-40', sortValue: multiple ? row => row.domain : undefined,
       cell: row => (
         <div className="space-y-1 wrap-anywhere">
           <LtrCode className="font-medium">{row.domain}</LtrCode>
