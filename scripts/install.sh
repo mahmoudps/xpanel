@@ -1061,7 +1061,9 @@ configure_selinux() {
     semanage fcontext -a -t httpd_var_run_t "/var/run/${runtime_dir}(/.*)?" 2> /dev/null \
       || semanage fcontext -m -t httpd_var_run_t "/var/run/${runtime_dir}(/.*)?" || die "SELinux refused the ${runtime_dir} context."
   done
-  write_config /etc/tmpfiles.d/xpanel-account-probe.conf render_account_probe_tmpfiles 0644
+  # The agent's own file lists the accounts' folders too: a repeated install keeps it.
+  [[ -e /etc/tmpfiles.d/xpanel-account-probe.conf ]] \
+    || write_config /etc/tmpfiles.d/xpanel-account-probe.conf render_account_probe_tmpfiles 0644
   systemd-tmpfiles --create /etc/tmpfiles.d/xpanel-account-probe.conf || die "The account probe runtime directory could not be created."
   restorecon -R /run/xpanel-account-probe
   write_config /etc/xpanel/xpanel_account_probe.cil render_account_probe_selinux_module 0644

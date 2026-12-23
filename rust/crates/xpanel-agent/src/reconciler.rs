@@ -3814,6 +3814,7 @@ mod tests {
             "/etc/systemd/system/user-20003.slice.d/50-xpanel.conf",
             "/etc/systemd/system/user-20004.slice.d/50-xpanel.conf",
             "/etc/xpanel/account-probe/probe.php",
+            "/etc/tmpfiles.d/xpanel-account-probe.conf",
             "/usr/share/xpanel/default/index.html",
             "/usr/share/xpanel/suspended/index.html",
             "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf",
@@ -3838,6 +3839,26 @@ mod tests {
             assert!(
                 paths.contains(required),
                 "missing compiled path: {required}"
+            );
+        }
+        // `/run` is empty after a restart of the server: what a PHP-FPM unit mounts from it is
+        // made again at the start, or the unit fails and its sites answer 503.
+        let at_start = &(compiled.files.iter())
+            .find(|f| f.path == "/etc/tmpfiles.d/xpanel-account-probe.conf")
+            .unwrap()
+            .content;
+        assert!(at_start.contains("\nd /run/xpanel-account-probe 0711 root root -\n"));
+        let mounted: Vec<&str> = (compiled.files.iter())
+            .filter(|f| f.path.contains("/xpanel-php-fpm-"))
+            .flat_map(|f| f.content.lines())
+            .filter_map(|l| l.strip_prefix("BindReadOnlyPaths=/run/"))
+            .filter_map(|l| l.split(':').next())
+            .collect();
+        assert_eq!(mounted.len(), 2);
+        for folder in mounted {
+            assert!(
+                at_start.contains(&format!("\nd /run/{folder} 0711 root root -\n")),
+                "{folder}"
             );
         }
         // Every unit that runs as an account starts under the TCP bind guard, which holds
