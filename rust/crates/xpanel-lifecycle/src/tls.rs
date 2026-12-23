@@ -930,11 +930,21 @@ fn run_trusted_command(
             format!(
                 "{} exited with code {code}: {}",
                 resolved.display(),
-                stderr.trim()
+                said(&stdout, &stderr)
             ),
         ));
     }
     Ok((code, stdout, stderr))
+}
+
+/// All a failed command said. certbot writes why the authority refused a name to its standard
+/// output, and only that it failed to the other.
+fn said(stdout: &str, stderr: &str) -> String {
+    [stdout.trim(), stderr.trim()]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn assert_no_certbot_hooks() -> Result<()> {
@@ -2268,6 +2278,20 @@ pub fn run_tls_command(args: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_command_tells_what_it_wrote_to_either_output() {
+        let why = "  Domain: whm.panel.example.com\n  Detail: DNS problem: NXDOMAIN\n";
+        let all = said(why, "Some challenges have failed.\n");
+        assert_eq!(
+            all,
+            "Domain: whm.panel.example.com\n  Detail: DNS problem: NXDOMAIN\nSome challenges have failed."
+        );
+        assert_eq!(
+            said("", " nginx: [emerg] bind() failed\n"),
+            "nginx: [emerg] bind() failed"
+        );
+    }
 
     #[test]
     fn the_ingress_include_sends_the_secret_the_api_checks_and_refuses_a_malformed_one() {
