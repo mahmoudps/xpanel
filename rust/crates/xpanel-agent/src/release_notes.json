@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.1.262",
+    "notes": [
+      "Another PHP version can be added on AlmaLinux, Rocky Linux, CentOS Stream and Enterprise Linux, and PHP extensions can be switched there. The panel refused to run the PHP programs of these systems, so the check of the configuration failed.",
+      "The check of PHP during a change to LiteSpeed or OpenLiteSpeed runs. It was refused for the same reason on every system."
+    ]
+  },
+  {
     "version": "0.1.261",
     "notes": [
       "The library that cleans HTML mail before it is shown has its security repair of 2026-12-22 (RUSTSEC-2026-0716)."
