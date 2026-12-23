@@ -63,7 +63,7 @@ function readChoices() {
 
 function update() {
   const choices = readChoices()
-  byId('dryRun').disabled = choices.mode === 'convert'
+  byId('dryRun').closest('.choice').hidden = choices.mode === 'convert'
   byId('dns-field').hidden = !choices.dns
   byId('tls-fields').hidden = !choices.tls
   const { errors, oneLine, steps } = buildCommand(PAGE.model, choices)
