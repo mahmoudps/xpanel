@@ -16,7 +16,7 @@ kernel_quota_image_binding() {
 }
 
 kernel_quota_apt() {
-  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+  package_command env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
     APT_CONFIG="$temporary/apt.conf" "$@"
 }
 
@@ -223,6 +223,7 @@ EOF
   # No repository, hooks or caches from the host or snapshot may introduce another action into this transaction.
   mkdir -m 0755 "$temporary/transaction-lists"
   transaction_options=("${snapshot_options[@]}" -o Dir::Etc::sourcelist=/dev/null -o "Dir::State::lists=$temporary/transaction-lists"
+    -o DPkg::Lock::Timeout=600
     -o "Dir::Cache::pkgcache=" -o "Dir::Cache::srcpkgcache=")
   # APT processes local archives separately. Exact named operands keep a partially configured target visible to its dependency check.
   # APT configures an unpacked same-version target. The locked hook first re-unpacks its authenticated archive.

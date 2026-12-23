@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 
 const source = readFileSync(fileURLToPath(new URL('./install.sh', import.meta.url)), 'utf8')
@@ -41,5 +42,52 @@ test('the package install holds back the port-80 daemons that do not run yet', {
   // A resumed install: the running apache2 stays free, so a package upgrade restarts it.
   assert.deepEqual(heldDaemons(['apache2.service']), ['lighttpd.service'])
   // The mask is lifted before a failed install stops the script.
-  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*apt-get install -y --no-install-recommends "\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
+  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*apt_get install -y --no-install-recommends "\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
+})
+
+const bootstrap = readFileSync(fileURLToPath(new URL('./xpanel-install.sh', import.meta.url)), 'utf8')
+const [waiting, waitingToo] = [source, bootstrap].map((text) => text.match(/^package_command\(\) \{\n[\s\S]*?\n\}\n\napt_get\(\) \{\n.*\n\}\n/m)?.[0])
+const holds = process.platform === 'linux' && ['apt-get', 'python3'].every((tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0)
+
+/** Runs apt_get, with a limit of `limit` seconds, on an apt folder of its own whose `lock` another program holds for `held` seconds. */
+async function lockedApt(lock, held, limit, args) {
+  const script = `set -euo pipefail
+root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
+mkdir -p "$root"/etc/apt/{apt.conf.d,preferences.d,sources.list.d,trusted.gpg.d} "$root"/var/{lib/apt/lists,cache/apt/archives,lib/dpkg}/partial "$root"/var/lib/dpkg/updates
+touch "$root/var/lib/dpkg/status"
+printf 'Dir "%s";\nDir::State::status "%s/var/lib/dpkg/status";\nAPT::Sandbox::User "";\n' "$root" "$root" > "$root/apt.conf"
+export APT_CONFIG="$root/apt.conf"
+python3 -c 'import fcntl,sys,time
+f = open(sys.argv[1], "a"); fcntl.lockf(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(float(sys.argv[2]))' "$root/${lock}" ${held} > "$root/holder" &
+until [[ -s "$root/holder" ]]; do sleep 0.05; done
+${waiting.replaceAll('600', String(limit)).replace('sleep 5', 'sleep 0.2')}
+status=0; apt_get ${args} || status=$?
+kill %1 2> /dev/null || true
+exit $status`
+  const shell = spawn('bash', ['-c', script])
+  let said = ''
+  for (const stream of [shell.stdout, shell.stderr]) stream.on('data', (text) => { said += text })
+  const [status] = await once(shell, 'close')
+  return { status, said }
+}
+
+test('both installers run every package command through the wait for its lock', () => {
+  assert.ok(waiting, 'package_command is missing from install.sh')
+  assert.equal(waiting, waitingToo)
+  for (const text of [source, bootstrap]) {
+    const direct = text.split('\n').filter((line) => /(^|[\s;(])(apt-get|dpkg-reconfigure) /.test(line) && !/^\s*#|package_command |^#|echo |die /.test(line))
+    assert.deepEqual(direct, [])
+  }
+})
+
+test('a package command waits for the lock of another one, says so, and ends with a reason at the limit', { skip: !holds }, async () => {
+  // apt-get waits for dpkg's lock by itself, for the package lists' never.
+  await Promise.all([['var/lib/dpkg/lock-frontend', 'check'], ['var/lib/apt/lists/lock', 'update']].map(async ([lock, args]) => {
+    const [waited, ended] = await Promise.all([lockedApt(lock, 1.2, 20, args), lockedApt(lock, 20, 1, args)])
+    assert.equal(waited.status, 0, waited.said)
+    assert.match(waited.said, /Waiting for .*Could not get lock .*It is held by process \d+/)
+    assert.doesNotMatch(waited.said, /still holds its lock/)
+    assert.equal(ended.status, 100, ended.said)
+    assert.match(ended.said, /ERROR: another package job still holds its lock after .* Run this again once it ended\./)
+  }))
 })

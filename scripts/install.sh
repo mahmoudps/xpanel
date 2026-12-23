@@ -897,7 +897,7 @@ restore_dovecot_settings() {
     [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' dovecot-core 2>/dev/null)" == ii* ]] || return 0
     # ucf lays a missing file back, never its folder.
     install -d -o root -g root -m 0755 /etc/dovecot /etc/dovecot/conf.d
-    UCF_FORCE_CONFFMISS=1 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure --frontend=noninteractive dovecot-core
+    UCF_FORCE_CONFFMISS=1 DEBIAN_FRONTEND=noninteractive package_command dpkg-reconfigure --frontend=noninteractive dovecot-core
     install -d -o root -g root -m 0700 /etc/dovecot/private
     if [[ ! -e /etc/dovecot/private/dovecot.pem && ! -e /etc/dovecot/private/dovecot.key ]]; then
       ln -s /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/dovecot/private/dovecot.pem
@@ -1105,6 +1105,33 @@ ensure_default_certificate() {
   chmod 0644 "$DEFAULT_TLS_DIR/fullchain.pem"
 }
 
+# Runs a package command, again while another program holds a lock it needs. A server's own daily
+# update holds them for minutes, a new server's right after its first start. apt-get waits for
+# dpkg's lock by itself and says so (apt_get); on the package lists', the downloads' and debconf's
+# lock it ends at once.
+package_command() {
+  local locks='/var/(lib/apt/lists|cache/apt/archives|lib/dpkg)/lock|/var/cache/debconf/.* is locked'
+  local errors status deadline=$((SECONDS + 600))
+  errors="$(mktemp)"
+  while true; do
+    status=0
+    "$@" 2> "$errors" || status=$?
+    if ((status == 0)) || ! grep -qE "$locks" "$errors" || ((SECONDS >= deadline)); then break; fi
+    echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
+    sleep 5
+  done
+  cat -- "$errors" >&2
+  if ((status)) && grep -qE "$locks" "$errors"; then
+    echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended." >&2
+  fi
+  rm -f -- "$errors"
+  return "$status"
+}
+
+apt_get() {
+  package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
+}
+
 # The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
 # in the same run, already listens: the daemon fails and stays failed. Each one that is not running is kept
 # masked through the package install, so it stays stopped until the agent writes its configuration. One
@@ -1243,7 +1270,7 @@ ensure_kernel_quota_format() {
     while read -r meta; do
       packages+=("${meta/linux-image-virtual/linux-image-extra-virtual}")
     done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-virtual*' 2>/dev/null | awk '$1 == "ii" { print $2 }')
-    if ((${#packages[@]})); then apt-get install -y --no-install-recommends "${packages[@]}"; fi
+    if ((${#packages[@]})); then apt_get install -y --no-install-recommends "${packages[@]}"; fi
   fi
   assert_bootable_kernel_quota_format
 }
@@ -1475,7 +1502,7 @@ echo "[0/6] Preparing quota modules and extracting authenticated pure-Rust relea
 if [[ "$OS_FAMILY" == debian ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
-  apt-get update -y
+  apt_get update -y
 fi
 ensure_kernel_quota_format
 
@@ -1540,8 +1567,8 @@ if [[ "$WITH_MAIL" -eq 1 ]]; then restore_dovecot_settings; fi
 if [[ "$OS_FAMILY" == "debian" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
-  apt-get update -y
-  apt-get install -y --no-install-recommends "${BOOTSTRAP_PACKAGES[@]}"
+  apt_get update -y
+  apt_get install -y --no-install-recommends "${BOOTSTRAP_PACKAGES[@]}"
   if [[ "$PHP_SOURCE" == sury ]]; then
     add_sury_php_source
   else
@@ -1549,12 +1576,12 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
       add-apt-repository -y -n "$repository"
     done
   fi
-  apt-get update -y
+  apt_get update -y
   mapfile -t held_daemons < <(package_held_daemons)
   if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
   # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback.
   package_status=0
-  apt-get install -y --no-install-recommends "${PACKAGES[@]}" || package_status=$?
+  apt_get install -y --no-install-recommends "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
 else

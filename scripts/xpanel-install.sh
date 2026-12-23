@@ -113,6 +113,33 @@ check_platform() {
     || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, or AlmaLinux, Rocky Linux or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
 }
 
+# Runs a package command, again while another program holds a lock it needs. A server's own daily
+# update holds them for minutes, a new server's right after its first start. apt-get waits for
+# dpkg's lock by itself and says so (apt_get); on the package lists', the downloads' and debconf's
+# lock it ends at once.
+package_command() {
+  local locks='/var/(lib/apt/lists|cache/apt/archives|lib/dpkg)/lock|/var/cache/debconf/.* is locked'
+  local errors status deadline=$((SECONDS + 600))
+  errors="$(mktemp)"
+  while true; do
+    status=0
+    "$@" 2> "$errors" || status=$?
+    if ((status == 0)) || ! grep -qE "$locks" "$errors" || ((SECONDS >= deadline)); then break; fi
+    echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
+    sleep 5
+  done
+  cat -- "$errors" >&2
+  if ((status)) && grep -qE "$locks" "$errors"; then
+    echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended." >&2
+  fi
+  rm -f -- "$errors"
+  return "$status"
+}
+
+apt_get() {
+  package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
+}
+
 ensure_tools() {
   local tool missing=()
   for tool in curl openssl tar gzip sha256sum; do
@@ -121,8 +148,8 @@ ensure_tools() {
   ((${#missing[@]})) || return 0
   say "Installing ${missing[*]}"
   if [[ "$OS_FAMILY" == debian ]]; then
-    apt-get update -q
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}"
+    apt_get update -q
+    DEBIAN_FRONTEND=noninteractive apt_get install -y -q "${missing[@]}"
   else
     dnf install -y -q "${missing[@]}"
   fi
