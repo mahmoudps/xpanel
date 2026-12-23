@@ -1,8 +1,10 @@
 [
   {
-    "version": "0.1.251",
+    "version": "0.1.260",
     "notes": [
-      "A new server installed with the one-line command opens its panel. The command left a lock only root could read, and the panel stayed closed behind it.",
+      "PHP sites answer after a restart of the server. The folders their services need were gone after it, and the sites answered 503 until the next change.",
+      "A new server is installed from a page in the browser: the one-line command shows an address and a one-time code. The page measures the server, fills every field, reviews the choices, can try the install without changes and shows it as it happens.",
+      "The one-line install opens its panel. It left a lock only root could read, and the panel stayed closed behind it.",
       "The installer asks for the name the panel answers on before it changes the server, always starts the panel, and says how to add the certificate later when it was not issued."
     ]
   },
