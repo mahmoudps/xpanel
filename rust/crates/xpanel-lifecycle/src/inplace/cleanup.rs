@@ -364,7 +364,8 @@ fn check(planner: &Planner<'_>, list: &[Removal]) -> Result<()> {
             ));
         }
         if let Some(user) = &r.user
-            && (!valid_user(user)
+            // Unlike an account's login, a service's own user may start with `_` (`_imunify`).
+            && (!valid_user(user.strip_prefix('_').unwrap_or(user))
                 || planner
                     .plan
                     .inventory

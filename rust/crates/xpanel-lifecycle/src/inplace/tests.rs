@@ -2198,9 +2198,10 @@ fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
     let mut passwd = fs::read_to_string(host.root.join("etc/passwd")).unwrap();
     passwd.push_str("bob_docs:x:1001:1001::/home/bob/public_html:/usr/sbin/nologin\n");
     passwd.push_str("mailnull:x:47:47::/var/spool/mqueue:/usr/sbin/nologin\n");
+    passwd.push_str("_imunify:x:975:975::/home/_imunify:/bin/false\n");
     host.write("etc/passwd", &passwd);
     let mut p = plan();
-    p.retired.system_users = ["bob_docs", "gone", "mailnull"].map(String::from).into();
+    p.retired.system_users = strings(&["bob_docs", "gone", "mailnull", "_imunify"]);
     let parts = Fake::new(p);
     let id = run_id(apply(&host, &parts, &request()).unwrap());
     let (out, _) = cli::run(&strings(&["cleanup", &id, "--dry-run"]), &host, &parts).unwrap();
@@ -2212,7 +2213,7 @@ fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
             .filter_map(|r| r["user"].as_str().map(String::from))
             .collect()
     };
-    assert_eq!(users("removals"), ["bob_docs"]);
+    assert_eq!(users("removals"), ["bob_docs", "_imunify"]);
     assert_eq!(users("kept"), ["mailnull"]);
     cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
     assert_eq!(state(&host, &id), RunState::Cleaned);
@@ -2223,7 +2224,7 @@ fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
         .into_iter()
         .filter(|c| c[0] == "userdel")
         .collect();
-    assert_eq!(removed, [["userdel", "bob_docs"]]);
+    assert_eq!(removed, [["userdel", "bob_docs"], ["userdel", "_imunify"]]);
 }
 
 /// A bind mount shows the home's own files on the home's own filesystem: removing the folder it
