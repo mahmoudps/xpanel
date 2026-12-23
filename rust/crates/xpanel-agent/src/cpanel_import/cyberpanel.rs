@@ -767,17 +767,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         );
     }
     let mut mailboxes = build_mailboxes(s, &own);
-    if !sieve.is_empty() {
-        let list: Vec<&str> = sieve.iter().map(String::as_str).collect();
-        s.warn(
-            "filters-not-imported",
-            format!(
-                "Sieve scripts of {} are not translated; recreate them as filters and autoresponders",
-                clip(&list.join(", "), 300)
-            ),
-            None,
-        );
-    }
+    s.warn_sieve(&sieve);
     let (ftp_accounts, mail) = match &stream {
         Some(x) => {
             // A job names its files below the old home, which is not the new user's name.

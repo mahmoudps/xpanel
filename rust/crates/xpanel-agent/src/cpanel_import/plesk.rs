@@ -178,6 +178,8 @@ struct Plesk {
     blocked: RefCell<BTreeSet<String>>,
     /// The site's own error pages that moved to the main site's document root, by status.
     pages: RefCell<Vec<(u16, String)>>,
+    /// The mailboxes that have Sieve scripts.
+    sieve: RefCell<BTreeSet<String>>,
     /// The `.htaccess` of the main site's document root, held until the walk has met every
     /// error page; its text is None when it passed as it was.
     site_htaccess: RefCell<Option<(Entry, Option<String>)>>,
@@ -772,6 +774,19 @@ fn mail_place(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Opt
     Some(join(&format!("mail/{domain}/{local}"), &inner))
 }
 
+/// The mailbox of a Sieve script, which lies in `sieve/` beside the mailbox's `Maildir`.
+fn sieve_owner(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Option<String> {
+    let (folder, script) = path.rsplit_once('/')?;
+    let beside = |maildir: &str| match maildir.strip_suffix("Maildir") {
+        Some(mailbox) => folder == format!("{mailbox}sieve"),
+        None => maildir.is_empty() && folder == "sieve",
+    };
+    boxes
+        .iter()
+        .find(|(maildir, _)| script.ends_with(".sieve") && beside(maildir))
+        .map(|(_, local)| format!("{local}@{domain}"))
+}
+
 /// Puts one entry of the subscription's folder at `rel` in the new home. The old server's web
 /// logs stay behind, the `.htaccess` of a protected folder gets this server's block, and the
 /// main site's `.htaccess` waits for [`error_pages`].
@@ -914,7 +929,11 @@ fn on_content(
             let place = |t: &str| mail_place(domain, boxes, t);
             match place(&e.path) {
                 Some(rel) => w.home(&rel, e, body, &place),
-                None => Ok(()),
+                None => {
+                    let owner = sieve_owner(domain, boxes, &e.path);
+                    p.sieve.borrow_mut().extend(owner);
+                    Ok(())
+                }
             }
         }),
         Content::Protected(site) => w.nested(body, &mut |w, e, body| {
@@ -1005,7 +1024,13 @@ fn on_entry(
         };
         return match place(&e.path) {
             Some(rel) => w.home(&rel, e, body, &place),
-            None => Ok(()),
+            None => {
+                let owner = under(&e.path, "mail")
+                    .and_then(|r| r.split_once('/'))
+                    .and_then(|(domain, r)| sieve_owner(domain, places.boxes.get(domain)?, r));
+                p.sieve.borrow_mut().extend(owner);
+                Ok(())
+            }
         };
     }
     if e.kind != Kind::File || e.path.ends_with(".xml") {
@@ -1190,6 +1215,7 @@ fn error_pages(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
 
 fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
+    s.warn_sieve(&p.sieve.borrow());
     let sub = p.sub;
     let primary = sub.site.name.clone();
     let root_of = |r: Option<&String>, fallback: &str| doc_root(&primary, r, fallback);
@@ -2260,6 +2286,7 @@ pub(super) mod tests {
         ]));
         let mail = zst(&tar_of(&[
             Item::File("info/.qmail", b"| true"),
+            Item::File("info/sieve/roundcube.sieve", b"keep;"),
             Item::File("info/Maildir/cur/1", b"Subject: one\n"),
         ]));
         let (with_content, bare) = (described(true), described(false));
@@ -2290,6 +2317,7 @@ pub(super) mod tests {
             Item::Dir("mail/shop.example"),
             Item::Dir("mail/shop.example/info"),
             Item::File("mail/shop.example/info/.qmail", b"| true"),
+            Item::File("mail/shop.example/info/sieve/roundcube.sieve", b"keep;"),
             Item::Dir("mail/shop.example/info/Maildir"),
             Item::Dir("mail/shop.example/info/Maildir/cur"),
             Item::File("mail/shop.example/info/Maildir/cur/1", b"Subject: one\n"),
@@ -2314,6 +2342,13 @@ pub(super) mod tests {
         );
         for (path, bytes) in &packed {
             assert_eq!(streamed.get(path), Some(bytes), "{path}");
+        }
+        // The mailbox's own filter script is named, from a backup and from a stream.
+        for read in [&from_stream, &from_backup] {
+            let note = (read.plan["warnings"].as_array().unwrap().iter())
+                .find(|w| w["code"] == "filters-not-imported");
+            let text = note.and_then(|w| w["message"].as_str()).unwrap();
+            assert!(text.starts_with("Sieve scripts of info@shop.example are not translated"));
         }
         assert_eq!(streamed["httpdocs/feed.xml"], b"<rss/>");
         assert_eq!(streamed["mail/shop.example/info/cur/1"], b"Subject: one\n");

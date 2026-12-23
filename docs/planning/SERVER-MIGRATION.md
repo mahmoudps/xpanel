@@ -659,7 +659,7 @@ no place for.
 | Mail of every domain of the account | yes | yes | yes | yes | the main domain only | yes (`child-vmail/`) |
 | The plan's name and limits | yes | yes | the limits only | yes (`plan`) | no | yes (`package` of `stream.json`) |
 | Suspension | a suspended user is not packed | yes; not applied | yes; not applied | the same | no (`state` is the panel user's, not the website's) | yes; a notice (`site-suspended`) |
-| Sieve scripts | not measured | not measured | not measured | not measured | as files; not translated | as files; not translated |
+| Sieve scripts | not measured | not measured | as files; not translated | as files; not translated | as files; not translated | as files; not translated |
 
 "Not read yet" names what the archive holds and the reader of that panel does not take: the HestiaCP reader gives
 each database user all privileges from `localhost`, and the Plesk reader takes a database user's name, password

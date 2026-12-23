@@ -923,6 +923,22 @@ impl ReadState {
         }
     }
 
+    /// Names the mailboxes whose Sieve scripts stay behind: this server writes its own.
+    fn warn_sieve(&mut self, mailboxes: &BTreeSet<String>) {
+        if mailboxes.is_empty() {
+            return;
+        }
+        let list: Vec<&str> = mailboxes.iter().map(String::as_str).collect();
+        self.warn(
+            "filters-not-imported",
+            format!(
+                "Sieve scripts of {} are not translated; recreate them as filters and autoresponders",
+                clip(&list.join(", "), 300)
+            ),
+            None,
+        );
+    }
+
     /// A refused entry; inside the home it is remembered so a later hardlink cannot bring it back.
     fn skip(&mut self, path: &str, code: &str, reason: &str) {
         if let Some(rel) = path.strip_prefix(&format!("{}/homedir/", self.top)) {
