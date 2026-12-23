@@ -8,7 +8,9 @@
 //! verification are kept in the job's detail. A job that was queued or running when the agent
 //! stopped is marked failed with "interrupted by restart" when it starts again.
 
+mod package_lock;
 mod packages;
+use package_lock::PackageLocks;
 pub use packages::PackageStep;
 use packages::Transaction;
 
@@ -289,6 +291,7 @@ pub struct HostJobRunner {
     live: Arc<Mutex<HashMap<String, Live>>>,
     package_submission: tokio::sync::Mutex<()>,
     fenced: Arc<dyn Fn() -> bool + Send + Sync>,
+    locks: PackageLocks,
 }
 
 /// Keeps the last `LOG_TAIL_BYTES` of the text, cut at a character boundary.
@@ -335,6 +338,15 @@ impl HostJobRunner {
         steps: Arc<dyn StepRunner>,
         fenced: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<Self> {
+        Self::start_with_locks(db, steps, fenced, PackageLocks::default())
+    }
+
+    fn start_with_locks(
+        db: Arc<dyn AgentDbPort>,
+        steps: Arc<dyn StepRunner>,
+        fenced: Arc<dyn Fn() -> bool + Send + Sync>,
+        locks: PackageLocks,
+    ) -> Arc<Self> {
         let (tx, mut rx) = mpsc::channel::<(String, JobPlan, After)>(QUEUE_CAPACITY);
         let runner = Arc::new(Self {
             db,
@@ -342,6 +354,7 @@ impl HostJobRunner {
             live: Arc::new(Mutex::new(HashMap::new())),
             package_submission: tokio::sync::Mutex::new(()),
             fenced,
+            locks,
         });
         let worker = Arc::downgrade(&runner);
         tokio::spawn(async move {
@@ -570,6 +583,49 @@ impl HostJobRunner {
         }
     }
 
+    /// Waits before a package step while another program holds one of Debian's package locks, as
+    /// the system's own daily update does for minutes: apt-get and dpkg fail at once on most of
+    /// them. The step's outcome when it must not start: the wait was cancelled or met its limit.
+    async fn wait_for_locks(&self, id: &str, step: &JobStep) -> Option<StepOutput> {
+        if !step.env.iter().any(|(k, _)| *k == "DEBIAN_FRONTEND") {
+            return None;
+        }
+        let ended = |output: String, interrupted: bool| {
+            Some(StepOutput {
+                code: None,
+                output,
+                timed_out: false,
+                interrupted,
+            })
+        };
+        let started = tokio::time::Instant::now();
+        let mut said = String::new();
+        while let Some(held) = self.locks.holder() {
+            if self.cancelled(id) {
+                return ended(String::new(), true);
+            }
+            if started.elapsed() >= self.locks.limit {
+                return ended(
+                    format!(
+                        "another package job ({}, process {}) still holds the package lock after 10 minutes; start this job again once it ended",
+                        held.program, held.pid
+                    ),
+                    false,
+                );
+            }
+            let line = format!(
+                "Waiting for another package job to end: {} (process {}) holds {}\n",
+                held.program, held.pid, held.lock
+            );
+            if line != said {
+                self.append(id, &line);
+                said = line;
+            }
+            tokio::time::sleep(self.locks.poll).await;
+        }
+        None
+    }
+
     async fn run_step(&self, id: &str, step: &JobStep, steps: &dyn StepRunner) -> StepOutput {
         let shown = if step.run_as.is_some() {
             format!(
@@ -581,8 +637,10 @@ impl HostJobRunner {
             format!("$ {}\n", step.argv.join(" "))
         };
         self.append(id, &shown);
-        let package = self.package_step(id);
-        let out = steps.run(step, package).await;
+        let out = match self.wait_for_locks(id, step).await {
+            Some(ended) => ended,
+            None => steps.run(step, self.package_step(id)).await,
+        };
         self.append(id, &out.output);
         if !out.output.ends_with('\n') && !out.output.is_empty() {
             self.append(id, "\n");
@@ -1207,6 +1265,102 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_package_step_waits_for_the_lock_of_another_program() {
+        let dir = crate::test_dir::TestDir::new("xpanel-package-locks");
+        let lock = dir.join("lists-lock");
+        std::fs::write(&lock, "").unwrap();
+        // Holds the lock from another process, as apt-get does, until it is stopped.
+        let hold = || {
+            let script = "import fcntl,sys,time; f=open(sys.argv[1],'a'); fcntl.lockf(f,fcntl.LOCK_EX); print('held',flush=True); time.sleep(30)";
+            let mut child = std::process::Command::new("/usr/bin/python3")
+                .args(["-c", script])
+                .arg(&lock)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = [0; 4];
+            std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut said).unwrap();
+            child
+        };
+        let start = |limit: u64| {
+            let (db, rec) = (db(), Arc::new(RecordingRunner::default()));
+            let locks = PackageLocks {
+                paths: vec![dir.join("missing"), lock.clone()],
+                limit: Duration::from_millis(limit),
+                poll: Duration::from_millis(10),
+            };
+            let runner =
+                HostJobRunner::start_with_locks(db.clone(), rec.clone(), Arc::new(|| false), locks);
+            (db, rec, runner)
+        };
+        let waiting = |pid: u32| {
+            let at = lock.display();
+            format!("Waiting for another package job to end: python3 (process {pid}) holds {at}\n")
+        };
+
+        // It says what it waits for and starts once the lock is free.
+        let mut holder = hold();
+        let (jobs, rec, runner) = start(60_000);
+        let job = runner
+            .submit(plan(vec![step("install")], vec![]), "root")
+            .await
+            .unwrap();
+        let line = waiting(holder.id());
+        while !runner.log_text(&job).contains(&line) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(rec.calls.lock().unwrap().is_empty());
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        let done = settle(&jobs, &job.id).await;
+        assert_eq!(done.status, "succeeded");
+        assert_eq!(
+            done.detail["log"]
+                .as_str()
+                .unwrap()
+                .matches(line.trim_end())
+                .count(),
+            1
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
+
+        // At the limit the job fails with the reason, and a step that changes no package never waits.
+        let mut holder = hold();
+        let (jobs, rec, runner) = start(30);
+        let mut other = plan(vec![step("reload").with_env(&[])], vec![]);
+        other.detail = json!({ "packages": ["zip"] });
+        let other = runner.submit(other, "root").await.unwrap();
+        let job = runner
+            .submit(plan(vec![step("install")], vec![]), "root")
+            .await
+            .unwrap();
+        assert_eq!(settle(&jobs, &other.id).await.status, "succeeded");
+        let failed = settle(&jobs, &job.id).await;
+        assert_eq!(failed.status, "failed");
+        let why = format!(
+            "step install failed: another package job (python3, process {}) still holds the package lock after 10 minutes; start this job again once it ended",
+            holder.id()
+        );
+        assert_eq!(failed.error.as_deref(), Some(why.as_str()));
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
+
+        // Cancelling ends the wait.
+        let (jobs, rec, runner) = start(60_000);
+        let job = runner
+            .submit(plan(vec![step("install")], vec![]), "root")
+            .await
+            .unwrap();
+        while !runner.log_text(&job).contains("Waiting for") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        runner.cancel(&job.id, "root").await.unwrap();
+        assert_eq!(settle(&jobs, &job.id).await.status, "cancelled");
+        assert!(rec.calls.lock().unwrap().is_empty());
+        holder.kill().unwrap();
+        holder.wait().unwrap();
     }
 
     #[tokio::test]

@@ -199,6 +199,10 @@ from `GET /api/jobs/{id}/log`. The agent omits free-form installer output and re
 receives an interrupt and can finish a critical transaction. Check the final job status and
 installed versions before retrying. Cancellation does not undo changes already made.
 
+On Debian and Ubuntu a job's package step first waits up to 10 minutes while another program,
+such as the system's own daily update, holds a package lock. The job log names that program and
+its process. **Cancel** ends the wait; at the limit the job fails before the step starts.
+
 An account's **Perl Modules** change runs `cpanm` as the account in the transient unit
 `xpanel-perl-<user>.service`. systemd removes the unit when it ends, so a failed run never
 stays a failed unit of the host; the page reads the outcome of the latest run from the
