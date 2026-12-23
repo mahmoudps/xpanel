@@ -157,6 +157,9 @@ test('install.sh refuses a live install without a usable panel name before it lo
   const plan = spawnSync('bash', [installer, `--os-release=${file}`, '--dry-run'], { encoding: 'utf8' })
   assert.equal(plan.status, 0, plan.stderr)
   assert.match(plan.stdout, /To install, add --management-hostname=NAME/)
+  const bad = spawnSync('bash', [installer, `--os-release=${file}`, '--dry-run', '--management-hostname=Panel.example.com'], { encoding: 'utf8' })
+  assert.equal(bad.status, 1, 'a dry run passes no name a real install refuses')
+  assert.match(bad.stderr, /The panel needs the name it answers on/)
 })
 
 test('install.sh takes the certificate step with every management option but the name alone', linux, () => {

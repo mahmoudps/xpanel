@@ -1399,6 +1399,13 @@ fi
 # A dry run refuses what the provisioning would, so a plan never passes on an engine it cannot install.
 [[ "$ENGINE" == "apache" && "$APACHE_MPM" == "itk" ]] || die "This provisioner requires Apache itk; no shared-identity fallback is permitted."
 
+# A dry run goes without the name, but tells of one a real install would refuse.
+MANAGEMENT_NAME="$(management_hostname)"
+if [[ -n "$MANAGEMENT_NAME" || "$DRY_RUN" -eq 0 ]]; then
+  [[ ${#MANAGEMENT_NAME} -le 248 && "$MANAGEMENT_NAME" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "The panel needs the name it answers on: add --management-hostname=NAME, in lowercase, such as panel.example.com. Nothing was changed."
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "=== xPanel Pure-Rust Installer Dry-Run ==="
   echo "Rendering only; package availability, services and host permissions are not certified."
@@ -1432,14 +1439,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "--- Management TLS Plan ---"
     "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}"
   fi
-  [[ -n "$(management_hostname)" ]] || echo "To install, add --management-hostname=NAME: the name the panel answers on, such as panel.example.com."
+  [[ -n "$MANAGEMENT_NAME" ]] || echo "To install, add --management-hostname=NAME: the name the panel answers on, such as panel.example.com."
   echo "=== Dry-Run Complete (no host files mutated) ==="
   exit 0
 fi
-
-MANAGEMENT_NAME="$(management_hostname)"
-[[ ${#MANAGEMENT_NAME} -le 248 && "$MANAGEMENT_NAME" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-  || die "The panel needs the name it answers on: add --management-hostname=NAME, in lowercase, such as panel.example.com. Nothing was changed."
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "ERROR: xPanel installer must be run as root (or pass --dry-run)." >&2
