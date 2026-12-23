@@ -103,7 +103,8 @@ mod tests {
         assert!(!pairing.knows(""));
         assert_ne!(pairing.code(), code);
         assert!(pairing.pair(&code).is_none(), "a used code opens nothing");
-        let second = pairing.pair(&pairing.code().to_owned()).unwrap();
+        let next = pairing.code().to_owned();
+        let second = pairing.pair(&next).unwrap();
         assert!(pairing.knows(&token) && pairing.knows(&second) && token != second);
     }
 

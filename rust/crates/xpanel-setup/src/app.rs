@@ -37,6 +37,8 @@ pub struct Release {
     pub source: PathBuf,
     /// The options `xpanel-install.sh` gives `scripts/install.sh`: the archive, its digest and the keys.
     pub inputs: Vec<String>,
+    /// Where the installer keeps the administrator's first password.
+    pub password: PathBuf,
 }
 
 impl Release {
@@ -125,6 +127,8 @@ pub struct Glance {
     pub opened: bool,
     pub running: bool,
     pub installed: bool,
+    /// The name the panel answers on, once it is installed.
+    pub panel: Option<String>,
     pub percent: u8,
     pub error: Option<String>,
 }
@@ -176,6 +180,11 @@ impl App {
                 .as_ref()
                 .is_some_and(|r| r.state == RunState::Running && r.kind != Kind::Plan),
             installed: held.installed,
+            panel: held
+                .choices
+                .as_ref()
+                .filter(|_| held.installed)
+                .map(|c| c.hostname.clone()),
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             percent: held
                 .run
@@ -305,7 +314,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/names", post(names))
         .route("/api/review", post(review))
         .route("/api/runs", post(start))
-        .route("/api/sign-in", post(sign_in))
+        .route("/api/password", post(password))
         .route("/api/events", get(events))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), known));
     Router::new()
@@ -499,25 +508,23 @@ async fn start(State(app): State<Shared>, Json(asked): Json<Start>) -> Result<Re
     Ok(Json(run).into_response())
 }
 
-/// A one-time address that opens xWHM as root, from the panel's own command line.
-async fn sign_in(State(app): State<Shared>) -> Result<Response, Refusal> {
-    let unavailable = |why: String| Refusal(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why);
+/// The administrator's first password, for the page the terminal's code opened. The panel asks for a
+/// new one at the first sign-in.
+async fn password(State(app): State<Shared>) -> Result<Response, Refusal> {
+    let unavailable = || {
+        Refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            String::new(),
+        )
+    };
     if !app.held().installed {
-        return Err(unavailable(String::new()));
+        return Err(unavailable());
     }
-    let out = tokio::process::Command::new("/usr/local/bin/xwhmapi")
-        .args(["login", "create"])
-        .output()
+    let text = tokio::fs::read_to_string(&app.release.password)
         .await
-        .map_err(|e| unavailable(e.to_string()))?;
-    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    match answer["data"]["url"]
-        .as_str()
-        .filter(|url| url.starts_with("https://"))
-    {
-        Some(url) => Ok(Json(json!({ "url": url })).into_response()),
-        None => Err(unavailable(String::new())),
-    }
+        .map_err(|_| unavailable())?;
+    Ok(Json(json!({ "password": text.trim() })).into_response())
 }
 
 async fn events(State(app): State<Shared>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -621,6 +628,7 @@ mod tests {
             )
             .unwrap();
             std::fs::write(source.join("apps/ui/dist/index.html"), "the panel").unwrap();
+            std::fs::write(source.join("password"), "first-one\n").unwrap();
             // Stands in for the installer: prints what it was given, then its stages.
             std::fs::write(
                 source.join("scripts/install.sh"),
@@ -629,6 +637,7 @@ mod tests {
             .unwrap();
             let release = Release {
                 version: "0.1.260".to_owned(),
+                password: source.join("password"),
                 source,
                 inputs: vec!["--key-id=trial".to_owned()],
             };
@@ -733,7 +742,7 @@ mod tests {
                 "{path}"
             );
         }
-        for path in ["/api/names", "/api/review", "/api/runs", "/api/sign-in"] {
+        for path in ["/api/names", "/api/review", "/api/runs", "/api/password"] {
             assert_eq!(
                 page.post(path, json!({})).await.0,
                 StatusCode::UNAUTHORIZED,
@@ -854,11 +863,40 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            page.post("/api/sign-in", json!({})).await.0,
+            page.post("/api/password", json!({})).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(page.post("/api/runs", ask).await.0, StatusCode::OK);
         page.ended().await;
+    }
+
+    #[tokio::test]
+    async fn the_first_password_is_told_once_the_panel_is_installed_and_to_the_opened_page_alone() {
+        let mut page = Page::new();
+        page.open().await;
+        assert_eq!(
+            page.post("/api/password", json!({})).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        page.app.held().installed = true;
+        let (status, headers, answer) = page
+            .send(
+                "POST",
+                "/api/password",
+                Some(json!({})),
+                "https://203.0.113.10:2085",
+            )
+            .await;
+        assert_eq!(
+            (status, &answer["password"]),
+            (StatusCode::OK, &json!("first-one"))
+        );
+        assert_eq!(headers["cache-control"], "no-store");
+        page.cookie = None;
+        assert_eq!(
+            page.post("/api/password", json!({})).await.0,
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]

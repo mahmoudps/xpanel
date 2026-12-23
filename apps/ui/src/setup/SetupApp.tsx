@@ -98,7 +98,9 @@ export function SetupApp() {
   const start = async (kind: RunKind) => {
     if (!choices) return
     setLines([])
-    setRun(await setupApi.start(kind, choices))
+    const started = await setupApi.start(kind, choices)
+    // The run's own news may be here before this answer, and is newer.
+    setRun(held => held?.id === started.id ? held : started)
     if (kind !== 'plan') open(INSTALL)
   }
 

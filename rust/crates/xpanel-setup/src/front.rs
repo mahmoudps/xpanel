@@ -144,6 +144,7 @@ pub async fn follow(args: &[String]) -> Result<(), String> {
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{}", welcome(&status, &paint));
     let _ = writeln!(out, "  {}", said(&status.glance));
+    let mut shown = status.glance.code.clone();
     let interrupted = tokio::signal::ctrl_c();
     tokio::pin!(interrupted);
     loop {
@@ -165,7 +166,8 @@ pub async fn follow(args: &[String]) -> Result<(), String> {
                 if said(&next.glance) != said(&status.glance) {
                     let _ = writeln!(out, "  {}", said(&next.glance));
                 }
-                if next.glance.opened && next.glance.code != status.glance.code {
+                if next.glance.opened && next.glance.code != shown {
+                    shown.clone_from(&next.glance.code);
                     let _ = writeln!(
                         out,
                         "  For another browser or device, use the code {}",
@@ -177,10 +179,7 @@ pub async fn follow(args: &[String]) -> Result<(), String> {
             None if !Path::new(FOLDER).exists() || !active() => {
                 let _ = writeln!(out, "  The setup page is closed.");
                 if status.glance.installed {
-                    let _ = writeln!(
-                        out,
-                        "  xPanel is installed. The administrator is root; the first password is in /root/xpanel-root-password."
-                    );
+                    let _ = writeln!(out, "  {}", said(&status.glance));
                 }
                 return Ok(());
             }
@@ -199,8 +198,11 @@ fn said(glance: &Glance) -> String {
         Glance {
             installed: true,
             error: None,
+            panel: Some(name),
             ..
-        } => "xPanel is installed. Go on in the browser.".to_owned(),
+        } => format!(
+            "xPanel is installed: https://whm.{name}:2087/login, user root, first password in /root/xpanel-root-password."
+        ),
         Glance {
             installed: true, ..
         } => "xPanel is installed; its certificate is still missing. Go on in the browser."
@@ -228,6 +230,7 @@ mod tests {
                 opened: false,
                 running: false,
                 installed: false,
+                panel: None,
                 percent: 0,
                 error: None,
             },
@@ -266,6 +269,9 @@ mod tests {
         glance.error = Some("no route".to_owned());
         assert_eq!(said(&glance), "The install stopped: no route");
         glance.installed = true;
+        glance.panel = Some("panel.example.com".to_owned());
         assert!(said(&glance).contains("certificate is still missing"));
+        glance.error = None;
+        assert!(said(&glance).contains("https://whm.panel.example.com:2087/login, user root"));
     }
 }

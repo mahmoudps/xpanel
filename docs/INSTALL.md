@@ -46,7 +46,7 @@ The steps are:
 2. **Name and certificate**: the panel's name, taken from the server's own name when it has a public one, and whether its three names point here, looked up again until they do. The Let's Encrypt terms are never accepted for you.
 3. **Services** and the PHP version, chosen by the measured memory and system.
 4. **Review**: every choice with a way back, the same install as one command, and an optional trial that runs the installer's dry run and changes nothing.
-5. **Install**: the stages, the share done by finished stages and handled packages, and the installer's own output. `/var/log/xpanel-setup.log` keeps it. At the end the page opens xWHM once, signed in as root; if only the certificate is missing, it asks for it again.
+5. **Install**: the stages, the share done by finished stages and handled packages, and the installer's own output. `/var/log/xpanel-setup.log` keeps it. At the end the page links to xWHM and shows the administrator's first password when asked, which the panel replaces at the first sign-in; if only the certificate is missing, it asks for it again.
 
 A code opens one browser and is then replaced; the terminal shows the next one. The port is opened in a running firewalld or ufw while the page is there and closed after it. The page ends an hour after its last use, 15 minutes after a finished install, or with Ctrl+C in the terminal while nothing is being installed.
 

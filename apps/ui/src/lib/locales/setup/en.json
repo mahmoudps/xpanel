@@ -239,15 +239,18 @@
   },
   "finish": {
     "open": "Open your panel",
-    "openText": "Signs you in to xWHM once, as the administrator. You set your own password there.",
+    "openText": "Sign in to xWHM with the user and password beside. The panel then asks you for a password of your own.",
     "openButton": "Open xWHM",
-    "refused": "The one-time sign-in did not work. Sign in with the password at",
+    "refused": "The password could not be read here. On the server it is in",
     "certificate": "Add the certificate",
     "certificateText": "Point the three names at this server, open port 80, then ask for the certificate.",
     "certificateButton": "Get the certificate",
-    "password": "The administrator's password",
-    "passwordText": "The user is root. The password is kept on the server only. Read it in the terminal, then replace it.",
-    "passwordCommand": "Shows the first password"
+    "password": "First password",
+    "passwordText": "Works until you replace it at your first sign-in.",
+    "user": "User",
+    "show": "Show the password",
+    "copy": "Copy the password",
+    "account": "The administrator's sign-in"
   },
   "log": {
     "title": "Install log",

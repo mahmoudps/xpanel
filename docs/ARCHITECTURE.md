@@ -4,7 +4,7 @@ xPanel has three user surfaces: xPanel for account owners, xWHM for root and res
 
 ## Workspace and process boundaries
 
-The architecture is a single Pure-Rust workspace (`Cargo.toml`, 15 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+The architecture is a single Pure-Rust workspace (`Cargo.toml`, 16 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 
 | Crate / Module | Responsibility |
 |---|---|

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 use std::process::Command;
 
@@ -355,9 +355,7 @@ fn memory_total(meminfo: &str) -> u64 {
 }
 
 fn free_bytes(path: &str) -> u64 {
-    statvfs(path).map_or(0, |fs| {
-        u64::from(fs.blocks_available()) * u64::from(fs.fragment_size())
-    })
+    statvfs(path).map_or(0, |fs| fs.blocks_available() * fs.fragment_size())
 }
 
 /// The type of the filesystem that holds `path`: the longest mount point above it, the last one mounted there.
@@ -430,11 +428,8 @@ fn interface_addresses(wanted: fn(&IpAddr) -> bool) -> Vec<IpAddr> {
         .filter_map(|i| i.address)
         .filter_map(|a| {
             a.as_sockaddr_in()
-                .map(|v4| IpAddr::V4(Ipv4Addr::from(v4.ip())))
-                .or_else(|| {
-                    a.as_sockaddr_in6()
-                        .map(|v6| IpAddr::V6(Ipv6Addr::from(v6.ip())))
-                })
+                .map(|v4| IpAddr::V4(v4.ip()))
+                .or_else(|| a.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip())))
         })
         .filter(wanted)
         .collect();
@@ -596,7 +591,8 @@ pub mod tests {
             port,
             program: program.to_owned(),
         };
-        let changes: [(&str, &str, fn(&mut Facts)); 9] = [
+        type Change = (&'static str, &'static str, fn(&mut Facts));
+        let changes: [Change; 9] = [
             ("system", "unsupported", |f| f.supported = false),
             ("panel", "other", |f| {
                 f.panel = Some(("Plesk".to_owned(), false))

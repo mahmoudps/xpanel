@@ -127,8 +127,8 @@ export const setupApi = {
   names: (hostname: string, signal?: AbortSignal) => call<{ names: NameCheck[] }>('POST', '/api/names', { hostname }, signal),
   review: (choices: Choices) => call<PlanFacts>('POST', '/api/review', choices),
   start: (kind: RunKind, choices: Choices) => call<Run>('POST', '/api/runs', { kind, choices }),
-  /** A one-time address that opens xWHM signed in as root. */
-  signIn: () => call<{ url: string }>('POST', '/api/sign-in', {}),
+  /** The administrator's first password, which the panel asks to replace at the first sign-in. */
+  password: () => call<{ password: string }>('POST', '/api/password', {}),
 }
 
 /** Follows the run and its log; the browser reconnects by itself and goes on after the last line it holds. */

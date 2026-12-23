@@ -1,9 +1,8 @@
-import { BadgeCheck, Boxes, ExternalLink, FileKey2, HardDriveDownload, PackageCheck, PartyPopper, RotateCcw, Settings2, ShieldCheck, ShieldAlert, TriangleAlert, Wrench, type LucideIcon } from 'lucide-react'
+import { BadgeCheck, Boxes, Check, Copy, ExternalLink, Eye, FileKey2, HardDriveDownload, PackageCheck, PartyPopper, RotateCcw, Settings2, ShieldCheck, ShieldAlert, TriangleAlert, Wrench, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Bdi } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
 import { Card } from '../components/Card.tsx'
-import { CodeBlock } from '../components/CodeBlock.tsx'
 import { formatDuration, formatNumber, formatPercent } from '../lib/formatters.ts'
 import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { setupApi, type Choices, type LogLine, type Run, type RunKind, type StageId, type StageState } from './api.ts'
@@ -38,8 +37,6 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
   const outcome = running ? 'running' : run.state === 'succeeded' ? 'done' : run.certificateMissing ? 'certificate' : 'failed'
   const Icon = outcome === 'done' ? PartyPopper : outcome === 'running' ? (stage ? ICONS[stage.id] : Wrench) : outcome === 'certificate' ? ShieldAlert : TriangleAlert
   const tone = { running: 'bg-accent-soft text-accent', done: 'bg-ok-soft text-ok', certificate: 'bg-warn-soft text-warn', failed: 'bg-bad-soft text-bad' }[outcome]
-  const [opening, setOpening] = useState(false)
-  const [refused, setRefused] = useState(false)
   const [busy, setBusy] = useState(false)
   const again = (kind: RunKind) => { setBusy(true); void onAgain(kind).catch(() => undefined).finally(() => setBusy(false)) }
   const whm = `https://whm.${choices.hostname}:2087/login`
@@ -99,11 +96,8 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
               {outcome === 'done' && choices.certificate ? (
                 <>
                   <p className="text-[14px] leading-(--ds-lh-14) text-text-2">{t('setup.finish.openText')}</p>
-                  <Button variant="primary" size="lg" loading={opening} trailingIcon={<ExternalLink className="size-4" />} onClick={() => {
-                    setOpening(true)
-                    setupApi.signIn().then(answer => location.assign(answer.url), () => { setRefused(true); setOpening(false) })
-                  }}>{t('setup.finish.openButton')}</Button>
-                  {refused && <p role="alert" className="text-[14px] leading-(--ds-lh-14) text-warn">{t('setup.finish.refused')} <a className="underline underline-offset-4" href={whm}><Bdi>{whm}</Bdi></a></p>}
+                  <a className="ds-btn ds-btn--primary ds-btn--lg" href={whm}>{t('setup.finish.openButton')}<ExternalLink className="size-4 shrink-0" aria-hidden="true" /></a>
+                  <p className="text-[13px] leading-(--ds-lh-13) text-muted wrap-anywhere"><Bdi>{whm}</Bdi></p>
                 </>
               ) : (
                 <>
@@ -113,15 +107,40 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
               )}
             </section>
             <section aria-labelledby="setup-password" className="min-w-0 space-y-4 lg:border-s lg:border-line lg:ps-6">
-              <h3 id="setup-password" className="flex items-center gap-2 text-[16px] leading-(--ds-lh-16) font-semibold"><FileKey2 className="size-5 text-accent" aria-hidden="true" />{t('setup.finish.password')}</h3>
+              <h3 id="setup-password" className="flex items-center gap-2 text-[16px] leading-(--ds-lh-16) font-semibold"><FileKey2 className="size-5 text-accent" aria-hidden="true" />{t('setup.finish.account')}</h3>
               <p className="text-[14px] leading-(--ds-lh-14) text-text-2">{t('setup.finish.passwordText')}</p>
-              <CodeBlock title={t('setup.finish.passwordCommand')} language="bash" code="cat /root/xpanel-root-password" />
+              <FirstPassword />
             </section>
           </div>
         </Card>
       )}
 
       <Terminal lines={lines} className={running || outcome === 'failed' ? 'h-[26rem]' : 'h-80'} />
+    </div>
+  )
+}
+
+/** The user and the first password, shown only when asked for: the page may be open on a shared screen. */
+function FirstPassword() {
+  const { t } = useI18n()
+  const [password, setPassword] = useState<string | null>(null)
+  const [state, setState] = useState<'idle' | 'asking' | 'copied' | 'refused'>('idle')
+  const show = () => {
+    setState('asking')
+    setupApi.password().then(answer => { setPassword(answer.password); setState('idle') }, () => setState('refused'))
+  }
+  return (
+    <div className="space-y-4">
+      <dl className="grid gap-4 rounded-control border border-line bg-subtle p-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-8">
+        <div className="space-y-2"><dt className="text-[12px] leading-(--ds-lh-12) font-medium text-muted">{t('setup.finish.user')}</dt><dd className="font-mono text-[14px] leading-(--ds-lh-14) font-medium"><Bdi>root</Bdi></dd></div>
+        <div className="min-w-0 space-y-2"><dt className="text-[12px] leading-(--ds-lh-12) font-medium text-muted">{t('setup.finish.password')}</dt><dd className="font-mono text-[14px] leading-(--ds-lh-14) font-medium wrap-anywhere"><Bdi>{password ?? '••••••••••••'}</Bdi></dd></div>
+      </dl>
+      <div className="flex flex-wrap gap-3">
+        {password === null
+          ? <Button loading={state === 'asking'} onClick={show} leadingIcon={<Eye className="size-4" />}>{t('setup.finish.show')}</Button>
+          : <Button onClick={() => { void navigator.clipboard.writeText(password).then(() => setState('copied'), () => undefined) }} leadingIcon={state === 'copied' ? <Check className="size-4 text-ok" /> : <Copy className="size-4" />}>{t(state === 'copied' ? 'setup.log.copied' : 'setup.finish.copy')}</Button>}
+      </div>
+      {state === 'refused' && <p role="alert" className="text-[14px] leading-(--ds-lh-14) text-warn">{t('setup.finish.refused')} <Bdi className="font-mono">/root/xpanel-root-password</Bdi></p>}
     </div>
   )
 }

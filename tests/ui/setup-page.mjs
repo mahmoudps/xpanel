@@ -25,7 +25,7 @@ const survey = {
 }
 const STAGES = ['prepare', 'packages', 'programs', 'services', 'certificate']
 const runOf = (kind, over = {}) => ({
-  id: 1, kind, state: 'running', startedAt: 0, seconds: 20, percent: 47, packages: { done: 100, total: 210 }, error: null, certificateMissing: false,
+  id: { plan: 1, install: 2, certificate: 3 }[kind], kind, state: 'running', startedAt: 0, seconds: 20, percent: 47, packages: { done: 100, total: 210 }, error: null, certificateMissing: false,
   stages: STAGES.map((id, at) => ({ id, state: at === 0 ? 'done' : at === 1 ? 'running' : 'waiting', seconds: at === 0 ? 4 : null })), ...over,
 })
 const ended = STAGES.map(id => ({ id, state: 'done', seconds: 5 }))
@@ -47,7 +47,7 @@ async function service() {
     if (pathname === '/api/names') return json(200, { names: ['', 'whm.', 'mail.'].map(prefix => ({ name: prefix + body.hostname, state: state.names, addresses: state.names === 'elsewhere' ? ['198.51.100.7'] : [] })) })
     if (pathname === '/api/review') return json(200, { command: 'curl -fsSL https://example.invalid/xpanel-install.sh | sudo bash' })
     if (pathname === '/api/runs') return json(200, runOf(body.kind))
-    if (pathname === '/api/sign-in') return json(503, { code: 'unavailable', message: '' })
+    if (pathname === '/api/password') return json(200, { password: 'first-one' })
     if (pathname === '/api/events') {
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.write(':\n\n')
@@ -63,7 +63,10 @@ async function service() {
   return {
     state,
     address: `http://127.0.0.1:${server.address().port}`,
-    say: (event, data) => state.streams.forEach(stream => stream.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+    say: async (event, data) => {
+      await expect.poll(() => state.streams.size).toBeGreaterThan(0)
+      state.streams.forEach(stream => stream.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+    },
     last: path => state.asked.filter(call => call.path === path).at(-1)?.body,
     close: () => { state.streams.forEach(stream => stream.end()); server.close() },
   }
@@ -131,23 +134,27 @@ try {
       assert.equal(setup.last('/api/runs'), undefined, 'nothing runs before the review')
       await page.getByRole('button', { name: name('review.try') }).click()
       await expect.poll(() => setup.last('/api/runs')?.kind).toBe('plan')
-      setup.say('run', runOf('plan', { state: 'succeeded', percent: 100, stages: ended }))
+      await setup.say('run', runOf('plan', { state: 'succeeded', percent: 100, stages: ended }))
       await expect(page.getByText(name('review.trial.succeeded'))).toBeVisible()
       await sound('trial')
       await page.getByRole('button', { name: name('review.install') }).click()
       await expect.poll(() => setup.last('/api/runs')).toEqual({ kind: 'install', choices: { ...suggested, acceptTerms: true } })
 
       await expect(page.getByRole('heading', { name: name('stages.packages.now') })).toBeVisible()
-      setup.say('lines', [{ n: 1, text: '[2/6] Installing packages' }, { n: 2, text: 'Unpacking nginx' }])
-      setup.say('lines', [{ n: 2, text: 'Unpacking nginx' }, { n: 3, text: 'WARNING: a long line that a narrow screen has to wrap instead of cutting it off at the end' }])
+      await setup.say('lines', [{ n: 1, text: '[2/6] Installing packages' }, { n: 2, text: 'Unpacking nginx' }])
+      await setup.say('lines', [{ n: 2, text: 'Unpacking nginx' }, { n: 3, text: 'WARNING: a long line that a narrow screen has to wrap instead of cutting it off at the end' }])
       await expect(page.getByRole('log')).toContainText('WARNING')
       await expect(page.getByText('Unpacking nginx')).toHaveCount(1)
       await sound('install')
-      setup.say('run', runOf('install', { state: 'succeeded', percent: 100, stages: ended }))
+      await setup.say('run', runOf('install', { state: 'succeeded', percent: 100, stages: ended }))
       await expect(page.getByRole('heading', { name: name('install.finished') })).toBeVisible()
       await sound('finish')
-      await page.getByRole('button', { name: name('finish.openButton') }).click()
-      await expect(page.getByRole('link', { name: 'https://whm.panel.example.com:2087/login' })).toBeVisible()
+      await expect(page.getByRole('link', { name: name('finish.openButton') })).toHaveAttribute('href', 'https://whm.panel.example.com:2087/login')
+      // The first password is on the page only once it is asked for.
+      await expect(page.getByText('first-one')).toHaveCount(0)
+      await page.getByRole('button', { name: name('finish.show') }).click()
+      await expect(page.getByText('first-one')).toBeVisible()
+      await sound('password')
     })
   }
 
@@ -173,12 +180,12 @@ try {
     setup.state.overview = { survey, choices: { ...suggested, acceptTerms: true }, run: runOf('install') }
     await open()
     await expect(page.getByText('100 of 210 packages handled.')).toBeVisible()
-    setup.say('run', runOf('install', { state: 'failed', error: 'E: Failed to fetch', stages: STAGES.map((id, at) => ({ id, state: at ? at === 1 ? 'failed' : 'waiting' : 'done', seconds: at > 1 ? null : 5 })) }))
+    await setup.say('run', runOf('install', { state: 'failed', error: 'E: Failed to fetch', stages: STAGES.map((id, at) => ({ id, state: at ? at === 1 ? 'failed' : 'waiting' : 'done', seconds: at > 1 ? null : 5 })) }))
     await expect(page.getByText('E: Failed to fetch')).toBeVisible()
     await sound('failure')
     await page.getByRole('button', { name: name('install.again') }).click()
     await expect.poll(() => setup.last('/api/runs')?.kind).toBe('install')
-    setup.say('run', runOf('install', { state: 'failed', certificateMissing: true, percent: 95, error: 'DNS problem: NXDOMAIN', stages: STAGES.map((id, at) => ({ id, state: at === 4 ? 'failed' : 'done', seconds: 5 })) }))
+    await setup.say('run', runOf('install', { state: 'failed', certificateMissing: true, percent: 95, error: 'DNS problem: NXDOMAIN', stages: STAGES.map((id, at) => ({ id, state: at === 4 ? 'failed' : 'done', seconds: 5 })) }))
     await expect(page.getByRole('heading', { name: name('install.certificate') })).toBeVisible()
     await sound('missing certificate')
     await page.getByRole('button', { name: name('finish.certificateButton') }).click()

@@ -72,6 +72,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             version: version.ok_or(USAGE)?,
             source,
             inputs: inputs.iter().skip(1).cloned().collect(),
+            password: PathBuf::from("/root/xpanel-root-password"),
         },
         port,
     })
