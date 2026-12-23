@@ -200,7 +200,14 @@ if [[ ! -f "$OS_RELEASE_FILE" ]]; then
   exit 1
 fi
 
-if ((${#MANAGEMENT_TLS_ARGS[@]})); then
+# The panel answers on its management name, so a live install needs it. The name may stand alone: it gives the API
+# its three origins, and the certificate follows later with xpanel-ctl tls apply. Any other management option asks
+# for all four.
+management_tls_planned() {
+  ((${#MANAGEMENT_TLS_ARGS[@]})) && [[ ${#MANAGEMENT_TLS_ARGS[@]} -gt 1 || "${MANAGEMENT_TLS_ARGS[0]}" != --management-hostname=* ]]
+}
+
+if management_tls_planned; then
   if resolve_ctl_bin; then
     "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
   fi
@@ -952,11 +959,11 @@ EOF
 }
 
 # The three public origins follow the management names (xpanel-ctl tls): <hostname>, whm.<hostname> and
-# mail.<hostname> on 2083, 2087 and 2096. Without --management-hostname they stay empty for the operator to set.
+# mail.<hostname> on 2083, 2087 and 2096. Only a dry run goes without --management-hostname; it shows them empty.
 management_hostname() {
   local arg
   for arg in "${MANAGEMENT_TLS_ARGS[@]}"; do
-    [[ "$arg" == --management-hostname=* ]] && { printf '%s' "${arg#*=}"; return; }
+    if [[ "$arg" == --management-hostname=* ]]; then printf '%s' "${arg#*=}"; return; fi
   done
 }
 
@@ -1402,13 +1409,18 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   render_api_service
   render_lifecycle_service
   render_lifecycle_socket
-  if ((${#MANAGEMENT_TLS_ARGS[@]})) && resolve_ctl_bin; then
+  if management_tls_planned && resolve_ctl_bin; then
     echo "--- Management TLS Plan ---"
     "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}"
   fi
+  [[ -n "$(management_hostname)" ]] || echo "To install, add --management-hostname=NAME: the name the panel answers on, such as panel.example.com."
   echo "=== Dry-Run Complete (no host files mutated) ==="
   exit 0
 fi
+
+MANAGEMENT_NAME="$(management_hostname)"
+[[ ${#MANAGEMENT_NAME} -le 248 && "$MANAGEMENT_NAME" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+  || die "The panel needs the name it answers on: add --management-hostname=NAME, in lowercase, such as panel.example.com. Nothing was changed."
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "ERROR: xPanel installer must be run as root (or pass --dry-run)." >&2
@@ -1702,7 +1714,7 @@ if [[ ! -s "$ROOT_PASSWORD_FILE" ]]; then
   (umask 077 && head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | head -c 28 > "$ROOT_PASSWORD_FILE")
 fi
 install -o xpanel -g xpanel -m 0600 "$ROOT_PASSWORD_FILE" /var/lib/xpanel/root-password.request
-if ((${#MANAGEMENT_TLS_ARGS[@]})); then
+if management_tls_planned; then
   "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
 fi
 systemctl enable xpanel.slice xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
@@ -1710,10 +1722,14 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" && -n "$KEY_ID" ]]; then
   "$CTL_BIN" install --apply --yes \
     --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
     --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
-  if ((${#MANAGEMENT_TLS_ARGS[@]})); then
-    systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+  systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+  if management_tls_planned; then
     "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
   fi
 fi
 echo "xPanel pure-Rust provisioning completed."
-echo "Sign in to xWHM as root with the password in $ROOT_PASSWORD_FILE, then set a new one."
+if ! management_tls_planned; then
+  echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. Point $MANAGEMENT_NAME, whm.$MANAGEMENT_NAME and mail.$MANAGEMENT_NAME at this server, then run:"
+  echo "  xpanel-ctl tls apply --management-hostname=$MANAGEMENT_NAME --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+fi
+echo "Sign in at https://whm.$MANAGEMENT_NAME:2087/login as root with the password in $ROOT_PASSWORD_FILE, then set a new one."

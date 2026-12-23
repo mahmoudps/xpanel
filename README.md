@@ -119,9 +119,9 @@ Run as root on a fresh server dedicated to xPanel, after its DNS names point at 
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
 ```
 
-Drop `--dry-run` to install, and add options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb`, `--php=8.3` and the management certificate options; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.
+Replace `--dry-run` with `--management-hostname=NAME` to install: the panel needs the name it answers on. Add the management certificate options so it opens in the browser at once, and options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb` and `--php=8.3`; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.
 
-`xpanel-install.sh` downloads one release, checks its SHA-256 and the publisher's Ed25519 signature against the keys pinned in the script, and only then runs that release's `scripts/install.sh`. **No public release exists yet**, so the command works once the publisher publishes one.
+`xpanel-install.sh` downloads one release, checks its SHA-256 and the publisher's Ed25519 signature against the keys pinned in the script, and only then runs that release's `scripts/install.sh`. The [releases page](https://github.com/mahmoudps/xpanel/releases) lists what is published.
 
 [docs/INSTALL.md](docs/INSTALL.md) is the complete guide: host requirements, DNS, firewall ports, the management TLS step, the download-verify-run form, and the same installation by hand from release files you hold. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel can also be converted with `scripts/convert-server.sh`: [docs/CONVERT.md](docs/CONVERT.md).
 

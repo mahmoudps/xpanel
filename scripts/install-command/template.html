@@ -129,19 +129,19 @@ footer p { margin: 0; max-inline-size: 72ch; }
         </div>
       </fieldset>
       <fieldset>
-        <legend data-i18n="tls.legend">Management certificate</legend>
+        <legend data-i18n="tls.legend">Panel name and certificate</legend>
+        <div class="field">
+          <label for="hostname" data-i18n="tls.hostname">Management host name</label>
+          <input type="text" id="hostname" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="hostname-hint hostname-error">
+          <p class="hint" id="hostname-hint" data-i18n="tls.hostnameHint" data-example="panel.example.com" data-whm="whm.panel.example.com" data-mail="mail.panel.example.com">Such as panel.example.com.</p>
+          <p class="error" id="hostname-error" data-i18n="errors.hostname" data-example="panel.example.com" hidden>Enter a host name.</p>
+        </div>
         <div class="choice">
           <input type="checkbox" id="tls" aria-describedby="tls-hint">
           <label for="tls" data-i18n="tls.enable">Get a Let's Encrypt certificate for the panel</label>
           <p class="hint" id="tls-hint" data-i18n="tls.enableHint">Point the three management names at the server first.</p>
         </div>
         <div class="grid grid-2" id="tls-fields" hidden>
-          <div class="field">
-            <label for="hostname" data-i18n="tls.hostname">Management host name</label>
-            <input type="text" id="hostname" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="hostname-hint hostname-error">
-            <p class="hint" id="hostname-hint" data-i18n="tls.hostnameHint" data-example="panel.example.com" data-whm="whm.panel.example.com" data-mail="mail.panel.example.com">Such as panel.example.com.</p>
-            <p class="error" id="hostname-error" data-i18n="errors.hostname" data-example="panel.example.com" hidden>Enter a host name.</p>
-          </div>
           <div class="field">
             <label for="addresses" data-i18n="tls.addresses">Management addresses</label>
             <input type="text" id="addresses" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="addresses-hint addresses-error">

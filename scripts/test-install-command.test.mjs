@@ -51,16 +51,19 @@ test('the generator builds every option it offers, and reads back what it prints
   assert.throws(() => choicesFromArgs(model, ['--kernel-snapshot=20260101T000000Z']), /not an option of the install command/)
 })
 
-test('the default command is the shortest one, from the latest release', () => {
-  const built = buildCommand(model, defaultChoices(model))
-  assert.equal(built.oneLine, 'curl --proto \'=https\' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash')
+test('the shortest command installs the latest release under the panel name', () => {
+  assert.deepEqual(buildCommand(model, defaultChoices(model)).errors, ['hostname'])
+  const built = buildCommand(model, { ...defaultChoices(model), hostname: 'panel.example.org' })
+  assert.deepEqual(built.errors, [])
+  assert.equal(built.oneLine, 'curl --proto \'=https\' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --management-hostname=panel.example.org')
   assert.deepEqual(built.steps, [
     'curl --proto \'=https\' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh',
     'curl --proto \'=https\' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS',
     'sha256sum --check --ignore-missing SHA256SUMS',
-    'sudo bash xpanel-install.sh',
+    'sudo bash xpanel-install.sh --management-hostname=panel.example.org',
   ])
   const pinned = buildCommand(model, { ...defaultChoices(model), version: '0.1.214', dryRun: true })
+  assert.deepEqual(pinned.errors, [], 'a dry run changes nothing and goes without the name')
   assert.equal(pinned.oneLine, 'curl --proto \'=https\' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/download/v0.1.214/xpanel-install.sh | sudo bash -s -- --dry-run --version=0.1.214')
 })
 
@@ -77,7 +80,7 @@ test('a value the shell would read as more than one word is refused, never quote
   }
   const missing = buildCommand(model, { ...defaultChoices(model), tls: true, dns: true })
   assert.deepEqual(missing.errors, ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'acceptAcmeTerms'])
-  assert.deepEqual(buildCommand(model, { ...defaultChoices(model), php: '9.0' }).errors, ['php'])
+  assert.deepEqual(buildCommand(model, { ...defaultChoices(model), hostname: 'panel.example.org', php: '9.0' }).errors, ['php'])
 })
 
 test('install.sh installs each PHP version the page offers on the systems the page names', linux, async (t) => {
@@ -126,6 +129,43 @@ test('the options of a built command pass xpanel-install.sh and the dry run of i
   const run = spawnSync('bash', [installer, `--os-release=${join(dir, 'os-release')}`, ...handed], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
   assert.match(run.stdout, /Package List/)
+})
+
+test('the panel name stands alone, and a certificate asks for all four options', () => {
+  const alone = buildCommand(model, { ...defaultChoices(model), hostname: 'panel.example.test' })
+  assert.deepEqual([alone.errors, alone.args], [[], ['--management-hostname=panel.example.test']])
+  assert.deepEqual(choicesFromArgs(model, alone.args), { ...defaultChoices(model), hostname: 'panel.example.test' })
+  assert.deepEqual(buildCommand(model, { ...defaultChoices(model), dryRun: true, hostname: 'Panel.example.org' }).errors, ['hostname'])
+  assert.deepEqual(buildCommand(model, { ...defaultChoices(model), tls: true, hostname: 'panel.example.test' }).errors,
+    ['hostname', 'addresses', 'acmeEmail', 'acceptAcmeTerms'])
+})
+
+test('install.sh refuses a live install without a usable panel name before it looks at the host', { skip: process.platform !== 'linux' || process.getuid() === 0 }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'os-release')
+  writeFileSync(file, 'ID=ubuntu\nVERSION_ID="24.04"\n')
+  const run = (...args) => spawnSync('bash', [installer, `--os-release=${file}`, '--new-install', ...args], { encoding: 'utf8' })
+  for (const args of [[], ['--management-hostname='], ['--management-hostname=panel'], ['--management-hostname=Panel.example.com'], ['--management-hostname=panel.example.com;id'], ['--management-hostname=192.0.2.10']]) {
+    const refused = run(...args)
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /The panel needs the name it answers on: add --management-hostname=NAME/, args.join(' '))
+  }
+  // With a name it goes on, to the next check: the root user.
+  assert.match(run('--management-hostname=panel.example.test').stderr, /must be run as root/)
+  const plan = spawnSync('bash', [installer, `--os-release=${file}`, '--dry-run'], { encoding: 'utf8' })
+  assert.equal(plan.status, 0, plan.stderr)
+  assert.match(plan.stdout, /To install, add --management-hostname=NAME/)
+})
+
+test('install.sh takes the certificate step with every management option but the name alone', linux, () => {
+  const planned = readFileSync(installer, 'utf8').match(/^management_tls_planned\(\) \{\n[\s\S]*?^\}/m)?.[0]
+  assert.ok(planned, 'management_tls_planned is missing from install.sh')
+  const status = (...args) => spawnSync('bash', ['-c', `${planned}\nMANAGEMENT_TLS_ARGS=("$@"); management_tls_planned`, 'bash', ...args]).status
+  assert.equal(status(), 1)
+  assert.equal(status('--management-hostname=panel.example.com'), 1)
+  assert.equal(status('--accept-acme-terms'), 0)
+  assert.equal(status('--management-hostname=panel.example.com', '--accept-acme-terms'), 0)
 })
 
 test('the page is the one the generator writes', () => {

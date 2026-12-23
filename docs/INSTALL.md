@@ -2,7 +2,7 @@
 
 This guide describes the Pure-Rust installer contract of this source revision: `scripts/install.sh` and `rust/bin/xpanel-ctl` (`rust/crates/xpanel-lifecycle`).
 
-> **No public release exists yet.** The command below works once the publisher publishes a signed GitHub release. The installer requires **zero** Node.js, pnpm, or C compiler on target production hosts. xPanel is prelaunch: install it only on a fresh server dedicated to it. See [status](STATUS.md).
+> The [releases page](https://github.com/mahmoudps/xpanel/releases) lists the signed releases the command below installs. The installer requires **zero** Node.js, pnpm, or C compiler on target production hosts. xPanel is prelaunch: install it only on a fresh server dedicated to it. See [status](STATUS.md).
 
 ## Quick install
 
@@ -12,7 +12,7 @@ Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
 ```
 
-Drop `--dry-run` to install. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
+Replace `--dry-run` with `--management-hostname=NAME` to install, and add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
 
 `xpanel-install.sh` stops at the first problem. It:
 
@@ -191,7 +191,8 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
 | `--with-modsecurity` | ModSecurity for nginx, with the OWASP Core Rule Set on Debian and Ubuntu. On Enterprise Linux add a rule set under xWHM → Security → Web application firewall. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` and `modsecurity-crs` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. |
-| `--management-hostname`, `--management-address`, `--acme-email`, `--accept-acme-terms` | The management TLS step: a Let's Encrypt certificate for the three management names and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
+| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the four options of the next row |
+| `--management-hostname`, `--management-address`, `--acme-email`, `--accept-acme-terms` | The management TLS step, all four together: a Let's Encrypt certificate for the three management names and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
 
 The installer runs in numbered phases and records each one in `/var/lib/xpanel/install-journal.json.log`. It:
 
@@ -208,10 +209,11 @@ If the run stops after the release was prepared, resume it with `--resume-prepar
 
 ## 6. First start
 
-1. Start the socket-activated coordinator and daemons (if not already started by the installer):
+1. The installer started the services. If you installed with the name alone, point the three names at the server, then get the certificate:
 
    ```sh
-   systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+   xpanel-ctl tls apply --management-hostname=panel.example.com --management-address=<public address> \
+     --acme-email=hostmaster@example.com --accept-acme-terms
    ```
 
 2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request.

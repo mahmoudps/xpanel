@@ -70,7 +70,8 @@ function update() {
   for (const id of [...TEXTS, 'acceptAcmeTerms']) {
     const invalid = errors.includes(id)
     byId(id).setAttribute('aria-invalid', String(invalid))
-    byId(`${id}-error`).hidden = !invalid
+    // A name nobody typed yet is missing, not wrong: the line under the title says what to fill in.
+    byId(`${id}-error`).hidden = !invalid || (id === 'hostname' && !choices.hostname)
   }
   byId('invalid').hidden = errors.length === 0
   byId('one-line').textContent = errors.length ? '' : oneLine

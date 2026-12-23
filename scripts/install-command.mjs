@@ -98,12 +98,13 @@ export function defaultChoices(model) {
  * of the fields that hold an invalid value. Self-contained, because the page carries its source.
  */
 export function buildCommand(model, choices) {
-  // The management hostname and addresses follow `xpanel-ctl tls plan`: lowercase labels, at most
-  // 248 characters, no reserved suffix, and 1 to 4 distinct public addresses.
+  // The management hostname follows install.sh: lowercase labels, at most 248 characters. A certificate
+  // follows `xpanel-ctl tls plan`: also no reserved suffix, and 1 to 4 distinct public addresses.
   const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
   const reserved = ['.invalid', '.localhost', '.local', '.test', '.example']
-  const publicHostname = (value) => value.length <= 248 && value.includes('.') && !address(value) &&
-    value.split('.').every((part) => label.test(part)) && !reserved.some((suffix) => value.endsWith(suffix))
+  const hostname = (value) => value.length <= 248 && value.includes('.') && !address(value) &&
+    value.split('.').every((part) => label.test(part))
+  const publicHostname = (value) => hostname(value) && !reserved.some((suffix) => value.endsWith(suffix))
   const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
   const ipv6 = (value) => {
     if (!value.includes(':') || value.includes('%')) return null
@@ -155,10 +156,12 @@ export function buildCommand(model, choices) {
   if (choices.ftp) args.push('--with-ftp')
   if (choices.mariadb) args.push('--with-mariadb')
   if (choices.modsecurity) args.push('--with-modsecurity')
+  // An install needs the name the panel answers on; a plan that changes nothing goes without it.
+  const name = choices.hostname.trim()
+  if ((choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
+  else if (name || choices.tls || !args.includes('--dry-run')) errors.push('hostname')
   if (choices.tls) {
     const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
-    if (publicHostname(choices.hostname.trim())) args.push(`--management-hostname=${choices.hostname.trim()}`)
-    else errors.push('hostname')
     if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&
       addresses.every(publicAddress)) args.push(...addresses.map((a) => `--management-address=${a}`))
     else errors.push('addresses')
@@ -212,7 +215,7 @@ export function choicesFromArgs(model, args) {
       case '--with-ftp': choices.ftp = true; break
       case '--with-mariadb': choices.mariadb = true; break
       case '--with-modsecurity': choices.modsecurity = true; break
-      case '--management-hostname=': choices.tls = true; choices.hostname = value; break
+      case '--management-hostname=': choices.hostname = value; break
       case '--management-address=': choices.tls = true; addresses.push(value); break
       case '--acme-email=': choices.tls = true; choices.acmeEmail = value; break
       case '--accept-acme-terms': choices.tls = true; choices.acceptAcmeTerms = true; break

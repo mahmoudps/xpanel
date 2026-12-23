@@ -36,11 +36,11 @@
     "dnsAddressHint": "An address assigned to this server, such as {example}."
   },
   "tls": {
-    "legend": "Management certificate",
+    "legend": "Panel name and certificate",
     "enable": "Get a Let's Encrypt certificate for the panel",
-    "enableHint": "Point the three management names at this server first.",
+    "enableHint": "Point the three management names at this server first. Without this, the panel opens in the browser only after you add the certificate later.",
     "hostname": "Management host name",
-    "hostnameHint": "Such as {example}. xWHM and xMail then answer at {whm} and {mail}.",
+    "hostnameHint": "The panel needs this name to install, such as {example}. xWHM and xMail then answer at {whm} and {mail}.",
     "addresses": "Management addresses",
     "addressesHint": "The server's public addresses, separated by spaces.",
     "email": "Certificate contact email",
@@ -55,7 +55,7 @@
   },
   "output": {
     "title": "Install command",
-    "invalid": "Correct the marked fields to get the command.",
+    "invalid": "Fill in or correct the marked fields to get the command.",
     "oneLineTitle": "One-line command",
     "oneLineHint": "Run it on the server as root, or as a user with sudo.",
     "stepsTitle": "Download, verify, then run",
