@@ -926,7 +926,8 @@ export async function runBrowserGates({
           // Chromium rounds text on a half-pixel row up in one full-page capture and down in the
           // next, with the page unchanged. A real difference is in every capture.
           for (let capture = 0; capture < 5; capture++) {
-            const shot = baselinesDir || outputDir ? await page.screenshot({ fullPage: true }) : null
+            // Every motion at its end: a group of tools still opening is a pixel off, and as a reference it refuses every later picture.
+            const shot = baselinesDir || outputDir ? await page.screenshot({ fullPage: true, animations: 'disabled' }) : null
             if (outputDir) writeFileSync(resolve(outputDir, 'screenshots', fileName), shot)
             visualResult = evaluateVisualBaseline({
               baselinePath: baselinesDir ? resolve(baselinesDir, fileName) : null,
