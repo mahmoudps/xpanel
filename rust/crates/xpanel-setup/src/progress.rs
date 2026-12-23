@@ -168,10 +168,13 @@ impl Run {
             if self.announced > 0 {
                 self.steps += 1;
             }
-        } else if let Some((done, total)) = dnf_step(text) {
-            // dnf counts its own steps and prints the total beside each.
+        } else if let Some((done, total)) = dnf_fetched(text) {
+            // dnf counts for itself: a third of a transaction is fetching, the rest installing.
             self.announced = self.announced.max(total);
-            self.steps = self.steps.max(done * 3);
+            self.steps = self.steps.max(done);
+        } else if let Some((done, total)) = dnf_step(text) {
+            self.announced = self.announced.max(total);
+            self.steps = self.steps.max(total + done * 2);
         }
         if let Some(rank) = explains(text)
             && self.reason.as_ref().is_none_or(|(held, _)| rank >= *held)
@@ -247,6 +250,13 @@ fn newly_installed(text: &str) -> Option<u32> {
     let (before, after) = text.split_once(" upgraded, ")?;
     let (new, _) = after.split_once(" newly installed")?;
     Some(before.trim().parse::<u32>().ok()? + new.trim().parse::<u32>().ok()?)
+}
+
+/// `(12/340): nginx-1.28.0-1.el10.x86_64.rpm      2.1 MB/s | 1.1 MB     00:00`.
+fn dnf_fetched(text: &str) -> Option<(u32, u32)> {
+    let (count, _) = text.strip_prefix('(')?.split_once("): ")?;
+    let (done, total) = count.split_once('/')?;
+    Some((done.parse().ok()?, total.parse().ok()?))
 }
 
 /// `  Installing       : nginx-1.28.0-1.el10.x86_64      12/340`.
@@ -419,16 +429,22 @@ mod tests {
             &mut run,
             &[
                 "[2/6] Installing",
-                "  Installing       : nginx-1.28.0-1.el10.x86_64      150/300",
+                "(150/300): nginx-1.28.0-1.el10.x86_64.rpm      2.1 MB/s | 1.1 MB     00:00",
             ],
+        );
+        let fetched = run.percent;
+        assert!((22.0..25.0).contains(&fetched), "{fetched}");
+        feed(
+            &mut run,
+            &["  Installing       : nginx-1.28.0-1.el10.x86_64      150/300"],
         );
         assert_eq!(
             run.packages,
             Some(Packages {
-                done: 150,
+                done: 200,
                 total: 300
             })
         );
-        assert!(run.percent > 40.0);
+        assert!(run.percent > fetched + 30.0);
     }
 }
