@@ -647,9 +647,12 @@ fn the_detector_maps_the_live_read_of_a_cpanel_account() {
 
 #[test]
 fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
+    // The home belongs to whoever runs the test, so the login's ids are ones no such user has.
+    let passwd = PASSWD.replace(":1001:1001:", ":40917:40917:");
+    assert_ne!(passwd, PASSWD);
     let records = [
         Item::Dir("./"),
-        Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+        Item::File("./pam/passwd", b"bob:x:40917:40917::/home/bob:/bin/bash\n"),
         Item::File("./hestia/user.conf", b"NAME='Bob'\nPACKAGE='default'\nCONTACT='bob@bob.example'\nSUSPENDED='no'\nWEB_DOMAINS='3'\nDISK_QUOTA='2048'\n"),
         Item::File("./web/bob.example/hestia/web.conf", b"DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example' CUSTOM_DOCROOT='' BACKEND='PHP-8_2' SUSPENDED='no'\n"),
         Item::File("./mail/bob.example/hestia/mail.conf", b"DOMAIN='bob.example' DKIM='no' CATCHALL=''\n"),
@@ -667,7 +670,7 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     stream.push(Item::File("./db/bob_wp/bob_wp.mysql.sql.gz", &dump));
     stream.extend(home.iter().zip(&paths).map(|((_, b), p)| Item::File(p, b)));
     let mut server = Server::new();
-    server.file("/etc/passwd", PASSWD.as_bytes());
+    server.file("/etc/passwd", passwd.as_bytes());
     for (rel, bytes) in home {
         server.file(&format!("/home/bob/{rel}"), bytes);
     }
@@ -724,8 +727,8 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     );
     // HestiaCP's home is root's: the account's ids are its login's, and the home's owner is
     // another owner, whose entries stay theirs.
-    assert_eq!(adopt["owners"]["uid"], 1001);
-    assert_eq!(adopt["owners"]["gid"], 1001);
+    assert_eq!(adopt["owners"]["uid"], 40917);
+    assert_eq!(adopt["owners"]["gid"], 40917);
     assert!(!adopt["owners"]["others"].as_array().unwrap().is_empty());
     // The stream script's scratch folder goes with the read.
     let folder = server.path(Path::new(READER));
