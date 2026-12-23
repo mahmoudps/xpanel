@@ -3776,6 +3776,9 @@ const PURE_FTPD_PUREDB_LINK: &str = "/etc/pure-ftpd/auth/50pure";
 const PURE_FTPD_TLS_KEY: &str = xpanel_os::web::DEFAULT_TLS_KEY;
 const PURE_FTPD_TLS_CERT: &str = xpanel_os::web::DEFAULT_TLS_CERT;
 
+/// Builds pure-ftpd's sign-in database from its password file.
+const PURE_PW: &str = "/usr/bin/pure-pw";
+
 /// pure-ftpd's built-in certificate path, one file with the key and then the chain. Debian's
 /// wrapper has no option to name another.
 pub fn pure_ftpd_tls_pem(family: OsFamily) -> &'static str {
@@ -3801,6 +3804,30 @@ fn pure_ftpd_tls_pem_action(os_prof: &XpanelOsProfile) -> HostAction {
         .to_vec(),
         run_as_user: None,
     }
+}
+
+/// Leaves out the steps of the FTP daemon on a server that has none: FTP is optional at install, and
+/// a step that names a missing program or unit fails the whole change.
+pub(crate) fn skip_absent_ftp(
+    actions: &mut Vec<HostAction>,
+    os: &SupportedOs,
+    installed: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let os_prof = profile_for_supported_os(os)?;
+    let daemon = os_prof.service_unit(xpanel_os::types::ServiceRole::Ftp);
+    if installed(daemon) {
+        return Ok(());
+    }
+    let certificate = pure_ftpd_tls_pem(os_prof.family);
+    actions.retain(|action| match action {
+        HostAction::Systemd { unit, .. } => unit != daemon,
+        HostAction::Exec { argv, .. } => {
+            argv.first().map(String::as_str) != Some(PURE_PW)
+                && argv.last().map(String::as_str) != Some(certificate)
+        }
+        _ => true,
+    });
+    Ok(())
 }
 
 fn compile_ftp_stack(
@@ -3929,7 +3956,7 @@ fn compile_ftp_stack(
     };
     files.push(root_file(PURE_FTPD_PASSWD_FILE, pw_content, 0o600));
     post_actions.push(HostAction::Exec {
-        argv: vec!["/usr/bin/pure-pw".to_string(), "mkdb".to_string()],
+        argv: vec![PURE_PW.to_string(), "mkdb".to_string()],
         run_as_user: None,
     });
     post_actions.push(pure_ftpd_tls_pem_action(os_prof));
@@ -4268,7 +4295,7 @@ pub(crate) fn web_backend_actions(
 }
 
 /// Whether systemd has a unit file for `unit` on this host.
-fn unit_installed(unit: &str) -> bool {
+pub(crate) fn unit_installed(unit: &str) -> bool {
     !unit.is_empty()
         && [
             "/etc/systemd/system",
@@ -5654,6 +5681,58 @@ mod nat_zone_tests {
         );
         // Only address records are mapped.
         assert!(zone.content.contains("\"10.0.0.5\""), "{}", zone.content);
+    }
+}
+
+#[cfg(test)]
+mod ftp_tests {
+    use super::{compile_full_generation, skip_absent_ftp};
+    use crate::executor::HostAction;
+    use crate::ports::StateSnapshot;
+    use serde_json::json;
+    use xpanel_core::OsFamily;
+    use xpanel_os::{SupportedOs, SupportedOsId};
+
+    /// A server installed without FTP saves its settings and creates accounts like any other.
+    #[test]
+    fn a_server_without_ftp_runs_none_of_its_steps() {
+        let snapshot: StateSnapshot = serde_json::from_value(json!({
+            "revision": 1,
+            "server": { "settings": {
+                "hostname": "srv.example.test", "engine": "apache", "apacheMpm": "itk",
+                "panelPort": 2087, "sshPort": 22, "backendPort": 8080, "backendTlsPort": 8443
+            }}
+        }))
+        .unwrap();
+        for (family, id, version, codename) in [
+            (OsFamily::Debian, SupportedOsId::Ubuntu, "24.04", "noble"),
+            (OsFamily::Rhel, SupportedOsId::Rocky, "9.9", ""),
+        ] {
+            let os = SupportedOs {
+                family,
+                id,
+                version_id: version.to_string(),
+                major: version.split('.').next().unwrap().parse().unwrap(),
+                codename: codename.to_string(),
+            };
+            let all = compile_full_generation(&snapshot, &os, None, None)
+                .unwrap()
+                .post_actions;
+            let names_ftp = |a: &&HostAction| {
+                let step = serde_json::to_string(a).unwrap();
+                step.contains("pure-pw") || step.contains("pure-ftpd")
+            };
+            assert!(all.iter().filter(names_ftp).count() >= 4, "{all:?}");
+
+            let mut kept = all.clone();
+            skip_absent_ftp(&mut kept, &os, |_| true).unwrap();
+            assert_eq!(kept.len(), all.len());
+
+            skip_absent_ftp(&mut kept, &os, |unit| unit != "pure-ftpd").unwrap();
+            assert_eq!(kept.iter().find(names_ftp), None);
+            let others = all.iter().filter(|a| !names_ftp(a)).count();
+            assert_eq!(kept.len(), others);
+        }
     }
 }
 

@@ -1432,6 +1432,11 @@ impl HostReconciler {
             Some(self.store.root_dir()),
             resolve_host_bin_dir().as_deref(),
         )?;
+        crate::compiler::skip_absent_ftp(
+            &mut compiled.post_actions,
+            &self.os,
+            crate::compiler::unit_installed,
+        )?;
         let files_checksum = compute_files_checksum(&compiled.files);
         let all_actions: Vec<&HostAction> = compiled
             .pre_actions
