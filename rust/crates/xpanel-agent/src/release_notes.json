@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.1.264",
+    "notes": [
+      "A moved site that sent its visitors from HTTP to HTTPS on the old server does so here too, once it has a certificate. Until now the setting was left behind without a word in the report. It is read from cPanel, HestiaCP, Plesk and DirectAdmin.",
+      "A site moved with an earlier version keeps its own setting: switch Force HTTPS on for it on the Domains page."
+    ]
+  },
+  {
     "version": "0.1.263",
     "notes": [
       "FTP accounts sign in on Ubuntu 24.04 again. 0.1.262 took the FTP server there for a missing one and left out its steps, so new accounts, changed passwords and removed accounts had no effect.",
