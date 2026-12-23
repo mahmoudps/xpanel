@@ -249,6 +249,13 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
             "install and start PostgreSQL here, or select other accounts",
         ));
     }
+    if !users.is_empty() {
+        warnings.push(problem(
+            "postgresql_rights",
+            format!("rights one PostgreSQL user gave another do not move; {users} use PostgreSQL"),
+            "grant them again on this server after the transfer",
+        ));
+    }
     let silent = using(|count| count.is_none());
     if !silent.is_empty() {
         warnings.push(problem(
@@ -469,13 +476,14 @@ mod tests {
             (
                 has("blocking", "postgresql_missing"),
                 has("warnings", "postgresql_unverified"),
+                has("warnings", "postgresql_rights"),
             )
         };
-        assert_eq!(codes(json!(2), Some(true)), (false, false));
-        assert_eq!(codes(json!(2), Some(false)), (true, false));
-        assert_eq!(codes(json!(2), None), (true, false));
-        assert_eq!(codes(json!(0), Some(false)), (false, false));
-        assert_eq!(codes(Value::Null, Some(false)), (false, true));
+        assert_eq!(codes(json!(2), Some(true)), (false, false, true));
+        assert_eq!(codes(json!(2), Some(false)), (true, false, true));
+        assert_eq!(codes(json!(2), None), (true, false, true));
+        assert_eq!(codes(json!(0), Some(false)), (false, false, false));
+        assert_eq!(codes(Value::Null, Some(false)), (false, true, false));
     }
 
     #[test]

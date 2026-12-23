@@ -65,7 +65,8 @@ The pasted root API token stays for sources that are not linked.
 4. **Pre-flight**: blocking problems first, then warnings, each with the fix. Blocking: free space on the
    filesystem that holds `/home` and the database data directory below the selected disk total plus 10 %; an
    incompatible major version; no free IP for an account that needs a dedicated one; an account with PostgreSQL
-   databases while PostgreSQL does not run here. Warnings: DNS of a domain not served by either server, TTL above 1 h,
+   databases while PostgreSQL does not run here. Warnings: rights one PostgreSQL user gave another, which do not move,
+   DNS of a domain not served by either server, TTL above 1 h,
    mail held at the source, a PHP version an account uses that is not installed here (section 16 says what the
    transfer does about it), a source whose version does not say whether an account has PostgreSQL databases.
 5. **Run**: per-account table with phase, bytes copied, elapsed time and ETA; a log per account; stop after the
@@ -1719,7 +1720,10 @@ your own without a machine snapshot.
 | Panel | On a lab server | Conversion | Rollback by hand after `verify` |
 |---|---|---|---|
 | HestiaCP 1.10.11 | Ubuntu 22.04, MariaDB 12.3, 2 processors, 2 GB; 10 accounts, 18 hosted names, 7 databases, 12 mailboxes, 5 certificates | passed six times | passed twice |
-| Plesk, CyberPanel, cPanel, DirectAdmin, no panel | read and planned only, or not at all | not run | not run |
+| CyberPanel | Ubuntu 22.04, 2 processors, 3 GB; 12 accounts, 20 hosted names | passed | passed |
+| Plesk | Ubuntu 24.04, 2 processors, 3 GB; 2 accounts, 16 hosted names | passed | passed |
+| cPanel 11.138 | AlmaLinux 9.9, 2 processors, 4 GB; 1 account, 12 hosted names | passed | passed |
+| DirectAdmin, no panel | read and planned only, or not at all | not run | not run |
 
 The first two HestiaCP rounds of 2026-12-23 each started from the same machine snapshot and used one build of this source:
 
@@ -1755,6 +1759,27 @@ when a site was saved. Both were corrected; the points below are from the later 
 - **Left after the cleanup.** The group `hestia-users`; the TLS section HestiaCP wrote in `/etc/ssl/openssl.cnf`; the
   settings files of the packages the conversion removed; the group number of the moved old site logs, in a folder only
   root and the web server open; and the `roundcube` database, which holds the users' contacts.
+
+The last rounds of 2026-12-23 used one build of this source for all four panels. Each server was converted and rolled
+back by hand; CyberPanel, Plesk and cPanel were then converted again and cleaned up. Every conversion passed its critical checks, and after each rollback the
+sites answered as before with the same certificates. How long the site asked each second did not answer:
+
+| Panel | Conversion | Rollback |
+|---|---|---|
+| HestiaCP | 601 s | 186 s |
+| CyberPanel | 228 s | 330 s |
+| Plesk | 209 s | 100 s |
+| cPanel | 131 s | 36 s |
+
+- **Cleanup.** It stopped before it changed anything on three servers, each for a reason that is corrected: a service
+  user whose name starts with an underscore, logs cPanel protects with `chattr`, and a mail store the conversion had
+  taken over. With the corrections the hosted names answered after the cleanup and after a restart as they did after
+  the conversion, and `inplace verify` passed every critical check.
+- **Mail filters.** A mail store that still holds a mailbox's Sieve filter stays, with the reason, because filters are
+  named in the report and not carried over.
+- **Redirects to HTTPS on Plesk.** Nine sites without a certificate of their own lose the redirect. It is expected to
+  return once a certificate is issued, which a lab name does not get.
+- **Kernel.** One the quota step installs stays after a rollback.
 
 The panel's certificate, the last step of the cutover, was tested against a stand-in only: a lab name gets no public
 certificate.
