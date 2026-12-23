@@ -294,6 +294,25 @@ impl Default for LinuxHostExecutor {
     }
 }
 
+/// A program of one PHP version in the root its package has for it: Remi's on EL, and LiteSpeed's.
+fn is_versioned_php(bin: &str) -> bool {
+    [
+        ("/opt/remi/php", "root/usr/bin/"),
+        ("/opt/remi/php", "root/usr/sbin/"),
+        ("/usr/local/lsws/lsphp", "bin/"),
+    ]
+    .iter()
+    .any(|(root, dir)| {
+        bin.strip_prefix(root)
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(version, path)| {
+                !version.is_empty()
+                    && version.bytes().all(|b| b.is_ascii_digit())
+                    && path.starts_with(dir)
+            })
+    })
+}
+
 impl LinuxHostExecutor {
     /// For the restore of an account that came from another server: its commands read and write
     /// the whole home and its databases.
@@ -338,7 +357,7 @@ impl LinuxHostExecutor {
             // the running release's own helpers (the bind guard), root-owned like the rest
             "/opt/xpanel/current/rust/bin/",
         ];
-        if !ALLOWED_PREFIXES.iter().any(|p| bin.starts_with(p)) {
+        if !ALLOWED_PREFIXES.iter().any(|p| bin.starts_with(p)) && !is_versioned_php(bin) {
             return Err(xpanel_err(
                 ErrorCode::Forbidden,
                 format!("executable path not in allowlist: {bin}"),
@@ -1731,6 +1750,45 @@ mod tests {
             .unwrap();
         assert!(out.ok);
         assert_eq!(out.stdout, "SET PASSWORD secret");
+    }
+
+    #[test]
+    fn every_php_program_of_a_supported_system_may_run() {
+        use xpanel_core::OsFamily;
+        use xpanel_os::{SupportedOs, SupportedOsId};
+        let may_run = |bin: &str| LinuxHostExecutor::validate_argv(&[bin.to_owned()]).is_ok();
+        for (id, family, version) in [
+            (SupportedOsId::Ubuntu, OsFamily::Debian, "24.04"),
+            (SupportedOsId::Almalinux, OsFamily::Rhel, "9.6"),
+        ] {
+            let os = xpanel_os::profile_for_supported_os(&SupportedOs {
+                id,
+                family,
+                version_id: version.to_owned(),
+                major: version.split('.').next().unwrap().parse().unwrap(),
+                codename: String::new(),
+            })
+            .unwrap();
+            for php in xpanel_os::validate::SUPPORTED_PHP_VERSIONS {
+                for bin in [
+                    os.php_binary(php),
+                    os.php_fpm_binary(php),
+                    os.php_cgi_binary(php),
+                    os.lsphp_binary(php),
+                ] {
+                    let bin = bin.unwrap();
+                    assert!(may_run(&bin), "{bin}");
+                }
+            }
+        }
+        for other in [
+            "/opt/remi/php84/root/var/tmp/php",
+            "/opt/remi/php/root/usr/bin/php",
+            "/opt/remi/phpx/root/usr/bin/php",
+            "/usr/local/lsws/lsphp84/lib/php",
+        ] {
+            assert!(!may_run(other), "{other}");
+        }
     }
 
     #[test]
