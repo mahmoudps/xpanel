@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.1.250",
+    "notes": [
+      "The installer, the software center, PHP versions and database changes wait up to ten minutes for another package job, as a new server's own first update, and say which one, instead of failing at once.",
+      "The newest fifty configuration generations are kept and older ones are removed. Deleting an account permanently also removes the kept generations that hold it.",
+      "Number cards stay on one line on a desktop, and the containers page says why no container can run."
+    ]
+  },
+  {
     "version": "0.1.241",
     "notes": [
       "An account with reseller access signs in to xWHM with its own login. Its privileges now hold in the interface as they did for API tokens, the unlimited plans and overselling ones included.",
