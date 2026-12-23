@@ -3818,13 +3818,12 @@ pub(crate) fn skip_absent_ftp(
     if installed(daemon) {
         return Ok(());
     }
-    let certificate = pure_ftpd_tls_pem(os_prof.family);
     actions.retain(|action| match action {
         HostAction::Systemd { unit, .. } => unit != daemon,
-        HostAction::Exec { argv, .. } => {
-            argv.first().map(String::as_str) != Some(PURE_PW)
-                && argv.last().map(String::as_str) != Some(certificate)
-        }
+        // Its certificate and its settings lie in paths that carry its name.
+        HostAction::Exec { argv, .. } => !argv
+            .iter()
+            .any(|arg| arg == PURE_PW || arg.contains("pure-ftpd")),
         _ => true,
     });
     Ok(())
@@ -5718,19 +5717,21 @@ mod ftp_tests {
             let all = compile_full_generation(&snapshot, &os, None, None)
                 .unwrap()
                 .post_actions;
-            let names_ftp = |a: &&HostAction| {
+            // Removing a file that is not there does nothing; a program or a unit must exist.
+            let needs_ftp = |a: &&HostAction| {
                 let step = serde_json::to_string(a).unwrap();
-                step.contains("pure-pw") || step.contains("pure-ftpd")
+                !matches!(a, HostAction::RemovePath { .. })
+                    && (step.contains("pure-pw") || step.contains("pure-ftpd"))
             };
-            assert!(all.iter().filter(names_ftp).count() >= 4, "{all:?}");
+            assert!(all.iter().filter(needs_ftp).count() >= 4, "{all:?}");
 
             let mut kept = all.clone();
             skip_absent_ftp(&mut kept, &os, |_| true).unwrap();
             assert_eq!(kept.len(), all.len());
 
             skip_absent_ftp(&mut kept, &os, |unit| unit != "pure-ftpd").unwrap();
-            assert_eq!(kept.iter().find(names_ftp), None);
-            let others = all.iter().filter(|a| !names_ftp(a)).count();
+            assert_eq!(kept.iter().find(needs_ftp), None);
+            let others = all.iter().filter(|a| !needs_ftp(a)).count();
             assert_eq!(kept.len(), others);
         }
     }
