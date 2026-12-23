@@ -451,14 +451,15 @@ their readers list no `htaccess-block` item.
 ### Import the cPanel account inbox
 
 Regular messages in the account's own `mail/{cur,new,tmp}` or Maildir++ folders such as `mail/.Sent/cur`
-get a served mailbox. The review shows the address, message count and a password reset notice. The first
+get a served mailbox. The review shows the address and message count. The first
 choice is the source username at the primary domain, even if the destination account has a different name.
 An existing domain mailbox, mail directory or FTP login keeps its address. In that case the reader tries
 `<user>-inbox`, then numbered alternatives. A group import requires reviewing this choice for each affected
 archive. An empty inbox uses no mailbox slot.
 
-The new login is email-only. It gets an independent random password and the hosting plan's default mailbox
-quota. Set a new password after importing. The account mailbox cap and remaining quota must cover the import.
+The new login is email-only and gets the hosting plan's default mailbox quota. It opens with the account's own
+password, as at the source; when this server cannot read that password's hash, the review says that the mailbox
+needs a new one. The account mailbox cap and remaining quota must cover the import.
 The agent checks the mailbox identity and ownership again before every restore or sync. Deleted or replaced
 mailboxes, linked destination directories and insufficient space stop the operation. Messages have private
 permissions and unique Maildir names that preserve the flags and timestamps. The inbox's `subscriptions` and each

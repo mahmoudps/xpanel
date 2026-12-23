@@ -183,7 +183,10 @@ pub(crate) fn report(store: &StateStore, params: &Value) -> xpanel_core::Result<
         })
         .collect();
     if id.is_some() && rows.is_empty() {
-        return Err(XpanelError::new(ErrorCode::NotFound, "import not found"));
+        return Err(XpanelError::new(
+            ErrorCode::NotFound,
+            "cPanel import not found",
+        ));
     }
     Ok(json!({ "imports": rows }))
 }

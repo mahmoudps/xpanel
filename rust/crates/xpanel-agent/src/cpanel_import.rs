@@ -1577,9 +1577,7 @@ fn store_home(
     if let Some(r) = s.recorder.clone() {
         return live::lock(&r).stored(s, e, link.as_deref(), replaced.as_deref(), body);
     }
-    let Some(sink) = sink else {
-        return Ok(());
-    };
+    // Named at the review already, when nothing is written yet.
     if e.mode & 0o7000 != 0 {
         s.warn_once(
             "special-mode-bits",
@@ -1588,6 +1586,9 @@ fn store_home(
             None,
         );
     }
+    let Some(sink) = sink else {
+        return Ok(());
+    };
     let (dest, mode) = match sink.inbox_path(s, e) {
         Some(destination) if e.kind == Kind::Dir => (destination, 0o700),
         Some(destination) => (destination, 0o600),
@@ -5093,6 +5094,8 @@ mod tests {
         Symlink(&'a str, &'a str),
         Hardlink(&'a str, &'a str),
         Fifo(&'a str),
+        /// An empty file with the setuid bit.
+        Setuid(&'a str),
         /// A name written straight into the header, bypassing the builder's own path checks.
         RawName(&'a str),
     }
@@ -5122,6 +5125,10 @@ mod tests {
                 }
                 Item::Fifo(p) => {
                     h.set_entry_type(EntryType::Fifo);
+                    b.append_data(&mut h, p, std::io::empty()).unwrap();
+                }
+                Item::Setuid(p) => {
+                    h.set_mode(0o4755);
                     b.append_data(&mut h, p, std::io::empty()).unwrap();
                 }
                 Item::RawName(p) => {
@@ -5171,6 +5178,7 @@ DROP DATABASE bob_wp;\n";
             Item::Symlink(p, t) => Item::Symlink(p, t),
             Item::Hardlink(p, t) => Item::Hardlink(p, t),
             Item::Fifo(p) => Item::Fifo(p),
+            Item::Setuid(p) => Item::Setuid(p),
             Item::RawName(p) => Item::RawName(p),
         }));
         archive(&items)
@@ -6279,6 +6287,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             Item::Symlink("cpmove-bob/homedir/abs", "/etc/shadow"),
             Item::Symlink("cpmove-bob/homedir/up", "../../../etc"),
             Item::Fifo("cpmove-bob/homedir/pipe"),
+            Item::Setuid("cpmove-bob/homedir/tool"),
             Item::Hardlink("cpmove-bob/homedir/cnf", "cpmove-bob/homedir/.my.cnf"),
         ]);
         let plan = read_archive(data.as_slice(), None, Limits::default(), None, NOW)
@@ -6291,6 +6300,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             "{c:?}"
         );
         assert!(c.iter().any(|x| x == "special-file"));
+        assert!(c.iter().any(|x| x == "special-mode-bits"));
         assert!(c.iter().any(|x| x == "hardlink-skipped"));
         assert_eq!(plan["home"]["symlinks"], 1);
         assert_eq!(plan["home"]["skipped"], 4);

@@ -1224,10 +1224,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     write_all(store, &imports)?;
     // The account keeps its source password when the archive holds a hash this server reads: the
     // login checks it beside a password nobody knows, and the first login stores it as argon2id.
-    let kept = plan["account"]["authString"]
-        .as_str()
-        .filter(|h| xpanel_os::service_password::movable(h))
-        .map(str::to_owned);
+    let kept = kept_password(&plan["account"]);
     Ok(json!({
         "account": Account::from(&account),
         "cpanelImport": projected,
@@ -1235,6 +1232,14 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         "_initialPasswordHash": params["_initialPasswordHash"],
         "_movedPasswordHash": kept,
     }))
+}
+
+/// The source password's hash of a planned account, mailbox or FTP login, when this server reads it.
+fn kept_password(item: &Value) -> Option<String> {
+    item["authString"]
+        .as_str()
+        .filter(|h| xpanel_os::service_password::movable(h))
+        .map(str::to_owned)
 }
 
 /// Where the source sent every request of a planned domain; the state checks the address and
@@ -1807,12 +1812,7 @@ fn build(
         .to_owned();
     // A mailbox or FTP login keeps its source password when the archive holds a hash this server
     // reads.
-    let hash_of = |m: &Value| {
-        m["authString"]
-            .as_str()
-            .filter(|h| xpanel_os::service_password::movable(h))
-            .map_or_else(|| mailbox_hash.clone(), str::to_owned)
-    };
+    let hash_of = |m: &Value| kept_password(m).unwrap_or_else(|| mailbox_hash.clone());
     let mailboxes = list(&plan["mailboxes"]);
     let mut main_inbox = Value::Null;
     for m in &mailboxes {
@@ -1872,11 +1872,7 @@ fn build(
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: if main {
-                    xpanel_os::service_password::hash(&crate::auth::random_token_b64url(32))
-                } else {
-                    hash_of(m)
-                },
+                password_hash: hash_of(m),
                 services: ServiceUserServices {
                     email: true,
                     ftp: ftp_dir.is_some(),
@@ -2058,7 +2054,7 @@ fn build(
         "leechProtection": leech.len(),
         "certificates": 0,
         "home": null,
-        "passwordResetRequired": true,
+        "passwordResetRequired": kept_password(&plan["account"]).is_none(),
         "webConfigNotImported": web_config,
         "mailFiltersNotImported": filters_kept,
     });

@@ -1109,8 +1109,6 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
 pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
     static FORMATS: OnceLock<Regex> = OnceLock::new();
     static WARNINGS: OnceLock<Regex> = OnceLock::new();
-    static ARGUMENT: OnceLock<Regex> = OnceLock::new();
-    static WORD: OnceLock<Regex> = OnceLock::new();
     let re = FORMATS.get_or_init(|| {
         Regex::new(&format!(
             r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?&?|\b(?:e|err)\.message\s*=\s*)format!\(\s*"((?:[^"\\]|\\.)*)""#,
@@ -1124,47 +1122,78 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
         ))
         .expect("valid warning format regex")
     });
-    let argument = ARGUMENT.get_or_init(|| {
-        Regex::new(r"\{([A-Za-z_][A-Za-z0-9_]*|\d*)(?::[^}]*)?\}").expect("valid argument regex")
-    });
-    let word = WORD.get_or_init(|| Regex::new(r"[a-z]{2,}").expect("valid word regex"));
     let code = source
         .find("#[cfg(test)]")
         .map_or(source, |at| &source[..at]);
-    let (_, patterns) = embedded_ar_patterns();
     re.captures_iter(code)
         .chain(warnings.captures_iter(code))
         .map(|c| c[1].to_owned())
         // Escaped braces and escapes are not read as patterns.
         .filter(|raw| !raw.contains("{{") && !raw.contains("}}") && !raw.contains('\\'))
-        .map(|raw| {
-            let mut positional = 0;
-            argument
-                .replace_all(&raw, |c: &regex::Captures| {
-                    let name = &c[1];
-                    if name.is_empty() || name.chars().all(|ch| ch.is_ascii_digit()) {
-                        positional += 1;
-                        format!("{{v{positional}}}")
-                    } else {
-                        format!("{{{name}}}")
-                    }
-                })
-                .into_owned()
-        })
-        .filter(|key| {
-            word.find_iter(&placeholder_re().replace_all(key, ""))
-                .count()
-                >= 2
-        })
-        // The names of the values are the code's own: a pattern answers its words whatever they are.
-        .filter(|key| {
-            let shape = |text: &str| placeholder_re().replace_all(text, "{}").into_owned();
-            !embedded_ar_catalog().contains_key(key)
-                && !patterns
-                    .iter()
-                    .any(|(_, p)| shape(&p.english) == shape(key))
-        })
+        .map(|raw| pattern_key(&raw))
+        .filter(|key| lacks_arabic(key))
         .collect()
+}
+
+/// The transfer report's notes in `source` (outside its tests) that have no shipped Arabic: the
+/// text after the code of a `"code: text"` literal, and the reason of an `Err("…")` a note repeats.
+pub fn untranslated_notes(source: &str) -> Vec<String> {
+    static NOTES: OnceLock<Regex> = OnceLock::new();
+    let re = NOTES.get_or_init(|| {
+        Regex::new(
+            r#"(?s)(?:"[a-z][a-z0-9]*(?:-[a-z0-9]+)+: |\bErr\(\s*(?:format!\(\s*)?")((?:[^"\\]|\\.)*)""#,
+        )
+        .expect("valid note regex")
+    });
+    let code = source
+        .find("#[cfg(test)]")
+        .map_or(source, |at| &source[..at]);
+    re.captures_iter(code)
+        .map(|c| pattern_key(&rust_literal_text(&c[1])))
+        .filter(|key| lacks_arabic(key))
+        .collect()
+}
+
+/// A `format!` template as the pattern catalog keys it: `{name}` for a named value, `{v1}`,
+/// `{v2}`… for positional ones.
+fn pattern_key(raw: &str) -> String {
+    static ARGUMENT: OnceLock<Regex> = OnceLock::new();
+    let argument = ARGUMENT.get_or_init(|| {
+        Regex::new(r"\{([A-Za-z_][A-Za-z0-9_]*|\d*)(?::[^}]*)?\}").expect("valid argument regex")
+    });
+    let mut positional = 0;
+    argument
+        .replace_all(raw, |c: &regex::Captures| {
+            let name = &c[1];
+            if name.is_empty() || name.chars().all(|ch| ch.is_ascii_digit()) {
+                positional += 1;
+                format!("{{v{positional}}}")
+            } else {
+                format!("{{{name}}}")
+            }
+        })
+        .into_owned()
+}
+
+/// Whether a message or pattern reads as words and neither catalog has Arabic for it. The names of
+/// a pattern's values are the code's own: a shipped pattern answers its words whatever they are.
+fn lacks_arabic(key: &str) -> bool {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word = WORD.get_or_init(|| Regex::new(r"[a-z]{2,}").expect("valid word regex"));
+    static SHAPES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    let shape = |text: &str| placeholder_re().replace_all(text, "{}").into_owned();
+    let shapes = SHAPES.get_or_init(|| {
+        embedded_ar_patterns()
+            .1
+            .iter()
+            .map(|(_, p)| shape(&p.english))
+            .collect()
+    });
+    word.find_iter(&placeholder_re().replace_all(key, ""))
+        .count()
+        >= 2
+        && !embedded_ar_catalog().contains_key(key)
+        && !shapes.contains(&shape(key))
 }
 
 /// The anchored regex that matches the texts `english` (a pattern) builds, a value for each `{name}`.
@@ -1296,10 +1325,9 @@ impl<'a> Translator<'a> {
         let mut values = BTreeMap::new();
         for (i, name) in pattern.names.iter().enumerate() {
             let value = &found[i + 1];
-            values.entry(name.as_str()).or_insert_with(|| {
-                self.lookup(value)
-                    .map_or_else(|| value.to_owned(), str::to_owned)
-            });
+            values
+                .entry(name.as_str())
+                .or_insert_with(|| self.translation(value).unwrap_or_else(|| value.to_owned()));
         }
         let filled = placeholder_re().replace_all(&pattern.arabic, |c: &regex::Captures| {
             values
@@ -1620,6 +1648,36 @@ mod error_message_tests {
     }
 
     #[test]
+    fn every_note_of_the_transfer_report_has_arabic() {
+        let api = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../xpanel-api/src");
+        let mut files = vec![api.join("cpanel_imports.rs")];
+        files.extend(
+            std::fs::read_dir(api.join("cpanel_imports"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path()),
+        );
+        let missing: std::collections::BTreeSet<String> = files
+            .iter()
+            .flat_map(|f| untranslated_notes(&std::fs::read_to_string(f).unwrap()))
+            .collect();
+        assert!(missing.is_empty(), "notes without Arabic: {missing:#?}");
+    }
+
+    #[test]
+    fn a_note_is_read_from_its_literal() {
+        let source = "fn f(r: &mut R) {\n    r.converted(\"a\", \"shell-kept: a note nobody \\\n        translated\");\n    r.not_carried(&format!(\"limit-lost: nobody translated {key}\"));\n    Err(format!(\"the test \\\"{m}\\\" nobody translated\"))\n}\n#[cfg(test)]\nfn t() { g(\"only-here: in a test\"); }";
+        assert_eq!(
+            untranslated_notes(source),
+            [
+                "a note nobody translated",
+                "nobody translated {key}",
+                "the test \"{m}\" nobody translated"
+            ]
+        );
+    }
+
+    #[test]
     fn every_shipped_pattern_keeps_its_values() {
         for (_, p) in &embedded_ar_patterns().1 {
             let mut english = p.names.clone();
@@ -1655,6 +1713,14 @@ mod error_message_tests {
             }
         });
         assert!(t.translation(&with_message).unwrap().contains(ar.as_str()));
+        // So is a value that is itself built from values.
+        let filter =
+            "the test \"matches\" has no counterpart here; the source is kept in the import";
+        let shown = t.translation(filter).unwrap();
+        assert!(
+            shown.contains("matches") && !shown.contains("counterpart"),
+            "{shown}"
+        );
     }
 
     #[test]

@@ -818,7 +818,11 @@ pub(super) fn cron_mailto(
         "MAILTO",
         Some(raw),
         here,
-        &format!("cron-mailto: Cron email {mode}"),
+        if mailto.is_null() {
+            "cron-mailto: the account's cron jobs send no email, as at the source"
+        } else {
+            "cron-mailto: the output of the account's cron jobs is sent to this address"
+        },
     );
     Ok(())
 }

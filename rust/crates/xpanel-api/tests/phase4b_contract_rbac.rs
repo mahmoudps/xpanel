@@ -20586,7 +20586,12 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap();
     assert!(main.services.email && !main.services.ftp && !main.services.webdisk);
     assert_eq!(main.mailbox_quota_mb, made[0].default_mailbox_quota_mb);
-    assert_ne!(hash(&main.login), hash("sales@bobshop.example.test"));
+    // The account's own inbox opens with the account's own password, as at the source.
+    assert_eq!(
+        hash(&main.login),
+        "{SHA512-CRYPT}$6$saltsalt$IPC6xBb.nw2Vwc2uej.LVVtyrWr3bRaa7VU8aGyFcWUBgHTChB5oudLkgdukwu8molqCtZP2uKVgCbiboBZO/."
+    );
+    assert_eq!(done["result"]["passwordResetRequired"], false);
     let routing = store.get_mail_routing().unwrap().unwrap();
     let f = routing
         .forwarders
