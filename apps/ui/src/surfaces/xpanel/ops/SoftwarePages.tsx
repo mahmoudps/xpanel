@@ -1103,8 +1103,8 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'engine',
       label: translate(locale, 'xpanelOps.software.containerEngine'),
-      value: data?.host.containers.available ? (data.host.containers.version ? <Bdi>{toAsciiDigits(data.host.containers.version)}</Bdi> : t('common.active')) : t('common.unavailable'),
-      badge: { tone: data?.host.containers.available ? 'ok' : 'warn', label: containerReasonLabel(locale, data?.host.containers.reason) ?? t('common.active') },
+      value: data?.host.containers.available ? (data.host.containers.version ? <Bdi>{toAsciiDigits(data.host.containers.version)}</Bdi> : t('common.active')) : '—',
+      badge: data?.host.containers.available ? { tone: 'ok', label: t('common.active') } : { tone: 'warn', label: t('common.unavailable') },
     },
     {
       id: 'count',
@@ -1235,7 +1235,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             getRowId={r => r.name}
             getRowLabel={r => r.name}
             emptyTitle={translate(locale, 'xpanelOps.software.noRootlessContainers')}
-            emptyDescription={translate(locale, 'xpanelOps.software.runRootlessOciContainerDocker')}
+            emptyDescription={(data?.host.containers.available === false && containerReasonLabel(locale, data.host.containers.reason)) || translate(locale, 'xpanelOps.software.runRootlessOciContainerDocker')}
           />
           <StatStrip items={stats} />
         </div>
@@ -1865,7 +1865,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
         ? data.policy.compression === 'on' ? t('common.enabled') : t('common.disabled')
         : '—',
       helper: data && !data.policy
-        ? translate(locale, 'xpanelOps.software.serversCompressionSettingsCouldNot')
+        ? translate(locale, 'xpanelOps.software.serverDefaultNotRead')
         : undefined,
     },
     {

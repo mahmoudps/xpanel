@@ -334,7 +334,7 @@
     "htaccessSaved": "تم حفظ .htaccess",
     "noSavedHistoryYet": "لا يوجد سجل محفوظات بعد",
     "serverDefault": "افتراضي الخادم",
-    "serversCompressionSettingsCouldNot": "تعذّرت قراءة إعدادات الضغط في الخادم.",
+    "serverDefaultNotRead": "تعذّرت القراءة.",
     "minLength": "الحد الأدنى للحجم",
     "mimeTypes": "أنواع MIME",
     "eligibleSites": "المواقع المؤهلة",

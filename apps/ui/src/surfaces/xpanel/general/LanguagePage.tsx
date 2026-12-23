@@ -2,6 +2,7 @@ import { Check, Languages, Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -152,7 +153,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
           onRetry={loadLanguagePrefs}
         />
       ) : prefs ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <Columns peers>
           <Card>
             <CardHeader
               title={translate(locale, 'xpanelGeneral.language.interfaceLanguage')}
@@ -258,7 +259,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
               </dl>
             </CardBody>
           </Card>
-        </div>
+        </Columns>
       ) : null}
     </div>
   )

@@ -396,7 +396,7 @@ function measureSpace() {
     if (!shown(el)) continue
     const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     for (let node = nodes.nextNode(); node && broken.length < 20; node = nodes.nextNode()) {
-      if (spoken(node.parentElement)) continue
+      if (spoken(node.parentElement) || !shown(node.parentElement)) continue
       for (const { 0: word, index } of node.data.matchAll(/(?<=^|\s)\p{L}{3,24}(?=$|[\s.,:;!?…])/gu)) {
         const range = document.createRange()
         range.setStart(node, index)
@@ -487,9 +487,9 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 const KEPT = [
   { route: '/files/manager', signal: 'outer-gap', size: 385, reason: 'the folder tree is as tall as the folders it shows' },
   { route: '/files/web-disk', signal: 'outer-gap', size: 372, reason: 'the cards keep their order, and the scripts are the last and shortest' },
+  { route: '/files/web-disk', signal: 'uneven-peers', size: 38, reason: 'the cards keep their order, and the scripts are the last and shortest' },
   { route: '/files/backup', signal: 'outer-gap', size: 246, reason: 'the list grows with the number of snapshots' },
   { route: '/server-information', signal: 'outer-gap', size: 300, reason: 'the cards keep their order, and three service tiles need more than half of a tablet' },
-  { route: '/preferences/language', signal: 'uneven-peers', size: 35, reason: 'on a tablet the choice of the language is taller than the facts beside it' },
   { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
   { route: '/whm/security/firewall', signal: 'first-screen', size: 658, reason: 'a change waiting for its confirmation and rules waiting for a review stand above the table' },
   { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
@@ -505,6 +505,7 @@ const KEPT = [
   { route: '/whm?view=overview', signal: 'outer-gap', size: 273, reason: 'the audit log of a new server has only a few records' },
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
   { route: '/whm/panel/branding', signal: 'outer-gap', size: 243, reason: 'the list grows with the number of theme packages' },
+  { route: '/whm/support', signal: 'uneven-peers', size: 44, reason: 'a support contact nobody has set yet is shorter than the list beside it' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
   { route: '/whm/server/trusted-proxies', signal: 'outer-gap', size: 303, reason: 'no active range to list' },

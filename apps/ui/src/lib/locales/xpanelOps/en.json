@@ -334,7 +334,7 @@
     "htaccessSaved": ".htaccess saved",
     "noSavedHistoryYet": "No saved history yet",
     "serverDefault": "Server default",
-    "serversCompressionSettingsCouldNot": "The server's compression settings could not be read.",
+    "serverDefaultNotRead": "Could not be read.",
     "minLength": "Min length",
     "mimeTypes": "MIME types",
     "eligibleSites": "Eligible sites",

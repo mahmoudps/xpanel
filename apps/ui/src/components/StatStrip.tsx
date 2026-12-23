@@ -20,7 +20,7 @@ export interface StatStripProps {
 const UP_TO_FOUR = '@max-[44rem]:[&>:last-child:nth-child(odd)]:col-span-2'
 const COLUMNS = [
   `${UP_TO_FOUR} @min-[44rem]:grid-cols-1`, `${UP_TO_FOUR} @min-[44rem]:grid-cols-2`, `${UP_TO_FOUR} @min-[44rem]:grid-cols-3`, `${UP_TO_FOUR} @min-[44rem]:grid-cols-4`,
-  '@max-[60rem]:[&>:last-child:nth-child(odd)]:col-span-2 @min-[60rem]:grid-cols-5',
+  '@max-[56rem]:[&>:last-child:nth-child(odd)]:col-span-2 @min-[56rem]:grid-cols-5',
 ]
 
 /** The words of a value, through the elements around them. */
