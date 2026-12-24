@@ -1537,7 +1537,7 @@ pub(crate) fn update(store: &StateStore, params: &Value) -> Result<Value> {
         _ => Event::Cancel,
     };
     if action == "review" {
-        store.assert_accounts_have_an_ipv4()?;
+        store.assert_accounts_can_be_created()?;
     }
     change(store, id, expected, |s| {
         if action == "review" && s.local.as_ref() != Some(&local) {

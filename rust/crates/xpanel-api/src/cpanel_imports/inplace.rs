@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use xpanel_core::{Account, ErrorCode, Result, XpanelError};
 use xpanel_state::{
-    IpOwnerKind, IpRole, MutationOptions, ServerIpEntry, StateStore, StateStoreConfig,
+    IpOwnerKind, IpRole, MutationOptions, ServerIpEntry, ServerSettings, StateStore,
+    StateStoreConfig,
 };
 
 use super::{
@@ -228,6 +229,18 @@ pub fn rehearse(folder: &Path, requests: &[Value]) -> Result<Vec<Value>> {
     refused
 }
 
+/// Settings any store takes, for one that serves no host.
+pub(crate) fn rehearsal_settings() -> ServerSettings {
+    ServerSettings {
+        hostname: "panel.example.test".to_owned(),
+        nameservers: ["ns1.example.test", "ns2.example.test"]
+            .map(str::to_owned)
+            .to_vec(),
+        admin_email: "admin@example.test".to_owned(),
+        ..crate::default_server_settings()
+    }
+}
+
 fn rehearse_in(root: &Path, requests: &[Value]) -> Result<Vec<Value>> {
     let store = StateStore::new(StateStoreConfig {
         root: root.to_path_buf(),
@@ -250,7 +263,9 @@ fn rehearse_in(root: &Path, requests: &[Value]) -> Result<Vec<Value>> {
         public_address: None,
         releasing: None,
     };
-    store.save_ip_pool(&[shared], &MutationOptions::default())?;
+    let opts = MutationOptions::default();
+    store.save_server_settings(&rehearsal_settings(), None, &opts)?;
+    store.save_ip_pool(&[shared], &opts)?;
     let service = xpanel_os::service_password::hash(&crate::auth::random_token_b64url(32));
     let mut refused = Vec::new();
     for request in requests {
@@ -405,6 +420,9 @@ mod tests {
             state_gid: None,
         });
         let opts = MutationOptions::default();
+        store
+            .save_server_settings(&rehearsal_settings(), None, &opts)
+            .unwrap();
         store
             .create_feature_list(
                 &NewFeatureList {

@@ -1752,6 +1752,7 @@ async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
         )
         .expect("create reseller_b plan");
 
+    seed_server_settings(&store);
     let (alice_acct, _) = store
         .create_account(
             &NewAccount {
@@ -10500,7 +10501,13 @@ async fn certificate_install_checks_key_and_owner_then_delete_unbinds_the_domain
     assert_eq!(alice_domain().certificate_id, None);
 }
 
-fn seed_server_settings(fix: &TestFixture) {
+/// Leaves the server as it is before its first setup.
+fn drop_server_settings(fix: &TestFixture) {
+    let file = paths::server_record(paths::ServerRecord::Settings);
+    std::fs::remove_file(fix._sandbox.root.join(file)).unwrap();
+}
+
+fn seed_server_settings(store: &StateStore) {
     let settings: xpanel_state::ServerSettings = serde_json::from_value(json!({
         "hostname": "panel.example.test",
         "nameservers": ["ns1.example.test", "ns2.example.test"],
@@ -10515,7 +10522,7 @@ fn seed_server_settings(fix: &TestFixture) {
         "backendTlsPort": 8443,
     }))
     .unwrap();
-    test_store(fix)
+    store
         .save_server_settings(&settings, None, &MutationOptions::default())
         .unwrap();
 }
@@ -10523,7 +10530,6 @@ fn seed_server_settings(fix: &TestFixture) {
 #[tokio::test]
 async fn server_php_settings_are_saved_bound_and_applied() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
@@ -10734,7 +10740,6 @@ async fn server_php_settings_are_saved_bound_and_applied() {
 #[tokio::test]
 async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
@@ -13905,7 +13910,6 @@ async fn anonymous_ftp_is_saved_within_the_server_settings_after_public_ftp_is_r
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
     assert_eq!(agent_log(&fix).lines().count(), before);
 
-    seed_server_settings(&fix);
     let store = test_store(&fix);
     let mut settings = store.get_server_settings().unwrap().unwrap().settings;
     settings.ftp = Some(
@@ -15289,7 +15293,6 @@ async fn domain_bulk_actions_apply_each_site_and_report_every_outcome() {
 #[tokio::test]
 async fn nginx_proxy_rules_are_saved_per_account_with_revision_checks() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let alice = test_store(&fix).get_account("alice").unwrap().unwrap();
     let root = whm_root(&fix).await;
     let path = "/api/server/nginx-proxy/domains/alice.example.test".to_owned();
@@ -16129,7 +16132,6 @@ fn seed_zone(fix: &TestFixture, name: &str, account: Option<&str>, records: Valu
 #[tokio::test]
 async fn dns_zone_file_exports_the_published_zone_and_previews_an_import_without_saving() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     seed_zone(
         &fix,
@@ -16486,8 +16488,9 @@ async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() 
     };
 
     // Nothing to compare with before the server has nameservers.
+    drop_server_settings(&fix);
     assert!(report().await.iter().all(|z| z["state"] == "unset"));
-    seed_server_settings(&fix);
+    seed_server_settings(&test_store(&fix));
     let [first, second] = report().await;
     let both = json!(["ns1.example.test", "ns2.example.test"]);
     assert_eq!(first["nameservers"], both);
@@ -16521,7 +16524,6 @@ async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() 
 #[tokio::test]
 async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     seed_zone(&fix, "example.test", None, json!([]));
     seed_zone(
@@ -18383,7 +18385,6 @@ async fn cloudflare_zone_reads_the_linked_zone_through_the_agent() {
 #[tokio::test]
 async fn proxy_projects_are_saved_with_checked_targets_and_rolled_back_when_apply_fails() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
@@ -22813,7 +22814,6 @@ async fn resellers_list_only_their_own_ip_addresses() {
 #[tokio::test]
 async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let page = "/api/server/default-index/alice.example.test";
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
@@ -23369,7 +23369,6 @@ async fn developer_diagnostics_read_as_the_session_and_project_only_safe_fields(
 #[tokio::test]
 async fn proxy_projects_never_take_names_under_another_owner() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     fs::create_dir_all(fix._sandbox.root.join("server")).unwrap();
     fs::write(
         fix._sandbox.root.join("server/ops-domain-forwards.json"),
@@ -24772,7 +24771,6 @@ fn res_rev(view: &Value) -> String {
 #[tokio::test]
 async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_way_in() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
@@ -24944,6 +24942,7 @@ async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_
     let saved = server();
     assert_eq!(saved["sshPort"], 2222);
     assert!(saved["ssh"].get("previousPort").is_none(), "{saved}");
+    seed_server_settings(&test_store(&fix));
 
     // The login alarm: the page sends {enabled}; no channel means no alarm.
     let (st, res) = req(
@@ -24954,7 +24953,6 @@ async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
     assert_eq!(res["details"]["reason"], "no_notification_channel");
-    seed_server_settings(&fix);
     assert!(server().get("ssh").is_none());
     write_alert_channels(
         &fix,
@@ -25721,7 +25719,6 @@ async fn language_copies_never_touch_the_policy_and_po_uploads_take_po_text() {
 #[tokio::test]
 async fn server_settings_read_flat_and_a_save_keeps_unsent_keys_and_guards_ports() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let (router, cookie, csrf) = root_session(&fix).await;
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -26037,7 +26034,6 @@ async fn service_manager_actions_name_the_unit_and_a_reboot_none() {
 #[tokio::test]
 async fn ftp_server_settings_are_read_with_defaults_and_saved_whole() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let (router, cookie, csrf) = root_session(&fix).await;
     let req = |method: Method, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -26093,7 +26089,6 @@ async fn ftp_server_settings_are_read_with_defaults_and_saved_whole() {
 #[tokio::test]
 async fn default_site_policy_is_saved_with_its_revision_and_a_hosted_site() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let (router, cookie, csrf) = root_session(&fix).await;
     let req = |method: Method, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -27546,7 +27541,6 @@ async fn account_templates_keep_ids_check_revisions_and_refuse_bad_zones() {
 #[tokio::test]
 async fn account_proxy_rules_change_only_path_rules_of_owned_domains() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let store = test_store(&fix);
     let alice = store.get_account("alice").unwrap().unwrap();
     let domain_before = store
@@ -28646,7 +28640,6 @@ async fn mailbox_totp_is_enrolled_with_the_password_and_then_required_at_xmail_s
 #[tokio::test]
 async fn account_creation_applies_the_plan_template_zone_and_refuses_an_unreadable_file() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let root = whm_root(&fix).await;
     let list = "/api/server/account-templates".to_owned();
     let (_, view) = root(Method::GET, list.clone(), None).await;
@@ -28964,7 +28957,6 @@ async fn calendar_sharing_reaches_the_host_as_the_signed_in_mailbox() {
 #[tokio::test]
 async fn transfer_sessions_discover_select_resolve_and_review_as_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let root = whm_root(&fix).await;
     let token = format!("xp_{}", "Ab1-".repeat(10) + "Zz_");
@@ -29273,7 +29265,6 @@ async fn phpmyadmin_access_is_validated_saved_with_revision_and_applied() {
 #[tokio::test]
 async fn account_containers_reach_the_agent_for_their_owner_and_their_ports_are_proxied() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let store = test_store(&fix);
     let alice = store.get_account("alice").unwrap().unwrap();
     let domain = store
@@ -29595,7 +29586,6 @@ async fn saved_state_change_publishes_a_scoped_live_event_only_its_account_recei
 #[tokio::test]
 async fn switching_to_openlitespeed_needs_it_installed_and_a_refused_apply_keeps_apache() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let root = whm_root(&fix).await;
     let path = "/api/server/settings".to_owned();
     let engine = || {
@@ -30095,7 +30085,6 @@ async fn bearer_request(
 #[tokio::test]
 async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manifest() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let root = whm_root(&fix).await;
     let package = "/api/transfers/source/accounts/alice/package";
@@ -30259,7 +30248,6 @@ static TRANSFER_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let _slot = TRANSFER_RUN.lock().await;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let root = whm_root(&fix).await;
     let token = format!("xp_{}", "Ab1-".repeat(10) + "Zz_");
@@ -31320,7 +31308,6 @@ async fn private_cache_operations_reach_the_agent_exactly_as_sent_by_the_owner()
 #[tokio::test]
 async fn archived_zones_are_restored_as_saved_records_and_applied() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     seed_zone(
         &fix,
@@ -33416,7 +33403,6 @@ async fn a_node_that_granted_migration_is_a_transfer_source_until_it_withdraws()
 async fn live_transfer_source_steps_freeze_cut_over_and_revert_for_the_linked_node_only() {
     use std::os::unix::fs::PermissionsExt;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let root = whm_root(&fix).await;
     let link = linked_node_token(&fix, &whm, "dest.example.test").await;
@@ -33599,7 +33585,6 @@ async fn live_transfer_source_steps_freeze_cut_over_and_revert_for_the_linked_no
 }
 
 async fn run_live_transfer(fix: &TestFixture) -> (String, Value) {
-    seed_server_settings(fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let root = whm_root(fix).await;
     let token = format!("xp_{}", "Ab1-".repeat(10) + "Zz_");
@@ -33991,9 +33976,10 @@ async fn the_server_overview_shows_the_active_generation_and_live_drift() {
 async fn the_setup_page_reads_saved_settings_and_live_quotas_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let root = whm_root(&fix).await;
+    drop_server_settings(&fix);
     let (st, body) = root(Method::POST, "/api/setup/wizard/complete".into(), None).await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
-    seed_server_settings(&fix);
+    seed_server_settings(&test_store(&fix));
     let (st, body) = root(Method::POST, "/api/setup/wizard/complete".into(), None).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let (st, body) = root(Method::POST, "/api/setup/wizard/complete".into(), None).await;
@@ -34035,7 +34021,6 @@ async fn account_and_reseller_lists_carry_measured_usage_from_the_host() {
 #[tokio::test]
 async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let root = whm_root(&fix).await;
     let source = json!({
         "host": "cp.example.test",
@@ -34285,7 +34270,6 @@ async fn cpanel_packages_are_listed_over_ssh_and_imported_as_plans() {
 #[tokio::test]
 async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());

@@ -1989,8 +1989,21 @@ impl StateStore {
             })
     }
 
+    /// The saved server settings. The host creates no account's system user, home or sites
+    /// before they exist, so an account saved without them would only look created.
+    fn settings_for_accounts(&self) -> Result<StoredServerSettings> {
+        self.get_server_settings()?.ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                "the server settings are not saved yet: finish the server setup before creating \
+                 accounts",
+            )
+        })
+    }
+
     /// Refuses, before anything is copied, what would refuse every account at its creation.
-    pub fn assert_accounts_have_an_ipv4(&self) -> Result<()> {
+    pub fn assert_accounts_can_be_created(&self) -> Result<()> {
+        self.settings_for_accounts()?;
         Self::first_shared_ipv4(&self.get_ip_pool()?).map(drop)
     }
 
@@ -2000,6 +2013,7 @@ impl StateStore {
         given_uid: Option<u32>,
         opts: &MutationOptions,
     ) -> Result<(StoredAccount, Domain)> {
+        let server = self.settings_for_accounts()?;
         let username = validate_username(&input.username)?;
         let primary_domain = validate_domain_name(&input.primary_domain)?;
         let contact_email = assert_email(&input.contact_email, "contactEmail")?;
@@ -2047,8 +2061,7 @@ impl StateStore {
             self.reseller_room(owner_id, &plan)?;
         }
 
-        let server = self.get_server_settings()?;
-        let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
+        let reserved = Self::reserved_loopback_ports_from_server(Some(&server));
         let ip_pool = self.get_ip_pool()?;
         let default_ipv4 = match &input.ipv4 {
             Some(ip) => ip.clone(),

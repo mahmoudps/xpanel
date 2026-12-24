@@ -459,6 +459,22 @@ pub(crate) mod tests {
             state_gid: None,
         });
         let opts = MutationOptions::default();
+        store
+            .save_server_settings(
+                &serde_json::from_value(serde_json::json!({
+                    "hostname": "panel.example.test",
+                    "nameservers": ["ns1.example.test", "ns2.example.test"],
+                    "adminEmail": "admin@example.test",
+                    "engine": "apache", "apacheMpm": "itk", "panelPort": 2087, "sshPort": 22,
+                    "nginx": { "workerProcesses": "auto", "workerConnections": 1024, "workerRlimitNofile": 65535, "multiAccept": true, "keepaliveTimeoutSec": 65 },
+                    "apache": { "startServers": 2, "minSpareServers": 2, "maxSpareServers": 5, "maxRequestWorkers": 150, "maxConnectionsPerChild": 1000, "serverLimit": 150 },
+                    "backendPort": 8080, "backendTlsPort": 8443,
+                }))
+                .unwrap(),
+                None,
+                &opts,
+            )
+            .expect("server settings");
         let fl = store
             .create_feature_list(
                 &NewFeatureList {

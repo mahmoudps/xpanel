@@ -172,7 +172,7 @@ fn sample_scram() -> String {
 
 /// With no shared IPv4 in the pool an account without an address is refused, never given one.
 #[test]
-fn an_account_without_an_address_is_refused_while_the_pool_is_empty() {
+fn an_account_is_refused_before_the_server_settings_and_without_an_address() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
     let opts = MutationOptions::default();
@@ -204,26 +204,35 @@ fn an_account_without_an_address_is_refused_while_the_pool_is_empty() {
             &opts,
         )
         .expect("create plan");
-    let refused = store
-        .create_account(
-            &NewAccount {
-                username: "noaddr".to_owned(),
-                primary_domain: "noaddr.example.com".to_owned(),
-                plan_id: plan.id.clone(),
-                owner_id: None,
-                contact_email: "noaddr@example.com".to_owned(),
-                ipv4: None,
-                ipv6: None,
-                extra_ips: None,
-                shell: ShellAccess::None,
-                home_base: None,
-                php: default_php(),
-            },
-            &opts,
-        )
-        .expect_err("no shared IPv4");
-    assert_eq!(refused.code, xpanel_core::ErrorCode::PreconditionFailed);
-    assert!(!tmp.path().join("accounts/noaddr").exists());
+    let refused = |ipv4: Option<&str>| {
+        let refused = store
+            .create_account(
+                &NewAccount {
+                    username: "early".to_owned(),
+                    primary_domain: "early.example.com".to_owned(),
+                    plan_id: plan.id.clone(),
+                    owner_id: None,
+                    contact_email: "early@example.com".to_owned(),
+                    ipv4: ipv4.map(str::to_owned),
+                    ipv6: None,
+                    extra_ips: None,
+                    shell: ShellAccess::None,
+                    home_base: None,
+                    php: default_php(),
+                },
+                &opts,
+            )
+            .expect_err("a server not ready for accounts");
+        assert_eq!(refused.code, xpanel_core::ErrorCode::PreconditionFailed);
+        assert!(!tmp.path().join("accounts/early").exists());
+        refused.message
+    };
+    // The host makes no system user before the settings exist, even with an address at hand.
+    assert!(refused(Some("192.0.2.10")).contains("server settings are not saved"));
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .unwrap();
+    assert!(refused(None).contains("no shared IPv4 address"));
 }
 
 #[test]
@@ -810,6 +819,9 @@ fn accounts_dir_ignores_non_dirs_and_enforces_username_match() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
     let opts = MutationOptions::default();
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .unwrap();
 
     let fl = store
         .create_feature_list(
@@ -883,6 +895,9 @@ fn an_adopted_account_keeps_the_uid_it_was_given() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
     let opts = MutationOptions::default();
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .unwrap();
     let fl = store
         .create_feature_list(
             &NewFeatureList {
@@ -1366,6 +1381,9 @@ fn records_live_in_the_scope_of_their_owner_and_go_with_it() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
     let opts = MutationOptions::default();
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .unwrap();
     let root = tmp.path();
 
     let reseller = store
@@ -1518,6 +1536,9 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
     let opts = MutationOptions::default();
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .unwrap();
     let list = store
         .create_feature_list(
             &NewFeatureList {
@@ -1713,6 +1734,9 @@ fn with_alice_in_the_trash() -> (TempStateDir, StateStore, String) {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
     let opts = MutationOptions::default();
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .unwrap();
     let list = store
         .create_feature_list(
             &NewFeatureList {

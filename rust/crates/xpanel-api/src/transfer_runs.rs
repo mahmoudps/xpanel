@@ -2548,7 +2548,15 @@ mod tests {
         (dir, store, Db::open_test().unwrap())
     }
 
-    fn shared_address(store: &StateStore) {
+    fn ready_for_accounts(store: &StateStore) {
+        let opts = MutationOptions::default();
+        store
+            .save_server_settings(
+                &crate::cpanel_imports::inplace::rehearsal_settings(),
+                None,
+                &opts,
+            )
+            .unwrap();
         store
             .save_ip_pool(
                 &[xpanel_state::ServerIpEntry {
@@ -2567,7 +2575,7 @@ mod tests {
                     public_address: None,
                     releasing: None,
                 }],
-                &MutationOptions::default(),
+                &opts,
             )
             .unwrap();
     }
@@ -2592,9 +2600,9 @@ mod tests {
     #[test]
     fn a_moved_site_serves_the_certificate_it_came_with() {
         let (_dir, store, _db) = scratch();
-        assert!(store.assert_accounts_have_an_ipv4().is_err());
-        shared_address(&store);
-        store.assert_accounts_have_an_ipv4().unwrap();
+        assert!(store.assert_accounts_can_be_created().is_err());
+        ready_for_accounts(&store);
+        store.assert_accounts_can_be_created().unwrap();
         let made = import_account(
             &store,
             &json!({ "source": "shop", "target": "shop", "plan": "moved", "createPlan": true, "dedicatedIpv4": false,
@@ -2620,7 +2628,7 @@ mod tests {
                     "dedicatedIpv4": false, "bundle": bundle })
         };
         let (_dir, old, _db) = scratch();
-        shared_address(&old);
+        ready_for_accounts(&old);
         let made = import_account(
             &old,
             &moved("shop", &json!({ "account": { "primaryDomain": "shop.example.test" }, "plan": source_plan() })),
@@ -2648,7 +2656,7 @@ mod tests {
         let bundle = source_bundle(&old, "shop").unwrap();
 
         let (_dir, new, _db) = scratch();
-        shared_address(&new);
+        ready_for_accounts(&new);
         let out = import_account(&new, &moved("shop2", &bundle)).unwrap();
         assert_eq!(out["result"]["databases"], json!(["shop2_orders"]));
         assert_eq!(out["result"]["databaseUsers"], 1);
@@ -2667,7 +2675,7 @@ mod tests {
             earlier.as_object_mut().unwrap().remove(key);
         }
         let (_dir, new, _db) = scratch();
-        shared_address(&new);
+        ready_for_accounts(&new);
         let out = import_account(&new, &moved("shop", &earlier)).unwrap();
         assert_eq!(out["result"]["databases"], json!([]));
     }
@@ -2680,7 +2688,7 @@ mod tests {
                     "dedicatedIpv4": false, "droppedDomains": dropped, "bundle": bundle })
         };
         let (_dir, old, _db) = scratch();
-        shared_address(&old);
+        ready_for_accounts(&old);
         let made = import_account(
             &old,
             &moved(
@@ -2736,7 +2744,7 @@ mod tests {
         let bundle = source_bundle(&old, "shop").unwrap();
 
         let (_dir, new, _db) = scratch();
-        shared_address(&new);
+        ready_for_accounts(&new);
         let out = import_account(&new, &moved("shop2", &["more.example.test"], &bundle)).unwrap();
         assert_eq!(out["result"]["mailRules"], 2);
         let here = new.get_account("shop2").unwrap().unwrap();
@@ -2753,7 +2761,7 @@ mod tests {
     #[test]
     fn a_transfer_makes_the_first_feature_list_and_takes_it_back_on_failure() {
         let (_dir, store, _db) = scratch();
-        shared_address(&store);
+        ready_for_accounts(&store);
         let plan = source_plan();
         let params = |dedicated: bool| {
             json!({
