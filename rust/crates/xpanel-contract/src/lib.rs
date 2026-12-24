@@ -442,10 +442,11 @@ fn effect_of(f: &CliApiFunction) -> Effect {
 }
 
 fn summary_of(f: &CliApiFunction) -> String {
-    if let Some(cmd) = XWHMAPI_COMMANDS
+    // A route several commands share, one for each of its actions, is named by none of them.
+    let mut commands = XWHMAPI_COMMANDS
         .iter()
-        .find(|c| c.method == f.method && c.path == f.path)
-    {
+        .filter(|c| c.method == f.method && c.path == f.path);
+    if let (Some(cmd), None) = (commands.next(), commands.next()) {
         return cmd.summary.to_owned();
     }
     let words = f.fn_name.replace('_', " ");

@@ -712,7 +712,13 @@ pub async fn store_stream<R: tokio::io::AsyncRead + Unpin>(
         job_progress::bytes(total, Some(expected));
     }
     file.sync_all().map_err(io_err)?;
-    if total != expected || crate::crypto_util::hex_encode(&hash.finalize()) != digest {
+    if total < expected {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the connection to the source ended before the whole archive was copied; fetch the account again",
+        ));
+    }
+    if crate::crypto_util::hex_encode(&hash.finalize()) != digest {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
             "the copied cPanel archive does not match the source digest",
@@ -1714,6 +1720,10 @@ mod tests {
         // More bytes than announced, a different digest, or an existing file: nothing is kept.
         let long = dir.join("long.part");
         assert!(store_stream(&data[..], &long, 4, &digest).await.is_err());
+        let cut = store_stream(&data[..], &long, data.len() as u64 + 1, &digest).await;
+        let cut = cut.unwrap_err();
+        assert_eq!(cut.code, ErrorCode::ServiceUnavailable);
+        assert!(cut.message.contains("connection to the source ended"));
         assert!(!long.exists());
         let wrong = dir.join("wrong.part");
         assert!(

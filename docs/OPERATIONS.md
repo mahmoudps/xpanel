@@ -80,6 +80,27 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | `login create`, `login list`, `login revoke <id>` | A one-time root sign-in link (15 minutes unless `lifetimeMinutes:=` 5 to 1440); the reply carries the link once |
 | `token create <name>`, `token list`, `token revoke <id>` | API tokens; `scopes:=[..]`, `readOnly:=true`, `expiresInDays:=`, `allowedIps:=[..]` |
 | `node list`, `node invite`, `node link <code> label=<name> role=<web\|dns\|mail\|db\|all>` | Linked servers: make a link code on one, link with it on the other (`code=@-` reads it from standard input; the code names its server) |
+| `node allow <node> hours:=24`, `node disallow <node>` | On the source server: let a linked server copy the accounts for 1 to 168 hours (`standing:=true` until withdrawn), or end it |
+| `transfer create <node>`, `transfer read`, `transfer select`, `transfer resolve`, `transfer review`, `transfer start` | Move accounts from a linked xPanel server, step by step (below) |
+| `transfer list`, `transfer check`, `transfer stop`, `transfer retry`, `transfer cancel`, `transfer delete` | The transfers with their conflicts and results; check both servers; end, go on with or remove one |
+| `xuapi backup list`, `xuapi backup preview <file>`, `xuapi backup restore <file>` | An account's backups; what a restore adds and replaces; restore the files (mail stays; the replaced files are backed up first) |
+
+A transfer between two xPanel servers that are linked, on the server that receives the accounts:
+
+```bash
+xwhmapi node allow new.example hours:=24          # on the source
+xwhmapi transfer create old.example               # live:=true also cuts the accounts over
+xwhmapi transfer list                             # shows the id of the transfer
+xwhmapi transfer read <id>                        # the accounts and plans of the source
+xwhmapi transfer select <id> 'accounts:=["alice"]' 'plans:=["Small"]'
+xwhmapi transfer resolve <id> conflictId=<conflict> 'resolution:={"action":"skip"}'
+xwhmapi transfer review <id>                      # what is created here and what stays behind
+xwhmapi transfer start <id>                       # moves the accounts and shows the progress
+```
+
+After `transfer read` the source's hostname names the transfer too. `transfer start` moves exactly what was reviewed: the
+command sends the digest of the review it reads, and a change in between is refused. `import start` finds a fetched
+account by its name at the source; while its backup is still being read it says that only a reviewed import can start.
 
 Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash.
 

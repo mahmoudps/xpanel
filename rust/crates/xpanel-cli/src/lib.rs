@@ -9,7 +9,7 @@ use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::io;
@@ -777,7 +777,7 @@ where
         call,
     } = lookup;
     // A lookup reads as whoever makes the call.
-    let mut read = async |from: &str, params: &OrderedParams| {
+    let mut read = async |method: CliApiMethod, from: &str, params: &OrderedParams| {
         let path = substitute_path_placeholders(
             from,
             call.command,
@@ -786,7 +786,7 @@ where
             &mut || None,
         )?;
         let answer = transport(CliCall {
-            method: CliApiMethod::Get,
+            method,
             path,
             ..call.clone()
         })
@@ -823,9 +823,17 @@ where
                     }
                     continue;
                 };
-                let answer = read(from, &params).await?;
-                let entry = find_entry(&answer[list], given, &name, by)?;
-                params.insert(sent.to_string(), entry["id"].clone());
+                let answer = read(CliApiMethod::Get, from, &params).await?;
+                let rows = answer.pointer(list).unwrap_or(&Value::Null);
+                let entry = find_entry(rows, given, &name, by)?;
+                match sent.split_once('.') {
+                    Some((outer, inner)) => {
+                        let mut object = params.take(outer).unwrap_or_else(|| json!({}));
+                        object[inner] = entry["id"].clone();
+                        params.insert(outer.to_string(), object);
+                    }
+                    None => params.insert(sent.to_string(), entry["id"].clone()),
+                }
                 for (key, pointer) in also {
                     if let Some(value) = entry.pointer(pointer).filter(|_| !params.has(key)) {
                         params.insert((*key).to_string(), value.clone());
@@ -834,11 +842,12 @@ where
             }
             Take::Read {
                 sent,
+                method,
                 from,
                 pointer,
             } => {
                 if !params.has(sent) {
-                    let answer = read(from, &params).await?;
+                    let answer = read(method, from, &params).await?;
                     let value = answer
                         .pointer(pointer)
                         .filter(|value| !value.is_null())
@@ -1731,6 +1740,44 @@ mod tests {
         let body = json!({ "action": "import", "cleanup": "all", "planFromSource": true, "expectedRevision": 3 });
         assert_eq!(sent[1].1, Some(body));
 
+        // A fetched account is found by its source name before its backup is read.
+        let reading = (
+            200,
+            json!({ "cpanelImports": [{ "id": "i2", "revision": 1, "filename": "cpmove-bob.tar.gz",
+                "plan": null, "ssh": { "cpanelUser": "bob" } }] }),
+        );
+        let (_, _, sent) = run(&["import", "discard", "bob"], None, vec![reading, ok()]).await;
+        assert_eq!(sent[1].0, "PATCH /api/transfers/cpanel-imports/i2");
+
+        let nodes = (
+            200,
+            json!({ "config": { "nodes": [{ "id": "n1", "label": "old", "hostname": "old.example" }] } }),
+        );
+        let argv = ["transfer", "create", "old.example", "live:=true"];
+        let (_, _, sent) = run(&argv, None, vec![nodes, ok()]).await;
+        assert_eq!(sent[1].0, "POST /api/transfers/sessions");
+        let body = json!({ "auth": { "kind": "node", "nodeId": "n1" }, "live": true });
+        assert_eq!(sent[1].1, Some(body));
+
+        let transfers = || {
+            let row = json!({ "id": "t1", "revision": "r1", "digest": "d1",
+                "session": { "source": { "hostname": "old.example" } } });
+            (200, json!({ "sessions": [row] }))
+        };
+        let argv = [
+            "transfer",
+            "select",
+            "old.example",
+            r#"accounts:=["alice"]"#,
+        ];
+        let (_, _, sent) = run(&argv, None, vec![transfers(), ok()]).await;
+        assert_eq!(sent[1].0, "PATCH /api/transfers/sessions/t1");
+        let body = json!({ "action": "select", "accounts": ["alice"], "plans": [], "expectedRevision": "r1" });
+        assert_eq!(sent[1].1, Some(body));
+        let (_, _, sent) = run(&["transfer", "start", "t1"], None, vec![transfers(), ok()]).await;
+        let body = json!({ "action": "run", "expectedRevision": "r1", "digest": "d1" });
+        assert_eq!(sent[1].1, Some(body));
+
         // A refused read is the answer, and nothing is changed.
         let refused = vec![(403, json!({ "code": "FORBIDDEN" }))];
         let (exit, io, sent) = run(&["php", "remove", "8.1"], None, refused).await;
@@ -1756,6 +1803,43 @@ mod tests {
         assert!(
             io.stderr.contains("unknown command php upgrade")
                 && io.stderr.contains("php set-default")
+        );
+    }
+
+    /// The restore sends the revision of a preview it asks for itself.
+    #[tokio::test]
+    async fn a_restore_reads_the_revision_of_its_own_preview() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut answers = [
+            json!({ "preview": { "revision": "r9" } }),
+            json!({ "backup": { "readback": "sizes-matched" } }),
+        ]
+        .into_iter();
+        let transport = |call: CliCall| {
+            let line = format!("{} {}", call.method.as_str(), call.path);
+            sent.lock()
+                .unwrap()
+                .push((line, call.body.map(Value::Object)));
+            std::future::ready(Ok(CliResponse {
+                status: 200,
+                content_type: "application/json".to_string(),
+                body: answers.next().unwrap().to_string().into_bytes(),
+            }))
+        };
+        let mut io = MockIo::new(None, Some("alice"));
+        let argv = s(&["backup", "restore", "a.tar.gz"]);
+        let exit = run_cli_api(CliApiCommand::Xuapi, &argv, &mut io, transport).await;
+        assert_eq!(exit, EXIT_OK);
+        let base = "POST /api/account/backups/a.tar.gz";
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                (format!("{base}/preview"), None),
+                (
+                    format!("{base}/restore"),
+                    Some(json!({ "expectedRevision": "r9" }))
+                ),
+            ]
         );
     }
 

@@ -19139,7 +19139,7 @@
             ]
           }
         ],
-        "summary": "Allow an address or network; undone in two minutes without firewall confirm",
+        "summary": "Firewall: rules create",
         "tags": [
           "firewall"
         ],
@@ -57355,7 +57355,7 @@
             ]
           }
         ],
-        "summary": "Server: nodes migration grant delete",
+        "summary": "On the source: end that permission now",
         "tags": [
           "server"
         ],
@@ -57423,7 +57423,7 @@
             ]
           }
         ],
-        "summary": "Server: nodes migration grant",
+        "summary": "On the source: let a linked server copy the accounts; give hours:=24, or standing:=true",
         "tags": [
           "server"
         ],
@@ -89309,7 +89309,7 @@
             ]
           }
         ],
-        "summary": "Import a read backup by file or account name; give plan=, or planFromSource:=true",
+        "summary": "Transfers: cpanel imports update",
         "tags": [
           "transfers"
         ],
@@ -90387,7 +90387,7 @@
             ]
           }
         ],
-        "summary": "List the imports and transfers with their plans and warnings",
+        "summary": "Transfers: sessions list",
         "tags": [
           "transfers"
         ],
@@ -90502,7 +90502,7 @@
             ]
           }
         ],
-        "summary": "Transfers: sessions create",
+        "summary": "Open a transfer from a linked node; live:=true also cuts the accounts over",
         "tags": [
           "transfers"
         ],
@@ -90572,7 +90572,7 @@
             ]
           }
         ],
-        "summary": "Transfers: sessions delete",
+        "summary": "Remove the record of a finished or cancelled transfer; moved accounts stay",
         "tags": [
           "transfers"
         ],

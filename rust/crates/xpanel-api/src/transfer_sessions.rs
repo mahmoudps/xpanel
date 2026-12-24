@@ -1152,6 +1152,7 @@ pub(crate) fn project(s: &Session) -> Value {
         })
         .collect();
     json!({
+        "id": s.id,
         "session": s,
         "revision": revision(s),
         "digest": review.as_ref().map(review_digest),

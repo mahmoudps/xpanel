@@ -30,9 +30,9 @@ pub enum Take {
         given: &'static str,
         sent: &'static str,
     },
-    /// `given` is the id of an entry of the array `list` that `from` answers, or its value at one
-    /// of the pointers `by`. The entry's id is sent as `sent`, and its value at each pointer of
-    /// `also` as that parameter unless given.
+    /// `given` is the id of an entry of the array at the pointer `list` of what `from` answers, or
+    /// its value at one of the pointers `by`. The entry's id is sent as `sent` (`outer.inner` puts it
+    /// into an object), and its value at each pointer of `also` as that parameter unless given.
     Entry {
         given: &'static str,
         sent: &'static str,
@@ -41,9 +41,10 @@ pub enum Take {
         by: &'static [&'static str],
         also: &'static [(&'static str, &'static str)],
     },
-    /// The value at `pointer` of what `from` answers is sent as `sent` unless given.
+    /// The value at `pointer` of what `from` answers to `method` is sent as `sent` unless given.
     Read {
         sent: &'static str,
+        method: CliApiMethod,
         from: &'static str,
         pointer: &'static str,
     },
@@ -57,7 +58,7 @@ const PLAN: Take = Take::Entry {
     given: "plan",
     sent: "planId",
     from: "/api/plans",
-    list: "plans",
+    list: "/plans",
     by: &["/name"],
     also: &[],
 };
@@ -65,7 +66,7 @@ const DOMAIN: Take = Take::Entry {
     given: "domain",
     sent: "id",
     from: "/api/domains",
-    list: "domains",
+    list: "/domains",
     by: &["/name"],
     also: &[],
 };
@@ -75,7 +76,7 @@ const DATABASE: Take = Take::Entry {
     given: "database",
     sent: "id",
     from: "/api/databases",
-    list: "databases",
+    list: "/databases",
     by: &["/name"],
     also: &[],
 };
@@ -83,7 +84,7 @@ const MAILBOX: Take = Take::Entry {
     given: "address",
     sent: "id",
     from: "/api/service-users",
-    list: "serviceUsers",
+    list: "/serviceUsers",
     by: &["/login"],
     also: &[],
 };
@@ -91,17 +92,19 @@ const DATABASE_USER: Take = Take::Entry {
     given: "user",
     sent: "id",
     from: "/api/databases/users",
-    list: "users",
+    list: "/users",
     by: &["/name"],
     also: &[],
 };
 const PHP_REVISION: Take = Take::Read {
     sent: "expectedRevision",
+    method: Get,
     from: "/api/server/php/manage",
     pointer: "/revision",
 };
 const FIREWALL_REVISION: Take = Take::Read {
     sent: "expectedRevision",
+    method: Get,
     from: "/api/firewall",
     pointer: "/revision",
 };
@@ -109,9 +112,37 @@ const IMPORT: Take = Take::Entry {
     given: "import",
     sent: "id",
     from: "/api/transfers/sessions",
-    list: "cpanelImports",
-    by: &["/filename", "/plan/account/username"],
+    list: "/cpanelImports",
+    // A fetched account has its name at the source before its backup is read.
+    by: &["/filename", "/plan/account/username", "/ssh/cpanelUser"],
     also: &[("expectedRevision", "/revision")],
+};
+const fn linked_node(sent: &'static str) -> Take {
+    Take::Entry {
+        given: "node",
+        sent,
+        from: "/api/server/nodes",
+        list: "/config/nodes",
+        by: &["/label", "/hostname"],
+        also: &[],
+    }
+}
+/// A transfer by its id or its source's name, with the values its next step confirms.
+const TRANSFER: Take = Take::Entry {
+    given: "transfer",
+    sent: "id",
+    from: "/api/transfers/sessions",
+    list: "/sessions",
+    by: &["/session/source/hostname"],
+    also: &[("expectedRevision", "/revision")],
+};
+const REVIEWED_TRANSFER: Take = Take::Entry {
+    given: "transfer",
+    sent: "id",
+    from: "/api/transfers/sessions",
+    list: "/sessions",
+    by: &["/session/source/hostname"],
+    also: &[("expectedRevision", "/revision"), ("digest", "/digest")],
 };
 const UNLIMITED: &str = r#""unlimited""#;
 
@@ -201,6 +232,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Update the system packages; mode=security takes only security updates",
     ).takes(&[Take::Read {
         sent: "expectedRevision",
+        method: Get,
         from: "/api/server/updates/plan",
         pointer: "/plan/revision",
     }]),
@@ -439,7 +471,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         given: "featureList",
         sent: "featureListId",
         from: "/api/feature-lists",
-        list: "featureLists",
+        list: "/featureLists",
         by: &["/name"],
         also: &[],
     }]),
@@ -455,7 +487,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         given: "plan",
         sent: "id",
         from: "/api/plans",
-        list: "plans",
+        list: "/plans",
         by: &["/name"],
         also: &[],
     }]),
@@ -489,7 +521,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         given: "featureList",
         sent: "id",
         from: "/api/feature-lists",
-        list: "featureLists",
+        list: "/featureLists",
         by: &["/name"],
         also: &[],
     }]),
@@ -586,7 +618,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         given: "database",
         sent: "id",
         from: ACCOUNT_DATABASES,
-        list: "databases",
+        list: "/databases",
         by: &["/name"],
         also: &[],
     }]),
@@ -611,7 +643,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         given: "database",
         sent: "databaseId",
         from: ACCOUNT_DATABASES,
-        list: "databases",
+        list: "/databases",
         by: &["/name"],
         also: &[],
     }]),
@@ -772,6 +804,125 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Show what each import moved and what needs work by hand",
     ),
     c(
+        "transfer",
+        "list",
+        Get,
+        "/api/transfers/sessions",
+        None,
+        &[],
+        "List the transfers and imports with their accounts, conflicts and results",
+    ),
+    c(
+        "transfer",
+        "create",
+        Post,
+        "/api/transfers/sessions",
+        Some("node"),
+        &[("auth", r#"{"kind":"node"}"#)],
+        "Open a transfer from a linked node; live:=true also cuts the accounts over",
+    )
+    .takes(&[linked_node("auth.nodeId")]),
+    c(
+        "transfer",
+        "read",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""discover""#)],
+        "Read the accounts and plans of the source",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "select",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""select""#), ("plans", "[]")],
+        "Choose what to move: accounts:=[\"alice\"]",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "resolve",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""resolve""#)],
+        "Settle a conflict: conflictId= and resolution:={\"action\":\"skip\"}",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "check",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""preflight""#)],
+        "Check both servers before the move; changes nothing",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "review",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""review""#)],
+        "Show what the move creates here and what stays behind",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "start",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""run""#)],
+        "Move the reviewed accounts",
+    )
+    .takes(&[REVIEWED_TRANSFER]),
+    c(
+        "transfer",
+        "retry",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""retry""#)],
+        "Move the accounts a stopped or failed transfer left",
+    )
+    .takes(&[REVIEWED_TRANSFER]),
+    c(
+        "transfer",
+        "stop",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""stop""#)],
+        "Stop after the account being moved",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "cancel",
+        Patch,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[("action", r#""cancel""#)],
+        "Close a transfer that has not started",
+    )
+    .takes(&[TRANSFER]),
+    c(
+        "transfer",
+        "delete",
+        Delete,
+        "/api/transfers/sessions/{id}",
+        Some("transfer"),
+        &[],
+        "Remove the record of a finished or cancelled transfer; moved accounts stay",
+    )
+    .takes(&[TRANSFER]),
+    c(
         "ssl",
         "renew",
         Post,
@@ -819,7 +970,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         given: "ip",
         sent: "id",
         from: "/api/ips",
-        list: "ips",
+        list: "/ips",
         by: &["/address"],
         also: &[],
     }]),
@@ -861,6 +1012,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     )
     .takes(&[Take::Read {
         sent: "id",
+        method: Get,
         from: "/api/firewall",
         pointer: "/pending/id",
     }]),
@@ -972,6 +1124,26 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "Link to the server that made the code; give label= and role=web|dns|mail|db|all",
     ),
+    c(
+        "node",
+        "allow",
+        Post,
+        "/api/server/nodes/{id}/migration-grant",
+        Some("node"),
+        &[],
+        "On the source: let a linked server copy the accounts; give hours:=24, or standing:=true",
+    )
+    .takes(&[linked_node("id")]),
+    c(
+        "node",
+        "disallow",
+        Delete,
+        "/api/server/nodes/{id}/migration-grant",
+        Some("node"),
+        &[],
+        "On the source: end that permission now",
+    )
+    .takes(&[linked_node("id")]),
     c(
         "alert",
         "list",
@@ -1233,7 +1405,7 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         given: "database",
         sent: "databaseId",
         from: "/api/databases",
-        list: "databases",
+        list: "/databases",
         by: &["/name"],
         also: &[],
     }]),
@@ -1332,6 +1504,30 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "Back up the account",
     ),
+    c(
+        "backup",
+        "preview",
+        Post,
+        "/api/account/backups/{backup}/preview",
+        Some("backup"),
+        &[],
+        "Show what restoring a backup adds and replaces; changes nothing",
+    ),
+    c(
+        "backup",
+        "restore",
+        Post,
+        "/api/account/backups/{backup}/restore",
+        Some("backup"),
+        &[],
+        "Restore the files of a backup; mail stays, and the replaced files are backed up first",
+    )
+    .takes(&[Take::Read {
+        sent: "expectedRevision",
+        method: Post,
+        from: "/api/account/backups/{backup}/preview",
+        pointer: "/preview/revision",
+    }]),
     c(
         "alert",
         "list",
