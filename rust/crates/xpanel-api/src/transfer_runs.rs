@@ -240,6 +240,9 @@ fn finish_run_job(db: &Db, s: &Session) -> Result<()> {
         "moved": count("done"),
         "failed": count("failed"),
         "accounts": s.progress.len(),
+        // Over the start reply's own view, which was read when nothing had moved yet.
+        "session": { "state": s.state },
+        "summary": { "state": s.state },
     });
     let meter = job_meter(s, row.started_at.as_deref().unwrap_or(&row.created_at));
     let error =
@@ -2864,7 +2867,8 @@ mod tests {
             assert_eq!(row.error.as_deref(), error, "{state}");
             assert_eq!(
                 row.detail["result"],
-                json!({ "state": state, "moved": 1, "failed": 1, "accounts": 2 })
+                json!({ "state": state, "moved": 1, "failed": 1, "accounts": 2,
+                        "session": { "state": state }, "summary": { "state": state } })
             );
             let meter: progress::Progress =
                 serde_json::from_value(row.detail["meter"].clone()).unwrap();

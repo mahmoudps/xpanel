@@ -85,22 +85,27 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | `transfer list`, `transfer check`, `transfer stop`, `transfer retry`, `transfer cancel`, `transfer delete` | The transfers with their conflicts and results; check both servers; end, go on with or remove one |
 | `xuapi backup list`, `xuapi backup preview <file>`, `xuapi backup restore <file>` | An account's backups; what a restore adds and replaces; restore the files (mail stays; the replaced files are backed up first) |
 
-A transfer between two xPanel servers that are linked, on the server that receives the accounts:
+A transfer between two xPanel servers, on the server that receives the accounts. First, on both servers: set root's own password at the first sign-in to xWHM, and give the panel a trusted certificate for its management name; without them the servers refuse to link. Then `node invite` on one and `node link` on the other. A linked server answers to its label, its own name (`new.example`) or the name of its panel (`whm.new.example`).
 
 ```bash
 xwhmapi node allow new.example hours:=24          # on the source
 xwhmapi transfer create old.example               # live:=true also cuts the accounts over
-xwhmapi transfer list                             # shows the id of the transfer
+xwhmapi transfer list                             # shows the id of the transfer, later its conflicts
 xwhmapi transfer read <id>                        # the accounts and plans of the source
 xwhmapi transfer select <id> 'accounts:=["alice"]' 'plans:=["Small"]'
 xwhmapi transfer resolve <id> conflictId=<conflict> 'resolution:={"action":"skip"}'
+                                                  # or rename an account: {"action":"rename","to":"newname"}
+                                                  # or use a plan here: {"action":"map-plan","to":"Small"}
 xwhmapi transfer review <id>                      # what is created here and what stays behind
 xwhmapi transfer start <id>                       # moves the accounts and shows the progress
+xwhmapi transfer list                             # what arrived, account by account
 ```
 
 After `transfer read` the source's hostname names the transfer too. `transfer start` moves exactly what was reviewed: the
 command sends the digest of the review it reads, and a change in between is refused. `import start` finds a fetched
 account by its name at the source; while its backup is still being read it says that only a reviewed import can start.
+
+Sites, databases, mailboxes and FTP logins keep their passwords. The panel password of an account does not leave its server: set a new one for each moved account before its owner signs in to xPanel.
 
 Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash.
 

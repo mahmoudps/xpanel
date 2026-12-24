@@ -30364,7 +30364,8 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     );
     assert_eq!(
         ended["result"],
-        json!({ "state": "completed", "moved": 1, "failed": 0, "accounts": 1 })
+        json!({ "state": "completed", "moved": 1, "failed": 0, "accounts": 1,
+                "session": { "state": "completed" }, "summary": { "state": "completed" } })
     );
     let (st, body) = root(
         Method::POST,

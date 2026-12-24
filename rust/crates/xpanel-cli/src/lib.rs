@@ -862,7 +862,8 @@ where
     Ok(fill_call(call, params, io)?)
 }
 
-/// The one entry with this id, or with this value at one of the pointers `by`.
+/// The one entry with this id, or with this value at one of the pointers `by`. A server is saved
+/// under the name of its panel, `whm.<server>`, and answers to the server's own name too.
 fn find_entry<'a>(
     list: &'a Value,
     given: &str,
@@ -873,9 +874,19 @@ fn find_entry<'a>(
     if let Some(row) = rows.iter().find(|row| &row["id"] == name) {
         return Ok(row);
     }
+    let is_named = |row: &Value, pointer: &str| {
+        row.pointer(pointer).is_some_and(|value| {
+            value == name
+                || pointer.ends_with("/hostname")
+                    && value
+                        .as_str()
+                        .and_then(|v| v.strip_prefix("whm."))
+                        .is_some_and(|server| name == server)
+        })
+    };
     let found: Vec<&Value> = rows
         .iter()
-        .filter(|row| by.iter().any(|pointer| row.pointer(pointer) == Some(name)))
+        .filter(|row| by.iter().any(|pointer| is_named(row, pointer)))
         .collect();
     let shown = name
         .as_str()
@@ -1751,7 +1762,7 @@ mod tests {
 
         let nodes = (
             200,
-            json!({ "config": { "nodes": [{ "id": "n1", "label": "old", "hostname": "old.example" }] } }),
+            json!({ "config": { "nodes": [{ "id": "n1", "label": "old", "hostname": "whm.old.example" }] } }),
         );
         let argv = ["transfer", "create", "old.example", "live:=true"];
         let (_, _, sent) = run(&argv, None, vec![nodes, ok()]).await;
