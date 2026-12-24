@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.1.267",
+    "notes": [
+      "A server whose first settings are not saved yet refuses a new, imported or moved account and says what to do. Until now it answered that the account was created while the account had no system user, no home folder and no site."
+    ]
+  },
+  {
     "version": "0.1.266",
     "notes": [
       "A site that forces HTTPS in its own `.htaccess` answers here. Until now it could send its visitors to itself without end, because Apache did not know that the visitor came over HTTPS.",
