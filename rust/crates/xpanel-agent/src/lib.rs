@@ -162,6 +162,7 @@ pub mod staging;
 pub mod state_store;
 mod support_summary;
 pub mod system_updates;
+mod systemd_run;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_dir;

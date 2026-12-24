@@ -39,8 +39,8 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
   the conversion.
 - Extract the xPanel release on the server and prepare its trust files exactly as in
   [INSTALL.md, step 3](INSTALL.md#3-prepare-the-release-inputs). The commands below are run from that extracted copy.
-- Supported systems are the installer's: Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux 9, Rocky Linux 9,
-  CentOS Stream 9 and their Enterprise Linux 10 packages. On any other system the survey refuses and names the system.
+- Supported systems are the installer's: Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux and
+  Rocky Linux 8, 9 and 10, and CentOS Stream 9 and 10. On any other system the survey refuses and names the system.
 - Choose the name the panel answers on. `scripts/install.sh --migrate-in-place` requires `--management-hostname=NAME`:
   its plan refuses without it before anything stops, and its dry run names the option. The name gives xPanel's API
   its three addresses, `https://NAME:2083`, `https://whm.NAME:2087` and `https://mail.NAME:2096`. Given alone, it asks

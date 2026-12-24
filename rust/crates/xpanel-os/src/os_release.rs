@@ -37,12 +37,12 @@ pub fn supported_os_matrix() -> Vec<SupportedOsEntry> {
         SupportedOsEntry {
             id: SupportedOsId::Almalinux,
             name: "AlmaLinux".to_string(),
-            versions: vec!["9".to_string(), "10".to_string()],
+            versions: vec!["8".to_string(), "9".to_string(), "10".to_string()],
         },
         SupportedOsEntry {
             id: SupportedOsId::Rocky,
             name: "Rocky Linux".to_string(),
-            versions: vec!["9".to_string(), "10".to_string()],
+            versions: vec!["8".to_string(), "9".to_string(), "10".to_string()],
         },
     ]
 }
@@ -247,7 +247,7 @@ fn classify_enterprise(r: &OsRelease, id: SupportedOsId) -> Result<SupportedOs> 
     let re = if id == SupportedOsId::Centos {
         CENTOS_RE.get_or_init(|| Regex::new(r"^(9|10)$").unwrap())
     } else {
-        EL_RE.get_or_init(|| Regex::new(r"^(9|10)(?:\.\d{1,3})?$").unwrap())
+        EL_RE.get_or_init(|| Regex::new(r"^(8|9|10)(?:\.\d{1,3})?$").unwrap())
     };
     let Some(caps) = re.captures(&r.version_id) else {
         if id == SupportedOsId::Centos && r.version_id == "7" {
@@ -255,8 +255,8 @@ fn classify_enterprise(r: &OsRelease, id: SupportedOsId) -> Result<SupportedOs> 
         }
         let msg = match id {
             SupportedOsId::Centos => "only CentOS Stream 9 and 10 are supported".to_string(),
-            SupportedOsId::Almalinux => "only almalinux 9 and 10 are supported".to_string(),
-            SupportedOsId::Rocky => "only rocky 9 and 10 are supported".to_string(),
+            SupportedOsId::Almalinux => "only almalinux 8, 9 and 10 are supported".to_string(),
+            SupportedOsId::Rocky => "only rocky 8, 9 and 10 are supported".to_string(),
             SupportedOsId::Ubuntu | SupportedOsId::Debian => unreachable!(),
         };
         return Err(unsupported(r, &msg));

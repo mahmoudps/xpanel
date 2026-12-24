@@ -12,11 +12,9 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const OK: c_int = 0;
 const DECLINED: c_int = -1;
 /// `APR_HOOK_FIRST`: before `mod_setenvif` and `mod_rewrite` look at the request.
 const FIRST: c_int = 0;
-const MIDDLE: c_int = 10;
 /// `AP_EXPR_FLAG_DONT_VARY`: reading the header adds no `Vary` to the answer.
 const DONT_VARY: c_uint = 2;
 
@@ -62,11 +60,9 @@ unsafe extern "C" {
         after: Names,
         order: c_int,
     );
-    fn ap_hook_ssl_conn_is_ssl(
+    fn apr_dynamic_fn_register(
+        name: *const c_char,
         f: unsafe extern "C" fn(*mut Connection) -> c_int,
-        before: Names,
-        after: Names,
-        order: c_int,
     );
     fn ap_hook_http_scheme(
         f: unsafe extern "C" fn(*const Request) -> *const c_char,
@@ -149,7 +145,8 @@ unsafe extern "C" fn register_hooks(pool: *mut Pool) {
             return;
         }
         ap_hook_post_read_request(note_request, null(), null(), FIRST);
-        ap_hook_ssl_conn_is_ssl(connection_is_tls, null(), null(), MIDDLE);
+        // Every 2.4 release asks this function; the hook of the same purpose came with 2.4.51.
+        apr_dynamic_fn_register(c"ssl_is_https".as_ptr(), connection_is_tls);
         ap_hook_http_scheme(scheme, null(), null(), FIRST);
         ap_hook_default_port(port, null(), null(), FIRST);
     }
@@ -166,11 +163,7 @@ unsafe extern "C" fn note_request(request: *mut Request) -> c_int {
 }
 
 unsafe extern "C" fn connection_is_tls(_: *mut Connection) -> c_int {
-    if HTTPS.load(Ordering::Relaxed) {
-        OK
-    } else {
-        DECLINED
-    }
+    c_int::from(HTTPS.load(Ordering::Relaxed))
 }
 
 unsafe extern "C" fn scheme(_: *const Request) -> *const c_char {

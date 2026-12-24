@@ -757,6 +757,7 @@ impl Runner {
                     ));
                 }
                 let argv = worker_argv(acc, secs)?;
+                let argv = crate::systemd_run::host_argv(&argv);
                 let mut cmd = Command::new(&argv[0]);
                 cmd.args(&argv[1..]);
                 Ok(cmd)

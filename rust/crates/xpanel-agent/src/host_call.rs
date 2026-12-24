@@ -271,7 +271,14 @@ pub(crate) async fn unit_view(state: &AgentAppState, unit: &str) -> Result<Value
         "--property={}",
         "LoadState,ActiveState,SubState,UnitFileState,NRestarts,ExecMainStartTimestamp"
     );
-    let asked = argv(["/usr/bin/systemctl", "show", &show, "--timestamp=utc", unit]);
+    let asked = argv([
+        "/usr/bin/env",
+        "TZ=UTC",
+        "/usr/bin/systemctl",
+        "show",
+        &show,
+        unit,
+    ]);
     let text = run(state, asked, "the service manager did not answer").await?;
     let read = |name: &str| {
         text.lines()

@@ -676,7 +676,8 @@ fn default_cron_enabled() -> bool {
 }
 
 /// The service, the timer and the command file of one job. `isolation` holds the unit lines every
-/// process of the account runs under and `guard` the command prefix that goes with them. The
+/// process of the account runs under and `guard` the command prefix that goes with them;
+/// `systemd_is_current` says whether systemd has `OnSuccess=`. The
 /// command stays out of the unit: any user can read a unit, and systemd would expand its `%` and
 /// `$`.
 pub fn render_cron_units(
@@ -684,6 +685,7 @@ pub fn render_cron_units(
     job: &CronJobInput,
     isolation: &str,
     guard: &[String],
+    systemd_is_current: bool,
 ) -> Result<Vec<RenderedFile>> {
     assert_account(account)?;
     let names = cron_unit_names(&account.username, &job.id)?;
@@ -706,7 +708,18 @@ pub fn render_cron_units(
     let mail = match job.mail {
         CronMail::Never => String::new(),
         CronMail::Failures => format!("OnFailure={notify}\n"),
-        CronMail::Always => format!("OnFailure={notify}\nOnSuccess={notify}\n"),
+        CronMail::Always if systemd_is_current => {
+            format!("OnFailure={notify}\nOnSuccess={notify}\n")
+        }
+        CronMail::Always => format!("OnFailure={notify}\n"),
+    };
+    // Without `OnSuccess=` systemd itself, not the account, starts the message when the job ended well.
+    let after = if matches!(job.mail, CronMail::Always) && !systemd_is_current {
+        format!(
+            "ExecStopPost=+/bin/sh -c '[ \"$$SERVICE_RESULT\" != success ] || exec /usr/bin/systemctl --no-block start {notify}'\n"
+        )
+    } else {
+        String::new()
     };
     let service = format!(
         "# Managed by xPanel — isolated cron service for {user}\n\
@@ -717,7 +730,7 @@ Description=xPanel cron {id} ({user})\n\
 Type=oneshot\n\
 WorkingDirectory={home}\n\
 ExecStart={guard} /bin/sh -l {command_file}\n\
-{timeout}{isolation}\n",
+{after}{timeout}{isolation}\n",
         user = account.username,
         id = job.id,
         home = account.home,
@@ -1326,7 +1339,8 @@ fn task_tar_steps(task: &HostTask, directory: &str, backup_dir: &str) -> Result<
     let mut argv = vec![
         "/usr/bin/tar".to_string(),
         "--create".to_string(),
-        "--zstd".to_string(),
+        // GNU tar 1.30 of Enterprise Linux 8 has no `--zstd`.
+        "--use-compress-program=zstd".to_string(),
         format!("--file={backup_dir}/{{stamp}}.tar.zst"),
     ];
     for line in task.exclude.split('\n').filter(|l| !l.trim().is_empty()) {

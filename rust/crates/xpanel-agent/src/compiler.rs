@@ -115,6 +115,50 @@ try {
 "#;
 
 #[cfg(test)]
+mod unit_config_tests {
+    use xpanel_os::{SupportedOs, SupportedOsId, profile_for_supported_os};
+
+    fn lines(major: u16) -> (String, String) {
+        let os = SupportedOs {
+            family: xpanel_core::OsFamily::Rhel,
+            id: SupportedOsId::Rocky,
+            version_id: major.to_string(),
+            major,
+            codename: String::new(),
+        };
+        let os_prof = profile_for_supported_os(&os).unwrap();
+        super::unit_config(
+            &os_prof,
+            "caldav-alice",
+            "caldav.conf",
+            "/etc/xpanel/c.conf",
+        )
+    }
+
+    #[test]
+    fn a_systemd_without_credentials_gets_a_private_copy_of_the_file() {
+        assert_eq!(
+            lines(9),
+            (
+                "LoadCredential=caldav.conf:/etc/xpanel/c.conf".to_owned(),
+                "${CREDENTIALS_DIRECTORY}/caldav.conf".to_owned()
+            )
+        );
+        let path = "/run/xpanel-unit-config/caldav-alice/caldav.conf";
+        assert_eq!(
+            lines(8),
+            (
+                format!(
+                    "RuntimeDirectory=xpanel-unit-config/caldav-alice\nRuntimeDirectoryMode=0700\n\
+                     ExecStartPre=+/usr/bin/install -m 0444 /etc/xpanel/c.conf {path}"
+                ),
+                path.to_owned()
+            )
+        );
+    }
+}
+
+#[cfg(test)]
 mod account_probe_tests {
     #[test]
     fn the_probe_script_keeps_to_syntax_php_5_6_reads() {
@@ -870,7 +914,7 @@ fn render_logrotate_file(
   delaycompress\n\
   sharedscripts\n\
   postrotate\n\
-    /usr/bin/systemctl kill --kill-whom=main --signal=USR1 nginx.service >/dev/null 2>&1 || true\n\
+    /usr/bin/systemctl kill --kill-who=main --signal=USR1 nginx.service >/dev/null 2>&1 || true\n\
   endscript\n\
 }}\n\
 /var/log/xpanel/nginx/modsec_audit.log {{\n\
@@ -2022,6 +2066,33 @@ pub(crate) fn bind_guard(port: Option<u16>) -> Vec<String> {
     argv
 }
 
+/// How a unit that runs as an account or a dynamic user reads its root-only file `source`: the lines of
+/// its `[Service]` part, and the path its program opens. Without `LoadCredential=` root copies the
+/// file at each start into a folder of the unit's own, which only the unit's user enters.
+pub(crate) fn unit_config(
+    os_prof: &XpanelOsProfile,
+    unit: &str,
+    name: &str,
+    source: &str,
+) -> (String, String) {
+    if os_prof.systemd_is_current() {
+        return (
+            format!("LoadCredential={name}:{source}"),
+            format!("${{CREDENTIALS_DIRECTORY}}/{name}"),
+        );
+    }
+    let folder = format!("xpanel-unit-config/{unit}");
+    let path = format!("/run/{folder}/{name}");
+    (
+        format!(
+            "RuntimeDirectory={folder}\n\
+RuntimeDirectoryMode=0700\n\
+ExecStartPre=+/usr/bin/install -m 0444 {source} {path}"
+        ),
+        path,
+    )
+}
+
 pub(crate) fn account_isolation_lines(
     user: &str,
     uid: u32,
@@ -2303,6 +2374,16 @@ level = warning\n"
     let caldav_sock = format!("xpanel-caldav-{user}.socket");
     let caldav_iso = account_isolation_lines(user, uid, home, "", false);
     let guard = bind_guard(None).join(" ");
+    let (caldav_config, caldav_conf) = unit_config(
+        os_prof,
+        &format!("caldav-{user}"),
+        "caldav.conf",
+        &caldav_conf_path,
+    );
+    let (python, libraries) = os_prof.caldav_python();
+    let libraries = libraries
+        .map(|folder| format!(" PYTHONPATH={folder}"))
+        .unwrap_or_default();
     files.push(root_file(
         format!("/etc/systemd/system/{caldav_svc}"),
         format!(
@@ -2311,9 +2392,9 @@ level = warning\n"
 Description=xPanel calendars and contacts for {user}\n\n\
 [Service]\n\
 Type=simple\n\
-ExecStart={guard} /usr/bin/python3 {DAV_LAUNCHER_PATH} ${{CREDENTIALS_DIRECTORY}}/caldav.conf \"{caldav_store}\" 60\n\
-LoadCredential=caldav.conf:{caldav_conf_path}\n\
-Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\n\
+ExecStart={guard} {python} {DAV_LAUNCHER_PATH} {caldav_conf} \"{caldav_store}\" 60\n\
+{caldav_config}\n\
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1{libraries}\n\
 {caldav_iso}\n"
         ),
         0o644,
@@ -2411,6 +2492,12 @@ webdav.sqlite-db-name = \"{state_path}/webdav.sqlite\"\n{ro_line}"
             let front_sock_path = format!("{WEBDISK_SOCKET_DIR}/{user}-{instance}.sock");
             let back_sock_path = format!("{WEBDISK_BACKEND_DIR}/{user}-{instance}/dav.sock");
 
+            let (webdisk_config, webdisk_conf) = unit_config(
+                os_prof,
+                &format!("webdiskd-{user}-{instance}"),
+                "webdisk.conf",
+                &conf_path,
+            );
             let back_iso = account_isolation_lines(user, uid, &root_dir, &state_path, read_only);
             files.push(root_file(
                 format!("/etc/systemd/system/{back_svc}"),
@@ -2421,8 +2508,8 @@ Description=xPanel {label}\n\
 StopWhenUnneeded=yes\n\n\
 [Service]\n\
 Type=simple\n\
-ExecStart={guard} /usr/sbin/lighttpd -D -f ${{CREDENTIALS_DIRECTORY}}/webdisk.conf\n\
-LoadCredential=webdisk.conf:{conf_path}\n\
+ExecStart={guard} /usr/sbin/lighttpd -D -f {webdisk_conf}\n\
+{webdisk_config}\n\
 RuntimeDirectory={rt_dir}\n\
 RuntimeDirectoryMode=0700\n\
 {back_iso}\n"
@@ -2458,8 +2545,9 @@ Description=xPanel front proxy of {label}\n\
 Requires={front_sock_unit} {back_svc}\n\
 After={front_sock_unit} {back_sock_unit} {back_svc}\n\n\
 [Service]\n\
-ExecStart={guard} /usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=10min {back_sock_path}\n\
-{proxy_iso}\n"
+ExecStart={guard} {} {back_sock_path}\n\
+{proxy_iso}\n",
+                    crate::account_runtime::socket_proxyd(os_prof)
                 ),
                 0o644,
             ));
@@ -5104,7 +5192,7 @@ server {{\n\
                         disabled_features
                             .iter()
                             .any(|k| k == crate::account_runtime::APPS_FEATURE),
-                        &os_prof.paths.nginx_user,
+                        &os_prof,
                         &mut files,
                         &mut pre_actions,
                         &mut post_actions,
@@ -5118,7 +5206,7 @@ server {{\n\
                                 acc,
                                 reg,
                                 &res,
-                                &os_prof.paths.nginx_user,
+                                &os_prof,
                                 &mut files,
                                 &mut pre_actions,
                                 &mut post_actions,
@@ -5458,7 +5546,13 @@ server {{\n\
         let isolation =
             account_isolation_lines(user, acc_rec.account.uid, &acc_rec.account.home, "", false);
         if let (Ok(rendered), Ok(names)) = (
-            render_cron_units(&acc_rec.account, &input, &isolation, &bind_guard(None)),
+            render_cron_units(
+                &acc_rec.account,
+                &input,
+                &isolation,
+                &bind_guard(None),
+                os_prof.systemd_is_current(),
+            ),
             cron_unit_names(user, &cron.id),
         ) {
             ensure_account_dirs(&mut pre_actions, user, Part::Cron);

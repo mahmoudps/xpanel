@@ -1,11 +1,11 @@
 #!/bin/bash
-# Builds the release binaries into rust/bin for every supported host: linked against glibc 2.34, the oldest of the
-# five qualification profiles (Enterprise Linux 9). A plain `cargo build` links against the build host's glibc and
+# Builds the release binaries into rust/bin for every supported host: linked against glibc 2.28, the oldest of
+# the supported systems (Enterprise Linux 8). A plain `cargo build` links against the build host's glibc and
 # leaves versioned references (GLIBC_2.39) that older hosts report on every start.
 # Needs zig (pinned in .zig-version) and cargo-zigbuild. `xpanel-ctl release package` then packs rust/bin.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-GLIBC_FLOOR=2.34
+GLIBC_FLOOR=2.28
 TARGET=x86_64-unknown-linux-gnu
 BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-mcp xpanel-setup xpanel-ctl
   xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-terminal-pty mod_xpanel_https.so)

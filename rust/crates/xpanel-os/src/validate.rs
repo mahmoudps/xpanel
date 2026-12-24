@@ -2297,6 +2297,24 @@ pub fn remi_zip_module(version: &str) -> &'static str {
     }
 }
 
+/// Remi's package suffix of `json`: a PECL build for PHP 5.6, part of PHP from 7.0.
+pub fn remi_json_module(version: &str) -> &'static str {
+    if php_version_number(version).unwrap_or_default() >= (7, 0) {
+        "json"
+    } else {
+        "pecl-jsonc"
+    }
+}
+
+/// Remi's package suffix of `sodium`: a PECL build below PHP 7.2, part of PHP from 7.2.
+pub fn remi_sodium_module(version: &str) -> &'static str {
+    if php_version_number(version).unwrap_or_default() >= (7, 2) {
+        "sodium"
+    } else {
+        "pecl-libsodium"
+    }
+}
+
 /// Where a version stands upstream on `today` (`YYYY-MM-DD`): `active`, `security-only` or
 /// `end-of-life`, with the two dates. `None` for a version the product does not know.
 pub fn php_lifecycle(version: &str, today: &str) -> Option<serde_json::Value> {

@@ -116,10 +116,11 @@ check_platform() {
   case "$id" in
     ubuntu) [[ "$version" == 22.04 || "$version" == 24.04 || "$version" == 26.04 ]] && OS_FAMILY=debian ;;
     debian) [[ "$version" == 12 || "$version" == 13 ]] && OS_FAMILY=debian ;;
-    almalinux|rocky|centos) [[ "${version%%.*}" == 9 || "${version%%.*}" == 10 ]] && OS_FAMILY=rhel ;;
+    almalinux|rocky) [[ "${version%%.*}" == 8 || "${version%%.*}" == 9 || "${version%%.*}" == 10 ]] && OS_FAMILY=rhel ;;
+    centos) [[ "${version%%.*}" == 9 || "${version%%.*}" == 10 ]] && OS_FAMILY=rhel ;;
   esac
   [[ -n "${OS_FAMILY:-}" ]] \
-    || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, or AlmaLinux, Rocky Linux or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
+    || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
 }
 
 # Runs a package command, again while another program holds a lock it needs. A server's own daily
@@ -227,6 +228,33 @@ write_keyring() {
   printf ']}\n'
 }
 
+# The Ed25519 signature in the folder $1. The openssl command of Enterprise Linux 8 cannot check one and its library
+# can, so the system's own Python asks the library there.
+signature_verifies() {
+  if [[ "$(openssl pkeyutl -help 2>&1)" == *-rawin* ]]; then
+    openssl pkeyutl -verify -pubin -inkey "$1/publisher.pem" -rawin -in "$1/signed-payload" -sigfile "$1/signature"
+    return
+  fi
+  /usr/libexec/platform-python -I - "$1" << 'PYTHON'
+import base64, ctypes, sys
+def read(name):
+    with open(sys.argv[1] + "/" + name, "rb") as f:
+        return f.read()
+crypto = ctypes.CDLL("libcrypto.so.1.1")
+for name in ("EVP_PKEY_new_raw_public_key", "EVP_MD_CTX_new"):
+    getattr(crypto, name).restype = ctypes.c_void_p
+size, null, ED25519 = ctypes.c_size_t, None, 1087
+spki = base64.b64decode(b"".join(read("publisher.pem").splitlines()[1:-1]), validate=True)
+assert len(spki) == 44 and spki[:12] == bytes.fromhex("302a300506032b6570032100")
+signature, payload = read("signature"), read("signed-payload")
+assert len(signature) == 64
+key = ctypes.c_void_p(crypto.EVP_PKEY_new_raw_public_key(ED25519, null, spki[12:], size(32)))
+context = ctypes.c_void_p(crypto.EVP_MD_CTX_new())
+assert key and context and crypto.EVP_DigestVerifyInit(context, null, null, null, key) == 1
+sys.exit(crypto.EVP_DigestVerify(context, signature, size(64), payload, size(len(payload))) != 1)
+PYTHON
+}
+
 # Checks the archive against the signed manifest: its SHA-256, then the Ed25519 signature over
 # `publisher_wire_payload` of rust/crates/xpanel-lifecycle/src/release.rs.
 verify_release() {
@@ -247,8 +275,7 @@ verify_release() {
   printf '%s' "xpanel-release-v1:$version:$schema:$sha256:$bytes" > "$stage/signed-payload"
   for ((i = 0; i < ${#signature}; i += 2)); do escaped+="\\x${signature:i:2}"; done
   printf '%b' "$escaped" > "$stage/signature"
-  openssl pkeyutl -verify -pubin -inkey "$stage/publisher.pem" -rawin -in "$stage/signed-payload" \
-    -sigfile "$stage/signature" > /dev/null 2>&1 || die "The publisher signature of release $VERSION does not verify."
+  signature_verifies "$stage" > /dev/null 2>&1 || die "The publisher signature of release $VERSION does not verify."
   rm -f -- "$stage/publisher.pem" "$stage/signed-payload" "$stage/signature"
   RELEASE_SHA256="$sha256"
   RELEASE_KEY_ID="$key_id"

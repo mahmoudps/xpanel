@@ -111,14 +111,8 @@ fn parse_public(stdout: &str) -> Option<String> {
     let end = "-----END PUBLIC KEY-----";
     let start = stdout.find("-----BEGIN PUBLIC KEY-----")?;
     let stop = stdout.find(end)? + end.len();
-    let bits: u32 = stdout
-        .lines()
-        .find_map(|l| l.strip_prefix("Public-Key: ("))?
-        .split(' ')
-        .next()?
-        .parse()
-        .ok()?;
-    (bits >= 2048 && stdout.contains("\nModulus:")).then(|| format!("{}\n", &stdout[start..stop]))
+    (crate::ssl_store::key_bits(stdout)? >= 2048 && stdout.contains("\nModulus:"))
+        .then(|| format!("{}\n", &stdout[start..stop]))
 }
 
 async fn generate_key(executor: &LinuxHostExecutor) -> Result<String> {

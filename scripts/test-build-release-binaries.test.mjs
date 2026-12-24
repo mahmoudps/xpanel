@@ -17,7 +17,7 @@ test('release staging isolates its cache, remaps paths and rejects a leaked path
   const stub = (name, body) => writeFileSync(join(scripts, name), '#!/bin/bash\nset -eu\n' + body + '\n', { mode: 0o755 })
   stub('zig', 'echo test')
   stub('cargo-zigbuild', 'exit 1')
-  stub('objdump', 'echo GLIBC_2.34')
+  stub('objdump', 'echo GLIBC_2.28')
   stub('strip', 'test -f "$1"')
   stub('cargo', `
     [[ "$1" = zigbuild && "\${!#}" = "$CARGO_TARGET_DIR" ]]

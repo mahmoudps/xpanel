@@ -588,8 +588,8 @@ async fn run_pty_session_task(
     mut cmd_rx: mpsc::Receiver<TerminalCommand>,
     out_tx: mpsc::Sender<Bytes>,
 ) {
-    let mut cmd = Command::new("/usr/bin/systemd-run");
-    cmd.args(&argv)
+    let mut cmd = Command::new(crate::systemd_run::SYSTEMD_RUN);
+    cmd.args(crate::systemd_run::host_options(&argv).as_ref())
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")

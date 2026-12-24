@@ -916,7 +916,8 @@ pub(crate) fn append_extended_host_generation(
     if crate::host_daemons::append_generation(root, snapshot, files, post_actions)? {
         *needs_daemon_reload = true;
     }
-    if crate::frp::append_generation(root, files, pre_actions, post_actions)? {
+    let os_prof = xpanel_os::profile_for_supported_os(os)?;
+    if crate::frp::append_generation(root, &os_prof, files, pre_actions, post_actions)? {
         *needs_daemon_reload = true;
     }
     Ok(boxtrapper)

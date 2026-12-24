@@ -1177,9 +1177,13 @@ pub fn render_site_edge(domain: &Domain, serving: bool) -> Result<SiteEdgeRender
     })
 }
 
+/// Root's mount point in each home. An older systemd closes it to the account, so whatever reads
+/// a whole home as the account leaves it out.
+pub const ACCOUNT_PROBE_FOLDER: &str = ".xpanel-probe";
+
 /// Where the account's PHP-FPM unit mounts the probe; systemd creates it root-owned.
 pub fn account_probe_target(home: &str) -> String {
-    format!("{home}/.xpanel-probe")
+    format!("{home}/{ACCOUNT_PROBE_FOLDER}")
 }
 
 pub fn account_probe_paths(account: &Account) -> Result<(String, String)> {

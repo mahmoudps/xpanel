@@ -91,12 +91,19 @@ EL_FTS_URL="https://deb.debian.org/debian/pool/main/d/dovecot-fts-xapian/dovecot
 EL_FTS_SHA256="b2ab1623d45d19f3086e8044957b1572d65659849ccc19bd6b276dac07f98df7"
 EL_FTS_MODULE="/usr/lib64/dovecot/lib21_fts_xapian_plugin.so"
 
+# The compiler of version 8 stops before C++20; its newer one lives beside it and is used for the build alone.
+use_el_cxx20() {
+  local newer=/opt/rh/gcc-toolset-14/enable
+  # shellcheck source=/dev/null
+  if [[ -r "$newer" ]]; then set +u; source "$newer"; set -u; fi
+}
+
 # The source ships no configure script. Its settings module is empty on Dovecot 2.3, so only the plugin is installed.
 install_el_fts_xapian() {
   local build flags="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
   build="$(el_build_folder)"
   if ! fetch_el_source "$EL_FTS_URL" "$EL_FTS_SHA256" "$build" \
-    || ! (cd "$build" && autoreconf -i > /dev/null && CFLAGS="$flags" CXXFLAGS="$flags" ./configure --with-dovecot=/usr/lib64/dovecot > /dev/null && make > /dev/null); then
+    || ! (use_el_cxx20 && cd "$build" && autoreconf -i > /dev/null && CFLAGS="$flags" CXXFLAGS="$flags" ./configure --with-dovecot=/usr/lib64/dovecot > /dev/null && make > /dev/null); then
     rm -rf -- "$build"
     die "The Dovecot search index plugin could not be fetched, verified or built."
   fi

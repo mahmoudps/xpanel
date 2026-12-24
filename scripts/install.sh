@@ -3,7 +3,7 @@
 # Distribution package plans (live installation qualification is still required):
 #   - Ubuntu 22.04 LTS (jammy), 24.04 LTS (noble) & 26.04 LTS (resolute) via apt-get
 #   - Debian 12 (bookworm) & Debian 13 (trixie) via apt-get
-#   - CentOS Stream 9/10, AlmaLinux 9/10, Rocky Linux 9/10 via dnf
+#   - CentOS Stream 9/10, AlmaLinux 8/9/10, Rocky Linux 8/9/10 via dnf
 set -euo pipefail
 # Every file gets the mode this script means, whatever umask it was started with (xpanel-install.sh runs with 077).
 umask 022
@@ -285,11 +285,13 @@ case "$OS_ID" in
     [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
     ;;
   centos|almalinux|rocky)
-    if [[ "$OS_MAJOR" != "9" && "$OS_MAJOR" != "10" ]]; then
-      echo "ERROR: Unsupported Enterprise Linux version '$OS_VERSION_ID' for '$OS_ID' (supported: 9, 10)" >&2
+    PHP_SOURCE=remi
+    if [[ "$OS_MAJOR" == "8" && "$OS_ID" != "centos" ]]; then
+      PHP_SOURCE=remi-el8
+    elif [[ "$OS_MAJOR" != "9" && "$OS_MAJOR" != "10" ]]; then
+      echo "ERROR: Unsupported Enterprise Linux version '$OS_VERSION_ID' for '$OS_ID' (supported: 9 and 10, and 8 of AlmaLinux and Rocky Linux)" >&2
       exit 1
     fi
-    PHP_SOURCE=remi
     OS_FAMILY="rhel"
     PKG_MGR="dnf"
     [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
@@ -330,6 +332,10 @@ case "$PHP_VERSION" in
     exit 1
     ;;
 esac
+if [[ "$WITH_MODSECURITY" -eq 1 && "$OS_FAMILY" == rhel && "$OS_MAJOR" == "8" ]]; then
+  echo "ERROR: ModSecurity for nginx is not packaged for Enterprise Linux 8. Install without --with-modsecurity." >&2
+  exit 1
+fi
 # Jammy builds libmodsecurity3 but no nginx connector; `assert_modsecurity_packaged` in rust/crates/xpanel-os refuses the same.
 if [[ "$WITH_MODSECURITY" -eq 1 && "$OS_ID" == ubuntu && "$OS_VERSION_ID" == "22.04" ]]; then
   echo "ERROR: ModSecurity for nginx is not packaged for Ubuntu 22.04: its archive builds no libnginx-mod-http-modsecurity. Install without --with-modsecurity." >&2
@@ -402,6 +408,14 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
 else
   BOOTSTRAP_PACKAGES=(dnf-plugins-core acl policycoreutils-python-utils openssl zstd python3-dnf-plugin-post-transaction-actions logrotate)
   REPOSITORY_SOURCES=(crb)
+  RADICALE_PACKAGE=python3-radicale3
+  MODULE_STREAMS=()
+  if [[ "$OS_MAJOR" == "8" ]]; then
+    REPOSITORY_SOURCES=(powertools)
+    RADICALE_PACKAGE=radicale3
+    # Its default streams are years older. EL8_MODULE_STREAMS in rust/crates/xpanel-os names the same.
+    MODULE_STREAMS=(nginx:1.24 mariadb:10.11 postgresql:16 redis:6 php:8.2)
+  fi
   EPEL_PACKAGES=(epel-release)
   if [[ "$OS_ID" == "centos" ]]; then
     EPEL_PACKAGES=("https://dl.fedoraproject.org/pub/epel/epel-release-latest-${OS_MAJOR}.noarch.rpm")
@@ -432,7 +446,6 @@ else
     "php${PHP_COMPACT}-php-bcmath"
     "php${PHP_COMPACT}-php-soap"
     "php${PHP_COMPACT}-php-process"
-    "php${PHP_COMPACT}-php-sodium"
     "php${PHP_COMPACT}-php-pear"
     postgresql-server
     "$REDIS_PKG"
@@ -443,10 +456,10 @@ else
     certbot
     lighttpd
     lighttpd-mod_webdav
-    python3-radicale3
+    "$RADICALE_PACKAGE"
   )
   PACKAGES+=(perl-GeoIP2 gd-devel libpng-devel zlib-devel make)
-  if [[ "$OS_MAJOR" -eq 9 ]]; then
+  if [[ "$OS_MAJOR" -le 9 ]]; then
     PACKAGES+=(awstats)
   else
     PACKAGES+=(perl-interpreter perl-vars perl-Time-Local perl-Socket perl-Encode perl-PathTools perl-JSON-XS perl-Try-Tiny)
@@ -454,6 +467,8 @@ else
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot dovecot-pigeonhole)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(dovecot-devel xapian-core-devel libicu-devel sqlite-devel gcc-c++ make autoconf automake libtool)
+  # The search index plugin is C++20, newer than the compiler of version 8.
+  [[ "$WITH_MAIL" -eq 1 && "$OS_MAJOR" -eq 8 ]] && PACKAGES+=(gcc-toolset-14-gcc-c++)
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns bind-utils)
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(nginx-mod-modsecurity)
@@ -463,7 +478,12 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   php_at_least 8.0 || PACKAGES+=("php${PHP_VERSION}-json")
   php_at_least 8.5 || PACKAGES+=("php${PHP_VERSION}-opcache")
 else
-  php_at_least 8.0 || PACKAGES+=("php${PHP_COMPACT}-php-json")
+  if ! php_at_least 7.0; then
+    PACKAGES+=("php${PHP_COMPACT}-php-pecl-jsonc")
+  elif ! php_at_least 8.0; then
+    PACKAGES+=("php${PHP_COMPACT}-php-json")
+  fi
+  if php_at_least 7.2; then PACKAGES+=("php${PHP_COMPACT}-php-sodium"); else PACKAGES+=("php${PHP_COMPACT}-php-pecl-libsodium"); fi
   php_at_least 8.5 || PACKAGES+=("php${PHP_COMPACT}-php-opcache")
   if php_at_least 8.6; then PACKAGES+=("php${PHP_COMPACT}-php-zip"); else PACKAGES+=("php${PHP_COMPACT}-php-pecl-zip"); fi
 fi
@@ -559,7 +579,11 @@ assert_rust_runtime() {
 }
 
 assert_cgroup_and_quota_preflight() {
-  [[ -f /sys/fs/cgroup/cgroup.controllers ]] || die "cgroup v2 unified hierarchy (/sys/fs/cgroup/cgroup.controllers) is required."
+  if [[ ! -f /sys/fs/cgroup/cgroup.controllers ]]; then
+    [[ "$OS_FAMILY" == rhel && "$OS_MAJOR" == "8" ]] \
+      && die "Enterprise Linux 8 starts with cgroup v1 and xPanel needs v2. Run this command, wait for the restart, then install again: grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1 && grub2-mkconfig -o /etc/grub2.cfg && reboot"
+    die "cgroup v2 unified hierarchy (/sys/fs/cgroup/cgroup.controllers) is required."
+  fi
   local controllers controller
   controllers="$(< /sys/fs/cgroup/cgroup.controllers)"
   for controller in cpu memory io pids; do
@@ -1101,6 +1125,8 @@ selinux_runtime_root() {
 
 configure_selinux() {
   local port runtime_dir runtime_root
+  local -a runtime_dirs=(xpanel-account-probe xpanel-webdisk xpanel-webdiskd xpanel-webdisk-state xpanel-caldav xpanel-app-proxy xpanel-apps xpanel-fpm)
+  [[ "$OS_MAJOR" -ne 8 ]] || runtime_dirs+=(xpanel-unit-config)
   for port in 2078 2080 2083 2087 2096; do selinux_http_port "$port"; done
   setsebool -P httpd_can_network_connect 1 || die "SELinux refused httpd_can_network_connect."
   semanage fcontext -a -t httpd_log_t '/var/log/xpanel(/.*)?' 2> /dev/null \
@@ -1108,7 +1134,7 @@ configure_selinux() {
   restorecon -R /var/log/xpanel
   bash "$INSTALL_SOURCE_ROOT/scripts/selinux-account-homes.sh" || die "SELinux refused the account home policy."
   runtime_root="$(selinux_runtime_root /etc/selinux/targeted/contexts/files/file_contexts.subs_dist)"
-  for runtime_dir in xpanel-account-probe xpanel-webdisk xpanel-webdiskd xpanel-webdisk-state xpanel-caldav xpanel-app-proxy xpanel-apps xpanel-fpm; do
+  for runtime_dir in "${runtime_dirs[@]}"; do
     semanage fcontext -a -t httpd_var_run_t "${runtime_root}/${runtime_dir}(/.*)?" 2> /dev/null \
       || semanage fcontext -m -t httpd_var_run_t "${runtime_root}/${runtime_dir}(/.*)?" || die "SELinux refused the ${runtime_dir} context."
   done
@@ -1124,6 +1150,12 @@ configure_selinux() {
   if [[ "$WITH_DNS" -eq 1 ]]; then
     semanage fcontext -a -e /var/lib/pdns /var/lib/powerdns 2> /dev/null \
       || semanage fcontext -m -e /var/lib/pdns /var/lib/powerdns || die "SELinux refused the PowerDNS zone directory equivalence."
+    if [[ "$OS_MAJOR" -eq 8 ]]; then
+      write_config /etc/xpanel/xpanel_pdns.cil render_pdns_selinux_module 0644
+      semodule -i /etc/xpanel/xpanel_pdns.cil || die "SELinux refused the PowerDNS data rule."
+      semanage fcontext -a -t xpanel_pdns_data_t '/var/lib/pdns(/.*)?' 2> /dev/null \
+        || semanage fcontext -m -t xpanel_pdns_data_t '/var/lib/pdns(/.*)?' || die "SELinux refused the PowerDNS data context."
+    fi
   fi
   if [[ "$WITH_MAIL" -eq 1 ]]; then
     semanage fcontext -a -t dkim_milter_data_t '/var/spool/postfix/opendkim(/.*)?' 2> /dev/null \
@@ -1133,6 +1165,14 @@ configure_selinux() {
     write_config /etc/xpanel/xpanel_opendkim.cil render_opendkim_selinux_module 0644
     semodule -i /etc/xpanel/xpanel_opendkim.cil || die "SELinux refused the OpenDKIM spool lookup rule."
   fi
+}
+
+# The policy of version 8 has no type for the zones and keys of PowerDNS, which 9 and 10 call pdns_var_lib_t.
+render_pdns_selinux_module() {
+  printf '%s\n' '; Managed by xPanel: PowerDNS reads its zones and keeps its DNSSEC keys in /var/lib/powerdns.' \
+    '(type xpanel_pdns_data_t)' '(roletype object_r xpanel_pdns_data_t)' '(typeattributeset file_type (xpanel_pdns_data_t))' \
+    '(allow pdns_t xpanel_pdns_data_t (dir (getattr open read search write add_name remove_name lock ioctl)))' \
+    '(allow pdns_t xpanel_pdns_data_t (file (create getattr setattr open read write append unlink rename lock ioctl map)))'
 }
 
 render_account_probe_tmpfiles() {
@@ -1244,6 +1284,20 @@ render_os_file() { cat -- "$OS_FILE_SOURCE"; }
 os_systemd_step() {
   if [[ "$1" == reset-failed ]] && ! systemctl is-failed --quiet -- "$2"; then return 0; fi
   systemctl "$1" -- "$2"
+}
+
+# The agent writes its SSH settings to /etc/ssh/sshd_config.d, which Enterprise Linux 8 does not read by itself.
+include_sshd_drop_ins() {
+  local config=/etc/ssh/sshd_config
+  grep -qiE '^[[:space:]]*Include[[:space:]]+"?/etc/ssh/sshd_config\.d/\*\.conf' "$config" && return
+  install -d -o root -g root -m 0700 /etc/ssh/sshd_config.d
+  write_config "$config" render_sshd_config 0600
+  sshd -t || die "sshd does not accept $config with the drop-in folder; the earlier file is beside it."
+}
+
+render_sshd_config() {
+  printf '# Added by the xPanel installer: the first value of a setting wins, so the drop-ins come first.\nInclude /etc/ssh/sshd_config.d/*.conf\n\n'
+  cat /etc/ssh/sshd_config
 }
 
 apply_os_configuration() {
@@ -1705,7 +1759,11 @@ else
   dnf_command install -y "${EPEL_PACKAGES[@]}"
   dnf_command install -y "$REMI_RELEASE_PACKAGE"
   restore_server_settings
+  if ((${#MODULE_STREAMS[@]})); then
+    dnf_command module enable -y "${MODULE_STREAMS[@]}" || die "Enterprise Linux 8 could not switch to the module streams xPanel needs: ${MODULE_STREAMS[*]}."
+  fi
   dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
+  include_sshd_drop_ins
 fi
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then

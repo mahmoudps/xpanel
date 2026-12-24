@@ -441,6 +441,29 @@ pub fn deploy_argv(
     )
 }
 
+/// Where systemd has no `OnSuccess=`: a root oneshot that waits for the deployment (`After=` holds
+/// it until the build ended either way) and starts the restart unit unless the build failed.
+pub fn deploy_follower_argv(user: &str, app: &str, service: &str) -> Vec<String> {
+    let deploy = deploy_unit(user, app);
+    [
+        SYSTEMD_RUN,
+        "--no-block",
+        "--quiet",
+        "--collect",
+        "--property=Type=oneshot",
+        &format!("--property=After={deploy}"),
+        "--",
+        SH,
+        "-c",
+        "[ \"$(/usr/bin/systemctl show --property=ActiveState --value -- \"$1\")\" = inactive ] \\\n&& exec /usr/bin/systemctl --no-block start -- \"$2\"",
+        "sh",
+        &deploy,
+        &restart_unit(service),
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// What the page shows, from saved state and observed unit states only. `stage` and `deploy`
 /// are `none`, `running`, `ready` or `failed`; `service` is the application unit's state.
 pub fn status(

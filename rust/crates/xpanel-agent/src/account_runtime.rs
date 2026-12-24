@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use xpanel_core::{AccountStatus, DomainKind, ErrorCode, Limit, Result, StoredMessage};
+use xpanel_os::XpanelOsProfile;
 use xpanel_os::account_config::{self, Part};
 use xpanel_os::web::AppRoute;
 
@@ -819,6 +820,17 @@ fn ensure_config_dirs(user: &str, pre_actions: &mut Vec<HostAction>) {
     crate::compiler::ensure_account_dirs(pre_actions, user, Part::Runtime);
 }
 
+/// The socket proxy with its limit on idle time. The systemd of Enterprise Linux 8 has no such
+/// option: there the proxy, and what it keeps awake, stays from the first request on.
+pub(crate) fn socket_proxyd(os_prof: &XpanelOsProfile) -> String {
+    let idle = if os_prof.systemd_is_current() {
+        " --exit-idle-time=10min"
+    } else {
+        ""
+    };
+    format!("{SOCKET_PROXYD}{idle}")
+}
+
 /// The root-owned front socket Nginx connects to (`[socket unit, proxy unit, socket path]`) and
 /// the socket proxy that relays it to `target` as the account.
 fn front_socket_files(
@@ -826,7 +838,7 @@ fn front_socket_files(
     what: &str,
     [sock_unit, proxy_unit, front]: [&str; 3],
     target: &str,
-    nginx_group: &str,
+    os_prof: &XpanelOsProfile,
 ) -> [RenderedConfigFile; 2] {
     let user = &acc.account.username;
     let proxy_isolation = crate::compiler::account_isolation_lines(
@@ -847,12 +859,13 @@ Description=xPanel front socket of {what} for {user}\n\n\
 [Socket]\n\
 ListenStream={front}\n\
 SocketUser=root\n\
-SocketGroup={nginx_group}\n\
+SocketGroup={}\n\
 SocketMode=0660\n\
 DirectoryMode=0755\n\
 Service={proxy_unit}\n\n\
 [Install]\n\
-WantedBy=sockets.target\n"
+WantedBy=sockets.target\n",
+                os_prof.paths.nginx_user
             ),
             0o644,
         ),
@@ -865,8 +878,9 @@ Description=xPanel front proxy of {what} for {user}\n\
 Requires={sock_unit}\n\
 After={sock_unit}\n\n\
 [Service]\n\
-ExecStart={guard} {SOCKET_PROXYD} --exit-idle-time=10min {target}\n\
-{proxy_isolation}\n"
+ExecStart={guard} {} {target}\n\
+{proxy_isolation}\n",
+                socket_proxyd(os_prof)
             ),
             0o644,
         ),
@@ -1011,7 +1025,7 @@ pub fn compile_account_runtime(
     domains: &[&DomainRecord],
     reg: &RuntimeRegistry,
     apps_disabled: bool,
-    nginx_group: &str,
+    os_prof: &XpanelOsProfile,
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
@@ -1103,7 +1117,7 @@ WantedBy=multi-user.target\n",
             &format!("app {name}"),
             [&sock_unit, &proxy_unit, &front],
             &target,
-            nginx_group,
+            os_prof,
         ));
         let env_lines: String = app
             .env
@@ -1564,7 +1578,7 @@ pub fn compile_account_containers(
     acc: &AccountRecord,
     reg: &RuntimeRegistry,
     limits: &xpanel_core::ResourceLimits,
-    nginx_group: &str,
+    os_prof: &XpanelOsProfile,
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
@@ -1605,7 +1619,7 @@ pub fn compile_account_containers(
                 &format!("container {name}"),
                 [&sock_unit, &proxy_unit, &front],
                 &format!("127.0.0.1:{}", p.port),
-                nginx_group,
+                os_prof,
             ));
             sockets.insert(p.port, front);
             units.push(sock_unit);
@@ -3298,8 +3312,17 @@ pub struct UnitState {
     pub active: String,
     pub memory_bytes: Option<u64>,
     pub restarts: Option<u64>,
-    /// `ActiveEnterTimestamp` in Unix seconds (`systemctl show --timestamp=unix`).
+    /// `ActiveEnterTimestamp` in Unix seconds (`systemctl show` under `TZ=UTC`).
     pub since: Option<i64>,
+}
+
+/// `Tue 2025-12-16 00:00:00 UTC` as Unix seconds; an empty value (never active) is `None`.
+fn unix_of_systemd_utc(text: &str) -> Option<i64> {
+    let printed = time::macros::format_description!(
+        "[weekday repr:short] [year]-[month]-[day] [hour]:[minute]:[second] UTC"
+    );
+    let at = time::PrimitiveDateTime::parse(text, printed).ok()?;
+    Some(at.assume_utc().unix_timestamp())
 }
 
 /// `systemctl show` blocks of the named units; a unit systemd did not report is absent.
@@ -3325,9 +3348,7 @@ pub fn parse_unit_states(stdout: &str, units: &[String]) -> BTreeMap<String, Uni
                 restarts: num("NRestarts"),
                 since: map
                     .get("ActiveEnterTimestamp")
-                    .and_then(|v| v.strip_prefix('@'))
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .filter(|t| *t > 0),
+                    .and_then(|v| unix_of_systemd_utc(v)),
             },
         );
     }
@@ -3341,11 +3362,10 @@ pub(crate) async fn read_unit_states(
     if units.is_empty() || !Path::new(SYSTEMCTL).exists() {
         return BTreeMap::new();
     }
-    let mut argv = vec![
-        SYSTEMCTL.to_owned(),
-        "show".to_owned(),
-        "--timestamp=unix".to_owned(),
-    ];
+    // `--timestamp=unix` needs systemd 251: Ubuntu 22.04 and Enterprise Linux 8 have older ones.
+    let mut argv = ["/usr/bin/env", "TZ=UTC", SYSTEMCTL, "show"]
+        .map(str::to_owned)
+        .to_vec();
     for p in [
         "Id",
         "LoadState",
@@ -4024,6 +4044,16 @@ pub async fn mutate(
                 changed,
             )
             .await?;
+            if crate::systemd_run::is_old() {
+                let follower = web_apps::deploy_follower_argv(user, name, &app_unit(user, name));
+                if !matches!(&state.executor.run_command(&follower).await, Ok(r) if r.ok) {
+                    return Err(xpanel_err_detail(
+                        ErrorCode::PreconditionFailed,
+                        "the application's start after its deployment could not be arranged",
+                        &[("stateChanged", json!(true))],
+                    ));
+                }
+            }
             status = 202;
         }
         RuntimeOp::WebappMode { name, .. }
@@ -4193,10 +4223,39 @@ pub async fn projects_log(state: &AgentAppState, query: Option<&str>) -> Result<
 pub(crate) mod tests {
     use super::*;
     use crate::ports::ExtendedAccountFields;
-    use xpanel_core::{Account, ShellAccess, SiteType};
+    use xpanel_core::{Account, OsFamily, ShellAccess, SiteType};
+    use xpanel_os::{SupportedOs, SupportedOsId, profile_for_supported_os};
 
     const ACC: &str = "11111111-1111-4111-8111-111111111111";
     const DOM: &str = "55555555-5555-4555-8555-555555555555";
+
+    fn profile(family: OsFamily, id: SupportedOsId, major: u16) -> XpanelOsProfile {
+        let version_id = if major == 24 {
+            "24.04".to_owned()
+        } else {
+            major.to_string()
+        };
+        profile_for_supported_os(&SupportedOs {
+            family,
+            id,
+            version_id,
+            major,
+            codename: String::new(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn an_old_socket_proxy_gets_no_idle_limit() {
+        let proxy = |family, id, major| socket_proxyd(&profile(family, id, major));
+        assert_eq!(
+            proxy(OsFamily::Rhel, SupportedOsId::Rocky, 8),
+            SOCKET_PROXYD
+        );
+        assert!(
+            proxy(OsFamily::Rhel, SupportedOsId::Rocky, 9).ends_with(" --exit-idle-time=10min")
+        );
+    }
 
     pub(crate) fn account() -> AccountRecord {
         AccountRecord {
@@ -4422,7 +4481,7 @@ pub(crate) mod tests {
             &[&domain()],
             &reg,
             false,
-            "www-data",
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
             &mut files,
             &mut pre,
             &mut post,
@@ -4584,7 +4643,7 @@ pub(crate) mod tests {
             &[&domain()],
             &reg,
             false,
-            "www-data",
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
             &mut files,
             &mut pre,
             &mut post,
@@ -4614,7 +4673,7 @@ pub(crate) mod tests {
             .iter()
             .find(|f| f.path.ends_with("xpanel-appproxy-alice-blog.socket"))
             .unwrap();
-        assert!(sock.content.contains("ListenStream=/run/xpanel-app-proxy/alice-blog.sock\nSocketUser=root\nSocketGroup=www-data\nSocketMode=0660"));
+        assert!(sock.content.contains("ListenStream=/run/xpanel-app-proxy/alice-blog.sock\nSocketUser=root\nSocketGroup=nginx\nSocketMode=0660"));
         let proxy = files
             .iter()
             .find(|f| f.path.ends_with("xpanel-appproxy-alice-blog.service"))
@@ -4650,7 +4709,7 @@ pub(crate) mod tests {
             &[&domain()],
             &stopped,
             false,
-            "www-data",
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
             &mut none,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -4678,7 +4737,7 @@ pub(crate) mod tests {
             &[&domain()],
             &reg,
             false,
-            "nginx",
+            &profile(OsFamily::Rhel, SupportedOsId::Rocky, 8),
             &mut files,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -4908,7 +4967,7 @@ pub(crate) mod tests {
     #[test]
     fn unit_states_are_read_per_unit() {
         let out = parse_unit_states(
-            "Id=xpanel-app-alice-blog.service\nLoadState=loaded\nActiveState=active\nMemoryCurrent=1024\nNRestarts=2\nActiveEnterTimestamp=@1765843200\n\nId=other.service\nLoadState=loaded\nActiveState=failed\n",
+            "Id=xpanel-app-alice-blog.service\nLoadState=loaded\nActiveState=active\nMemoryCurrent=1024\nNRestarts=2\nActiveEnterTimestamp=Tue 2025-12-16 00:00:00 UTC\n\nId=other.service\nLoadState=loaded\nActiveState=failed\n",
             &["xpanel-app-alice-blog.service".to_owned()],
         );
         assert_eq!(out.len(), 1);
@@ -4971,7 +5030,7 @@ pub(crate) mod tests {
             &account(),
             &reg,
             &limits(),
-            "www-data",
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
             &mut files,
             &mut pre,
             &mut post,
@@ -5060,7 +5119,7 @@ pub(crate) mod tests {
             &account(),
             &reg,
             &limits(),
-            "www-data",
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
             &mut files,
             &mut pre,
             &mut post,
@@ -5166,7 +5225,7 @@ pub(crate) mod tests {
                 &account(),
                 &stopped,
                 &limits(),
-                "www-data",
+                &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
                 &mut none,
                 &mut pre,
                 &mut post
@@ -5255,7 +5314,7 @@ pub(crate) mod tests {
                 &root,
                 &reg,
                 &limits(),
-                "www-data",
+                &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
                 &mut files,
                 &mut pre,
                 &mut post

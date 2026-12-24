@@ -582,7 +582,7 @@ async fn ask_worker_to_stop(worker_unit: &str) {
             "kill",
             "--system",
             "--no-ask-password",
-            "--kill-whom=main",
+            "--kill-who=main",
             "--signal=SIGUSR1",
             worker_unit,
         ])

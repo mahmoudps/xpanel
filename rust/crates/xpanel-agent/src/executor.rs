@@ -500,6 +500,7 @@ impl LinuxHostExecutor {
         let reader_argv = Self::user_argv(reader, reader_user)?;
         let writer = &Self::user_argv(writer, writer_user)?;
         let command = |argv: &[String]| {
+            let argv = &crate::systemd_run::host_argv(argv);
             let mut cmd = Command::new(&argv[0]);
             account_umask(&mut cmd, argv);
             cmd.args(&argv[1..])
@@ -640,6 +641,7 @@ impl LinuxHostExecutor {
             argv.to_vec()
         };
 
+        let actual_argv = crate::systemd_run::host_argv(&actual_argv);
         let mut cmd = Command::new(&actual_argv[0]);
         account_umask(&mut cmd, &actual_argv);
         if matches!(

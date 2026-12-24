@@ -95,7 +95,7 @@ Targets: A26-A28, A59.
 - Artifact/installed entrypoint hashes match; API runs as non-root, agent separately as root; no development dependency substitution.
 - `control.db` is `0660 xpanel:xpanel`; secret/config files follow protected source policy; runtime socket identity/modes match the units and kernel peer checks.
 - Start only after the reviewed prerequisites are satisfied; independently probe health, authentication denial, services, reboot recovery, and actual tenant UID/cgroup/quotas. Enabling systemd units or successful dry-run output does not close A26-A28.
-- Installer source parses Ubuntu 22.04/24.04 and Enterprise Linux 9/10 family plans, while the privileged Apache-itk requirement can reject a plan. No broader distribution/architecture qualification is implied.
+- Installer source parses Ubuntu 22.04/24.04 and Enterprise Linux 8/9/10 family plans, while the privileged Apache-itk requirement can reject a plan. No broader distribution/architecture qualification is implied.
 
 ## Account workflow availability
 

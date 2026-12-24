@@ -210,6 +210,22 @@ pub struct ParsedKey {
     pub curve: Option<String>,
 }
 
+/// The key's size in `openssl pkey -text_pub` output: `Public-Key: (2048 bit)`, which openssl
+/// 1.1.1 writes as `RSA Public-Key: (2048 bit)`.
+pub(crate) fn key_bits(info: &str) -> Option<u32> {
+    info.lines()
+        .find_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("RSA ")
+                .unwrap_or(l)
+                .strip_prefix("Public-Key: (")
+        })?
+        .split(' ')
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// An unencrypted RSA or EC private key, normalized to PKCS #8.
 pub fn parse_key(text: &str) -> Result<ParsedKey> {
     let block = single_block(text, &KEY_LABELS, "key_format")?;
@@ -217,12 +233,7 @@ pub fn parse_key(text: &str) -> Result<ParsedKey> {
     let pem = openssl(&["pkey", "-passin", "pass:"], &block).map_err(|_| unreadable())?;
     let info = openssl(&["pkey", "-pubout", "-text_pub"], &pem).map_err(|_| unreadable())?;
     let public_key_sha256 = spki_sha256(&info).ok_or_else(unreadable)?;
-    let bits = info
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Public-Key: ("))
-        .and_then(|l| l.split(' ').next())
-        .and_then(|n| n.parse::<u32>().ok())
-        .ok_or_else(unreadable)?;
+    let bits = key_bits(&info).ok_or_else(unreadable)?;
     let rsa = info.lines().any(|l| l.trim_start().starts_with("Modulus:"));
     let curve = info
         .lines()
@@ -708,8 +719,10 @@ fn sign_request(
             "-x509",
             "-days",
             &days_text,
-            "-addext",
-            "basicConstraints=critical,CA:FALSE",
+            // openssl's own section for a site (CA:FALSE). Added on the command line it would
+            // stand beside the CA:TRUE of the default section in openssl 1.1.1.
+            "-extensions",
+            "v3_req",
         ]);
     }
     openssl(&args, key_pem).map_err(|_| {
@@ -1189,11 +1202,10 @@ fn issued_by(child: &ParsedCertificate, parent: &ParsedCertificate) -> bool {
         openssl(
             &[
                 "verify",
-                "-no-CApath",
-                "-no-CAstore",
                 "-partial_chain",
                 "-no_check_time",
-                "-CAfile",
+                // The one trust anchor: with it openssl loads none of the system's.
+                "-trusted",
                 &ca_arg,
             ],
             &child.pem,
@@ -1653,6 +1665,13 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn the_key_size_is_read_from_every_openssl() {
+        assert_eq!(key_bits("x\nPublic-Key: (2048 bit)\nModulus:"), Some(2048));
+        assert_eq!(key_bits("x\nRSA Public-Key: (4096 bit)\n"), Some(4096));
+        assert_eq!(key_bits("Modulus:"), None);
+    }
+
+    #[test]
     fn generated_key_request_and_certificate_share_one_key() {
         let base = crate::test_dir::TestDir::new("xpanel-ssl-test");
         let made = store_route(
@@ -1804,8 +1823,7 @@ pub(crate) mod tests {
                 &format!("/CN={cn}"),
                 "-days",
                 "30",
-                "-addext",
-                "basicConstraints=critical,CA:TRUE",
+                // openssl's own settings mark it as an authority; 1.1.1 would write the mark twice.
                 "-addext",
                 "keyUsage=critical,keyCertSign",
             ],
@@ -1815,6 +1833,8 @@ pub(crate) mod tests {
         let (ca_file, ca_key_file) = (dir.join(format!("{cn}.pem")), dir.join(format!("{cn}.key")));
         fs::write(&ca_file, &ca).unwrap();
         fs::write(&ca_key_file, &ca_key).unwrap();
+        let names_file = dir.join(format!("{cn}.names"));
+        fs::write(&names_file, format!("subjectAltName=DNS:{name}\n")).unwrap();
         let leaf_key = generate_key("ecdsa-prime256v1").unwrap();
         let csr = sign_request(&leaf_key, &format!("/CN={name}"), &[name.into()], None).unwrap();
         let leaf = openssl(
@@ -1827,8 +1847,9 @@ pub(crate) mod tests {
                 &ca_key_file.to_string_lossy(),
                 end[0],
                 end[1],
-                "-copy_extensions",
-                "copy",
+                "-CAcreateserial",
+                "-extfile",
+                &names_file.to_string_lossy(),
             ],
             &csr,
         )
@@ -1873,6 +1894,18 @@ pub(crate) mod tests {
         let later = now_ms() + 60 * 86_400_000;
         let err = check_material(&format!("{leaf}{ca}"), &key, later).unwrap_err();
         assert_eq!(err.detail["reason"], "expired");
+    }
+
+    #[test]
+    fn a_self_signed_certificate_of_the_panel_is_marked_once_as_no_authority() {
+        let key = generate_key("ecdsa-prime256v1").unwrap();
+        let names = ["a.example.com".to_owned()];
+        let pem = sign_request(&key, "/CN=a.example.com", &names, Some(30)).unwrap();
+        let text = openssl(&["x509", "-noout", "-text"], &pem).unwrap();
+        assert_eq!(text.matches("Basic Constraints").count(), 1, "{text}");
+        let ok = check_material(&pem, &key, now_ms()).unwrap();
+        assert!(!ok.leaf.ca && ok.leaf.self_signed());
+        assert_eq!(ok.names, names);
     }
 
     #[test]

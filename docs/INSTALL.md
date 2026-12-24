@@ -56,13 +56,13 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 
 | Requirement | Detail |
 |---|---|
-| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux 9 or 10, Rocky Linux 9 or 10, or CentOS Stream 9 or 10. These are the qualification profiles. On 2026-12-24 the public release 0.1.266 was installed on a clean lab guest of each system except the three of version 10 with MariaDB, mail, DNS and FTP, then updated to 0.1.267 while every one of these services kept answering. This includes mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13. Mail to and from other hosts was not part of these trials. AlmaLinux 10, Rocky Linux 10 and CentOS Stream 10 joined them the same day: the public release 0.1.268 installed on a clean lab guest of each with the same services and SELinux enforcing, ran a site on every PHP version from 7.4 to 8.6 across them, and kept every service after a restart. On CentOS Stream 10, a 0.1.267 installed with the installer of 0.1.268 was updated to 0.1.268 while every service kept answering. Install 0.1.268 or later on version 10: earlier releases stop there with "SELinux refused the xpanel-account-probe context". |
+| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10. These are the qualification profiles. On 2026-12-24 the public release 0.1.266 was installed on a clean lab guest of each system except the three of version 10 with MariaDB, mail, DNS and FTP, then updated to 0.1.267 while every one of these services kept answering. This includes mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13. Mail to and from other hosts was not part of these trials. AlmaLinux 10, Rocky Linux 10 and CentOS Stream 10 joined them the same day: the public release 0.1.268 installed on a clean lab guest of each with the same services and SELinux enforcing, ran a site on every PHP version from 7.4 to 8.6 across them, and kept every service after a restart. On CentOS Stream 10, a 0.1.267 installed with the installer of 0.1.268 was updated to 0.1.268 while every service kept answering. Install 0.1.268 or later on version 10: earlier releases stop there with "SELinux refused the xpanel-account-probe context". AlmaLinux 8.10 and Rocky Linux 8.10 followed that day with a lab build of 0.1.269, which they need: see [Enterprise Linux 8](#enterprise-linux-8). |
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel keeps its panel: install xPanel on another one and transfer the accounts from xWHM → Transfers. Converting a server in place is planned only in this release ([CONVERT.md](CONVERT.md)). |
-| cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
+| cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. AlmaLinux 8 and Rocky Linux 8 start with cgroup v1: see [Enterprise Linux 8](#enterprise-linux-8). |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. Account creation refuses until user quota is enforced. Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
 | Kernel | The installer makes sure every bootable kernel carries the quota format modules. On Ubuntu 22.04 and 24.04 it adds `linux-modules-extra` when needed. Ubuntu 26.04 and Debian ship these modules with every kernel. |
-| SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. |
+| SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. Version 8 with `--with-dns` gets a fourth, for the zones and DNSSEC keys of PowerDNS. |
 | Package updates | Many new servers run their own package update right after their first start. The installer waits up to 10 minutes for it and says what it waits for, then ends with the reason; run it again once the update ended. |
 | Existing services | The xPanel API and agent must not be running. Existing DNS configuration and zones are preserved, and the installer refuses to take them over without a reviewed migration. An existing MariaDB data directory is kept; it must be running with local root socket access. |
 
@@ -75,7 +75,38 @@ The live installer provisions Apache with `mpm-itk` behind nginx. It refuses oth
 | Ubuntu 22.04 and 24.04 | `universe` and the `ppa:ondrej/php` PHP archive |
 | Ubuntu 26.04 | `universe`. The PPA had published no packages for 26.04 when its index was read on 2026-12-21, so the system's own PHP is used. |
 | Debian 12 and 13 | Sury's PHP repository, `https://packages.sury.org/php/`, as `/etc/apt/sources.list.d/php.sources`. The installer unpacks the vendor's keyring package without running its scripts. It installs the key only if the keyring holds exactly the pinned primary key `1505 8500 A023 5D97 F5D1 0063 B188 E2B6 95BD 4743`. apt then installs `debsuryorg-archive-keyring` from the signed source, which keeps the key current. |
-| Enterprise Linux | CRB, EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources, in `/var/lib/xpanel/source-builds`, so a server may mount `/tmp` `noexec`. |
+| Enterprise Linux | CRB (`powertools` on 8), EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources, in `/var/lib/xpanel/source-builds`, so a server may mount `/tmp` `noexec`. |
+
+### Enterprise Linux 8
+
+AlmaLinux 8 and Rocky Linux 8 get security fixes until 2029-05-31. Prefer version 9 or 10 for a new server. On 8:
+
+- Tried on 2026-12-24 on a clean lab guest of each, with a lab build of 0.1.269, SELinux enforcing and no refusal: the
+  install with MariaDB, mail, DNS and FTP; a site on every PHP version from 5.6 to 8.6; a self-signed certificate, Web
+  Disk, a calendar, a static application with a build step, a scheduled task with its message, a terminal, a backup, the restore of a
+  deleted file and a virus scan; and the same services after a restart. The panel's pages in a browser, a Let's Encrypt
+  certificate, a move from another server, and mail to and from other hosts were not part of it.
+- The system starts with cgroup v1, and xPanel needs v2. Switch it on before the install; the server restarts:
+
+  ```bash
+  grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1 && grub2-mkconfig -o /etc/grub2.cfg && reboot
+  ```
+
+- The installer enables the module streams `nginx:1.24`, `mariadb:10.11`, `postgresql:16`, `redis:6` and `php:8.2`. The
+  default streams are years older.
+- With mail, `gcc-toolset-14` is installed beside the system compiler (225 MB): the mail search index needs a newer one.
+- The installer adds `Include /etc/ssh/sshd_config.d/*.conf` to the top of `/etc/ssh/sshd_config`, which does not read that
+  folder by itself, and keeps the earlier file beside it.
+- **Isolation is weaker than on 9 and 10.** The kernel has no Landlock and systemd 239 no `SocketBindDeny=`, so a program
+  of an account can listen on a free TCP port above 1023. The firewall still decides what the outside reaches. systemd
+  239 also ignores `ProtectProc=`, so a program of an account can see the process list of the server. A terminal, a build
+  or an import, which runs in a short-lived unit, also goes without `LockPersonality=` and `RestrictSUIDSGID=`;
+  `NoNewPrivileges=` holds there. Separate users,
+  private homes, resource limits and disk quotas hold as on the other systems.
+- The proxy in front of Web Disk and of an account's application stays running after its first use: the one of systemd 239
+  has no limit on idle time.
+- `/proc/pressure` does not exist, so the pressure figures say they are unavailable, and so does the list of systemd timers.
+- The system's Python is 3.6. An account's Python application can use 3.9, 3.11 or 3.12 from the software center.
 
 ### PHP versions
 
@@ -87,6 +118,7 @@ The versions a server can install are the ones its PHP package source builds, re
 | Ubuntu 26.04 | Ubuntu's own archive | 8.5 only |
 | Debian 12 and 13 | `packages.sury.org/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 | Enterprise Linux 9 and 10 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
+| Enterprise Linux 8 | Remi (`remi-safe`) | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 
 - **Software, PHP** offers exactly that list for the server it runs on. Asking for another version is refused with the
   range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
@@ -96,7 +128,8 @@ The versions a server can install are the ones its PHP package source builds, re
   with the date security fixes end. A version past its end of life stays listed and installable, because a moved
   site may need it; the mark is the warning.
 - The package set follows what each version builds in: `json` is its own package below PHP 8.0 and `opcache` below
-  8.5; on Enterprise Linux `zip` is `pecl-zip` below 8.6 and `zip` from 8.6.
+  8.5; on Enterprise Linux `zip` is `pecl-zip` below 8.6 and `zip` from 8.6, `sodium` is
+  `pecl-libsodium` below 7.2, and `json` is `pecl-jsonc` on 5.6.
 - The panel's own PHP tools (phpMyAdmin, phpPgAdmin) run on a version from 7.4 to 8.4, the range their packaged
   releases support, whatever versions the sites use. OpenLiteSpeed's PHP is offered for 7.4 to 8.4. Ubuntu 26.04 has
   no PHP in that range, so phpMyAdmin has no PHP to run on there.
@@ -207,7 +240,7 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
-| `--with-modsecurity` | ModSecurity for nginx, with the OWASP Core Rule Set on Debian and Ubuntu. On Enterprise Linux add a rule set under xWHM → Security → Web application firewall. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` and `modsecurity-crs` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. |
+| `--with-modsecurity` | ModSecurity for nginx, with the OWASP Core Rule Set on Debian and Ubuntu. On Enterprise Linux add a rule set under xWHM → Security → Web application firewall. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` and `modsecurity-crs` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. Enterprise Linux 8 builds no nginx connector either and is refused the same way. |
 | `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the four options of the next row. `--migrate-in-place` requires it as well ([CONVERT.md](CONVERT.md#1-before-you-start)) |
 | `--management-hostname`, `--management-address`, `--acme-email`, `--accept-acme-terms` | The management TLS step, all four together: a Let's Encrypt certificate for the three management names and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
 

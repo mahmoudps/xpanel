@@ -1925,7 +1925,8 @@ fn os_facts(host: &dyn Host) -> OsFacts {
     let supported = match id.as_str() {
         "ubuntu" => matches!(version_id.as_str(), "22.04" | "24.04" | "26.04"),
         "debian" => matches!(version_id.as_str(), "12" | "13"),
-        "almalinux" | "rocky" | "centos" => matches!(major, "9" | "10"),
+        "almalinux" | "rocky" => matches!(major, "8" | "9" | "10"),
+        "centos" => matches!(major, "9" | "10"),
         _ => false,
     };
     OsFacts {

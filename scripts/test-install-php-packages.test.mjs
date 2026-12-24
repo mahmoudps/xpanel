@@ -14,6 +14,7 @@ const systems = {
   resolute: 'ID=ubuntu\nVERSION_ID="26.04"\nID_LIKE=debian\nVERSION_CODENAME=resolute\nPRETTY_NAME="Ubuntu 26.04 LTS"\n',
   bookworm: 'ID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n',
   trixie: 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n',
+  el8: 'ID="almalinux"\nVERSION_ID="8.10"\nPLATFORM_ID="platform:el8"\n',
   rocky: 'ID="rocky"\nVERSION_ID="9.5"\nID_LIKE="rhel centos fedora"\nPLATFORM_ID="platform:el9"\n',
 }
 
@@ -47,6 +48,9 @@ const cases = [
   ['bookworm', '5.6', ['php5.6-json', 'php5.6-opcache', 'php5.6-zip'], []],
   ['trixie', '8.6', ['php8.6-zip'], ['php8.6-json', 'php8.6-opcache']],
   ['resolute', '8.5', ['php8.5-fpm', 'php8.5-zip'], ['php8.5-opcache']],
+  ['el8', '5.6', ['php56-php-pecl-jsonc', 'php56-php-pecl-libsodium', 'php56-php-pecl-zip'], ['php56-php-json', 'php56-php-sodium']],
+  ['el8', '7.1', ['php71-php-json', 'php71-php-pecl-libsodium'], ['php71-php-sodium']],
+  ['el8', '8.3', ['php83-php-sodium'], ['php83-php-json', 'php83-php-pecl-libsodium']],
   ['rocky', '7.4', ['php74-php-json', 'php74-php-opcache', 'php74-php-pecl-zip'], ['php74-php-zip']],
   ['rocky', '8.5', ['php85-php-pecl-zip'], ['php85-php-json', 'php85-php-opcache']],
   ['rocky', '8.6', ['php86-php-zip'], ['php86-php-json', 'php86-php-opcache', 'php86-php-pecl-zip']],

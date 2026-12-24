@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -60,19 +60,10 @@ pub fn is_session_process(comm: &str, status: &str, uid: u32) -> bool {
 /// before `/proc` is read, so the signal reaches the process that was checked or, if that one
 /// has exited, nothing.
 pub fn terminate(pid: u32, uid: u32) -> bool {
-    let Ok(raw) = libc::pid_t::try_from(pid) else {
+    // An open `/proc/<pid>` is a pidfd for this call, also on Enterprise Linux 8, whose kernel has no pidfd_open.
+    let Ok(pidfd) = std::fs::File::open(format!("/proc/{pid}")) else {
         return false;
     };
-    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor or -1.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw, 0) };
-    let Ok(fd) = i32::try_from(fd) else {
-        return false;
-    };
-    if fd < 0 {
-        return false;
-    }
-    // SAFETY: `fd` is a descriptor this call just opened and nothing else owns.
-    let pidfd = unsafe { OwnedFd::from_raw_fd(fd) };
     let read = |f: &str| std::fs::read_to_string(format!("/proc/{pid}/{f}")).unwrap_or_default();
     if !is_session_process(&read("comm"), &read("status"), uid) {
         return false;

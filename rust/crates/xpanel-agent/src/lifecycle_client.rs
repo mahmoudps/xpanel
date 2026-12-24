@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::host_jobs::job_summary;
+use ed25519_dalek::pkcs8::DecodePublicKey;
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -810,12 +811,12 @@ impl LifecycleClient {
                 "Lifecycle worker response signature is invalid base64",
             )
         })?;
-        if sig_bytes.len() != 64 {
-            return Err(xpanel_err(
+        let sig_bytes: [u8; 64] = sig_bytes.try_into().map_err(|_| {
+            xpanel_err(
                 ErrorCode::Forbidden,
                 "Lifecycle worker signature length must be 64 bytes",
-            ));
-        }
+            )
+        })?;
         assert_root_owned_agent_file(&self.launcher_pub_path)?;
 
         let mut unsigned = raw_payload.clone();
@@ -827,7 +828,7 @@ impl LifecycleClient {
         signed_msg.extend_from_slice(UPGRADE_IPC_PREFIX);
         signed_msg.extend_from_slice(canonical.as_bytes());
 
-        verify_ed25519_openssl(&self.launcher_pub_path, &signed_msg, &sig_bytes)
+        verify_worker_signature(&self.launcher_pub_path, &signed_msg, &sig_bytes)
     }
 
     async fn probe_operator_socket(&self) -> Result<serde_json::Value> {
@@ -1075,84 +1076,26 @@ fn verify_root_socket_peer(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 
-fn verify_ed25519_openssl(pub_path: &Path, message: &[u8], signature: &[u8]) -> Result<()> {
-    let dir = PathBuf::from(format!("/run/xpanel/verify-{}", Uuid::new_v4()));
-    let scratch_dir = if fs::create_dir_all(&dir).is_ok() {
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-        dir
-    } else {
-        let fallback = std::env::temp_dir().join(format!("xpanel-verify-{}", Uuid::new_v4()));
-        fs::create_dir_all(&fallback).map_err(|e| {
+fn verify_worker_signature(pub_path: &Path, message: &[u8], signature: &[u8; 64]) -> Result<()> {
+    let key = fs::read_to_string(pub_path)
+        .ok()
+        .and_then(|pem| VerifyingKey::from_public_key_pem(&pem).ok())
+        .ok_or_else(|| {
             xpanel_err(
                 ErrorCode::PreconditionFailed,
-                format!("Failed to create signature verification scratch dir: {e}"),
+                format!(
+                    "The lifecycle worker's public key {} could not be read",
+                    pub_path.display()
+                ),
             )
         })?;
-        let _ = fs::set_permissions(&fallback, fs::Permissions::from_mode(0o700));
-        fallback
-    };
-
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(scratch_dir.clone());
-
-    let msg_path = scratch_dir.join("msg.bin");
-    let sig_path = scratch_dir.join("sig.bin");
-    write_private_file(&msg_path, message)?;
-    write_private_file(&sig_path, signature)?;
-
-    let out = std::process::Command::new("/usr/bin/openssl")
-        .env_clear()
-        .arg("pkeyutl")
-        .arg("-verify")
-        .arg("-pubin")
-        .arg("-inkey")
-        .arg(pub_path)
-        .arg("-rawin")
-        .arg("-in")
-        .arg(&msg_path)
-        .arg("-sigfile")
-        .arg(&sig_path)
-        .output()
-        .map_err(|e| {
+    key.verify_strict(message, &Signature::from_bytes(signature))
+        .map_err(|_| {
             xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Failed to execute /usr/bin/openssl for signature verification: {e}"),
+                ErrorCode::Forbidden,
+                "Lifecycle worker Ed25519 signature verification failed",
             )
-        })?;
-
-    if !out.status.success() {
-        return Err(xpanel_err(
-            ErrorCode::Forbidden,
-            "Lifecycle worker Ed25519 signature verification failed",
-        ));
-    }
-    Ok(())
-}
-
-fn write_private_file(path: &Path, data: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Failed creating {}: {e}", path.display()),
-            )
-        })?;
-    file.write_all(data).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Failed writing {}: {e}", path.display()),
-        )
-    })?;
-    Ok(())
+        })
 }
 
 /// Deterministic canonical JSON serialization matching `canonicalJson()`.

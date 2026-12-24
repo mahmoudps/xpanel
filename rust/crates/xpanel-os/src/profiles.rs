@@ -1,5 +1,5 @@
-//! Distribution profiles (`ubuntu-22.04/24.04/26.04`, `debian-12/13`, `almalinux-9/10`,
-//! `rocky-9/10`, `centos-stream-9/10`), package/install planner, and ACME helpers.
+//! Distribution profiles (`ubuntu-22.04/24.04/26.04`, `debian-12/13`, `almalinux-8/9/10`,
+//! `rocky-8/9/10`, `centos-stream-9/10`), package/install planner, and ACME helpers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use xpanel_core::{ApacheMpm, Engine, ErrorCode, OsFamily, Result, XpanelError};
@@ -14,15 +14,24 @@ use crate::validate::{
     LSPHP_VERSIONS, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path,
     assert_package_name, assert_php_version, assert_php_version_list, assert_safe_argv,
     assert_system_user, assert_trusted_package_url, assert_unit_name, php_compact,
-    php_module_built_in, remi_zip_module,
+    php_module_built_in, remi_json_module, remi_sodium_module, remi_zip_module,
 };
 use crate::{InstallBundle, InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
 
 pub const ONDREJ_PHP_PPA: &str = "ppa:ondrej/php";
 const EPEL_BASE: &str = "https://dl.fedoraproject.org/pub/epel";
 const REMI_BASE: &str = "https://rpms.remirepo.net/enterprise";
-/// The oldest PHP the Remi repository builds for Enterprise Linux 9 and later.
+/// The oldest PHP the Remi repository builds for Enterprise Linux 9 and later; for 8 it builds every known version.
 const REMI_OLDEST_PHP: &str = "7.4";
+/// The module streams of Enterprise Linux 8 xPanel runs on: its default ones are years older (MariaDB 10.3,
+/// nginx 1.14, PostgreSQL 10, PHP 7.2). scripts/install.sh enables the same.
+pub(crate) const EL8_MODULE_STREAMS: &[&str] = &[
+    "nginx:1.24",
+    "mariadb:10.11",
+    "postgresql:16",
+    "redis:6",
+    "php:8.2",
+];
 const DPKG_LOCK_TIMEOUT_SEC: u32 = 600;
 pub const DISTRO_DAEMONS_OFF: &[&str] = &["lighttpd"];
 
@@ -315,7 +324,7 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
         "zlib-devel",
         "make",
     ];
-    if os.major == 9 {
+    if os.major <= 9 {
         web_stats.push("awstats");
     } else {
         web_stats.extend_from_slice(&[
@@ -338,22 +347,24 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::Postgresql, str_vec(&["postgresql-server"]));
     packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
     packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
-    packages.insert(
-        PackageRole::Dovecot,
-        str_vec(&[
-            "dovecot",
-            "dovecot-pigeonhole",
-            "dovecot-devel",
-            "xapian-core-devel",
-            "libicu-devel",
-            "sqlite-devel",
-            "gcc-c++",
-            "make",
-            "autoconf",
-            "automake",
-            "libtool",
-        ]),
-    );
+    let mut dovecot = str_vec(&[
+        "dovecot",
+        "dovecot-pigeonhole",
+        "dovecot-devel",
+        "xapian-core-devel",
+        "libicu-devel",
+        "sqlite-devel",
+        "gcc-c++",
+        "make",
+        "autoconf",
+        "automake",
+        "libtool",
+    ]);
+    if os.major == 8 {
+        // The search index plugin is C++20, newer than the compiler of version 8.
+        dovecot.push("gcc-toolset-14-gcc-c++".to_owned());
+    }
+    packages.insert(PackageRole::Dovecot, dovecot);
     packages.insert(PackageRole::Powerdns, str_vec(&["pdns", "bind-utils"]));
     packages.insert(PackageRole::Redis, str_vec(&[redis_pkg]));
     packages.insert(PackageRole::Ftp, str_vec(&["pure-ftpd"]));
@@ -373,17 +384,27 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::ApacheFcgi, str_vec(&["mod_fcgid"]));
     packages.insert(PackageRole::Quota, str_vec(&["quota"]));
     packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
-    packages.insert(
-        PackageRole::Modsecurity,
-        // The distribution's rule set needs the Apache module; a rule vendor brings one instead.
-        str_vec(&["nginx-mod-modsecurity"]),
-    );
+    // Neither Enterprise Linux 8 nor its EPEL builds the nginx connector.
+    if os.major >= 9 {
+        packages.insert(
+            PackageRole::Modsecurity,
+            // The distribution's rule set needs the Apache module; a rule vendor brings one instead.
+            str_vec(&["nginx-mod-modsecurity"]),
+        );
+    }
     packages.insert(PackageRole::WebStats, str_vec(&web_stats));
     packages.insert(
         PackageRole::Webdav,
         str_vec(&["lighttpd", "lighttpd-mod_webdav"]),
     );
-    packages.insert(PackageRole::Caldav, str_vec(&["python3-radicale3"]));
+    packages.insert(
+        PackageRole::Caldav,
+        str_vec(&[if os.major == 8 {
+            "radicale3"
+        } else {
+            "python3-radicale3"
+        }]),
+    );
 
     let mut services = BTreeMap::new();
     services.insert(ServiceRole::Nginx, "nginx".to_string());
@@ -504,6 +525,23 @@ impl XpanelOsProfile {
         self.packages.get(&role).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Whether systemd has `LoadCredential=` (247) and `OnSuccess=` (249): Enterprise Linux 8 ships 239.
+    pub fn systemd_is_current(&self) -> bool {
+        !(self.family == OsFamily::Rhel && self.major == 8)
+    }
+
+    /// The Python that has Radicale and the folder of its libraries outside the interpreter's own.
+    pub fn caldav_python(&self) -> (&'static str, Option<&'static str>) {
+        if self.family == OsFamily::Rhel && self.major == 8 {
+            (
+                "/usr/bin/python3.12",
+                Some("/usr/lib/radicale/.local/lib/python3.12/site-packages"),
+            )
+        } else {
+            ("/usr/bin/python3", None)
+        }
+    }
+
     /// Ubuntu 26.04 and Debian 13 ship Dovecot 2.4; every other supported system ships 2.3.
     pub fn dovecot_syntax(&self) -> DovecotSyntax {
         match (self.id, self.version_id.as_str()) {
@@ -515,8 +553,8 @@ impl XpanelOsProfile {
     }
 
     /// The PHP versions this system's package source builds, oldest first: every known version
-    /// from the Ubuntu PPA and the Sury repository on Debian, PHP 7.4 and later from Remi on
-    /// Enterprise Linux, and the one version a system without such a source ships itself.
+    /// from the Ubuntu PPA, the Sury repository on Debian and Remi on Enterprise Linux 8, PHP 7.4 and
+    /// later from Remi on 9 and 10, and the one version a system without such a source ships itself.
     pub fn php_versions(&self) -> &'static [&'static str] {
         let at = |v: &str| {
             SUPPORTED_PHP_VERSIONS
@@ -529,6 +567,7 @@ impl XpanelOsProfile {
         }
         match self.family {
             OsFamily::Debian => SUPPORTED_PHP_VERSIONS,
+            OsFamily::Rhel if self.major == 8 => SUPPORTED_PHP_VERSIONS,
             OsFamily::Rhel => &SUPPORTED_PHP_VERSIONS[at(REMI_OLDEST_PHP)..],
         }
     }
@@ -553,13 +592,14 @@ impl XpanelOsProfile {
     }
 
     /// The packages of one version. `json` is its own package below PHP 8.0 and `opcache` below
-    /// 8.5; later versions build them in. On Enterprise Linux `zip` is `pecl-zip` below 8.6.
+    /// 8.5; later versions build them in. Remi names some of them after their PECL build.
     pub fn php_packages(&self, version: &str) -> Result<Vec<String>> {
         let ver = self.php_version_built_here(version)?;
         let module = |m: &&'static str| -> Option<&'static str> {
             match *m {
                 m if php_module_built_in(ver, m) => None,
                 "pecl-zip" => Some(remi_zip_module(ver)),
+                "sodium" => Some(remi_sodium_module(ver)),
                 m => Some(m),
             }
         };
@@ -582,7 +622,7 @@ impl XpanelOsProfile {
                     .filter_map(module)
                     .map(|m| format!("{scl}-php-{m}"))
                     .collect();
-                pkgs.extend(json.map(|m| format!("{scl}-php-{m}")));
+                pkgs.extend(json.map(|_| format!("{scl}-php-{}", remi_json_module(ver))));
                 Ok(pkgs)
             }
         }
@@ -711,7 +751,7 @@ fn assert_profile(p: &XpanelOsProfile) -> Result<()> {
     let ok = (p.family == OsFamily::Debian && p.package_manager == PackageManager::Apt)
         || (p.family == OsFamily::Rhel
             && p.package_manager == PackageManager::Dnf
-            && (p.major == 9 || p.major == 10));
+            && (8..=10).contains(&p.major));
     if ok {
         Ok(())
     } else {
@@ -935,7 +975,7 @@ fn rhel_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
             dnf_bin.to_string(),
             "config-manager".to_string(),
             "--set-enabled".to_string(),
-            "crb".to_string(),
+            if p.major == 8 { "powertools" } else { "crb" }.to_string(),
         ],
         None,
     )?);
@@ -1204,6 +1244,16 @@ pub fn install_plan(
         let all = unique_strings(all_pkgs);
 
         actions.extend(rhel_repos(profile, !o.php_versions.is_empty())?);
+        if profile.major == 8 {
+            let mut argv = str_vec(&[
+                require_bin(&profile.bin.dnf, "dnf")?,
+                "module",
+                "enable",
+                "-y",
+            ]);
+            argv.extend(str_vec(EL8_MODULE_STREAMS));
+            actions.push(exec_action(argv, None)?);
+        }
         actions.extend(system_user_actions(profile)?);
         actions.extend(dnf_install_actions(profile, &all, &[])?);
         actions.extend(configuration_actions(profile, &o)?);

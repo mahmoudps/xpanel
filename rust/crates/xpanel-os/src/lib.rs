@@ -1,5 +1,5 @@
-//! Supported Linux OS detection (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9/10`,
-//! `rocky-9/10`, `centos-stream-9/10`) and host service configuration renderers.
+//! Supported Linux OS detection (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-8/9/10`,
+//! `rocky-8/9/10`, `centos-stream-9/10`) and host service configuration renderers.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -568,6 +568,36 @@ mod tests {
     }
 
     #[test]
+    fn enterprise_linux_8_is_almalinux_and_rocky_with_its_own_packages() {
+        let el8 = release_profile("ID=almalinux\nVERSION_ID=\"8.10\"\nPLATFORM_ID=platform:el8\n");
+        assert_eq!(el8.major, 8);
+        let refused =
+            parse_os_release("ID=centos\nVERSION_ID=\"8\"\n").and_then(|r| classify_release(&r));
+        assert_eq!(refused.unwrap_err().code, ErrorCode::UnsupportedOs);
+
+        assert_eq!(el8.role_packages(PackageRole::Caldav), ["radicale3"]);
+        assert!(assert_modsecurity_packaged(&el8).is_err());
+        assert!(!el8.systemd_is_current());
+        let el9 = release_profile("ID=rocky\nVERSION_ID=\"9.5\"\n");
+        assert!(el9.systemd_is_current() && assert_modsecurity_packaged(&el9).is_ok());
+
+        // Remi builds every version for 8, some modules under the name of their PECL build.
+        assert_eq!(el8.php_versions().len(), 13);
+        let has = |v: &str, name: &str| el8.php_packages(v).unwrap().iter().any(|n| n == name);
+        assert!(has("5.6", "php56-php-pecl-jsonc") && has("5.6", "php56-php-pecl-libsodium"));
+        assert!(has("7.1", "php71-php-json") && has("7.1", "php71-php-pecl-libsodium"));
+        assert!(has("7.2", "php72-php-sodium") && has("8.3", "php83-php-sodium"));
+
+        // The installer enables the module streams the plan does.
+        let installer = include_str!("../../../../scripts/install.sh");
+        let line = format!(
+            "MODULE_STREAMS=({})\n",
+            profiles::EL8_MODULE_STREAMS.join(" ")
+        );
+        assert!(installer.contains(&line));
+    }
+
+    #[test]
     fn php_package_sets_follow_what_each_version_builds_in() {
         let ubuntu = profile_of(OsFamily::Debian, SupportedOsId::Ubuntu, "24.04", 24);
         let rocky = profile_of(OsFamily::Rhel, SupportedOsId::Rocky, "9.5", 9);
@@ -727,6 +757,7 @@ mod tests {
             },
             "Slice=xpanel-20001.slice",
             &guard,
+            true,
         )
         .unwrap();
         assert!(cron[0].content.contains(
@@ -755,18 +786,27 @@ mod tests {
             max_runtime_sec: None,
             mail: CronMail::Never,
         };
-        let plain = render_cron_units(&acct, &unbounded, "", &guard).unwrap();
+        let plain = render_cron_units(&acct, &unbounded, "", &guard, true).unwrap();
         assert!(!plain[0].content.contains("TimeoutStartSec"));
         let notify = "xpanel-cron-notify@alice:backup.service\n";
         assert!(cron[0].content.contains(&format!(
             "\nOnFailure={notify}OnSuccess={notify}\n[Service]"
         )));
         assert!(!plain[0].content.contains("notify"));
+        let always = CronJobInput {
+            mail: CronMail::Always,
+            ..unbounded.clone()
+        };
+        let old = render_cron_units(&acct, &always, "", &guard, false).unwrap();
+        assert!(!old[0].content.contains("OnSuccess"));
+        assert!(old[0].content.contains(
+            "\nExecStopPost=+/bin/sh -c '[ \"$$SERVICE_RESULT\" != success ] || exec /usr/bin/systemctl --no-block start xpanel-cron-notify@alice:backup.service'\n"
+        ));
         let too_long = CronJobInput {
             max_runtime_sec: Some(604_801),
             ..unbounded
         };
-        assert!(render_cron_units(&acct, &too_long, "", &guard).is_err());
+        assert!(render_cron_units(&acct, &too_long, "", &guard, true).is_err());
     }
 
     #[test]

@@ -193,6 +193,7 @@ impl StepRunner for HostStepRunner {
                 argv.extend(["/usr/sbin/runuser", "-u", user, "--"].map(str::to_owned));
             }
             argv.extend(step.argv.iter().cloned());
+            let argv = crate::systemd_run::host_argv(&argv);
             let mut cmd = Command::new(&argv[0]);
             cmd.args(&argv[1..])
                 .env_clear()

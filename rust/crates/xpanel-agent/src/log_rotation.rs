@@ -44,7 +44,7 @@ const ARCHIVE_LIST_MAX: usize = 2000;
 pub const NGINX_REOPEN_COMMAND: [&str; 5] = [
     "/usr/bin/systemctl",
     "kill",
-    "--kill-whom=main",
+    "--kill-who=main",
     "--signal=USR1",
     "nginx.service",
 ];

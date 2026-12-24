@@ -220,6 +220,7 @@ fn client_config(client: &Client) -> String {
 /// The unit and root-only configuration of each side that is on.
 pub(crate) fn append_generation(
     root: &Path,
+    os_prof: &xpanel_os::XpanelOsProfile,
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
@@ -241,6 +242,8 @@ pub(crate) fn append_generation(
     ];
     for (_, unit, program, config) in sides.into_iter().filter(|side| side.0) {
         let path = format!("{CONFIG_DIR}/{program}.toml");
+        let (config_lines, config_path) =
+            crate::compiler::unit_config(os_prof, program, "frp.toml", &path);
         let service = format!(
             "# Managed by xPanel — {program}\n\
              [Unit]\n\
@@ -250,8 +253,8 @@ pub(crate) fn append_generation(
              [Service]\n\
              Type=simple\n\
              DynamicUser=yes\n\
-             LoadCredential=frp.toml:{path}\n\
-             ExecStart={BIN_DIR}/{program} -c ${{CREDENTIALS_DIRECTORY}}/frp.toml\n\
+             {config_lines}\n\
+             ExecStart={BIN_DIR}/{program} -c {config_path}\n\
              Restart=on-failure\n\
              RestartSec=5\n\
              NoNewPrivileges=yes\n\

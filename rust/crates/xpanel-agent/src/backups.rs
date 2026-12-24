@@ -253,7 +253,8 @@ impl Compression {
     pub fn tar_flag(self) -> &'static str {
         match self {
             Self::Gzip => "--gzip",
-            Self::Zstd => "--zstd",
+            // GNU tar 1.30 of Enterprise Linux 8 has no `--zstd`.
+            Self::Zstd => "--use-compress-program=zstd",
             Self::Uncompressed => "--auto-compress",
         }
     }
@@ -669,6 +670,10 @@ pub fn archive_steps(
     create.push("--file=-".to_string());
     create.push(format!("--directory={home}"));
     create.push(format!("--exclude=./{BACKUP_DATA_DIR}"));
+    create.push(format!(
+        "--exclude=./{}",
+        xpanel_os::web::ACCOUNT_PROBE_FOLDER
+    ));
     // Rootless Podman keeps image layers and container state under the account's own home; its
     // overlay work folders are unreadable even to the account, and every part is rebuilt from the
     // image. Named volumes hold the account's data and stay in the archive.
@@ -3312,6 +3317,7 @@ mod archive_tests {
                 "--file=-",
                 "--directory=/home/carol",
                 "--exclude=./.xpanel-backup-data",
+                "--exclude=./.xpanel-probe",
                 "--exclude=./.local/share/containers/storage/overlay",
                 "--exclude=./.local/share/containers/storage/overlay-containers",
                 "--exclude=./.local/share/containers/storage/overlay-images",

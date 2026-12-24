@@ -158,6 +158,10 @@ pub fn scan_argv(acc: &AccountRecord, target: &str, scope: Scope) -> Result<Vec<
                 argv.push(format!("--exclude-dir=^{target}/{folder}(/|$)"));
             }
         }
+        argv.push(format!(
+            "--exclude-dir=^{}(/|$)",
+            xpanel_os::web::account_probe_target(target)
+        ));
         argv.push(target.to_owned());
     } else {
         let before = argv.len();
@@ -1104,6 +1108,7 @@ mod tests {
                 "--follow-file-symlinks=0",
                 "--max-filesize=100M",
                 "--max-scansize=400M",
+                "--exclude-dir=^/home/alice/.xpanel-probe(/|$)",
                 "/home/alice",
             ]
         );

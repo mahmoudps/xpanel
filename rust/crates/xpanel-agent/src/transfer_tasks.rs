@@ -1015,8 +1015,15 @@ pub async fn restore(
 
 // ---- Destination: what a revert would drop ---------------------------------------------------
 
-/// Folders of the home that do not count as written content: logs, temporary files and caches.
-const NOT_CONTENT: [&str; 4] = ["logs", "tmp", ".cache", ".trash"];
+/// Folders of the home that do not count as written content: logs, temporary files, caches and the
+/// panel's own mount point.
+const NOT_CONTENT: [&str; 5] = [
+    "logs",
+    "tmp",
+    ".cache",
+    ".trash",
+    xpanel_os::web::ACCOUNT_PROBE_FOLDER,
+];
 
 /// `find` as the account: every regular file of the home modified after `since` (seconds since
 /// the epoch), relative to the home, leaving out logs, temporary files and caches.

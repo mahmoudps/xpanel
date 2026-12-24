@@ -22,7 +22,7 @@
     },
     "php": "PHP version of the default pool",
     "phpHint": "Ubuntu 26.04 has only its own PHP {own}. Add more versions later in xWHM, under Software, PHP.",
-    "aptOnly": "{version} (Ubuntu and Debian only)"
+    "aptOnly": "{version} (Ubuntu, Debian and Enterprise Linux 8 only)"
   },
   "services": {
     "legend": "Services",

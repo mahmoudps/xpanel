@@ -74,7 +74,7 @@ export function readInstallerModel(root = ROOT) {
     releasesUrl: RELEASES_URL,
     installerOptions: parserOptions(installer),
     bootstrapOptions: parserOptions(bootstrap),
-    // Ubuntu 22.04 and 24.04 and Debian build every version; Enterprise Linux builds the Remi ones;
+    // Ubuntu 22.04 and 24.04 and Debian and Enterprise Linux 8 build every version; 9 and 10 the newer Remi ones;
     // Ubuntu 26.04 has only its own.
     phpVersions: php[1].split('|').map((version) => ({ version, aptOnly: !enterpriseLinux.includes(version) })),
     ownPhp: ownPhp[1],

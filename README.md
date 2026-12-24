@@ -102,7 +102,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 | Item | Requirement |
 |---|---|
-| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS, Debian 12 or 13, AlmaLinux, Rocky Linux or CentOS Stream 9 or 10 ([details](docs/INSTALL.md#requirements)) |
+| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, CentOS Stream 9 or 10 ([details](docs/INSTALL.md#requirements)) |
 | Host | A fresh, dedicated server with root access, systemd and the cgroup v2 `cpu`, `memory`, `io` and `pids` controllers |
 | Size | The control plane targets 1 vCPU and 1 GB of memory; hosted services and accounts need more |
 | Account storage | `/home` on ext4 (the installer enables journaled quota) or XFS mounted with `uquota` |

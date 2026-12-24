@@ -787,6 +787,14 @@ pub fn sftp_argv(host: &str, port: u16, user: &str, key: &str, known_hosts: &str
 
 /// Batch lines of a binary upload; `-mkdir` continues when the folder exists.
 pub fn sftp_upload_batch(base: &str, folder: &str, local: &str, file: &str) -> String {
+    let (mut lines, dir) = sftp_make_folders(base, folder);
+    lines.push(format!("put \"{local}\" \"{dir}/{file}\""));
+    lines.join("\n") + "\n"
+}
+
+/// The sftp commands that create `base/folder` part by part, and that folder. A part that exists
+/// already is no error (`-`).
+fn sftp_make_folders(base: &str, folder: &str) -> (Vec<String>, String) {
     let mut lines = Vec::new();
     let mut dir = String::new();
     for part in base.split('/').chain(std::iter::once(folder)) {
@@ -800,8 +808,22 @@ pub fn sftp_upload_batch(base: &str, folder: &str, local: &str, file: &str) -> S
         dir.push_str(part);
         lines.push(format!("-mkdir \"{dir}\""));
     }
-    lines.push(format!("put \"{local}\" \"{dir}/{file}\""));
-    lines.join("\n") + "\n"
+    (lines, dir)
+}
+
+/// Creates the remote folder an rsync transfer writes to. A refusal shows in the transfer itself.
+async fn make_remote_folders(
+    executor: &LinuxHostExecutor,
+    sftp: &[String],
+    base: &str,
+    folder: &str,
+) -> Result<()> {
+    let (lines, _) = sftp_make_folders(base, folder);
+    let batch = lines.join("\n") + "\n";
+    executor
+        .run_command_input(sftp, None, Some(batch.as_bytes()))
+        .await?;
+    Ok(())
 }
 
 fn known_hosts_path(paths: &TransportPaths, digest: &str) -> PathBuf {
@@ -871,7 +893,8 @@ async fn pin_host_keys(
 
 /// rsync(1) over ssh(1) with the key profile and only the pinned host keys; `--protect-args`
 /// keeps the remote path away from the remote shell, and nothing is ever deleted remotely.
-/// `--mkpath` creates missing remote folders (rsync 3.2.3 or later on both ends).
+/// The remote folder has to exist: [`sftp_make_folders`] creates it, as `--mkpath` needs rsync 3.2.3
+/// on both ends.
 pub fn rsync_argv(port: u16, key: &str, known_hosts: &str, from: &str, to: &str) -> Vec<String> {
     let ssh = format!(
         "{SSH} -F none -i {key} -o IdentitiesOnly=yes -o BatchMode=yes \
@@ -881,7 +904,6 @@ pub fn rsync_argv(port: u16, key: &str, known_hosts: &str, from: &str, to: &str)
     [
         RSYNC,
         "--protect-args",
-        "--mkpath",
         &format!("--timeout={RSYNC_IO_TIMEOUT_SECS}"),
         "-e",
         &ssh,
@@ -1378,6 +1400,8 @@ pub async fn probe(
                 .into_owned();
             let remote = format!("{base}/{key}");
             let at = format!("{user}@{host}:{remote}");
+            let sftp = sftp_argv(host, *port, user, private_key_path, &known);
+            make_remote_folders(executor, &sftp, base, "").await?;
             let put = executor
                 .run_command(&rsync_argv(
                     *port,
@@ -1400,7 +1424,6 @@ pub async fn probe(
                 && got.ok
                 && std::fs::read(&back).ok().as_deref() == Some(payload.as_slice());
             // rsync never deletes remotely here; the same key removes and checks over SFTP.
-            let sftp = sftp_argv(host, *port, user, private_key_path, &known);
             let del = executor
                 .run_command_input(&sftp, None, Some(format!("rm \"{remote}\"\n").as_bytes()))
                 .await?;
@@ -1632,11 +1655,16 @@ pub async fn upload(
                 private_key_path, ..
             }),
         ) => {
+            let known = known_hosts_path(paths, &target_digest(dest))
+                .to_string_lossy()
+                .into_owned();
+            let sftp = sftp_argv(host, *port, user, private_key_path, &known);
+            make_remote_folders(executor, &sftp, base, folder).await?;
             let out = executor
                 .run_command(&rsync_argv(
                     *port,
                     private_key_path,
-                    &known_hosts_path(paths, &target_digest(dest)).to_string_lossy(),
+                    &known,
                     &local.to_string_lossy(),
                     &format!("{user}@{host}:{base}/{folder}/{file}"),
                 ))
@@ -2311,7 +2339,6 @@ mod tests {
             [
                 "/usr/bin/rsync",
                 "--protect-args",
-                "--mkpath",
                 "--timeout=300",
                 "-e",
                 "/usr/bin/ssh -F none -i /etc/xpanel/backup-keys/k -o IdentitiesOnly=yes \

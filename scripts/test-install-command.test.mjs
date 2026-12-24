@@ -91,6 +91,7 @@ test('install.sh installs each PHP version the page offers on the systems the pa
   writeFileSync(join(dir, 'debian'), 'ID=debian\nVERSION_ID="12"\n')
   writeFileSync(join(dir, 'resolute'), 'ID=ubuntu\nVERSION_ID="26.04"\n')
   writeFileSync(join(dir, 'rocky'), 'ID=rocky\nVERSION_ID="9.5"\n')
+  writeFileSync(join(dir, 'el8'), 'ID=almalinux\nVERSION_ID="8.10"\n')
   const dryRun = async (system, php, expected) => {
     const run = spawn('bash', [installer, '--dry-run', `--os-release=${join(dir, system)}`, `--php=${php}`], { stdio: 'ignore' })
     const [status] = await once(run, 'close')
@@ -99,6 +100,7 @@ test('install.sh installs each PHP version the page offers on the systems the pa
   await Promise.all(model.phpVersions.flatMap(({ version, aptOnly }) => [
     dryRun('ubuntu', version, 0),
     dryRun('debian', version, 0),
+    dryRun('el8', version, 0),
     dryRun('rocky', version, aptOnly ? 1 : 0),
     dryRun('resolute', version, version === model.ownPhp ? 0 : 1),
   ]))
@@ -112,7 +114,7 @@ test('install.sh takes mail on every system the page offers', linux, (t) => {
     writeFileSync(file, `ID=${id}\nVERSION_ID="${version}"\n`)
     return spawnSync('bash', [installer, '--dry-run', `--os-release=${file}`, '--with-mail']).status
   }
-  for (const [id, version] of [['ubuntu', '22.04'], ['ubuntu', '24.04'], ['ubuntu', '26.04'], ['debian', '12'], ['debian', '13'], ['rocky', '9.5']]) {
+  for (const [id, version] of [['ubuntu', '22.04'], ['ubuntu', '24.04'], ['ubuntu', '26.04'], ['debian', '12'], ['debian', '13'], ['rocky', '8.10'], ['rocky', '9.5']]) {
     assert.equal(mail(id, version), 0, `${id} ${version}`)
   }
 })
