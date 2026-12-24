@@ -471,6 +471,8 @@ fn extract_base_argv(staged: &str, home: &str) -> Vec<String> {
         format!("--exclude={}", crate::backup_restore::BACKUP_DATA_DIR),
         "--exclude=./etc".to_owned(),
         "--exclude=etc".to_owned(),
+        // The PHP service here makes this folder as root, maybe before the home arrives.
+        format!("--exclude={}", xpanel_os::web::account_probe_target(".")),
     ]
 }
 
@@ -997,7 +999,12 @@ mod tests {
         let mode =
             |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
         let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        for d in ["httpdocs/media/inner", "public_html", "ünï cod"] {
+        for d in [
+            "httpdocs/media/inner",
+            "public_html",
+            "ünï cod",
+            ".xpanel-probe",
+        ] {
             std::fs::create_dir_all(src.join(d)).unwrap();
         }
         std::fs::write(src.join("httpdocs/media/a.txt"), "x").unwrap();
@@ -1039,6 +1046,8 @@ mod tests {
                 .unwrap()
                 .success()
         );
+        // The folder the PHP service makes as root is this server's own.
+        assert!(!home.join(".xpanel-probe").exists());
         let out = Command::new("/usr/bin/tar")
             .args(&compare_argv(&staged_s, &home_s)[1..])
             .env("LC_ALL", "C")
@@ -1151,6 +1160,7 @@ mod tests {
                 "--exclude=.xpanel-backup-data",
                 "--exclude=./etc",
                 "--exclude=etc",
+                "--exclude=./.xpanel-probe",
             ]
         );
         assert!(!argv.iter().any(|a| a.contains("mail")), "mail is restored");
