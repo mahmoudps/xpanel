@@ -18,6 +18,7 @@ pub mod mail;
 pub mod mail_policy;
 pub mod mail_routing;
 pub mod mail_sieve;
+pub mod mail_sieve_read;
 pub mod mail_spam;
 pub mod nfs;
 pub mod os_release;

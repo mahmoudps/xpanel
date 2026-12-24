@@ -936,8 +936,9 @@ pub(super) fn cpanel_rule(f: &Value) -> Result<Map<String, Value>, String> {
 }
 
 /// The account's mail filters (`mailFilters[]`: `mailbox` or null for every mailbox of the
-/// account, `format`, `name`): a cPanel filter becomes a rule here; a filter in another form,
-/// or one that has no counterpart here, is named and its source text kept in the result.
+/// account, `format`, `name`): a cPanel filter becomes a rule here, and a Sieve filter arrives as
+/// one (`rule`). One that has no counterpart here (`refused` says why when the reader found it)
+/// is named and its source text kept in the result.
 pub(super) fn mail_filters(
     store: &StateStore,
     account_id: &str,
@@ -950,10 +951,12 @@ pub(super) fn mail_filters(
         let mailbox = f["mailbox"].as_str().map(str::to_ascii_lowercase);
         let name = f["name"].as_str().unwrap_or_default();
         let subject = format!("{} {name}", mailbox.as_deref().unwrap_or("account"));
-        let rule = match f["format"].as_str() {
-            Some("cpanel") => cpanel_rule(f),
-            Some(other) => Err(format!("a {other} filter is not translated here")),
-            None => Err("the filter names no format".to_owned()),
+        let rule = match (f["refused"].as_str(), f["format"].as_str(), &f["rule"]) {
+            (Some(why), ..) => Err(why.to_owned()),
+            (_, Some("cpanel"), _) => cpanel_rule(f),
+            (_, Some("sieve"), Value::Object(rule)) => Ok(rule.clone()),
+            (_, Some(other), _) => Err(format!("a {other} filter is not translated here")),
+            (_, None, _) => Err("the filter names no format".to_owned()),
         };
         match rule {
             Ok(rule) => rules.push((subject, mailbox, rule)),

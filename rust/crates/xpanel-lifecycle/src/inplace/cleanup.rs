@@ -128,8 +128,9 @@ fn unit_files(host: &dyn Host, unit: &str) -> Vec<PathBuf> {
 }
 
 /// Whether a mail store still holds a customer's data: a message, which is a file in a Maildir's
-/// `cur` or `new` folder, or a filter of the mailbox, which no import translates.
-fn holds_mail(host: &dyn Host, root: &Path) -> Result<bool> {
+/// `cur` or `new` folder, or a filter script of a mailbox whose filters the last verification does
+/// not show carried.
+pub(super) fn holds_mail(host: &dyn Host, root: &Path, mapping: &[Mapping]) -> Result<bool> {
     let real = host.path(root);
     if fs::symlink_metadata(&real).is_err() {
         return Ok(false);
@@ -140,10 +141,27 @@ fn holds_mail(host: &dyn Host, root: &Path) -> Result<bool> {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|n| n == "cur" || n == "new");
-        found |= meta.is_file() && (in_mail || rel.extension().is_some_and(|x| x == "sieve"));
+        let filters = rel.extension().is_some_and(|x| x == "sieve");
+        found |= meta.is_file() && (in_mail || (filters && !filters_carried(rel, mapping)));
         Ok(())
     })?;
     Ok(found)
+}
+
+/// Whether the last verification carried the filters and the autoresponder of the mailbox whose
+/// script lies at `<domain>/<mailbox>/…`: at least one row names it, none of them `not-carried`.
+fn filters_carried(script: &Path, mapping: &[Mapping]) -> bool {
+    let mut parts = script.iter().filter_map(|p| p.to_str());
+    let (Some(domain), Some(local)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let mailbox = format!("{local}@{domain}").to_lowercase();
+    let mut rows = mapping
+        .iter()
+        .filter(|m| matches!(m.kind.as_str(), "mail-filter" | "autoresponder"))
+        .filter(|m| m.subject.split(' ').next() == Some(mailbox.as_str()))
+        .peekable();
+    rows.peek().is_some() && rows.all(|m| m.state != MappingState::NotCarried)
 }
 
 /// Whether the last verification carried a panel database's customers' rows: at least one row
@@ -253,7 +271,7 @@ pub fn removals(
         if guard(root, &[]).is_err() {
             // A folder of the system such as `/var/mail` stays; the adoption emptied it.
             lists.kept.push(mail.kept("it is a folder of the system"));
-        } else if planned || holds_mail(host, root)? {
+        } else if planned || holds_mail(host, root, mapping)? {
             lists
                 .kept
                 .push(mail.kept("it still holds mail or mail filters"));

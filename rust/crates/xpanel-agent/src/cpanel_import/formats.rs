@@ -475,6 +475,18 @@ impl<'k> Walk<'k> {
         text_of(&mut self.s, &mut &mut *body, cap, path)
     }
 
+    /// One file of the folder Dovecot keeps a mailbox's Sieve scripts in.
+    pub(super) fn sieve(&mut self, mailbox: String, e: &Entry, body: &mut dyn Read) -> Result<()> {
+        let text = match e.kind {
+            Kind::File if e.path.ends_with(".sieve") => {
+                self.text(body, super::filters::FILE_CAP, &e.path)?
+            }
+            _ => None,
+        };
+        self.s.filter_files.add_sieve(mailbox, e, text);
+        Ok(())
+    }
+
     /// A PEM file, or None (and a notice) when it is larger than a PEM file can be.
     pub(super) fn pem(&mut self, body: &mut dyn Read, path: &str) -> Result<Option<String>> {
         match read_capped(&mut &mut *body, super::PEM_CAP)? {

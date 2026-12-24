@@ -178,8 +178,6 @@ struct Plesk {
     blocked: RefCell<BTreeSet<String>>,
     /// The site's own error pages that moved to the main site's document root, by status.
     pages: RefCell<Vec<(u16, String)>>,
-    /// The mailboxes that have Sieve scripts.
-    sieve: RefCell<BTreeSet<String>>,
     /// The `.htaccess` of the main site's document root, held until the walk has met every
     /// error page; its text is None when it passed as it was.
     site_htaccess: RefCell<Option<(Entry, Option<String>)>>,
@@ -774,16 +772,21 @@ fn mail_place(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Opt
     Some(join(&format!("mail/{domain}/{local}"), &inner))
 }
 
-/// The mailbox of a Sieve script, which lies in `sieve/` beside the mailbox's `Maildir`.
+/// The mailbox of a Sieve script. The scripts lie in `sieve/` beside the mailbox's `Maildir`,
+/// and `.dovecot.sieve` beside it names the one that runs.
 fn sieve_owner(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Option<String> {
-    let (folder, script) = path.rsplit_once('/')?;
-    let beside = |maildir: &str| match maildir.strip_suffix("Maildir") {
-        Some(mailbox) => folder == format!("{mailbox}sieve"),
-        None => maildir.is_empty() && folder == "sieve",
+    let (folder, script) = path.rsplit_once('/').unwrap_or(("", path));
+    let folder = match (folder, script) {
+        (mailbox, ".dovecot.sieve") => mailbox,
+        ("sieve", _) => "",
+        (scripts, _) => scripts.strip_suffix("/sieve")?,
     };
     boxes
         .iter()
-        .find(|(maildir, _)| script.ends_with(".sieve") && beside(maildir))
+        .find(|(maildir, _)| match maildir.strip_suffix("Maildir") {
+            Some(mailbox) => folder == mailbox.trim_end_matches('/'),
+            None => maildir.is_empty() && folder.is_empty(),
+        })
         .map(|(_, local)| format!("{local}@{domain}"))
 }
 
@@ -929,11 +932,10 @@ fn on_content(
             let place = |t: &str| mail_place(domain, boxes, t);
             match place(&e.path) {
                 Some(rel) => w.home(&rel, e, body, &place),
-                None => {
-                    let owner = sieve_owner(domain, boxes, &e.path);
-                    p.sieve.borrow_mut().extend(owner);
-                    Ok(())
-                }
+                None => match sieve_owner(domain, boxes, &e.path) {
+                    Some(owner) => w.sieve(owner, e, body),
+                    None => Ok(()),
+                },
             }
         }),
         Content::Protected(site) => w.nested(body, &mut |w, e, body| {
@@ -1028,8 +1030,10 @@ fn on_entry(
                 let owner = under(&e.path, "mail")
                     .and_then(|r| r.split_once('/'))
                     .and_then(|(domain, r)| sieve_owner(domain, places.boxes.get(domain)?, r));
-                p.sieve.borrow_mut().extend(owner);
-                Ok(())
+                match owner {
+                    Some(owner) => w.sieve(owner, e, body),
+                    None => Ok(()),
+                }
             }
         };
     }
@@ -1215,7 +1219,6 @@ fn error_pages(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
 
 fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
-    s.warn_sieve(&p.sieve.borrow());
     let sub = p.sub;
     let primary = sub.site.name.clone();
     let root_of = |r: Option<&String>, fallback: &str| doc_root(&primary, r, fallback);
@@ -1612,6 +1615,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
     }
     let mut mailboxes = build_mailboxes(s, &own);
+    super::filters::add(s, &own);
     let mut ftp_accounts = Vec::new();
     let vhost = format!("/var/www/vhosts/{primary}");
     for f in &sub.ftp {
@@ -2284,9 +2288,11 @@ pub(super) mod tests {
             Item::File("blog.shop.example/index.html", b"blog"),
             Item::File("logs/access_log", b"x"),
         ]));
+        const SIEVE: &[u8] = b"# rule:[Large]\r\nif size :over 1M\r\n{\r\n\tdiscard;\r\n}\r\n";
         let mail = zst(&tar_of(&[
             Item::File("info/.qmail", b"| true"),
-            Item::File("info/sieve/roundcube.sieve", b"keep;"),
+            Item::File("info/sieve/roundcube.sieve", SIEVE),
+            Item::Symlink("info/.dovecot.sieve", "sieve/roundcube.sieve"),
             Item::File("info/Maildir/cur/1", b"Subject: one\n"),
         ]));
         let (with_content, bare) = (described(true), described(false));
@@ -2317,7 +2323,11 @@ pub(super) mod tests {
             Item::Dir("mail/shop.example"),
             Item::Dir("mail/shop.example/info"),
             Item::File("mail/shop.example/info/.qmail", b"| true"),
-            Item::File("mail/shop.example/info/sieve/roundcube.sieve", b"keep;"),
+            Item::File("mail/shop.example/info/sieve/roundcube.sieve", SIEVE),
+            Item::Symlink(
+                "mail/shop.example/info/.dovecot.sieve",
+                "sieve/roundcube.sieve",
+            ),
             Item::Dir("mail/shop.example/info/Maildir"),
             Item::Dir("mail/shop.example/info/Maildir/cur"),
             Item::File("mail/shop.example/info/Maildir/cur/1", b"Subject: one\n"),
@@ -2343,12 +2353,12 @@ pub(super) mod tests {
         for (path, bytes) in &packed {
             assert_eq!(streamed.get(path), Some(bytes), "{path}");
         }
-        // The mailbox's own filter script is named, from a backup and from a stream.
+        // The mailbox's own filters move, from a backup and from a stream.
         for read in [&from_stream, &from_backup] {
-            let note = (read.plan["warnings"].as_array().unwrap().iter())
-                .find(|w| w["code"] == "filters-not-imported");
-            let text = note.and_then(|w| w["message"].as_str()).unwrap();
-            assert!(text.starts_with("Sieve scripts of info@shop.example are not translated"));
+            let filter = &read.plan["mailFilters"][0];
+            assert_eq!(filter["mailbox"], "info@shop.example");
+            assert_eq!(filter["rule"]["name"], "Large");
+            assert_eq!(filter["rule"]["enabled"], true);
         }
         assert_eq!(streamed["httpdocs/feed.xml"], b"<rss/>");
         assert_eq!(streamed["mail/shop.example/info/cur/1"], b"Subject: one\n");

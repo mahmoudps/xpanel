@@ -198,8 +198,6 @@ struct Email {
 #[derive(Default)]
 struct Seen {
     stream: Option<Stream>,
-    /// The mailboxes that have Sieve scripts.
-    sieve: BTreeSet<String>,
 }
 
 /// A bcrypt hash as this server checks it at a sign-in, at a cost it accepts there (the API's
@@ -264,9 +262,7 @@ fn on_entry(
         // own from the filters and autoresponders saved here.
         match mailbox_of(path, m) {
             Some((domain, user, inner)) if inner == "sieve" || inner.starts_with("sieve/") => {
-                if e.kind == Kind::File && inner.ends_with(".sieve") {
-                    seen.sieve.insert(format!("{user}@{domain}"));
-                }
+                w.sieve(format!("{user}@{domain}"), e, body)?;
             }
             _ if e.kind == Kind::Dir => {}
             _ => w.s.warn_once(
@@ -574,7 +570,7 @@ fn ftp_accounts(
 
 fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
-    let Seen { stream, sieve } = seen;
+    let Seen { stream } = seen;
     let old_home = format!("/home/{}", m.master);
     let mut domains = Vec::new();
     add_domain(
@@ -767,7 +763,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         );
     }
     let mut mailboxes = build_mailboxes(s, &own);
-    s.warn_sieve(&sieve);
+    super::filters::add(s, &own);
     let (ftp_accounts, mail) = match &stream {
         Some(x) => {
             // A job names its files below the old home, which is not the new user's name.
@@ -887,7 +883,11 @@ pub(super) mod tests {
                 "./public_html/blog/index.html",
             ),
             Item::File("./vmail/info/Maildir/cur/1", b"Subject: hi\n"),
-            Item::File("./vmail/info/sieve/rules.sieve", b"keep;"),
+            Item::File(
+                "./vmail/info/sieve/cyberpanel.sieve",
+                b"require \"fileinto\";\n# Tagged\nif header :contains \"Subject\" \"[lab]\" { fileinto \"INBOX.Filtered\"; }\n",
+            ),
+            Item::Symlink("./vmail/info/sieve/.dovecot.sieve", "cyberpanel.sieve"),
             Item::File("./vmail/info/sieve/.dovecot.svbin", b"x"),
             Item::File("./vmail/info/notes", b"x"),
             Item::File(
@@ -969,13 +969,11 @@ pub(super) mod tests {
             "mail-quota-unknown",
             "not-in-backup",
             "grants-not-in-backup",
-            "filters-not-imported",
             "database-objects-not-dumped",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
-        // The users that get every privilege for want of grants are named, and so is the
-        // mailbox whose Sieve script stays behind.
+        // The users that get every privilege for want of grants are named.
         assert!(privileges(&plan["dbUsers"][0]).contains(&"DROP"));
         assert!(message(plan, "grants-not-in-backup").contains(": shope_wp get all privileges"));
         assert!(
@@ -987,9 +985,15 @@ pub(super) mod tests {
             message(plan, "database-objects-not-dumped"),
             "shope_wp: the source dumped it without its functions, procedures and events; if it had any, create them again here"
         );
-        assert!(
-            message(plan, "filters-not-imported")
-                .starts_with("Sieve scripts of info@shop.example ")
+        let filter = &plan["mailFilters"][0];
+        assert_eq!(filter["mailbox"], "info@shop.example");
+        assert_eq!(
+            (&filter["name"], &filter["rule"]["enabled"]),
+            (&json!("Tagged"), &json!(true))
+        );
+        assert_eq!(
+            filter["rule"]["actions"],
+            json!([{ "type": "fileinto", "target": "Filtered" }])
         );
     }
 
@@ -1222,8 +1226,8 @@ pub(super) mod tests {
                 b"Subject: team\n",
             ),
             Item::File(
-                "child-vmail/blog.shop.example/team/sieve/away.sieve",
-                b"vacation \"out\";",
+                "child-vmail/blog.shop.example/team/sieve/.dovecot.sieve",
+                b"vacation :days 2 :subject \"Out\" \"Back soon\";",
             ),
             Item::File(
                 "child-vmail/elsewhere.test/x/Maildir/cur/3",
@@ -1273,7 +1277,12 @@ pub(super) mod tests {
             b"Subject: team\n"
         );
         assert!(!stored.keys().any(|k| k.contains("elsewhere.test")));
-        assert!(message(plan, "filters-not-imported").contains(" team@blog.shop.example "));
+        let reply = &plan["autoresponders"][0];
+        assert_eq!(reply["address"], "team@blog.shop.example");
+        assert_eq!(
+            (&reply["enabled"], &reply["subject"]),
+            (&json!(true), &json!("Out"))
+        );
 
         // One FTP account moves; the two that cannot are named with the reason.
         assert_eq!(

@@ -31,6 +31,7 @@ mod cleanup;
 mod cyberpanel;
 mod db_names;
 mod directadmin;
+mod filters;
 mod formats;
 mod generic;
 mod hestia;
@@ -865,6 +866,9 @@ struct ReadState {
     responder_files: BTreeMap<String, String>,
     /// The autoresponders of the plan.
     autoresponders: Vec<Value>,
+    /// The filter files of the mailboxes, and the mail filters of the plan.
+    filter_files: filters::Files,
+    mail_filters: Vec<Value>,
     cron: Option<String>,
     leech_rules: BTreeMap<String, (u32, String)>,
     leech_conf: BTreeMap<String, (Option<String>, bool)>,
@@ -921,22 +925,6 @@ impl ReadState {
         if self.reported_once.insert(key.to_owned()) {
             self.warn(code, message, path);
         }
-    }
-
-    /// Names the mailboxes whose Sieve scripts stay behind: this server writes its own.
-    fn warn_sieve(&mut self, mailboxes: &BTreeSet<String>) {
-        if mailboxes.is_empty() {
-            return;
-        }
-        let list: Vec<&str> = mailboxes.iter().map(String::as_str).collect();
-        self.warn(
-            "filters-not-imported",
-            format!(
-                "Sieve scripts of {} are not translated; recreate them as filters and autoresponders",
-                clip(&list.join(", "), 300)
-            ),
-            None,
-        );
     }
 
     /// A refused entry; inside the home it is remembered so a later hardlink cannot bring it back.
@@ -1434,12 +1422,13 @@ fn on_home(
     } else {
         s.panel_home(&e, body, sink.as_deref_mut())?
     };
-    if folder == ".autorespond"
+    let filter = filters::cpanel_file(rel);
+    if (filter.is_some()
+        || (folder == ".autorespond" && s.responder_files.len() < MAX_RESPONDER_FILES))
         && e.kind == Kind::File
         && e.size <= RESPONDER_CAP
-        && s.responder_files.len() < MAX_RESPONDER_FILES
     {
-        // cPanel's autoresponders are read into the plan; their files stay in the home.
+        // cPanel's filters and autoresponders are read into the plan; their files stay in the home.
         let bytes = match replaced.take() {
             Some(bytes) => bytes,
             None => {
@@ -1449,7 +1438,12 @@ fn on_home(
             }
         };
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            s.responder_files.insert(name.to_owned(), text.to_owned());
+            match filter {
+                Some(mailbox) => s.filter_files.add_cpanel(mailbox, text),
+                None => {
+                    s.responder_files.insert(name.to_owned(), text.to_owned());
+                }
+            }
         }
         replaced = Some(bytes);
     }
@@ -3337,8 +3331,11 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
         }
         out.push(formats::forwarders_json(s, &domain, forwarders, default));
     }
+    // The domains' Exim filters are what cPanel makes of the account's own filter file.
+    let account_filters = s.filter_files.has_account_filters();
+    filters::add(s, own);
     for (domain, n) in s.vfilters.clone() {
-        if own.contains(&domain) {
+        if own.contains(&domain) && !account_filters {
             s.warn("filters-not-imported", format!("{n} Exim filter line(s) for {domain} are not translated; recreate them as filters"), None);
         }
     }
@@ -3984,6 +3981,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
         "autoresponders": s.autoresponders,
+        "mailFilters": s.mail_filters,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some(), "issuer": c.issuer, "acme": c.acme })).collect::<Vec<_>>(),
         "certificatesLeft": certificates_left,
         "cronJobs": cron,
@@ -6775,6 +6773,44 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             "autoresponder-not-imported",
             "sales@bob.example has no message"
         ));
+    }
+
+    #[test]
+    fn a_cpanel_accounts_filters_and_those_of_its_mailboxes_are_in_the_plan() {
+        let filter = |name: &str| {
+            format!(
+                "---\nfilter:\n  -\n    actions:\n      -\n        action: save\n        dest: /dev/null\n    enabled: 1\n    filtername: {name}\n    rules:\n      -\n        match: contains\n        opt: or\n        part: '$header_subject:'\n        val: x\nversion: '2.2'\n"
+            )
+        };
+        let (all, one) = (filter("Everyone"), filter("Mine"));
+        let (plan, _, _) = staged_home(
+            &site_with(vec![
+                Item::File(
+                    "cpmove-bob/vf/bob.example",
+                    b"if x then\nsave /dev/null\nendif\n",
+                ),
+                Item::File("cpmove-bob/homedir/.cpanel/filter.yaml", all.as_bytes()),
+                Item::File(
+                    "cpmove-bob/homedir/etc/bob.example/info/filter.yaml",
+                    one.as_bytes(),
+                ),
+            ]),
+            &[],
+            false,
+        )
+        .unwrap();
+        let filters: Vec<_> = plan["mailFilters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["mailbox"].as_str(), f["name"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            filters,
+            [(None, "Everyone"), (Some("info@bob.example"), "Mine")]
+        );
+        // The domain's Exim filter is what cPanel made of the account's own.
+        assert!(!codes(&plan).contains(&"filters-not-imported".to_owned()));
     }
 
     #[test]

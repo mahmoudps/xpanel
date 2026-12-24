@@ -7,6 +7,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::cleanup;
 use super::cli;
 use super::journal::Journal;
 use super::live::Live;
@@ -2234,23 +2235,54 @@ fn cleanup_removes_a_packaged_unit_and_the_old_panels_users() {
 }
 
 /// Plesk's mail store is adopted as a whole, and a mailbox whose mail moved leaves its folder in
-/// it. A mailbox's filter script is the customer's, so the store with one stays.
+/// it. A mailbox's filter script is the customer's: the store with one goes only once the last
+/// verification shows every filter of that mailbox carried.
 #[test]
 fn cleanup_removes_an_adopted_mail_store_only_without_mail_and_filters() {
-    for filter in [false, true] {
+    use MappingState::{Converted, NotCarried};
+    for (filter, rows, stays) in [
+        (false, vec![], false),
+        (true, vec![], true),
+        (true, vec![("info@a.test Work", Converted)], false),
+        (true, vec![("other@a.test Work", Converted)], true),
+        (
+            true,
+            vec![
+                ("info@a.test Work", Converted),
+                ("info@a.test Odd", NotCarried),
+            ],
+            true,
+        ),
+    ] {
         let host = Fixture::new();
+        let mapping: Vec<Mapping> = rows
+            .into_iter()
+            .map(|(subject, state)| Mapping {
+                account: "bob".into(),
+                kind: "mail-filter".into(),
+                subject: subject.into(),
+                source: None,
+                xpanel: None,
+                state,
+                note: None,
+            })
+            .collect();
         let mut p = plan();
         let mut store = p.adopted[0].clone();
         store.path = Some("/var/vmail".into());
         p.adopted.push(store);
         let parts = Fake::new(p);
         let id = run_id(apply(&host, &parts, &request()).unwrap());
+        // The mail has moved; its empty folders and the script are left.
         fs::create_dir_all(host.root.join("var/vmail/a.test/info/Maildir/cur")).unwrap();
         if filter {
             host.write("var/vmail/a.test/info/sieve/rules.sieve", "keep;\n");
         }
+        let held = cleanup::holds_mail(&host, Path::new("/var/vmail"), &mapping).unwrap();
+        assert_eq!(held, stays);
         cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
         assert_eq!(state(&host, &id), RunState::Cleaned);
+        // The fake's own verification names no filter.
         assert_eq!(host.exists("var/vmail"), filter);
     }
 }

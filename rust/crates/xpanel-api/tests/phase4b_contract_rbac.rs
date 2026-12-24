@@ -20851,6 +20851,12 @@ fn carried_plan(plan: &mut Value) {
         { "mailbox": null, "format": "cpanel", "name": "Run",
           "rules": [{ "part": "$header_from:", "match": "contains", "val": "x" }],
           "actions": [{ "action": "pipe", "dest": "/home/bob/run.sh" }] },
+        { "mailbox": "info@bobshop.example.test", "format": "sieve", "name": "Large",
+          "rule": { "name": "Large", "enabled": false, "matchAll": true,
+                    "conditions": [{ "field": "size", "comparator": "over", "value": "1048576" }],
+                    "actions": [{ "type": "discard" }] } },
+        { "mailbox": "info@bobshop.example.test", "format": "sieve", "name": "Odd",
+          "refused": "the test \"not\" has no counterpart here", "text": "if not true { discard; }" },
     ]);
     plan["mailingLists"] = json!([
         { "address": "team@bobshop.example.test", "members": ["info@bobshop.example.test", "guest@example.org"] },
@@ -21142,13 +21148,23 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
         filter["actions"][0],
         json!({ "type": "fileinto", "target": "Invoices" })
     );
+    let saved: Vec<_> = routing
+        .filters
+        .iter()
+        .filter(|f| f["accountId"] == acc.id)
+        .collect();
+    assert_eq!(saved.len(), 2);
     assert_eq!(
-        routing
-            .filters
-            .iter()
-            .filter(|f| f["accountId"] == acc.id)
-            .count(),
-        1
+        (&saved[1]["name"], &saved[1]["enabled"]),
+        (&json!("Large"), &json!(false))
+    );
+    assert_eq!(
+        code(&row("mail-filter", "info@bobshop.example.test Large")),
+        "filter-translated"
+    );
+    assert_eq!(
+        code(&row("mail-filter", "info@bobshop.example.test Odd")),
+        "filter-not-imported"
     );
     assert_eq!(
         code(&row("mail-filter", "account Run")),
