@@ -742,7 +742,7 @@ mod tests {
         );
         // An import or a server transfer loads databases of any size.
         assert_eq!(
-            super::transfer_timeout(&LinuxHostExecutor::for_account_data()),
+            super::transfer_timeout(&LinuxHostExecutor::default().for_account_data()),
             ACCOUNT_DATA_TIMEOUT
         );
         assert!(ACCOUNT_DATA_TIMEOUT > super::TRANSFER_TIMEOUT);

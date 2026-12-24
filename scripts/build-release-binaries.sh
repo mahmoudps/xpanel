@@ -8,7 +8,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 GLIBC_FLOOR=2.34
 TARGET=x86_64-unknown-linux-gnu
 BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-mcp xpanel-setup xpanel-ctl
-  xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-terminal-pty)
+  xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-terminal-pty mod_xpanel_https.so)
 
 zig_version="$(tr -d '[:space:]' < .zig-version)"
 [[ "$(zig version)" == "$zig_version" ]] || { echo "zig $zig_version is required (.zig-version)" >&2; exit 1; }
@@ -21,9 +21,11 @@ flags=${CARGO_ENCODED_RUSTFLAGS-${flags// /$separator}}
 export CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$separator}--remap-path-prefix=$HOME=/build${separator}--remap-path-prefix=$PWD=/src"
 target_dir=${CARGO_TARGET_DIR:-target}
 cargo zigbuild --release --locked --workspace --bins --target "$TARGET.$GLIBC_FLOOR" --target-dir "$target_dir"
+cargo zigbuild --release --locked --package xpanel-apache-https --target "$TARGET.$GLIBC_FLOOR" --target-dir "$target_dir"
 mkdir -p rust/bin
 for binary in "${BINARIES[@]}"; do
   built="$target_dir/$TARGET/release/$binary"
+  [[ "$binary" == *.so ]] && built="$target_dir/$TARGET/release/lib$binary"
   newest="$(objdump -T "$built" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
   [[ "$(printf '%s\n%s\n' "$newest" "GLIBC_$GLIBC_FLOOR" | sort -V | tail -n 1)" == "GLIBC_$GLIBC_FLOOR" ]] \
     || { echo "$binary needs $newest, newer than the glibc $GLIBC_FLOOR floor" >&2; exit 1; }

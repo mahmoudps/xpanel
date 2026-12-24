@@ -237,7 +237,7 @@ If the run stops after the release was prepared, resume it with `--resume-prepar
    ```
 
 2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request.
-3. Complete the first-run setup (host name, nameservers and contact address) in xWHM under **Server > Setup & settings**, or with `xwhmapi server settings_update` (`hostname`, `nameservers:=[...]`, `adminEmail` and the web server fields that `xwhmapi server settings_get` shows). Saving them also makes the server's default-route IPv4 its primary shared address when the IP pool has none; accounts take that address. Until a shared IPv4 exists, creating an account without an address is refused. Behind NAT the default-route address is the private one: set the public address under **IP Addresses** before hosting sites.
+3. Complete the first-run setup (host name, nameservers and contact address) in xWHM under **Server > Setup & settings**, or with `xwhmapi server setup` (`hostname=`, `nameservers:=[...]`, `adminEmail=` and the web server fields that `xwhmapi server settings` shows). Saving them also makes the server's default-route IPv4 its primary shared address when the IP pool has none; accounts take that address. Until a shared IPv4 exists, creating an account without an address is refused. Behind NAT the default-route address is the private one: set the public address under **IP Addresses** before hosting sites.
 4. If quota was reported as pending, enable it (on XFS, add the `uquota` mount option first and reboot), then run:
 
    ```sh

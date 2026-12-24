@@ -26,7 +26,8 @@ test('release staging isolates its cache, remaps paths and rejects a leaked path
     mkdir -p "$out"
     for binary in $(sed -n '/^BINARIES=(/,/)/p' scripts/build-release-binaries.sh | grep -oE 'xpanel-[a-z-]+'); do
       printf '%s' "$PAYLOAD" > "$out/$binary"
-    done`)
+    done
+    printf '%s' "$PAYLOAD" > "$out/libmod_xpanel_https.so"`)
   const run = (payload, flags) => spawnSync('bash', [build], {
     cwd: root, encoding: 'utf8',
     env: { ...process.env, PATH: scripts + ':' + process.env.PATH, HOME: join(root, 'user home'),
@@ -37,6 +38,7 @@ test('release staging isolates its cache, remaps paths and rejects a leaked path
   const clean = run('clean', undefined)
   assert.equal(clean.status, 0, clean.stderr)
   assert.ok(existsSync(join(root, 'rust/bin/xpanel-mcp')))
+  assert.ok(existsSync(join(root, 'rust/bin/mod_xpanel_https.so')))
   const leak = run(root + '/private.rs', '-C\x1fdebuginfo=0')
   assert.equal(leak.status, 1)
   assert.match(leak.stderr, /contains a local build path/)

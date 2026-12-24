@@ -2652,6 +2652,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xpanel-apache-https"
+version = "0.1.0"
+
+[[package]]
 name = "xpanel-api"
 version = "0.1.0"
 dependencies = [

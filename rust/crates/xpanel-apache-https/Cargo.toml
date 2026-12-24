@@ -1,0 +1,16 @@
+[package]
+name = "xpanel-apache-https"
+description = "Apache module: a request that nginx received over HTTPS is HTTPS to Apache too"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+# Apache gives the module its functions when it loads it, so nothing here links on its own.
+[lib]
+name = "mod_xpanel_https"
+crate-type = ["cdylib"]
+test = false
+doctest = false

@@ -18,6 +18,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder } from '../../../components/CronBuilder.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
@@ -73,6 +74,7 @@ interface AccountBackupPreview {
   readonly bytes: number
   readonly revision: string
   readonly rows: readonly AccountBackupPreviewRow[]
+  readonly truncated: boolean
   readonly counts: Readonly<Record<AccountBackupPreviewRow['state'], number>>
 }
 
@@ -1229,6 +1231,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               ]}
               getRowId={row => row.path}
               searchable={false}
+              toolbarExtra={diffPreview.truncated && <CutNotice shown={diffPreview.rows.length} />}
             />
           </div>
         ) : (

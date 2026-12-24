@@ -15,6 +15,13 @@ pub(super) fn select(plan: &mut Value, body: &Value) -> Result<()> {
     let Some(input) = body.get("cleanup") else {
         return if count == 0 { Ok(()) } else { Err(bad()) };
     };
+    // `"all"` takes every row of the revision the caller names.
+    if input == "all" {
+        for row in plan["cleanup"].as_array_mut().into_iter().flatten() {
+            row["selected"] = json!(true);
+        }
+        return Ok(());
+    }
     let indices = input
         .as_array()
         .filter(|a| a.len() <= count)
@@ -106,6 +113,10 @@ mod tests {
         ] {
             assert!(select(&mut plan, &body).is_err());
         }
+        plan["cleanup"][0]["selected"] = json!(false);
+        select(&mut plan, &json!({"cleanup":"all"})).unwrap();
+        let rows = plan["cleanup"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row["selected"] == true));
         select(&mut plan, &json!({"cleanup":[1,2]})).unwrap();
         assert_eq!(
             skipped_records(&plan).unwrap(),

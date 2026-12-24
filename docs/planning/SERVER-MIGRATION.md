@@ -15,6 +15,13 @@ exists; nothing here is a second transfer path.
   run must present; per-account phases `exporting → copying → importing → reconciling` (+ `freezing → syncing →
   cutting-over` for live sessions); per-account rollback of what the destination created; signed manifests (HMAC under
   the caller's token) with size and sha256 of the archive.
+- **What a session carries:** the home, databases with users and grants, mailboxes with their hashes, zones, cron jobs,
+  served certificates, sites with their PHP settings, the account's own limits (they stand over the plan it lands on),
+  and its mail rules: forwarders, domain forwarders, default addresses, filters, vacation messages, autoresponders,
+  mailing lists (without their owner password) and spam settings. A rule of a dropped domain stays behind. An account suspended
+  on the source is suspended here after its copy. The other kinds of settings an account has (`leftBehind` of the inventory: IP blocks and redirects, Git, team, staging, proxy
+  rules, NGINX cache, BoxTrapper, shell access, remote database hosts, custom directives, running applications and the
+  source server's own PHP settings) are named per account in the review, before anything moves.
 - **Source routes** on the source server: `GET /api/transfers/source/inventory`, `POST|GET|DELETE
   /api/transfers/source/accounts/{u}/package[/{id}]`, archive download. They need a root API token with
   `lifecycle:read`.
@@ -330,7 +337,9 @@ sections of section 7 came on 2026-12-20.
 - Before anything is saved, the chosen plan is checked against what the import makes: addon domains, alias domains,
   subdomains, mailboxes, FTP logins (a mailbox with an FTP folder counts) and databases. A plan too small is refused
   with every count it lacks (`plan default cannot hold this account: addonDomains 8 > 5; …`, `LIMIT_EXCEEDED`,
-  `planShortfall` in the detail). Without this the store refused only the record that crossed the cap, after the
+  `planShortfall` in the detail). With "the plan the archive names" nothing is refused: an account that holds more
+  than its plan allows, because the limit was lowered later, keeps what it holds and gets that count as its own
+  limit. Without this check the store refused only the record that crossed the cap, after the
   records before it were saved, and named only its own count: a cPanel account with 8 addon domains, sent to a plan
   here of the same name with 5, failed with `addonDomains limit exceeded (used 5, adding 1)`.
 - A cPanel source's packages are listed over the same pinned SSH connection (`POST /api/transfers/cpanel-imports/ssh/packages`,
@@ -478,7 +487,7 @@ the first one.
 The archive review lists source-only data with every candidate initially checked. Clear any item to keep it.
 For group imports, review the choices on each affected archive first. On `PATCH /api/transfers/cpanel-imports/{id}`
 with action `import`, send `cleanup` as the zero-based indices of the checked rows in `plan.cleanup` for the
-supplied `expectedRevision`. An empty list keeps everything. The server requires a choice when rows exist and
+supplied `expectedRevision`, or `"all"` for every row. An empty list keeps everything. The server requires a choice when rows exist and
 rejects stale revisions, duplicate indices and unknown rows. It takes all paths and record identities from the
 inspected archive.
 
@@ -709,6 +718,23 @@ chosen from the list the page shows (`GET /api/transfers/cpanel-imports/inbox`).
 with `filename` and `inbox: true` makes the import record; the agent opens the file without following a link, takes
 only a regular file of root's with one name, and moves it into the import store with a rename on the same
 filesystem, so the archive is never stored twice. From there it is read, reviewed and restored like an upload.
+
+The same from the command line, by file or account name:
+
+```bash
+xwhmapi import files
+xwhmapi import add cpmove-alice.tar.gz
+xwhmapi import list
+xwhmapi import start alice planFromSource:=true
+xwhmapi import report
+```
+
+`import start` takes every row of the cleanup review unless `cleanup:=[...]` names some.
+`import sync alice` brings over what changed since the fetch of an account that came over SSH.
+
+A suspended cPanel account keeps folders closed to everyone, its owner too (`public_ftp`, mode 0000). They are
+restored with that mode. The comparison runs as the account, so it cannot read inside them: those entries are not
+compared, and they do not fail the import.
 
 ### 14.7 What real backups of each panel taught (2026-12-21)
 
@@ -955,12 +981,72 @@ Each lesson is fixed where the defect began, with a test that fails without the 
   names as `Mode differs` are extracted once more with `--no-recursion --overwrite-dir`, except the five the home
   needs at its own modes.
 - **A plan that cannot hold the account is refused before anything is made** (`LIMIT_EXCEEDED`,
-  `planShortfall`): an import stopped halfway at the fifth addon domain of a plan that allowed five.
+  `planShortfall`) when root chose the plan: an import stopped halfway at the fifth addon domain of a plan that allowed five.
 - **A redirect keeps the path the source kept** (`keepPath`), on Apache, nginx and OpenLiteSpeed alike.
 - **An absolute link into the source home** is written relative to its folder instead of being skipped.
 - **The matrix counts a gap the review names apart from a failure** (`namedInReview`): what a panel's own backup
   does not hold (CyberPanel's forwarders, FTP logins and cron, Plesk's events) cannot be imported from it, and the
   review says so.
+
+### 14.10 What sites from a working cPanel server taught (2026-12-24)
+
+Accounts of a CloudLinux cPanel server in daily use were pulled over SSH into a clean Ubuntu 24.04 guest and compared
+file by file, row by row and page by page. What an archive alone does not say decided whether a site answered:
+
+- **HTTPS in `.htaccess`.** nginx ends TLS, so `RewriteCond %{HTTPS} off` was always true and such a site redirected
+  to itself without end. The Apache module `mod_xpanel_https` answers for the connection nginx had.
+- **Short tags.** A server that has `short_open_tag` on for every site runs code that opens with `<?`. With PHP's own
+  default the visitor received that code as text, passwords in it included. The reader finds such code and turns the
+  setting on in the `.user.ini` of that site alone (`php-short-tags`). Dependency folders are not looked at.
+- **PHP settings of the server.** The review of server settings also reads each version's `php.ini` and offers what
+  this server can keep per version. Upload sizes stay with this server's own upload limit.
+- **ionCube.** Sites with encoded files are named (`php-encoded`). The loader is not installed by xPanel.
+- **Apache files of the administrator.** Files below `conf.d/userdata` belong to the server, not to the account's
+  archive. A fetch over SSH lists the account's files and the review names them (`web-config-not-carried`).
+- **Passenger applications.** Apache here has no Passenger, and one unknown line in `.htaccess` failed every page of
+  the site. The lines are guarded and the review names the application's folder, type and startup file
+  (`application-not-carried`); the application is not started by the import.
+- **Limits.** A mailbox may have had more quota than its whole account; here it gets the account's disk at most.
+- **The source stays as it was.** The export folder on the source goes with the connection that made it, so a stopped
+  agent or a lost network leaves nothing there. All commands on the source ran at the lowest CPU and disk priority.
+- **Stopping a fetch.** A fetch over SSH can be stopped (`xwhmapi job stop`). The stop is taken once the source's own
+  export tool has ended, because that tool would go on working there; the copy made here and the export folder on the
+  source are removed.
+
+Moving the same accounts on to a second xPanel server taught:
+
+- **Certificates.** A transfer left each site's certificate behind. A site whose own `.htaccess` sends every visitor to
+  HTTPS then answered with the default page until AutoSSL issued one after the DNS change. The package now carries the
+  certificate and key of each site beside the archive (`certificates.json`, mode 0600, signed and removed like the
+  archive), and the site serves it here before the check. One the certificate store refuses is named in the run.
+  Both servers need a version that knows the file: an older destination refuses the package.
+- **Accounts with many files.** The list of an archive was cut at 2 MiB, about 15 000 files, and the account was
+  refused as "the backup archive could not be read". That stopped its transfer and the restore of its own backups. A
+  list of files may now be 256 MiB, about two million files.
+- **Large accounts.** Each command of an account backup had 30 seconds, an archive 2 GiB and a restore review 10 000
+  files, so an account of a few gigabytes could not be backed up, restored or transferred. A step now has 12 hours, an
+  archive 1 TiB within the free space of its disk, and the review covers every file while its page lists the first
+  10 000.
+- **File names that are not ASCII.** tar prints them with escapes, and the reader took the backslash for an attempt to
+  leave the home: one Arabic file name kept the whole account from being restored or transferred. The names are now
+  decoded before they are judged. A name that is not valid UTF-8 is moved with its account, but cannot be chosen alone
+  in a restore of single files.
+- **A name that refuses visitors at the source too.** A live transfer stopped when a domain used only for mail answered
+  403 here, as it does there. The same 403 or 404 with the same page in both places now passes; a server error (5xx)
+  never does.
+- **Memory, quota and closed folders.** A restore staged its archive under `/run`, which is memory: an archive larger
+  than that file system could not be restored or received. The archive was also built inside the home, so an account near
+  its quota could not be backed up or moved, and a folder the account had closed even to itself (`public_ftp` of mode 0)
+  stopped both. Root now writes the archive straight into the backup store, a restore reads it there, and a received
+  account is staged on the disk.
+- **A second hop.** Moving the imported accounts on to another xPanel showed what one import cannot: the account's own
+  limits and mail rules were not carried and nothing said so.
+- **A linked server needs a changed first password.** A link code of a root user who still has the installer's password
+  was accepted and then never worked; making one is now refused with the reason.
+- **A shared IPv4 address.** A destination without one is refused at the review, not after the copy.
+
+The progress of a fetch shows bytes and speed for the home folder but no percentage: the source streams it, and its
+size is not known before the end.
 
 ## 15. Converting a server that runs another panel (2026-12-21)
 

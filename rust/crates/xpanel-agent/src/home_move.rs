@@ -305,7 +305,7 @@ pub async fn start(
         None
     } else {
         let argv = ["/usr/bin/du", "-skx", "--", &account.home].map(str::to_owned);
-        let used = state.executor.run_command(&argv).await?;
+        let used = state.executor.for_account_data().run_command(&argv).await?;
         used.stdout
             .split_whitespace()
             .next()

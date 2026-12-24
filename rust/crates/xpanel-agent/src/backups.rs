@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,11 +31,15 @@ use xpanel_state::types::BackupDestination;
 
 pub const DEFAULT_BACKUP_DIR: &str = "/var/lib/xpanel/backups";
 pub const PANEL_BACKUP_SUBDIR: &str = "_control";
-/// Outside `/run/xpanel` (0750 root:xpanel-agent), which accounts cannot traverse, so the
-/// extract step running as the account reaches its own 0710 folder here.
-pub const RESTORE_STAGING_DIR: &str = "/run/xpanel-account-restores";
+/// Outside `/var/lib/xpanel`, which accounts cannot traverse, so a step running as the account
+/// reaches its own 0710 folder here; on the disk, since a moved account's archive is staged here.
+pub const RESTORE_STAGING_DIR: &str = "/var/lib/xpanel-account-restores";
 pub const BACKUP_RUN_LEDGER_PATH: &str = "/var/lib/xpanel/backup-runs.json";
-pub const MAX_BACKUP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_BACKUP_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+/// The most a timed local copy (the assistant's) may write in one archive.
+pub(crate) const MAX_LOCAL_COPY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// What an archive leaves free on the disk it is written to.
+const ARCHIVE_DISK_RESERVE: u64 = 1024 * 1024 * 1024;
 pub const MAX_UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 /// The largest GNU tar level file kept or staged.
 pub const MAX_LEVEL_BYTES: u64 = 512 * 1024 * 1024;
@@ -269,14 +273,12 @@ pub fn backup_media_type(file: &str) -> &'static str {
 
 fn assert_safe_archive_members(listing: &str) -> Result<()> {
     for line in listing.lines() {
-        let member = line.trim();
+        let member = crate::cpanel_import::tar_unquote(line.trim());
+        let member = member.to_string_lossy();
         if member.is_empty() {
             continue;
         }
-        if member.starts_with('/')
-            || member.contains('\\')
-            || member.split('/').any(|seg| seg == "..")
-        {
+        if member.starts_with('/') || member.split('/').any(|seg| seg == "..") {
             return Err(xpanel_err(
                 ErrorCode::Validation,
                 "the archive contains a path outside the account home",
@@ -384,6 +386,98 @@ pub(crate) fn local_unavailable() -> xpanel_core::XpanelError {
     )
 }
 
+fn no_archive_room() -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::LimitExceeded,
+        "the disk has no room for the backup archive; no archive was kept",
+    )
+}
+
+/// What one archive may take on the disk that holds `path`.
+fn archive_room(path: &Path) -> Result<u64> {
+    let fs = nix::sys::statvfs::statvfs(path).map_err(|_| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the free space of the backup disk could not be read",
+        )
+    })?;
+    (fs.blocks_available() as u64)
+        .saturating_mul(fs.fragment_size() as u64)
+        .checked_sub(ARCHIVE_DISK_RESERVE)
+        .filter(|room| *room > 0)
+        .map(|room| room.min(MAX_BACKUP_BYTES))
+        .ok_or_else(no_archive_room)
+}
+
+/// The writer and what it starts, such as gzip, stop before a file of theirs passes `room`.
+fn within_room(argv: Vec<String>, room: u64) -> Vec<String> {
+    [
+        "/usr/bin/prlimit".to_owned(),
+        format!("--fsize={room}:{room}"),
+        "--core=0:0".to_owned(),
+        "--".to_owned(),
+    ]
+    .into_iter()
+    .chain(argv)
+    .collect()
+}
+
+/// `argv` held to what the archive `file` may take, and that size.
+fn bound_archive(
+    executor: &LinuxHostExecutor,
+    content: &ArchiveContent,
+    argv: Vec<String>,
+    file: &Path,
+) -> Result<(Vec<String>, u64)> {
+    Ok(match content.local {
+        Some(local) => (
+            bounded_writer(argv, local.limit, local.deadline, executor.timeout)?,
+            local.limit,
+        ),
+        None => {
+            let room = archive_room(file.parent().unwrap_or(file))?;
+            (within_room(argv, room), room)
+        }
+    })
+}
+
+/// Whether the archive `file` stopped at the size it may take.
+fn filled(file: &Path, room: u64) -> bool {
+    let size = fs::symlink_metadata(file).map_or(0, |m| m.len());
+    size.saturating_add(1024 * 1024) >= room
+}
+
+/// Writes what `reader` prints, run as `user`, to the new private `file`.
+async fn write_archive(
+    executor: &LinuxHostExecutor,
+    content: &ArchiveContent,
+    reader: &[String],
+    user: Option<&str>,
+    codes: &[i32],
+    file: &Path,
+) -> Result<()> {
+    new_private_file(file)?;
+    let (reader, room) = bound_archive(executor, content, reader.to_vec(), file)?;
+    let writer = vec![
+        "/usr/bin/dd".to_owned(),
+        format!("of={}", file.display()),
+        "bs=64K".to_owned(),
+        "status=none".to_owned(),
+    ];
+    let (writer, _) = bound_archive(executor, content, writer, file)?;
+    let run =
+        executor.run_pipeline_accepting(&reader, user, codes, &writer, None, executor.timeout);
+    job_progress::watch_size(file, None, run)
+        .await
+        .map_err(|e| {
+            if content.local.is_none() && filled(file, room) {
+                no_archive_room()
+            } else {
+                e
+            }
+        })
+}
+
 /// Bound the writer, including descendants such as gzip. For account archives
 /// the executor applies runuser outside this argv. No shell is involved.
 pub(crate) fn bounded_writer(
@@ -397,7 +491,7 @@ pub(crate) fn bounded_writer(
         .min(command_timeout)
         .as_secs()
         .saturating_sub(3);
-    if seconds == 0 || !(1..=MAX_BACKUP_BYTES).contains(&bytes) {
+    if seconds == 0 || !(1..=MAX_LOCAL_COPY_BYTES).contains(&bytes) {
         return Err(local_unavailable());
     }
     let mut command = vec![
@@ -535,17 +629,28 @@ const PODMAN_REBUILT_STORAGE: &[&str] = &[
     "tmp",
 ];
 
-/// The commands the account runs to build an archive, each at the lowest CPU and IO priority.
+/// How an archive is built. The account reads its home; root writes every file, below the backup
+/// root, so an archive takes nothing of the account's quota. Each command runs at the lowest CPU
+/// and IO priority.
+pub struct ArchiveSteps {
+    /// The account's tar, writing the archive to its standard output.
+    pub create: Vec<String>,
+    /// With a level file only: root adds the dumps to the plain tar.
+    pub append: Option<Vec<String>>,
+    /// With a level file only: root compresses the plain tar to its standard output.
+    pub compress: Option<Vec<String>>,
+}
+
 /// With a level file the home is one listed-incremental archive (GNU tar allows only one
-/// directory then), the dumps are appended to it, and it is compressed last.
-pub fn archive_argvs(
+/// directory then), the dumps are appended to it in `plain`, and it is compressed last.
+pub fn archive_steps(
     home: &str,
-    staging: &str,
+    plain: &str,
     exclude_mail: bool,
     dumps: Option<&Path>,
     compression: Compression,
     level: Option<&str>,
-) -> Vec<Vec<String>> {
+) -> ArchiveSteps {
     let low = |argv: Vec<String>| -> Vec<String> {
         ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"]
             .into_iter()
@@ -553,29 +658,16 @@ pub fn archive_argvs(
             .chain(argv)
             .collect()
     };
-    let name = staging.rsplit('/').next().unwrap_or(staging);
-    let plain = plain_staging(staging);
     let mut create = vec!["/usr/bin/tar".to_string(), "--create".to_string()];
     match level {
-        Some(level) => {
-            create.push(format!("--listed-incremental={level}"));
-            create.push(format!("--file={plain}"));
+        Some(level) => create.push(format!("--listed-incremental={level}")),
+        None if compression != Compression::Uncompressed => {
+            create.push(compression.tar_flag().to_string());
         }
-        None => {
-            if compression != Compression::Uncompressed {
-                create.push(compression.tar_flag().to_string());
-            }
-            create.push(format!("--file={staging}"));
-        }
+        None => {}
     }
+    create.push("--file=-".to_string());
     create.push(format!("--directory={home}"));
-    create.push(format!("--exclude={name}"));
-    if level.is_some() && plain != staging {
-        create.push(format!(
-            "--exclude={}",
-            plain.rsplit('/').next().unwrap_or(plain)
-        ));
-    }
     create.push(format!("--exclude=./{BACKUP_DATA_DIR}"));
     // Rootless Podman keeps image layers and container state under the account's own home; its
     // overlay work folders are unreadable even to the account, and every part is rebuilt from the
@@ -595,48 +687,68 @@ pub fn archive_argvs(
         into.push(format!("--directory={}", stage.display()));
         into.push(BACKUP_DATA_DIR.to_string());
     };
-    let Some(_) = level else {
+    if level.is_none() {
         if let Some(stage) = dumps {
             data(&mut create, stage);
         }
-        return vec![low(create)];
-    };
-    let mut steps = vec![low(create)];
-    if let Some(stage) = dumps {
+        return ArchiveSteps {
+            create: low(create),
+            append: None,
+            compress: None,
+        };
+    }
+    let append = dumps.map(|stage| {
         let mut append = vec![
             "/usr/bin/tar".to_string(),
             "--append".to_string(),
             format!("--file={plain}"),
         ];
         data(&mut append, stage);
-        steps.push(low(append));
+        low(append)
+    });
+    let compress = match compression {
+        Compression::Zstd => Some(vec!["/usr/bin/zstd", "--quiet", "--stdout", "--", plain]),
+        Compression::Gzip => Some(vec!["/usr/bin/gzip", "--no-name", "--stdout", "--", plain]),
+        Compression::Uncompressed => None,
+    };
+    ArchiveSteps {
+        create: low(create),
+        append,
+        compress: compress.map(|argv| low(argv.into_iter().map(str::to_string).collect())),
     }
-    match compression {
-        Compression::Zstd => steps.push(low(vec![
-            "/usr/bin/zstd".to_string(),
-            "--rm".to_string(),
-            "--quiet".to_string(),
-            "--".to_string(),
-            plain.to_string(),
-        ])),
-        Compression::Gzip => steps.push(low(vec![
-            "/usr/bin/gzip".to_string(),
-            "--no-name".to_string(),
-            "--".to_string(),
-            plain.to_string(),
-        ])),
-        Compression::Uncompressed => {}
-    }
-    steps
 }
 
-/// The uncompressed tar a level archive is built as before it is compressed to `staging`
-/// (`staging` itself for an uncompressed archive).
-fn plain_staging(staging: &str) -> &str {
-    staging
-        .strip_suffix(".gz")
-        .or_else(|| staging.strip_suffix(".zst"))
-        .unwrap_or(staging)
+/// The account opens to itself the folders and files of its own it had closed even to itself,
+/// such as a `public_ftp` of mode 0: its tar could not read them. Other users gain nothing.
+fn open_to_owner_argv(home: &str) -> Vec<String> {
+    [
+        "/usr/bin/find",
+        home,
+        "-xdev",
+        "-type",
+        "d",
+        "!",
+        "-perm",
+        "-0500",
+        "-exec",
+        "/bin/chmod",
+        "u+rx",
+        "{}",
+        ";",
+        "-o",
+        "-type",
+        "f",
+        "!",
+        "-perm",
+        "-0400",
+        "-exec",
+        "/bin/chmod",
+        "u+r",
+        "{}",
+        ";",
+    ]
+    .map(str::to_string)
+    .to_vec()
 }
 
 /// A stop asked of the current job, taken only between whole steps: what the job made is removed
@@ -672,6 +784,7 @@ pub async fn create_account_backup(
     databases: &[DatabaseRecord],
     content: &ArchiveContent,
 ) -> Result<AccountBackupArchive> {
+    let executor = &executor.for_account_data();
     assert_backup_account_target(account)?;
     let acc = &account.account;
     let stamp = now_compact_stamp();
@@ -708,11 +821,9 @@ pub async fn create_account_backup(
     let file = format!("xpanel-backup-{}-{stamp}{tail}.{ext}", acc.username);
     let dest_dir = root.join(&acc.username);
     let destination = dest_dir.join(&file);
-    let staging = format!(
-        "{}/.xpanel-backup-{stamp}-{}.{ext}",
-        acc.home,
-        uuid::Uuid::new_v4().simple()
-    );
+    // Named as the leftover sweep of the backup root knows them.
+    let part = || dest_dir.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
+    let (plain, packed) = (part(), part());
 
     executor
         .run_action(&HostAction::EnsureDir {
@@ -740,106 +851,84 @@ pub async fn create_account_backup(
         content.local.map(|local| local.deadline),
     )
     .await?;
-    let steps = archive_argvs(
+    let steps = archive_steps(
         &acc.home,
-        &staging,
+        &plain.to_string_lossy(),
         exclude_mail,
         dumps.as_deref(),
         content.compression,
         content.level.as_deref(),
     );
-    let plain = content
-        .level
-        .as_ref()
-        .map(|_| plain_staging(&staging).to_string());
 
     let create_res: Result<u64> = async {
         let stopped = "stopped as asked before the archive was stored; no archive was kept";
         stop_point(stopped)?;
         job_progress::phase("archive");
-        if content.level.is_none() {
-            executor
-                .run_action(&HostAction::Exec {
-                    argv: vec![
-                        "/usr/bin/touch".to_string(),
-                        "--".to_string(),
-                        staging.clone(),
-                    ],
-                    run_as_user: Some(acc.username.clone()),
-                })
-                .await?;
-        }
-        let count = steps.len();
-        for (index, argv) in steps.into_iter().enumerate() {
-            stop_point(stopped)?;
-            let argv = match content.local {
-                Some(local) => bounded_writer(argv, local.limit, local.deadline, executor.timeout)?,
-                None => argv,
-            };
-            // The tar steps of a level archive write the plain tar; the last step writes staging.
-            let written = match &plain {
-                Some(plain) if index + 1 < count => plain.as_str(),
-                _ => staging.as_str(),
-            };
-            job_progress::watch_size(
-                Path::new(written),
-                None,
-                executor.run_action(&HostAction::Exec {
-                    argv,
-                    run_as_user: Some(acc.username.clone()),
-                }),
-            )
+        // What stays closed is another user's: tar names it.
+        let _ = executor
+            .run_command_as(&open_to_owner_argv(&acc.home), Some(&acc.username))
             .await?;
+        // GNU tar ends with 1 when a file of a live home changed while it was read.
+        let user = Some(acc.username.as_str());
+        write_archive(executor, content, &steps.create, user, &[0, 1], &plain).await?;
+        if let Some(append) = &steps.append {
+            stop_point(stopped)?;
+            let (argv, room) = bound_archive(executor, content, append.clone(), &plain)?;
+            let made = executor.run_command(&argv).await?;
+            if !made.ok {
+                if content.local.is_none() && filled(&plain, room) {
+                    return Err(no_archive_room());
+                }
+                return Err(xpanel_err(
+                    ErrorCode::ConfigTestFailed,
+                    format!("command failed ({}): {}", made.code, made.stderr.trim()),
+                ));
+            }
         }
-        let mut src = if content.local.is_some() {
-            // The account controls its home. A replacement FIFO must not stall this job.
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-                .open(&staging)
-                .map_err(|_| local_unavailable())?
-        } else {
-            open_nofollow_readonly(Path::new(&staging))?
+        let made = match &steps.compress {
+            Some(compress) => {
+                stop_point(stopped)?;
+                write_archive(executor, content, compress, None, &[0], &packed).await?;
+                &packed
+            }
+            None => &plain,
         };
-        let meta = src.metadata().map_err(|_| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "backup archive size unreadable",
-            )
-        })?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BACKUP_BYTES {
+        let bytes = fs::symlink_metadata(made).map_or(0, |m| m.len());
+        if bytes == 0 || bytes > MAX_BACKUP_BYTES {
             return Err(xpanel_err(
                 ErrorCode::LimitExceeded,
-                "account backup size invalid or exceeds 2 GiB",
+                "account backup size invalid or exceeds 1 TiB",
             ));
         }
         if let Some(local) = content.local
-            && (meta.len() > local.limit || meta.uid() != acc.uid || meta.nlink() != 1)
+            && (bytes > local.limit || Instant::now() >= local.deadline)
         {
             return Err(local_unavailable());
         }
-        // The copy to the store is atomic and is never stopped once it starts.
         stop_point(stopped)?;
         job_progress::phase("store");
-        stream_copy_atomic_file(
-            &mut src,
-            &destination,
-            meta.len(),
-            0o600,
-            content.local.map(|l| l.deadline),
-        )?;
-        Ok(meta.len())
+        publish_archive(made, &destination)?;
+        Ok(bytes)
     }
     .await;
 
-    for path in std::iter::once(staging).chain(plain) {
-        let _ = executor.run_action(&HostAction::RemovePath { path }).await;
+    for path in [plain, packed] {
+        let _ = fs::remove_file(path);
     }
     if let Some(stage) = &dumps {
         crate::backup_restore::remove_stage(executor, stage).await;
     }
     let bytes = create_res?;
     Ok(AccountBackupArchive::new(&acc.username, file, bytes))
+}
+
+/// Root reads an archive of the store for the account's tar, which could not open it itself.
+pub(crate) fn archive_reader(archive: &Path) -> Vec<String> {
+    vec![
+        "/usr/bin/cat".to_owned(),
+        "--".to_owned(),
+        archive.to_string_lossy().into_owned(),
+    ]
 }
 
 /// Extracts an account archive over the home as the account, leaving mail and its settings.
@@ -850,6 +939,7 @@ pub async fn restore_account_backup(
     account: &AccountRecord,
     file: &str,
 ) -> Result<serde_json::Value> {
+    let executor = &executor.for_account_data();
     assert_backup_account_target(account)?;
     let acc = &account.account;
     if !is_valid_account_backup_name(&acc.username, file) {
@@ -870,13 +960,14 @@ pub async fn restore_account_backup(
         if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BACKUP_BYTES {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
-                "backup archive invalid or exceeds 2 GiB",
+                "backup archive invalid or exceeds 1 TiB",
             ));
         }
     }
     let flag = tar_compression_flag(file);
     let source_str = source.to_string_lossy().into_owned();
     let listed = executor
+        .for_file_listing()
         .run_command(&[
             "/usr/bin/tar".to_string(),
             "--list".to_string(),
@@ -892,33 +983,11 @@ pub async fn restore_account_backup(
     }
     assert_safe_archive_members(&listed.stdout)?;
 
-    let stage_dir = PathBuf::from(RESTORE_STAGING_DIR).join(&acc.username);
-    let ext = Compression::of(file).unwrap_or_default().ext();
-    let staging = stage_dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
-    let staging_str = staging.to_string_lossy().into_owned();
-
-    executor
-        .run_action(&HostAction::EnsureDir {
-            path: RESTORE_STAGING_DIR.to_string(),
-            mode: 0o711,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        })
-        .await?;
-    executor
-        .run_action(&HostAction::EnsureDir {
-            path: stage_dir.to_string_lossy().into_owned(),
-            mode: 0o710,
-            owner: "root".to_string(),
-            group: acc.username.clone(),
-        })
-        .await?;
-
     let extract_argv = vec![
         "/usr/bin/tar".to_string(),
         "--extract".to_string(),
         flag.to_string(),
-        format!("--file={staging_str}"),
+        "--file=-".to_string(),
         format!("--directory={}", acc.home),
         "--no-overwrite-dir".to_string(),
         "--no-same-owner".to_string(),
@@ -933,55 +1002,16 @@ pub async fn restore_account_backup(
         "--".to_string(),
     ];
 
-    let res: Result<()> = async {
-        executor
-            .run_action(&HostAction::Exec {
-                argv: vec![
-                    "/usr/bin/cp".to_string(),
-                    "--".to_string(),
-                    source_str,
-                    staging_str.clone(),
-                ],
-                run_as_user: None,
-            })
-            .await?;
-        executor
-            .run_action(&HostAction::Exec {
-                argv: vec![
-                    "/bin/chown".to_string(),
-                    format!("root:{}", acc.username),
-                    "--".to_string(),
-                    staging_str.clone(),
-                ],
-                run_as_user: None,
-            })
-            .await?;
-        executor
-            .run_action(&HostAction::Exec {
-                argv: vec![
-                    "/bin/chmod".to_string(),
-                    "0640".to_string(),
-                    "--".to_string(),
-                    staging_str.clone(),
-                ],
-                run_as_user: None,
-            })
-            .await?;
-        executor
-            .run_action(&HostAction::Exec {
-                argv: extract_argv,
-                run_as_user: Some(acc.username.clone()),
-            })
-            .await?;
-        crate::selinux::relabel_home(executor, &acc.username, &acc.home).await;
-        Ok(())
-    }
-    .await;
-
-    let _ = executor
-        .run_action(&HostAction::RemovePath { path: staging_str })
-        .await;
-    res?;
+    executor
+        .run_pipeline(
+            &archive_reader(&source),
+            None,
+            &extract_argv,
+            Some(&acc.username),
+            executor.timeout,
+        )
+        .await?;
+    crate::selinux::relabel_home(executor, &acc.username, &acc.home).await;
     Ok(serde_json::json!({ "file": file }))
 }
 
@@ -1338,9 +1368,9 @@ fn archive_limit(previous: &[AccountBackupArchive]) -> Result<u64> {
         .filter(|row| row.kind != "differential")
         .map(|row| row.bytes)
         .max()
-        .filter(|n| (1..=MAX_BACKUP_BYTES).contains(n))
+        .filter(|n| (1..=MAX_LOCAL_COPY_BYTES).contains(n))
         .ok_or_else(local_unavailable)?;
-    Ok((2 * largest).clamp(64 * 1024 * 1024, MAX_BACKUP_BYTES))
+    Ok((2 * largest).clamp(64 * 1024 * 1024, MAX_LOCAL_COPY_BYTES))
 }
 
 fn has_headroom(available: u64, total: u64, needed: u64) -> bool {
@@ -1374,10 +1404,10 @@ impl LocalRun<'_> {
         }
         let remaining = &self.limits[index..];
         let staging = self.schedule.include_databases || self.schedule.include_dns;
-        // At most LOCAL_ACCOUNTS bounded archives, each at most MAX_BACKUP_BYTES.
+        // At most LOCAL_ACCOUNTS bounded archives, each at most MAX_LOCAL_COPY_BYTES.
         let needed = remaining.iter().sum::<u64>()
             + remaining.iter().max().copied().unwrap_or(0)
-            + if staging { MAX_BACKUP_BYTES } else { 0 };
+            + if staging { MAX_LOCAL_COPY_BYTES } else { 0 };
         check_headroom(root, needed)?;
         check_headroom(home, needed)?;
         if staging {
@@ -2540,110 +2570,24 @@ pub fn spawn_scheduler(controller: Arc<BackupRunController>) {
 
 const STREAM_COPY_CHUNK_BYTES: usize = 64 * 1024;
 
-fn stream_copy_atomic_file(
-    src: &mut File,
-    destination: &Path,
-    expected_max_bytes: u64,
-    mode: u32,
-    deadline: Option<Instant>,
-) -> Result<u64> {
-    let parent = destination.parent().ok_or_else(|| {
+/// Gives the finished private file `made` its archive name in the same folder, never replacing
+/// a same-second archive of a concurrent run.
+fn publish_archive(made: &Path, destination: &Path) -> Result<()> {
+    let failed = |e: std::io::Error| {
         xpanel_err(
-            ErrorCode::Validation,
-            "backup destination requires parent directory",
-        )
-    })?;
-    fs::create_dir_all(parent).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("failed creating backup directory {}: {e}", parent.display()),
-        )
-    })?;
-    let tmp = parent.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
-    let mut written: u64 = 0;
-    {
-        let mut opts = OpenOptions::new();
-        opts.write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW);
-        let mut dst = opts.open(&tmp).map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("failed creating staged backup destination: {e}"),
-            )
-        })?;
-        let mut buf = vec![0u8; STREAM_COPY_CHUNK_BYTES];
-        loop {
-            if deadline.is_some_and(|end| Instant::now() >= end) {
-                let _ = fs::remove_file(&tmp);
-                return Err(local_unavailable());
-            }
-            let n = match src.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("failed reading staged backup: {e}"),
-                    ));
-                }
-            };
-            if n == 0 {
-                break;
-            }
-            written = written.saturating_add(n as u64);
-            if written > expected_max_bytes || written > MAX_BACKUP_BYTES {
-                let _ = fs::remove_file(&tmp);
-                return Err(xpanel_err(
-                    ErrorCode::LimitExceeded,
-                    "account backup size invalid or exceeds 2 GiB",
-                ));
-            }
-            if let Err(e) = dst.write_all(&buf[..n]) {
-                let _ = fs::remove_file(&tmp);
-                return Err(xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("failed writing backup archive: {e}"),
-                ));
-            }
-            job_progress::bytes(written, Some(expected_max_bytes));
-        }
-        if let Err(e) = dst.sync_all() {
-            let _ = fs::remove_file(&tmp);
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("failed syncing backup archive: {e}"),
-            ));
-        }
-    }
-    if written != expected_max_bytes || deadline.is_some_and(|end| Instant::now() >= end) {
-        let _ = fs::remove_file(&tmp);
-        return Err(xpanel_err(
-            ErrorCode::Conflict,
-            "backup changed while being copied",
-        ));
-    }
-    if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("failed setting permissions on backup archive: {e}"),
-        ));
-    }
-    // Publish without replacing a same-second archive from a concurrent run.
-    if let Err(e) = fs::hard_link(&tmp, destination) {
-        let _ = fs::remove_file(&tmp);
-        return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
             format!("failed finalizing backup archive: {e}"),
-        ));
-    }
-    let _ = fs::remove_file(&tmp);
-    if let Ok(dir) = File::open(parent) {
+        )
+    };
+    File::open(made)
+        .and_then(|f| f.sync_all())
+        .map_err(failed)?;
+    fs::hard_link(made, destination).map_err(failed)?;
+    let _ = fs::remove_file(made);
+    if let Some(dir) = destination.parent().and_then(|p| File::open(p).ok()) {
         let _ = dir.sync_all();
     }
-    Ok(written)
+    Ok(())
 }
 
 pub(crate) fn sha256_file_hex(path: &Path) -> Result<String> {
@@ -2818,7 +2762,7 @@ mod schedule_tests {
 
     #[test]
     fn local_copy_limits_use_whole_archives_and_reserve_real_free_space() {
-        use super::{AccountBackupArchive, MAX_BACKUP_BYTES, archive_limit, has_headroom};
+        use super::{AccountBackupArchive, MAX_LOCAL_COPY_BYTES, archive_limit, has_headroom};
         const MIB: u64 = 1024 * 1024;
         const GIB: u64 = 1024 * MIB;
         let row = |kind: &str, bytes: u64| AccountBackupArchive {
@@ -2837,8 +2781,8 @@ mod schedule_tests {
             200 * MIB
         );
         assert_eq!(
-            archive_limit(&[row("full", MAX_BACKUP_BYTES)]).unwrap(),
-            MAX_BACKUP_BYTES
+            archive_limit(&[row("full", MAX_LOCAL_COPY_BYTES)]).unwrap(),
+            MAX_LOCAL_COPY_BYTES
         );
         assert!(has_headroom(3 * GIB, 8 * GIB, 2 * GIB));
         assert!(!has_headroom(3 * GIB - 1, 8 * GIB, 2 * GIB));
@@ -2848,12 +2792,34 @@ mod schedule_tests {
     }
 
     #[test]
+    fn an_archive_stops_before_it_fills_the_disk() {
+        let dir = crate::test_dir::TestDir::new("xpanel-archive-room");
+        assert!(super::archive_room(&dir).unwrap() <= super::MAX_BACKUP_BYTES);
+        std::fs::write(dir.join("data"), vec![7u8; 256 * 1024]).unwrap();
+        let archive = dir.join("a.tar");
+        for (room, whole) in [(1024 * 1024, true), (64 * 1024, false)] {
+            let tar = ["/usr/bin/tar", "--create"].map(str::to_owned).to_vec();
+            let mut argv = super::within_room(tar, room);
+            argv.push(format!("--file={}", archive.display()));
+            argv.push(format!("--directory={}", dir.display()));
+            argv.push("data".to_owned());
+            let ended = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap();
+            assert_eq!(ended.status.success(), whole);
+            let size = std::fs::metadata(&archive).unwrap().len();
+            assert!(size <= room, "{size}");
+        }
+    }
+
+    #[test]
     fn local_copy_bounds_the_actual_writer_as_the_original_user() {
-        use super::{Duration, Instant, LinuxHostExecutor, MAX_BACKUP_BYTES, bounded_writer};
+        use super::{Duration, Instant, LinuxHostExecutor, MAX_LOCAL_COPY_BYTES, bounded_writer};
         let command = vec!["/usr/bin/tar".to_owned(), "--create".to_owned()];
         let timeout = Duration::from_secs(30);
         let end = Instant::now() + Duration::from_secs(90);
-        for bytes in [0, MAX_BACKUP_BYTES + 1] {
+        for bytes in [0, MAX_LOCAL_COPY_BYTES + 1] {
             assert!(bounded_writer(command.clone(), bytes, end, timeout).is_err());
         }
         assert!(bounded_writer(command.clone(), 123, Instant::now(), timeout).is_err());
@@ -3120,8 +3086,8 @@ mod schedule_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{account_zones, stream_copy_atomic_file};
-    use std::fs::{self, File};
+    use super::account_zones;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -3157,51 +3123,95 @@ mod tests {
         assert!(names("c").is_empty());
     }
 
-    #[test]
-    fn stream_copy_atomic_file_copies_with_0600_without_oom() {
-        let dir = crate::test_dir::TestDir::new("xpanel-backup-test");
-        let src_path = dir.join("src.tar.gz");
-        let dst_path = dir.join("out").join("dst.tar.gz");
-        let payload = vec![b'A'; 200 * 1024 + 13];
-        fs::write(&src_path, &payload).unwrap();
-        let mut src = File::open(&src_path).unwrap();
-        assert!(
-            stream_copy_atomic_file(
-                &mut src,
-                &dst_path,
-                payload.len() as u64,
-                0o600,
-                Some(std::time::Instant::now())
+    #[tokio::test]
+    async fn an_archive_is_a_private_file_and_a_failed_reader_is_named() {
+        let dir = crate::test_dir::TestDir::new("xpanel-backup-write");
+        fs::create_dir(dir.join("home")).unwrap();
+        fs::write(dir.join("home/index.html"), vec![7u8; 300 * 1024]).unwrap();
+        let home = dir.join("home").to_string_lossy().into_owned();
+        let executor = super::LinuxHostExecutor::default();
+        let content = super::ArchiveContent::default();
+        let write = async |home: &str, file: &str| {
+            let steps = super::archive_steps(home, "", false, None, super::Compression::Gzip, None);
+            super::write_archive(
+                &executor,
+                &content,
+                &steps.create,
+                None,
+                &[0, 1],
+                &dir.join(file),
             )
-            .is_err()
-        );
-        assert!(
-            dst_path
-                .parent()
-                .unwrap()
-                .read_dir()
-                .unwrap()
-                .next()
-                .is_none()
-        );
-        let copied =
-            stream_copy_atomic_file(&mut src, &dst_path, payload.len() as u64, 0o600, None)
-                .unwrap();
-        assert_eq!(copied, payload.len() as u64);
-        fs::write(&src_path, b"replacement").unwrap();
-        let mut next = File::open(&src_path).unwrap();
-        assert!(stream_copy_atomic_file(&mut next, &dst_path, 11, 0o600, None).is_err());
-        assert_eq!(fs::read(&dst_path).unwrap(), payload);
+            .await
+        };
+        write(&home, "a").await.unwrap();
+        let mode = fs::metadata(dir.join("a")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let listed = std::process::Command::new("/usr/bin/tar")
+            .args(["--list", "--gzip", "--file"])
+            .arg(dir.join("a"))
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("./index.html"));
+        let refused = write("/nonexistent-home", "b").await.unwrap_err();
+        assert!(refused.message.contains("nonexistent-home"), "{refused}");
+    }
+
+    #[test]
+    fn a_finished_archive_takes_its_name_and_replaces_none() {
+        let dir = crate::test_dir::TestDir::new("xpanel-backup-publish");
+        let named = dir.join("a.tar.gz");
+        for (bytes, taken) in [("first", false), ("second", true)] {
+            let made = dir.join(".xpanel-tmp");
+            let _ = fs::remove_file(&made);
+            super::new_private_file(&made).unwrap();
+            fs::write(&made, bytes).unwrap();
+            assert_eq!(super::publish_archive(&made, &named).is_err(), taken);
+        }
+        assert_eq!(fs::read(&named).unwrap(), b"first");
         assert_eq!(
-            fs::metadata(&dst_path).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&named).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn folders_the_account_closed_to_itself_are_opened_for_its_archive() {
+        let dir = crate::test_dir::TestDir::new("xpanel-backup-closed");
+        let closed = dir.join("public_ftp");
+        fs::create_dir_all(closed.join("inner")).unwrap();
+        fs::write(closed.join("inner/f"), "x").unwrap();
+        fs::write(dir.join("shared"), "x").unwrap();
+        for (path, mode) in [
+            ("public_ftp/inner/f", 0),
+            ("public_ftp/inner", 0),
+            ("public_ftp", 0),
+            ("shared", 0o640),
+        ] {
+            fs::set_permissions(dir.join(path), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let argv = super::open_to_owner_argv(dir.to_str().unwrap());
+        let run = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let mode = |p: &str| fs::metadata(dir.join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("public_ftp"), 0o500);
+        assert_eq!(mode("shared"), 0o640);
+        assert_eq!(fs::read(closed.join("inner/f")).unwrap(), b"x");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(closed.join("inner"), fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
 
 #[cfg(test)]
 mod archive_tests {
-    use super::{Compression, archive_argvs};
+    use super::{Compression, archive_steps};
     use std::path::Path;
 
     const LOW: [&str; 5] = ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"];
@@ -3245,15 +3255,15 @@ mod archive_tests {
         // Podman leaves the overlay work folder unreadable to the account itself.
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000)).unwrap();
         let staging = dir.join("out.tar");
-        let steps = archive_argvs(
+        let steps = archive_steps(
             home.to_str().unwrap(),
-            staging.to_str().unwrap(),
+            "",
             false,
             None,
             Compression::Uncompressed,
             None,
         );
-        let argv = &steps[0][5..];
+        let argv = &steps.create[5..];
         let out = std::process::Command::new(&argv[0])
             .args(&argv[1..])
             .output()
@@ -3264,6 +3274,7 @@ mod archive_tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        std::fs::write(&staging, &out.stdout).unwrap();
         let list = std::process::Command::new("/usr/bin/tar")
             .arg("--list")
             .arg(format!("--file={}", staging.display()))
@@ -3281,26 +3292,28 @@ mod archive_tests {
 
     #[test]
     fn a_level_archive_lists_the_home_appends_the_dumps_then_compresses() {
-        let steps = archive_argvs(
-            "/home/carol",
-            "/home/carol/.xpanel-backup-1.tar.gz",
-            false,
-            Some(Path::new("/run/dumps")),
-            Compression::Gzip,
-            Some("/run/level.snar"),
-        );
-        assert_eq!(steps.len(), 3);
-        assert!(steps.iter().all(|s| s[..5] == LOW));
+        let steps = |dumps, compression, level: Option<&str>| {
+            archive_steps(
+                "/home/carol",
+                "/backups/carol/part",
+                level.is_none(),
+                dumps,
+                compression,
+                level,
+            )
+        };
+        let dumps = Some(Path::new("/run/dumps"));
+        let level = Some("/run/level.snar");
+        let made = steps(dumps, Compression::Gzip, level);
+        assert_eq!(made.create[..5], LOW);
         assert_eq!(
-            steps[0][5..],
+            made.create[5..],
             [
                 "/usr/bin/tar",
                 "--create",
                 "--listed-incremental=/run/level.snar",
-                "--file=/home/carol/.xpanel-backup-1.tar",
+                "--file=-",
                 "--directory=/home/carol",
-                "--exclude=.xpanel-backup-1.tar.gz",
-                "--exclude=.xpanel-backup-1.tar",
                 "--exclude=./.xpanel-backup-data",
                 "--exclude=./.local/share/containers/storage/overlay",
                 "--exclude=./.local/share/containers/storage/overlay-containers",
@@ -3314,94 +3327,56 @@ mod archive_tests {
             ]
         );
         assert_eq!(
-            steps[1][5..],
+            made.append.unwrap()[5..],
             [
                 "/usr/bin/tar",
                 "--append",
-                "--file=/home/carol/.xpanel-backup-1.tar",
+                "--file=/backups/carol/part",
                 "--directory=/run/dumps",
                 ".xpanel-backup-data",
             ]
         );
         assert_eq!(
-            steps[2][5..],
+            made.compress.unwrap()[5..],
             [
                 "/usr/bin/gzip",
                 "--no-name",
+                "--stdout",
                 "--",
-                "/home/carol/.xpanel-backup-1.tar"
+                "/backups/carol/part"
             ]
         );
-        // Without a level the archive stays one compressed tar of both trees.
-        let plain = archive_argvs(
-            "/home/carol",
-            "/home/carol/.xpanel-backup-1.tar.gz",
-            true,
-            Some(Path::new("/run/dumps")),
-            Compression::Gzip,
-            None,
+        // Without a level the archive is one compressed tar of both trees.
+        let whole = steps(dumps, Compression::Gzip, None);
+        assert!(whole.append.is_none() && whole.compress.is_none());
+        assert!(whole.create.contains(&"--exclude=./mail".to_owned()));
+        assert!(whole.create.contains(&"--gzip".to_owned()));
+        assert_eq!(whole.create.last().unwrap(), ".xpanel-backup-data");
+        assert!(
+            !whole
+                .create
+                .iter()
+                .any(|a| a.starts_with("--listed-incremental"))
         );
-        assert_eq!(plain.len(), 1);
-        assert!(plain[0].contains(&"--exclude=./mail".to_owned()));
-        // A Zstandard level archive is compressed by zstd, which replaces the plain tar.
-        let zstd = archive_argvs(
-            "/home/carol",
-            "/home/carol/.xpanel-backup-1.tar.zst",
-            false,
-            None,
-            Compression::Zstd,
-            Some("/run/level.snar"),
-        );
-        assert_eq!(zstd.len(), 2);
-        assert!(zstd[0].contains(&"--file=/home/carol/.xpanel-backup-1.tar".to_owned()));
+        let zstd = steps(None, Compression::Zstd, level);
+        assert!(zstd.append.is_none());
         assert_eq!(
-            zstd[1][5..],
+            zstd.compress.unwrap()[5..],
             [
                 "/usr/bin/zstd",
-                "--rm",
                 "--quiet",
+                "--stdout",
                 "--",
-                "/home/carol/.xpanel-backup-1.tar"
+                "/backups/carol/part"
             ]
         );
         // An uncompressed archive is one plain tar, with no compression option or step.
-        let tar = archive_argvs(
-            "/home/carol",
-            "/home/carol/.xpanel-backup-1.tar",
-            false,
-            None,
-            Compression::Uncompressed,
-            None,
-        );
-        assert_eq!(
-            tar[0][5..8],
-            [
-                "/usr/bin/tar",
-                "--create",
-                "--file=/home/carol/.xpanel-backup-1.tar"
-            ]
-        );
-        let tar_level = archive_argvs(
-            "/home/carol",
-            "/home/carol/.xpanel-backup-1.tar",
-            false,
-            None,
-            Compression::Uncompressed,
-            Some("/run/level.snar"),
-        );
-        assert_eq!(tar_level.len(), 1);
-        assert_eq!(
-            tar_level[0]
-                .iter()
-                .filter(|a| a.starts_with("--exclude=.xpanel-backup-1"))
-                .count(),
-            1
-        );
-        assert_eq!(plain[0].last().unwrap(), ".xpanel-backup-data");
+        let tar = steps(None, Compression::Uncompressed, None);
+        assert_eq!(tar.create[5..8], ["/usr/bin/tar", "--create", "--file=-"]);
         assert!(
-            !plain[0]
-                .iter()
-                .any(|a| a.starts_with("--listed-incremental"))
+            steps(None, Compression::Uncompressed, level)
+                .compress
+                .is_none()
         );
     }
 }

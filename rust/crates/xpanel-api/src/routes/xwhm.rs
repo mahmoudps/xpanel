@@ -8897,7 +8897,7 @@ async fn transfers_source_package_artifact(
     let (caller, _) =
         require_source_caller(&state, &headers, meta.as_deref(), &Method::GET, &path).await?;
     readable_source_package(&state, &caller, &username, &id).await?;
-    if artifact != crate::transfer_runs::ARCHIVE {
+    if !crate::transfer_runs::ARTIFACTS.contains(&artifact.as_str()) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "source package artifact not found",

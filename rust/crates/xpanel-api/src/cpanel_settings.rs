@@ -8,7 +8,7 @@
 //! Packages become plans through `cpanel_imports::import_packages`; a plan made there uses the
 //! feature list of the package's name once it is taken here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use xpanel_core::catalog::ACCOUNT_FEATURES;
@@ -108,11 +108,67 @@ fn php_version(package: &str) -> Option<String> {
     .then(|| format!("{major}.{minor}"))
 }
 
+/// The source's `php.ini` of each PHP version over the one here: a site written for short tags or
+/// a longer time limit had them from the server, not from its account. A value this server does
+/// not take is left out.
+fn php_ini_items(here: &Value, source: &Value) -> Vec<Value> {
+    let taken = |directives: &Value| -> BTreeMap<String, String> {
+        directives
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .filter_map(|(k, v)| {
+                xpanel_os::validate::sanitize_php_ini(&BTreeMap::from([(k, v)]), None).ok()
+            })
+            .flatten()
+            .collect()
+    };
+    source
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(version, directives)| {
+            let from_source = taken(directives);
+            let mut next: BTreeMap<String, String> =
+                serde_json::from_value(here[version].clone()).unwrap_or_default();
+            next.extend(from_source);
+            (!next.is_empty()).then(|| {
+                item(
+                    &format!("{PHP_INI_ITEM}{version}"),
+                    "php",
+                    &[&format!("PHP {version} php.ini")],
+                    directives.clone(),
+                    here[version].clone(),
+                    json!(next),
+                )
+            })
+        })
+        .collect()
+}
+
+const PHP_INI_ITEM: &str = "phpIni:";
+
+/// Puts a taken item where the server settings keep it.
+fn place(settings: &mut Value, row: &Value) {
+    let id = row["id"].as_str().unwrap_or_default();
+    match id.strip_prefix(PHP_INI_ITEM) {
+        Some(version) => {
+            if !settings["phpIni"].is_object() {
+                settings["phpIni"] = json!({});
+            }
+            settings["phpIni"][version] = row["value"].clone();
+        }
+        None => settings[id] = row["value"].clone(),
+    }
+}
+
 /// The basic setup and the PHP version, checked against this server's own validators.
 fn server_items(
     settings: Option<&ServerSettings>,
     basic: &Value,
     php: Option<&str>,
+    php_ini: &Value,
     observed: &Value,
 ) -> Vec<Value> {
     let mut rows = Vec::new();
@@ -191,6 +247,7 @@ fn server_items(
             Some(_) => row,
         });
     }
+    rows.extend(php_ini_items(&field("phpIni"), php_ini));
     let Some(current) = settings else {
         return rows
             .into_iter()
@@ -204,7 +261,7 @@ fn server_items(
                 return r;
             }
             let mut next = serde_json::to_value(current).unwrap_or_default();
-            next[r["id"].as_str().unwrap_or_default()] = r["value"].clone();
+            place(&mut next, &r);
             let valid = serde_json::from_value::<ServerSettings>(next)
                 .ok()
                 .is_some_and(|s| {
@@ -387,6 +444,7 @@ pub(crate) fn review(store: &StateStore, source: &Value, observed: &Value) -> Re
         settings.as_ref(),
         &source["basicSetup"],
         source["phpDefault"].as_str(),
+        &source["phpIni"],
         observed,
     );
     items.extend(feature_list_items(store, &source["featureLists"])?);
@@ -486,7 +544,7 @@ pub(crate) fn apply(store: &StateStore, params: &Value, opts: &MutationOptions) 
         })?;
         let mut next = serde_json::to_value(&saved.settings).unwrap_or_default();
         for row in server {
-            next[row["id"].as_str().unwrap_or_default()] = row["value"].clone();
+            place(&mut next, row);
         }
         let next: ServerSettings = serde_json::from_value(next).map_err(|_| {
             bad(

@@ -862,6 +862,7 @@ pub async fn detect_host_drift(
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledGeneration {
     pub files: Vec<RenderedConfigFile>,
     pub tests: Vec<ConfigTestSpec>,
@@ -1468,6 +1469,7 @@ impl HostReconciler {
             &self.os,
             crate::mail_policy::service_installed,
         )?;
+        crate::compiler::skip_absent_mail(&mut compiled, crate::mail_policy::service_installed);
         let files_checksum = compute_files_checksum(&compiled.files);
         let all_actions: Vec<&HostAction> = compiled
             .pre_actions
@@ -3147,7 +3149,7 @@ mod tests {
         let files = compile(8080).unwrap().files;
         let base = files.iter().find(|f| f.path == base).unwrap();
         assert!(base.content.contains("\nListen 127.0.0.1:8080\n"));
-        let refused = compile(12083).err().expect("refused");
+        let refused = compile(12083).expect_err("refused");
         assert!(refused.message.contains("collides"), "{}", refused.message);
     }
 
@@ -4336,8 +4338,25 @@ mod tests {
             fingerprint_sha256: None,
         });
         for snapshot in [&snap, &with_host] {
-            let out = compile_desired_generation_for_root(snapshot, &test_os(), None, None)
+            let mut out = compile_desired_generation_for_root(snapshot, &test_os(), None, None)
                 .expect("compile");
+            // A server installed without mail keeps the saved mailbox and applies the rest.
+            let whole = out.clone();
+            crate::compiler::skip_absent_mail(&mut out, |_| true);
+            assert_eq!(out, whole);
+            crate::compiler::skip_absent_mail(&mut out, |_| false);
+            let left = serde_json::to_string(&(&out.pre_actions, &out.post_actions)).unwrap();
+            assert!(
+                !left.contains("dovecot") && !left.contains("postfix"),
+                "{left}"
+            );
+            assert!(out.files.iter().all(|f| {
+                !["dovecot", "postfix"].contains(&f.group.as_str())
+                    && !f.path.contains("/etc/dovecot/")
+                    && !f.path.contains("/etc/postfix/")
+            }));
+            assert!(!out.files.is_empty());
+            let out = whole;
             assert!(!file(&out, dovecot).contains("ssl_cert"));
             let master_cf = file(&out, "/etc/postfix/master.cf");
             assert!(master_cf.contains("127.0.0.1:587 inet n - n - - smtpd\n"));

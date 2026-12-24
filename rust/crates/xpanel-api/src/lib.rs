@@ -6610,6 +6610,32 @@ fn mutation_applies_to_host(op: &str) -> bool {
 /// Records certificate material the agent checked and wrote under `certificate.id`, read from
 /// the paths the web and mail configuration use. An upload is never renewed; one an ACME issuer
 /// signed at the source keeps renewing here, as AutoSSL renews an ACME lineage in place.
+/// Records the certificate the agent wrote for `domain_name` and has the site serve it.
+fn bind_certificate(
+    store: &StateStore,
+    account_id: &str,
+    domain_name: &str,
+    params: &Value,
+    acme: bool,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<StoredCertificate> {
+    let domain = store
+        .list_domains(Some(account_id))?
+        .into_iter()
+        .find(|d| d.name.eq_ignore_ascii_case(domain_name))
+        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
+    let saved = save_uploaded_certificate(store, Some(account_id), params, acme, opts)?;
+    store.update_domain(
+        &domain.id,
+        &DomainPatch {
+            certificate_id: Some(Some(saved.id.clone())),
+            ..DomainPatch::default()
+        },
+        &MutationOptions::default(),
+    )?;
+    Ok(saved)
+}
+
 fn save_uploaded_certificate(
     store: &StateStore,
     account_id: Option<&str>,
@@ -6923,6 +6949,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
         "transfers.cpanel_settings.apply" => cpanel_settings::apply(store, params, &opts),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
+        "transfers.accounts.certificates" => transfer_runs::bind_certificates(store, params),
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
         "transfers.live.revert" => live_transfer::revert(store, params, &opts),
@@ -8985,26 +9012,13 @@ fn dispatch_store_mutate(
         "certificates.install" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let domain_name = req_str_param(params, "domain", "domain is required")?;
-            let domain = store
-                .list_domains(Some(aid))?
-                .into_iter()
-                .find(|d| d.name.eq_ignore_ascii_case(domain_name))
-                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-            let saved = save_uploaded_certificate(store, Some(aid), params, false, &opts)?;
-            let domain = store.update_domain(
-                &domain.id,
-                &DomainPatch {
-                    certificate_id: Some(Some(saved.id.clone())),
-                    ..DomainPatch::default()
-                },
-                &MutationOptions::default(),
-            )?;
+            let saved = bind_certificate(store, aid, domain_name, params, false, &opts)?;
             let username = store.get_account_by_id(aid)?.map(|a| a.username);
             Ok(json!({
                 "certificate": workspace_views::certificate_row(
                     &saved,
                     username.as_deref(),
-                    &[domain.name.as_str()],
+                    &[domain_name.to_ascii_lowercase().as_str()],
                 ),
                 "application": { "scope": "stored_configuration", "servedTlsVerified": false },
             }))

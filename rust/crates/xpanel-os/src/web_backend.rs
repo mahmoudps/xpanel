@@ -28,6 +28,9 @@ use crate::web::{
 };
 use crate::{InstallOptions, RenderedFile, SupportedOs, account_config, account_logs};
 
+/// Makes a request nginx received over HTTPS one of HTTPS to Apache (`xpanel-apache-https`).
+const HTTPS_MODULE: &str = "/opt/xpanel/current/rust/bin/mod_xpanel_https.so";
+
 pub const FPM_PING_PATH: &str = "/xpanel-fpm-ping";
 pub const APACHE_AUTH_LOG: &str = "/var/log/xpanel/apache/auth.log";
 pub const ACTION_PREFIX: &str = "/.xpanel-php/";
@@ -593,6 +596,12 @@ pub fn render_apache_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Re
         "RemoteIPHeader X-Real-IP".to_string(),
         "RemoteIPInternalProxy 127.0.0.1 ::1".to_string(),
         "SetEnvIf X-Forwarded-Proto \"^https$\" HTTPS=on".to_string(),
+        // `%{HTTPS}` in a site's rewrite rules; a release from before the module has no such file.
+        format!("<IfFile \"{HTTPS_MODULE}\">"),
+        "    <IfModule !xpanel_https_module>".to_string(),
+        format!("        LoadModule xpanel_https_module {HTTPS_MODULE}"),
+        "    </IfModule>".to_string(),
+        "</IfFile>".to_string(),
         "LogFormat \"%a %v %l %u %t \\\"%r\\\" %>s %O %D \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" xpanel_vhost".to_string(),
         format!(
             "CustomLog {} xpanel_vhost",
@@ -2049,6 +2058,11 @@ mod ols_tests {
         let apache = render_apache_base(&large, &os).unwrap().content;
         assert!(
             apache.contains("\nLimitRequestBody 4294967296\n"),
+            "{apache}"
+        );
+        // A site's `%{HTTPS}` is right only with the module, and Apache starts without it.
+        assert!(
+            apache.contains(&format!("<IfFile \"{HTTPS_MODULE}\">\n")),
             "{apache}"
         );
         // The first virtual host leaves the server's own name to an account that hosts it.

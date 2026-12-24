@@ -362,6 +362,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     ));
     // Backup and restore jobs left running by a stopped agent have an unknown outcome.
     backups.tracked().settle_interrupted().await;
+    // What those jobs staged is of no use to a later one, and no job runs yet.
+    for dir in [
+        crate::backup_restore::BACKUP_STAGING_DIR,
+        crate::backups::RESTORE_STAGING_DIR,
+    ] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     crate::backups::spawn_scheduler(backups.clone());
 
     let upgrade_sock = env_path(

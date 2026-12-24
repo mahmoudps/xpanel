@@ -31,16 +31,19 @@ use xpanel_core::{Account, ErrorCode, Locale, StoredMessage, XpanelError};
 use xpanel_db::Db;
 use xpanel_db::repos::jobs::{self, JobStatus};
 use xpanel_state::{
-    DatabaseGrant, DomainPatch, MutationOptions, NewAccount, NewDatabaseUser, NewDomain, NewPlan,
-    NewServiceUser, PhpSettings, StateStore,
+    DatabaseGrant, DomainPatch, MailRoutingState, MutationOptions, NewAccount, NewDatabaseUser,
+    NewDomain, NewPlan, NewServiceUser, PhpSettings, StateStore,
 };
 
 use crate::routes::{ApiError, CallerContext};
 use crate::transfer_sessions::{self as sessions, Progress, ReviewAccount, Session};
 use crate::{AppState, default_php_settings, parse_mail_auth_options, provision_default_zone};
 
-pub(crate) const ARCHIVE: &str = "account.tar.gz";
-const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const ARCHIVE: &str = "account.tar.gz";
+/// The files of a package, in the order its manifest names them. The second is there when a site
+/// of the account serves a certificate.
+pub(crate) const ARTIFACTS: [&str; 2] = [ARCHIVE, "certificates.json"];
+const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 const POLL: Duration = Duration::from_secs(3);
 /// Packaging a large home and copying it can take long; each wait has its own bound.
 const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
@@ -436,9 +439,18 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
         .filter(|j| own(&j.account_id))
         .map(|j| json!({ "schedule": j.schedule, "command": j.command, "comment": j.comment, "enabled": j.enabled, "maxRuntimeSec": j.max_runtime_sec }))
         .collect();
+    let mut routing = snap.mail_routing.clone().unwrap_or_default();
+    keep_mail(&mut routing, |record, domain| {
+        match record["accountId"].as_str() {
+            Some(id) => own(id),
+            None => domain.is_some_and(|d| names.values().any(|n| *n == d)),
+        }
+    })?;
     Ok(json!({
         "account": { "username": acc.username, "home": acc.home, "primaryDomain": acc.primary_domain,
-                     "contactEmail": acc.contact_email, "ipv4": acc.ipv4 },
+                     "contactEmail": acc.contact_email, "ipv4": acc.ipv4, "limits": acc.limits,
+                     "suspended": acc.status == xpanel_core::AccountStatus::Suspended },
+        "mailRouting": routing,
         "plan": without(json!(plan), &["id", "ownerId", "featureListId"]),
         "domains": domains,
         "databases": databases.iter().map(|d| json!({ "name": d.name })).collect::<Vec<_>>(),
@@ -449,6 +461,24 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
         "zones": zones,
         "cron": cron,
     }))
+}
+
+/// Keeps the mail records `wanted` takes, each asked with the domain it belongs to.
+fn keep_mail(
+    routing: &mut MailRoutingState,
+    wanted: impl Fn(&Value, Option<&str>) -> bool,
+) -> Result<()> {
+    for rows in routing.lists_mut() {
+        let mut kept = Vec::with_capacity(rows.len());
+        for record in rows.drain(..) {
+            let domain = xpanel_state::account_mail::record_domain(&record)?;
+            if record.is_object() && wanted(&record, domain.as_deref()) {
+                kept.push(record);
+            }
+        }
+        *rows = kept;
+    }
+    Ok(())
 }
 
 /// The manifest of a finished package task (`task` as the host answered it).
@@ -531,10 +561,10 @@ pub(crate) fn verify_manifest(
         && m["package"] == package
         && m["createdAt"].as_str().is_some_and(|c| c.len() <= 40);
     let artifacts = m["artifacts"].as_array().ok_or_else(bad)?;
-    let artifacts_ok = artifacts.len() == 1
-        && artifacts.iter().all(|a| {
+    let artifacts_ok = matches!(artifacts.len(), 1 | 2)
+        && artifacts.iter().zip(ARTIFACTS).all(|(a, name)| {
             keys_are(a, &["bytes", "name", "sha256"])
-                && a["name"] == ARCHIVE
+                && a["name"] == name
                 && a["bytes"].as_u64().is_some_and(|b| b <= MAX_ARTIFACT_BYTES)
                 && a["sha256"].as_str().is_some_and(|h| {
                     h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -720,6 +750,24 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
     }))
 }
 
+/// `transfers.accounts.certificates`: each site serves the certificate it served on its source,
+/// from before the DNS change on. One issued through ACME there renews here.
+pub(crate) fn bind_certificates(store: &StateStore, params: &Value) -> Result<Value> {
+    let aid = params["accountId"].as_str().unwrap_or_default();
+    for c in list(&params["certificates"]) {
+        let name = c["domain"].as_str().unwrap_or_default();
+        crate::bind_certificate(
+            store,
+            aid,
+            name,
+            &c,
+            c["acme"] == true,
+            &MutationOptions::default(),
+        )?;
+    }
+    Ok(json!({ "_accountId": aid }))
+}
+
 /// A moved site's PHP settings: its own on the version it ran, or on the nearest installed
 /// one when this host lacks that version. Settings that do not parse, or a version nothing
 /// here can stand in for, give the server default.
@@ -746,6 +794,9 @@ fn build(
     held: &Value,
 ) -> Result<Value> {
     let opts = MutationOptions::default();
+    let own_limits = serde_json::from_value(b["account"]["limits"].clone())
+        .map_err(|_| precondition("the source account limits cannot be read here"))?;
+    let account = &crate::cpanel_imports::with_own_limits(store, account, own_limits, &opts)?;
     let (aid, home, target) = (
         account.id.clone(),
         account.home.clone(),
@@ -942,6 +993,32 @@ fn build(
             &opts,
         )?;
     }
+    // Forwarders, default addresses, filters, replies, lists and spam settings of what moved. A
+    // source of an earlier version does not name them.
+    let mut routing: MailRoutingState =
+        serde_json::from_value::<Option<_>>(b["mailRouting"].clone())
+            .map_err(|_| precondition("the source mail routing cannot be read here"))?
+            .unwrap_or_default();
+    keep_mail(&mut routing, |_, domain| {
+        domain.is_none_or(|d| domains.contains_key(d))
+    })?;
+    let mut mail_rules = 0;
+    for record in routing.lists_mut().flatten() {
+        record["accountId"] = json!(aid);
+        mail_rules += 1;
+    }
+    if mail_rules > 0 {
+        let ctx = crate::mail_routing::context(store)?;
+        store.update_mail_routing(&opts, |here| {
+            let before = here.clone();
+            here.append(routing);
+            xpanel_os::mail_routing::check_change(
+                &ctx,
+                &crate::mail_routing::records(&before),
+                &crate::mail_routing::records(here),
+            )
+        })?;
+    }
     // The zone import of the cPanel path: this server's name servers at the apex, A records that
     // named the source address name the account's address here.
     let shaped = json!({
@@ -988,6 +1065,7 @@ fn build(
         "databases": names_here,
         "databaseUsers": users.len() + roles.len(),
         "mailboxes": mailboxes.iter().filter(|m| m["services"]["email"] == true).count(),
+        "mailRules": mail_rules,
         "zones": zones,
         "cronJobs": cron.len(),
         "php": versions,
@@ -1990,7 +2068,28 @@ async fn run_account(
         )
         .await?;
         fetches.clear();
+        let carried = restored["certificates"].as_array().is_some_and(|c| !c.is_empty());
+        if let (true, Some(acc)) = (carried, &created) {
+            state
+                .store_mutate(
+                    caller,
+                    "transfers.accounts.certificates",
+                    json!({ "accountId": acc.id, "certificates": restored["certificates"] }),
+                )
+                .await?;
+        }
         let mut result = imported["result"].clone();
+        let left = list(&restored["certificatesLeft"]);
+        let _ = change(store, id, |s| {
+            for c in &left {
+                log(s, "certificate", format!(
+                    "The certificate of {} did not move ({}); AutoSSL issues one here",
+                    c["domain"].as_str().unwrap_or_default(),
+                    c["reason"].as_str().unwrap_or_default()
+                ));
+            }
+            Ok(())
+        });
         result["home"] = restored["home"].clone();
         result["plan"] = json!(account.plan);
         result["createdAccountId"] = json!(created.as_ref().map(|a| &a.id));
@@ -2004,6 +2103,18 @@ async fn run_account(
             state, caller, acc, &imported["result"], &restored, &manifest["bundle"], Some(&source_host(&src.url)),
         ).await;
         let Some(node) = node else {
+            // Last: the restore ran as the account, which a suspended account cannot. A live
+            // transfer takes active accounts only.
+            if manifest["bundle"]["account"]["suspended"] == true {
+                state
+                    .store_mutate(
+                        caller,
+                        "accounts.suspend",
+                        json!({ "caller": caller, "accountId": acc.id,
+                                "body": { "reason": "suspended at the source server" } }),
+                    )
+                    .await?;
+            }
             return Ok(result);
         };
         require_verified(&result["verification"]).map_err(api)?;
@@ -2355,6 +2466,23 @@ mod tests {
                 "{key}"
             );
         }
+        // The certificates come second, and nothing else comes at all.
+        for (name, times, accepted) in [
+            (ARTIFACTS[1], 1, true),
+            (ARCHIVE, 1, false),
+            ("other.json", 1, false),
+            (ARTIFACTS[1], 2, false),
+        ] {
+            let mut m = manifest();
+            for _ in 0..times {
+                m["artifacts"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "name": name, "bytes": 10, "sha256": "b".repeat(64) }));
+            }
+            let read = verify_manifest(&signed(&m, TOKEN), TOKEN, "old.example.net", "carol", PKG);
+            assert_eq!(read.is_ok(), accepted, "{name} {times}");
+        }
         let mut m = manifest();
         m["bundle"]["account"]["username"] = json!("dave");
         assert!(
@@ -2462,6 +2590,29 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_site_serves_the_certificate_it_came_with() {
+        let (_dir, store, _db) = scratch();
+        assert!(store.assert_accounts_have_an_ipv4().is_err());
+        shared_address(&store);
+        store.assert_accounts_have_an_ipv4().unwrap();
+        let made = import_account(
+            &store,
+            &json!({ "source": "shop", "target": "shop", "plan": "moved", "createPlan": true, "dedicatedIpv4": false,
+                     "bundle": { "account": { "primaryDomain": "shop.example.test" }, "plan": source_plan() } }),
+        )
+        .unwrap();
+        let aid = made["account"]["id"].as_str().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let certificate = json!({ "id": id, "names": ["shop.example.test"], "notAfter": "2027-01-01T00:00:00.000Z" });
+        let params = |domain: &str| json!({ "accountId": aid, "certificates": [{ "domain": domain, "acme": true, "certificate": certificate }] });
+        assert!(bind_certificates(&store, &params("other.example.test")).is_err());
+        bind_certificates(&store, &params("shop.example.test")).unwrap();
+        let site = store.list_domains(Some(aid)).unwrap().remove(0);
+        assert_eq!(site.certificate_id.as_deref(), Some(id.as_str()));
+        assert!(store.get_certificate(&id).unwrap().unwrap().auto_renew);
+    }
+
+    #[test]
     fn postgresql_databases_and_their_roles_move_with_the_account() {
         let opts = MutationOptions::default();
         let moved = |target: &str, bundle: &Value| {
@@ -2519,6 +2670,84 @@ mod tests {
         shared_address(&new);
         let out = import_account(&new, &moved("shop", &earlier)).unwrap();
         assert_eq!(out["result"]["databases"], json!([]));
+    }
+
+    #[test]
+    fn own_limits_and_mail_rules_move_and_the_rest_is_named_before() {
+        let opts = MutationOptions::default();
+        let moved = |target: &str, dropped: &[&str], bundle: &Value| {
+            json!({ "source": "shop", "target": target, "plan": "moved", "createPlan": true,
+                    "dedicatedIpv4": false, "droppedDomains": dropped, "bundle": bundle })
+        };
+        let (_dir, old, _db) = scratch();
+        shared_address(&old);
+        let made = import_account(
+            &old,
+            &moved(
+                "shop",
+                &[],
+                &json!({
+                    "account": { "home": "/home/shop", "primaryDomain": "shop.example.test", "limits": { "caps": { "addonDomains": 2 } } },
+                    "plan": source_plan(),
+                    "domains": [
+                        { "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary" },
+                        { "name": "more.example.test", "docRoot": "/home/shop/more", "kind": "addon", "siteType": "php",
+                          "wildcard": false, "pathQuotaMb": xpanel_core::Limit::Unlimited },
+                    ],
+                }),
+            ),
+        );
+        let aid = made.unwrap()["account"]["id"].as_str().unwrap().to_owned();
+        old.update_mail_routing(&opts, |routing| {
+            for domain in ["shop.example.test", "more.example.test"] {
+                routing.forwarders.push(json!({
+                    "id": domain, "accountId": aid, "sourceAddress": format!("info@{domain}"),
+                    "action": "forward", "destinations": ["owner@example.net"],
+                }));
+            }
+            routing.autoresponders = Some(vec![json!({
+                "accountId": aid, "address": "info@shop.example.test", "enabled": true, "body": "Away",
+            })]);
+            Ok(())
+        })
+        .unwrap();
+        old.write_account_setting(
+            &aid,
+            xpanel_state::paths::AccountSetting::Team,
+            &json!({ "members": [{ "name": "sam" }] }),
+        )
+        .unwrap();
+        old.write_account_setting(
+            &aid,
+            xpanel_state::paths::AccountSetting::Git,
+            &json!({ "revision": 3, "repositories": [] }),
+        )
+        .unwrap();
+        let disk = json!({ "accounts": { "state": "read", "items": [{ "username": "shop", "usedBytes": 1 }] } });
+        let settings = xpanel_state::ServerSettings {
+            hostname: "old.example.test".to_owned(),
+            nameservers: vec!["ns1.example.test".to_owned(), "ns2.example.test".to_owned()],
+            admin_email: "root@example.test".to_owned(),
+            ..crate::default_server_settings()
+        };
+        old.save_server_settings(&settings, None, &opts).unwrap();
+        let inventory = sessions::source_inventory(&old, &disk).unwrap();
+        assert_eq!(inventory["accounts"][0]["leftBehind"], json!(["team"]));
+        let bundle = source_bundle(&old, "shop").unwrap();
+
+        let (_dir, new, _db) = scratch();
+        shared_address(&new);
+        let out = import_account(&new, &moved("shop2", &["more.example.test"], &bundle)).unwrap();
+        assert_eq!(out["result"]["mailRules"], 2);
+        let here = new.get_account("shop2").unwrap().unwrap();
+        assert_eq!(json!(here.limits), json!({ "caps": { "addonDomains": 2 } }));
+        let routing = new.get_mail_routing().unwrap().unwrap();
+        assert_eq!(routing.forwarders.len(), 1);
+        assert_eq!(routing.forwarders[0]["accountId"], json!(here.id));
+        assert_eq!(
+            routing.autoresponders.unwrap()[0]["address"],
+            "info@shop.example.test"
+        );
     }
 
     #[test]

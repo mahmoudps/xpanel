@@ -1056,7 +1056,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /transfers/cpanel-packages ") {
                         r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
-                        r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
+                        r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82","phpIni":{"8.2":{"short_open_tag":"On","error_reporting":"E_ALL & ~E_NOTICE","memory_limit":"a lot"}}}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
                         r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("GET /transfers/inbox ") {
@@ -20794,7 +20794,9 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     )), "{log}");
     assert!(log.contains(r#"POST /accounts/bobimp/leech-protection HTTP/1.1 {"op":"apply","path":"public_html/members"}"#), "{log}");
 
-    // Discarding keeps the account and drops the record and archive.
+    // Discarding keeps the account and drops the record and archive, which this service cannot
+    // read when it came from the import folder.
+    fs::set_permissions(&sealed, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     let (st, gone) = call(
         Method::PATCH,
         item,
@@ -20815,6 +20817,8 @@ fn carried_plan(plan: &mut Value) {
     acc["owner"] = json!("movedres");
     acc["shell"] = json!("/bin/bash");
     acc["caps"]["mailboxes"] = json!(30);
+    // The source lowered this limit after the account made its database.
+    acc["caps"]["databases"] = json!(0);
     acc["limits"] = json!([
         { "sourceName": "MAXPOP", "sourceValue": "30", "xpanelName": "mailboxes" },
         { "sourceName": "MAX_EMAILACCT_QUOTA", "sourceValue": "512", "xpanelName": null },
@@ -21038,6 +21042,9 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
     assert_eq!(row("shell", "bob")["state"], "converted");
     // Limits and features: the counts on the plan, the switched-off features in its list.
     assert_eq!(plan.caps.mailboxes, Limit::Bounded(30));
+    assert_eq!(plan.caps.databases, Limit::Bounded(0));
+    let own = acc.limits.clone().unwrap().caps.unwrap();
+    assert_eq!(own["databases"], Some(Limit::Bounded(1)));
     assert_eq!(row("limit", "MAXPOP")["state"], "same");
     assert_eq!(row("limit", "MAX_EMAILACCT_QUOTA")["state"], "not-carried");
     let list = store
@@ -30176,16 +30183,12 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    let (st, _, _) = bearer_request(
-        &whm,
-        Method::GET,
-        &format!("{package}/{id}/account.tar.gz"),
-        token,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(agent_log(&fix).contains(&format!("GET /transfers/packages/{id}/account.tar.gz ")));
+    for file in ["account.tar.gz", "certificates.json"] {
+        let path = format!("{package}/{id}/{file}");
+        let (st, _, _) = bearer_request(&whm, Method::GET, &path, token, None).await;
+        assert_eq!(st, StatusCode::OK, "{file}");
+        assert!(agent_log(&fix).contains(&format!("GET /transfers/packages/{id}/{file} ")));
+    }
     let (st, _, _) = bearer_request(
         &whm,
         Method::GET,
@@ -32521,6 +32524,26 @@ async fn linked_nodes_join_verify_repin_push_configuration_and_unlink_over_the_p
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let root = whm_root(&fix).await;
 
+    // A code of an administrator who still has the installer's password works nowhere.
+    let db = fix.base_state.db.as_ref().expect("db present");
+    let first_password = |due: bool| {
+        db.with_conn(|c| {
+            use xpanel_db::errors::SqliteResultExt;
+            c.execute(
+                "UPDATE principals SET force_password_change = ?1 WHERE id = ?2",
+                (due, &fix.root_id),
+            )
+            .map_db()
+        })
+        .unwrap()
+    };
+    let invite = "/api/server/nodes/invitations";
+    first_password(true);
+    let (st, refused) = cli_request(&whm, 0, Method::POST, invite, Some(json!({}))).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["reason"], "password_change_required");
+    first_password(false);
+
     // This server invites: the code carries its public xWHM address, its pin and a token.
     let (st, invited) = root(
         Method::POST,
@@ -34045,6 +34068,13 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
         (json!("8.3"), json!("8.2"))
     );
     assert_eq!(php["state"], json!("change"), "this host runs PHP-FPM 8.2");
+    // What this server cannot take from the source's php.ini is left out.
+    let ini = row("phpIni:8.2");
+    assert_eq!(ini["state"], json!("change"), "{ini}");
+    assert_eq!(
+        ini["value"],
+        json!({ "short_open_tag": "On", "error_reporting": "E_ALL & ~E_NOTICE" })
+    );
     assert_eq!(row("sql.autotuneLimits")["state"], json!("same"));
     assert_eq!(row("sql.innodbBufferPoolByRam")["value"], json!(true));
     let mail_only = row("featureList:Mail Only");
@@ -34109,6 +34139,7 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     let taken = json!([
         "nameservers",
         "defaultPhpVersion",
+        "phpIni:8.2",
         "sql.innodbBufferPoolByRam",
         "featureList:Mail Only",
         "featureList:default"

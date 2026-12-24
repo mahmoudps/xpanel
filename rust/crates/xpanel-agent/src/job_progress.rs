@@ -115,6 +115,13 @@ pub fn cancel_requested() -> bool {
         .unwrap_or(false)
 }
 
+/// Ends once someone asked the current job to stop; never outside a job.
+pub async fn stop_asked() {
+    while !cancel_requested() {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 /// The current job's work ran to its end although a stop was asked after its last stop point:
 /// the job ends by its outcome instead of as cancelled.
 pub fn finished_before_stop() {
@@ -583,6 +590,32 @@ mod tests {
         assert!(done.error.is_none());
         assert_eq!(done.detail["result"]["backup"], Value::Null);
         assert_eq!(done.detail["meter"]["steps"][0]["state"], "skipped");
+        let _ = std::fs::remove_dir_all(_dir);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_stops_only_once_the_source_exports_nothing_more() {
+        let (_dir, db) = db().await;
+        let jobs = TrackedJobs::new(db.clone());
+        let exported = Arc::new(AtomicBool::new(false));
+        let ended = exported.clone();
+        let job = jobs
+            .start(spec(true), async move {
+                let copy = std::future::pending::<Result<()>>();
+                match crate::cpanel_fetch::or_stopped(&ended, copy).await {
+                    Err(e) if crate::backups::is_stopped(&e) => Ok(json!({ "archive": null })),
+                    other => other.map(|()| Value::Null),
+                }
+            })
+            .await
+            .unwrap();
+        jobs.cancel(&job.id).unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let row = db.get_durable_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(row.status, "running");
+        exported.store(true, Ordering::Release);
+        let done = wait_final(&db, &job.id).await;
+        assert_eq!(done.status, "cancelled");
         let _ = std::fs::remove_dir_all(_dir);
     }
 

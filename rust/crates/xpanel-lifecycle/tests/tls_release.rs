@@ -14,10 +14,10 @@ use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader}
 use uuid::Uuid;
 
 use xpanel_lifecycle::release::{
-    DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS, PackageReleaseOptions,
-    PreparedFact, REQUIRED_RUST_BINARIES, RetentionFacts, RetentionHost, SETUP_FILES, StagingFact,
-    TransitionFact, extract_authenticated_release, package_release, plan_release_retention,
-    prune_releases_with_host, verify_release_archive,
+    APACHE_MODULE, DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS,
+    PackageReleaseOptions, PreparedFact, REQUIRED_RUST_BINARIES, RetentionFacts, RetentionHost,
+    SETUP_FILES, StagingFact, TransitionFact, extract_authenticated_release, package_release,
+    plan_release_retention, prune_releases_with_host, verify_release_archive,
 };
 use xpanel_lifecycle::tls::{
     ManagementAccess, ManagementAccessHosts, ManagementAccessPorts, ManagementTlsConfig,
@@ -97,7 +97,10 @@ fn make_keys(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
 
 fn populate_clean_rust_source(root: &Path) {
     let elf_stub = b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00rust-bin-stub";
-    for bin in REQUIRED_RUST_BINARIES.iter().chain(&SETUP_FILES[..1]) {
+    for bin in REQUIRED_RUST_BINARIES
+        .iter()
+        .chain([&APACHE_MODULE, &SETUP_FILES[0]])
+    {
         write_file(&root.join(bin), elf_stub, 0o755);
     }
     write_file(

@@ -41,6 +41,11 @@ const FIND: &str = "/usr/bin/find";
 const TAIL: &str = "/usr/bin/tail";
 const CPANEL_CONFIG: &str = "/var/cpanel/cpanel.config";
 const WWWACCT_CONF: &str = "/etc/wwwacct.conf";
+/// Where a cPanel administrator adds Apache lines to one account's or one site's configuration:
+/// `<std|ssl>/<Apache version>/<account>/[<domain>/]<name>.conf`.
+const WEB_USERDATA_DIR: &str = "/etc/apache2/conf.d/userdata";
+/// Where EasyApache keeps its PHP versions.
+const EA_PHP_DIR: &str = "/opt/cpanel";
 const FEATURES_DIR: &str = "/var/cpanel/features";
 const LIST_TIMEOUT_MS: u64 = 120_000;
 /// The most accounts a listing returns; a transfer session holds at most this many.
@@ -453,11 +458,37 @@ pub async fn server_settings(body: &Value) -> Result<Value> {
             "reading the PHP version",
         )
         .await?;
+    let ini = remote
+        .run(
+            &[
+                FIND,
+                EA_PHP_DIR,
+                "-mindepth",
+                "4",
+                "-maxdepth",
+                "4",
+                "-type",
+                "f",
+                "-path",
+                "'*/root/etc/php.ini'",
+                "-exec",
+                TAIL,
+                "-v",
+                "-n",
+                "+1",
+                "--",
+                "{}",
+                "+",
+            ],
+            "reading the PHP settings",
+        )
+        .await?;
     Ok(json!({
         "tweakSettings": parse_cpanel_config(&tweak),
         "basicSetup": parse_wwwacct(&basic),
         "featureLists": parse_feature_lists(&features),
         "phpDefault": parse_php_default(&php),
+        "phpIni": parse_php_inis(&ini),
     }))
 }
 
@@ -502,6 +533,42 @@ pub fn parse_wwwacct(text: &str) -> serde_json::Map<String, Value> {
         })
         .take(MAX_SETTINGS)
         .collect()
+}
+
+/// `tail -v` of the `php.ini` of each EasyApache version: the settings this server can keep for
+/// a PHP version, by version. The upload sizes follow the web server's own limit here.
+pub fn parse_php_inis(text: &str) -> serde_json::Map<String, Value> {
+    let prefix = format!("==> {EA_PHP_DIR}/ea-php");
+    let mut out = serde_json::Map::new();
+    let mut version = None;
+    for line in text.lines() {
+        if line.starts_with("==> ") {
+            version = line
+                .strip_prefix(prefix.as_str())
+                .and_then(|r| r.strip_suffix("/root/etc/php.ini <=="))
+                .filter(|v| v.len() >= 2 && v.bytes().all(|b| b.is_ascii_digit()))
+                .map(|v| format!("{}.{}", &v[..1], &v[1..]));
+            continue;
+        }
+        let (Some(version), Some((key, value))) = (&version, line.split_once('=')) else {
+            continue;
+        };
+        let key = key.trim();
+        if xpanel_os::validate::php_ini_scope(key).is_none()
+            || xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES.contains(&key)
+        {
+            continue;
+        }
+        let value = value.split(';').next().unwrap_or_default().trim();
+        if let Some(value) = setting_value(value.trim_matches('"')).filter(|v| !v.is_empty()) {
+            out.entry(version.clone())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("made an object above")
+                .insert(key.to_owned(), Value::String(value));
+        }
+    }
+    out
 }
 
 /// `tail -v` of each file in `/var/cpanel/features`: a `==> path <==` header, then `feature=0`
@@ -674,7 +741,9 @@ pub const FETCH_STEPS: &[&str] = &["exporting", "copying", "home", "check-archiv
 
 /// Exports the reviewed account on the source over the pinned connection and stores its
 /// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`. Runs as a job, which it tells each
-/// step of [`FETCH_STEPS`].
+/// step of [`FETCH_STEPS`]. A stop asked of an SSH fetch is taken once the source's own export
+/// tool has ended, so that nothing keeps working there; the source's folder and what was copied
+/// here are removed.
 pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
         return Err(invalid("invalid archive reference"));
@@ -716,20 +785,11 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
-    // A new scratch directory per attempt. Clean up only a directory this attempt created.
+    // A new scratch directory per attempt, which goes when this attempt ends, however it ends.
     let remote_dir = format!("/root/xpanel-transfer-{}", uuid::Uuid::new_v4());
-    let created = executor
-        .run_command(&ssh_argv(
-            &source,
-            &known_hosts,
-            &["/usr/bin/mkdir", "-m", "0700", "--", &remote_dir],
-        ))
-        .await?;
-    if !created.ok {
-        return Err(fetch_failed("preparing the export folder", ""));
-    }
+    let folder = ExportFolder::open(&source, &known_hosts, &remote_dir).await?;
     // Only a whole cPanel account needs them: its archive does not carry the server's defaults.
-    let php = if changed_since.is_none()
+    let (php, web_files) = if changed_since.is_none()
         && !matches!(method, Method::Site { .. })
         && !matches!(method, Method::Panel { .. } | Method::PanelStream { .. })
     {
@@ -744,37 +804,74 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
                 ],
             ))
             .await?;
+        // An administrator's own Apache lines for a site live outside the account, so its archive
+        // has none of them. A server without the folder answers with nothing.
+        let web = executor
+            .run_command(&ssh_argv(
+                &source,
+                &known_hosts,
+                &[
+                    FIND,
+                    WEB_USERDATA_DIR,
+                    "-type",
+                    "f",
+                    "-path",
+                    &format!("'*/{user}/*.conf'"),
+                ],
+            ))
+            .await?;
         // A server without CloudLinux has no second file; what was read still counts.
-        source_php::server_versions(&files.stdout)
+        (
+            source_php::server_versions(&files.stdout),
+            json!(own_web_files(&web.stdout, user)),
+        )
     } else {
-        Value::Null
+        (Value::Null, Value::Null)
     };
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
-    let outcome = copy_archive(
-        &executor,
-        &source,
-        &known_hosts,
-        user,
-        &remote_dir,
-        &remote_file,
-        &target_dir,
-        id,
-        changed_since,
-        &method,
-    )
-    .await;
-    let _ = executor
-        .run_command(&ssh_argv(
+    let exported = std::sync::atomic::AtomicBool::new(false);
+    let outcome = or_stopped(
+        &exported,
+        copy_archive(
+            &executor,
             &source,
             &known_hosts,
-            &["/usr/bin/rm", "-rf", "--", &remote_dir],
-        ))
-        .await;
+            user,
+            &remote_dir,
+            &remote_file,
+            &target_dir,
+            id,
+            changed_since,
+            &method,
+            &exported,
+        ),
+    )
+    .await;
+    folder.remove().await;
     let (bytes, sha256, started) = outcome?;
     Ok(
-        json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php }),
+        json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php, "sourceWebFiles": web_files }),
     )
+}
+
+/// `copy`, or the stop asked of the job once `exported` says that only streams are left, which
+/// end on the source as soon as their connection does.
+pub(crate) async fn or_stopped<T>(
+    exported: &std::sync::atomic::AtomicBool,
+    copy: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let stopped = async {
+        job_progress::stop_asked().await;
+        while !exported.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    tokio::select! {
+        done = copy => done,
+        () = stopped => crate::backups::stop_point("stopped as asked; nothing of it was kept")
+            .map(|()| unreachable!("a stop asked of a job is not taken back while it works")),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,7 +886,9 @@ async fn copy_archive(
     id: &str,
     changed_since: Option<u64>,
     method: &Method<'_>,
+    exported: &std::sync::atomic::AtomicBool,
 ) -> Result<(u64, String, u64)> {
+    let streams_only = || exported.store(true, std::sync::atomic::Ordering::Release);
     let run = |remote: Vec<&str>, step: &'static str| {
         let argv = ssh_argv(source, known_hosts, &remote);
         async move {
@@ -808,6 +907,7 @@ async fn copy_archive(
         .parse()
         .map_err(|_| fetch_failed("reading the source clock", "unexpected answer"))?;
     let stream = |panel: (&str, &str)| {
+        streams_only();
         let since = changed_since.unwrap_or(0).to_string();
         let words: Vec<String> = export::stream_command(panel.0, panel.1, remote_dir, &since)
             .map(str::to_owned)
@@ -910,6 +1010,7 @@ async fn copy_archive(
         )
         .await?;
     }
+    streams_only();
     let size = run(
         vec!["/usr/bin/stat", "-c", "%s", "--", remote_file],
         "reading the archive size",
@@ -1050,6 +1151,64 @@ async fn store_script_output(
     read_back(part).await
 }
 
+/// The `<domain>/<name>.conf` files of [`WEB_USERDATA_DIR`] for `user`, each named once. WP Toolkit
+/// writes the same protections for every site, which are not the administrator's.
+fn own_web_files(found: &str, user: &str) -> Vec<String> {
+    let mut names: Vec<String> = found
+        .lines()
+        .filter_map(|l| l.strip_prefix(WEB_USERDATA_DIR))
+        .filter_map(|l| l.splitn(5, '/').collect::<Vec<_>>().try_into().ok())
+        .filter(|[_, _, _, account, _]: &[&str; 5]| *account == user)
+        .map(|[_, _, _, _, name]| name.to_owned())
+        .filter(|n| !n.ends_with("wp-toolkit.conf") && !n.chars().any(char::is_control))
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(50);
+    names
+}
+
+/// The folder on the source that holds the packed settings and databases. One connection makes it
+/// and stays open; the source removes the folder when that connection ends, so nothing of the
+/// account stays there when this agent stops or the network fails in the middle of a fetch.
+struct ExportFolder {
+    child: tokio::process::Child,
+}
+
+/// The source's part. A tool that still writes makes `rm` fail for a while, hence the tries.
+fn export_folder_script(dir: &str) -> String {
+    format!(
+        "'umask 077; mkdir -- {dir} && echo ready && cat >/dev/null; \
+         for try in 1 2 3 4 5 6 7 8 9; do rm -rf -- {dir} && break; sleep 5; done'"
+    )
+}
+
+impl ExportFolder {
+    async fn open(source: &Source, known_hosts: &Path, dir: &str) -> Result<Self> {
+        let script = export_folder_script(dir);
+        let mut argv = ssh_argv(source, known_hosts, &["/bin/sh", "-c", &script]);
+        // The connection says nothing for hours: a firewall on the way must not forget it.
+        argv.splice(1..1, ["-o", "ServerAliveInterval=30"].map(str::to_owned));
+        let (child, mut stdout, _) = spawn_stream(&argv, true)?;
+        let mut ready = [0u8; 6];
+        let answered = tokio::time::timeout(
+            Duration::from_millis(LIST_TIMEOUT_MS),
+            stdout.read_exact(&mut ready),
+        )
+        .await;
+        if !matches!(answered, Ok(Ok(_))) || &ready != b"ready\n" {
+            return Err(fetch_failed("preparing the export folder", ""));
+        }
+        Ok(Self { child })
+    }
+
+    /// Ends the connection and waits for the source to remove the folder.
+    async fn remove(mut self) {
+        drop(self.child.stdin.take());
+        let _ = tokio::time::timeout(Duration::from_secs(60), self.child.wait()).await;
+    }
+}
+
 /// The command, its output, and the end of what it says about itself once it is over.
 type Stream = (
     tokio::process::Child,
@@ -1169,6 +1328,7 @@ async fn read_back(path: &Path) -> Result<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     const ED: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo";
@@ -1283,6 +1443,69 @@ mod tests {
         assert_eq!(
             keyscan_argv(&source).join(" "),
             "/usr/bin/ssh-keyscan -T 10 -p 2222 -t ed25519,ecdsa,rsa -- cp.example.com"
+        );
+    }
+
+    /// The real shell runs the source's part: the folder is private while the connection lasts,
+    /// and goes with everything in it when the connection ends without a word.
+    #[test]
+    fn the_export_folder_goes_when_the_connection_ends() {
+        use std::io::BufRead as _;
+        let dir = std::env::temp_dir().join(format!("xpanel-transfer-{}", uuid::Uuid::new_v4()));
+        let script = export_folder_script(dir.to_str().unwrap());
+        // sshd hands the words to the login shell as one line.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("/bin/sh -c {script}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::fs::write(dir.join("cpmove-bob.tar.gz"), b"databases").unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_administrators_apache_files_are_named_once_for_their_account() {
+        let found = "/etc/apache2/conf.d/userdata/std/2_4/bob/bob.example/app-proxy.conf\n\
+                     /etc/apache2/conf.d/userdata/ssl/2_4/bob/bob.example/app-proxy.conf\n\
+                     /etc/apache2/conf.d/userdata/ssl/2_4/bob/bob.example/wp-toolkit.conf\n\
+                     /etc/apache2/conf.d/userdata/std/2_4/alice/bob/x.conf\n\
+                     /etc/apache2/conf.d/userdata/std/2_4/bob/limits.conf\n";
+        assert_eq!(
+            own_web_files(found, "bob"),
+            ["bob.example/app-proxy.conf", "limits.conf"]
+        );
+    }
+
+    #[test]
+    fn php_settings_of_the_server_are_read_by_version() {
+        let text = "==> /opt/cpanel/ea-php74/root/etc/php.ini <==\n; short_open_tag = Off\n\
+                    short_open_tag = On ; as before\nupload_max_filesize = 512M\n\
+                    disable_functions = exec\nerror_reporting = E_ALL & ~E_NOTICE\n\
+                    default_charset = \"UTF-8\"\noutput_buffering =\n\n\
+                    ==> /opt/cpanel/ea-php82/root/etc/php.ini <==\nmemory_limit = 256M\n\
+                    ==> /opt/other/php.ini <==\nmemory_limit = 1M\n";
+        assert_eq!(
+            Value::Object(parse_php_inis(text)),
+            json!({
+                "7.4": {
+                    "short_open_tag": "On",
+                    "error_reporting": "E_ALL & ~E_NOTICE",
+                    "default_charset": "UTF-8",
+                },
+                "8.2": { "memory_limit": "256M" },
+            })
         );
     }
 

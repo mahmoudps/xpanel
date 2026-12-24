@@ -780,6 +780,16 @@ pub(crate) async fn mint(
     };
     let db = state.require_db()?;
     let created = tokio::task::spawn_blocking(move || {
+        // No server accepts a credential of an issuer that still has the installer's password.
+        if xpanel_db::repos::principals::get_principal(&db, &record.principal_id)?
+            .is_some_and(|p| p.force_password_change)
+        {
+            return Err(refuse(
+                ErrorCode::PreconditionFailed,
+                "sign in to xWHM as root and set a new password first; until then another server cannot use a code of this one",
+                Some("password_change_required"),
+            ));
+        }
         xpanel_db::repos::api_tokens::create_api_token(&db, &record)
     })
     .await

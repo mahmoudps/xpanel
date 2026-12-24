@@ -4608,10 +4608,14 @@ async fn account_backup_preview_handler(
         "backups.preview",
     )
     .await?;
-    let preview =
-        crate::backup_restore::home_preview(&state.executor, &state.backup_root, &acc, &backup)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+    let preview = crate::backup_restore::home_preview_page(
+        &state.executor,
+        &state.backup_root,
+        &acc,
+        &backup,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({ "preview": preview }),
@@ -11064,8 +11068,8 @@ async fn transfers_cpanel_settings_handler(
 }
 
 /// Fetches the reviewed archive over the pinned SSH connection as a `restore.cpanel-import.fetch`
-/// job (`202 {"job": …}`) whose result names the stored archive. Neither a fetch nor a read is
-/// stopped halfway, like the restore they lead to.
+/// job (`202 {"job": …}`) whose result names the stored archive. A fetch over SSH can be stopped;
+/// the claim of an inbox file and a customer's own backup run to their end.
 async fn transfers_cpanel_fetch_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -11086,11 +11090,22 @@ async fn transfers_cpanel_fetch_handler(
         actor: caller.actor,
         summary: "Fetch an account archive".to_owned(),
         steps: crate::cpanel_fetch::FETCH_STEPS,
-        cancellable: false,
+        cancellable: !matches!(parsed["method"].as_str(), Some("inbox" | "account")),
     };
     let work = {
         let state = state.clone();
-        async move { crate::cpanel_fetch::fetch(state.store.root_dir(), &id, &parsed).await }
+        async move {
+            match crate::cpanel_fetch::fetch(state.store.root_dir(), &id, &parsed).await {
+                Ok(fetched) => {
+                    crate::job_progress::finished_before_stop();
+                    Ok(fetched)
+                }
+                Err(e) if crate::backups::is_stopped(&e) => {
+                    Ok(serde_json::json!({ "archive": null }))
+                }
+                Err(e) => Err(e),
+            }
+        }
     };
     start_job(&state, permit, spec, &uri, work).await
 }
@@ -11193,7 +11208,7 @@ async fn transfers_cpanel_restore_handler(
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let target = ImportTarget::read(&state, &parsed, &uri)?;
-    let executor = LinuxHostExecutor::for_account_data();
+    let executor = LinuxHostExecutor::default().for_account_data();
     let prepared = crate::cpanel_import::prepare_restore(
         &executor,
         &state.store,
@@ -11263,7 +11278,7 @@ async fn transfers_cpanel_sync_handler(
         let state = state.clone();
         async move {
             crate::cpanel_import::sync(
-                &LinuxHostExecutor::for_account_data(),
+                &LinuxHostExecutor::default().for_account_data(),
                 &id,
                 &target.account,
                 &target.databases,
@@ -11355,6 +11370,7 @@ async fn transfers_task_start_handler(
                 let root = crate::transfer_tasks::default_root();
                 crate::transfer_tasks::package(
                     &st.executor,
+                    crate::autossl::open_store(&st),
                     &root,
                     &acc,
                     &databases,
@@ -11411,7 +11427,8 @@ async fn transfers_task_start_handler(
                 let databases = st.store.list_databases(&acc.account.id)?;
                 let root = crate::transfer_tasks::default_root();
                 crate::transfer_tasks::restore(
-                    &LinuxHostExecutor::for_account_data(),
+                    &LinuxHostExecutor::default().for_account_data(),
+                    crate::autossl::open_store(&st),
                     &root,
                     &acc,
                     &databases,

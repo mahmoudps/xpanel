@@ -2523,6 +2523,9 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "truncated": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -2530,7 +2533,8 @@
                         "counts",
                         "file",
                         "revision",
-                        "rows"
+                        "rows",
+                        "truncated"
                       ],
                       "type": "object"
                     }
@@ -30292,7 +30296,7 @@
             ]
           }
         ],
-        "summary": "Databases: list",
+        "summary": "List the databases; give account= for one account",
         "tags": [
           "databases"
         ],
@@ -30394,7 +30398,7 @@
             ]
           }
         ],
-        "summary": "Databases: create",
+        "summary": "Create a database, named <account>_<name>; give account=",
         "tags": [
           "databases"
         ],
@@ -30636,7 +30640,7 @@
             ]
           }
         ],
-        "summary": "Databases: users list",
+        "summary": "List the database users",
         "tags": [
           "databases"
         ],
@@ -30764,7 +30768,7 @@
             ]
           }
         ],
-        "summary": "Databases: users create",
+        "summary": "Create a database user, named <account>_<name>; give account=, password=@-, and database= for full rights on it",
         "tags": [
           "databases"
         ],
@@ -30830,7 +30834,7 @@
             ]
           }
         ],
-        "summary": "Databases: users delete",
+        "summary": "Delete a database user",
         "tags": [
           "databases"
         ],
@@ -30993,7 +30997,7 @@
             ]
           }
         ],
-        "summary": "Databases: user password",
+        "summary": "Set a database user's password; give password=@-",
         "tags": [
           "databases"
         ],
@@ -31324,7 +31328,7 @@
             ]
           }
         ],
-        "summary": "Databases: delete",
+        "summary": "Delete a database; give account=; this cannot be undone",
         "tags": [
           "databases"
         ],
@@ -32172,7 +32176,7 @@
             ]
           }
         ],
-        "summary": "Dns: zones get",
+        "summary": "List the DNS zones and their records",
         "tags": [
           "dns"
         ],
@@ -33622,7 +33626,7 @@
             ]
           }
         ],
-        "summary": "Domains: list",
+        "summary": "List the domains",
         "tags": [
           "domains"
         ],
@@ -34062,7 +34066,7 @@
             ]
           }
         ],
-        "summary": "Domains: create",
+        "summary": "Add a domain to an account; give account=, and kind=addon|subdomain|alias",
         "tags": [
           "domains"
         ],
@@ -36995,7 +36999,7 @@
             ]
           }
         ],
-        "summary": "Domains: delete",
+        "summary": "Delete a domain; its files stay",
         "tags": [
           "domains"
         ],
@@ -42235,7 +42239,7 @@
             ]
           }
         ],
-        "summary": "Service users: list",
+        "summary": "List the mailboxes and the FTP logins",
         "tags": [
           "service-users"
         ],
@@ -42331,7 +42335,7 @@
             ]
           }
         ],
-        "summary": "Service users: create",
+        "summary": "Create a mailbox; give account= and password=@-",
         "tags": [
           "service-users"
         ],
@@ -42394,7 +42398,7 @@
             ]
           }
         ],
-        "summary": "Service users: delete",
+        "summary": "Delete a mailbox and its mail; this cannot be undone",
         "tags": [
           "service-users"
         ],

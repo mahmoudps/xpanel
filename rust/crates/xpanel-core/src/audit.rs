@@ -1060,6 +1060,7 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "transfer.run.finished" => Some("Finished a transfer"),
         "transfer.run.stop_requested" => Some("Asked a transfer to stop"),
         "transfer.session.deleted" => Some("Removed a cancelled transfer session"),
+        "transfers.accounts.certificates" => Some("Imported the certificates of an account"),
         "transfers.accounts.import" => Some("Imported an account from another server"),
         "transfers.cpanel_imports.account" => Some("Changed the account of an import"),
         "transfers.cpanel_imports.certificates" => Some("Imported the certificates of an account"),

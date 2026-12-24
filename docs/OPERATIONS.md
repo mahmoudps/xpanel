@@ -50,9 +50,22 @@ During generation activation, Apache and Dovecot reload when their managed files
 | `xpanel-ctl quota-setup [path] [--apply --yes]` | Verify and enable user disk quota on `/home` |
 | `xpanel-ctl db migrate [--check]` | Verify or apply SQLite operational migrations |
 
-Local CLI API operations run through `xwhmapi` / `xuapi` over `AF_UNIX` sockets (for example `xwhmapi server reconcile`, `xwhmapi server upgrade_preflight`, `xwhmapi server upgrade_start`, `xwhmapi server settings_update`).
+Local CLI API operations run through `xwhmapi` / `xuapi` over `AF_UNIX` sockets (for example `xwhmapi server reconcile`, `xwhmapi server upgrade_preflight`, `xwhmapi server upgrade_start`).
 
-Everyday server commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]`; `xwhmapi --help` lists them. Each is one API call with the same authorization, validation and audit as the web, and values given after the target replace its defaults.
+Everyday commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]` (`xuapi` for an account's own): the server's settings and updates, PHP versions and extensions, accounts, plans, resellers, domains, databases, mailboxes, backups, imports, certificates, addresses and the firewall. `xwhmapi --help` lists them and `xwhmapi <noun> --help` one noun's. Each is one API change with the same authorization, validation and audit as the web, and values given after the target replace its defaults. A target, plan or domain may be given by name: the command reads the matching list first, and refuses a name that fits none or several. It also reads the `expectedRevision` a change needs, unless one is given, so a change made elsewhere in between is still refused.
+
+```bash
+xwhmapi php install 8.1
+xwhmapi feature-list create Everything
+xwhmapi plan create Small featureList=Everything
+xwhmapi account create alice domain=alice.example plan=Small password=@- < password.txt
+xwhmapi domain create shop.example account=alice kind=addon
+xwhmapi database create alice_shop account=alice
+xwhmapi backup create alice
+xwhmapi firewall block 203.0.113.9 && xwhmapi firewall confirm
+```
+
+A firewall change is undone after two minutes unless it is confirmed, so a rule that locks you out goes away by itself.
 
 A call that starts a job (a backup, a restore, a scheduled run started by hand) waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise. `--json` writes the progress as one JSON object a line on standard output (`{"event":"progress","job":{...}}`), then the result line; `--no-wait` prints the `202` reply with the job and returns at once. The result is what the work answered, and the exit status is the job's: `0` done, `2` refused (the job failed with a `4xx` reason), `3` failed or its state could not be read, `4` stopped before it finished. Ctrl-C stops following, never the job: the command prints how to go on and exits `130`. `xwhmapi job watch <id>` (`xuapi job watch <id>` for the account's own) follows it again, `job log <id>` prints its log and `job stop <id>` stops it at its next safe point (an account archive between its steps, a database restore between databases, a home restore while its recovery archive is made and before its files are extracted; a mail or file restore is one archive run and cannot stop, and a job that cannot stop safely refuses), after which the job reports how it ended.
 
@@ -256,6 +269,8 @@ Every long job carries the same meter in its `detail.meter`, written at most onc
 
 Each scheduled run writes one archive per account and a control-state snapshot (`xpanel-control-<timestamp>.tar.gz` or `.tar.zst`) holding a copy of the control database, under `/var/lib/xpanel/backups`. An archive is verified by a full read-back (gzip CRC or zstd frame checksum) before upload.
 
+An account of any size can be backed up, restored and transferred: one archive may be 1 TiB, a step may run 12 hours, and the writer stops before the free space of its disk falls under 1 GiB (the archive is then removed and the backup names the reason). The account reads its home and root writes the archive straight into `/var/lib/xpanel/backups`, so an account at its disk quota is backed up too; an incremental archive briefly needs room there for its uncompressed copy as well. A folder or file the account had closed even to itself (such as a `public_ftp` of mode 0) is opened to its owner first, and to nobody else. A restore reads the archive where it lies. An account transferred from another server is staged on the disk under `/var/lib/xpanel-account-restores`; the agent empties that folder when it starts. The restore review compares every file; the page lists the first 10,000 of them and its counts cover all.
+
 ### Backup types and retention
 
 **Run backup now** runs the saved schedule at once (its type, contents, retention and destinations) without moving its next due time. The schedule's **backup type** decides what each run writes per account, under `/var/lib/xpanel/backups/<username>/`:
@@ -264,7 +279,7 @@ Each scheduled run writes one archive per account and a control-state snapshot (
 - **Uncompressed:** a whole archive every run as a plain tar, `xpanel-backup-<user>-<stamp>.tar`: larger on disk and at destinations, but made and restored without compression work. The compression setting does not apply.
 - **Incremental:** a full archive `xpanel-backup-<user>-<stamp>-full.tar.*` on the *full archive day* (UTC weekday), then each run a differential `xpanel-backup-<user>-<stamp>-diff-<full stamp>.tar.*` holding only what changed since that full. A new full is also made when none exists in the schedule's compression, when its level file is missing, and when the newest full is seven days old (a missed full day).
 
-Every archive is built as the account with GNU tar `--listed-incremental` under `nice -n 19 ionice -c3`; the account's tar rewrites a copy of the level file staged in its root-owned folder under `/run/xpanel-account-restores`, and root keeps the full's level beside it as `<full>.level` (`0600`, never listed or uploaded). Database dumps and zones are written whole into every archive. Rootless Podman storage the image rebuilds (`~/.local/share/containers/storage/` `overlay*`, `libpod`, `db.sql`, `cache`, `tmp`) is left out, because Podman makes its overlay work folders unreadable even to the account; named volumes (`storage/volumes`) are kept. A differential restores together with its full only: browse, file, mail, database and home restores read the files it holds from it, and the files its directory records name as unchanged from the full; files deleted before the differential was made are not restored. A differential whose full is gone is refused.
+Every archive is built as the account with GNU tar `--listed-incremental` under `nice -n 19 ionice -c3`; the account's tar rewrites a copy of the level file staged in its root-owned folder under `/var/lib/xpanel-account-restores`, and root keeps the full's level beside it as `<full>.level` (`0600`, never listed or uploaded). Database dumps and zones are written whole into every archive. Rootless Podman storage the image rebuilds (`~/.local/share/containers/storage/` `overlay*`, `libpod`, `db.sql`, `cache`, `tmp`) is left out, because Podman makes its overlay work folders unreadable even to the account; named volumes (`storage/volumes`) are kept. A differential restores together with its full only: browse, file, mail, database and home restores read the files it holds from it, and the files its directory records name as unchanged from the full; files deleted before the differential was made are not restored. A differential whose full is gone is refused.
 
 **Retention** keeps, per account, the newest archive, the newest *daily copies*, the newest archive of each of the last *weekly* ISO weeks and *monthly* months, and the full of every kept differential (`chain_base`). It runs after each scheduled account backup:
 

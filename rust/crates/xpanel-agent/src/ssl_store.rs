@@ -1649,7 +1649,7 @@ pub fn prepare_service_certificate(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1781,12 +1781,17 @@ mod tests {
     }
 
     /// A CA certificate and a site certificate it signed, with the site key.
-    fn issued_chain(dir: &Path, cn: &str) -> (String, String, String) {
-        issued_chain_ending(dir, cn, ["-days", "10"])
+    pub(crate) fn issued_chain(dir: &Path, cn: &str, name: &str) -> (String, String, String) {
+        issued_chain_ending(dir, cn, name, ["-days", "10"])
     }
 
     /// [`issued_chain`] with openssl's arguments for the end of the site certificate.
-    fn issued_chain_ending(dir: &Path, cn: &str, end: [&str; 2]) -> (String, String, String) {
+    fn issued_chain_ending(
+        dir: &Path,
+        cn: &str,
+        name: &str,
+        end: [&str; 2],
+    ) -> (String, String, String) {
         let ca_key = generate_key("ecdsa-prime256v1").unwrap();
         let ca = openssl(
             &[
@@ -1811,13 +1816,7 @@ mod tests {
         fs::write(&ca_file, &ca).unwrap();
         fs::write(&ca_key_file, &ca_key).unwrap();
         let leaf_key = generate_key("ecdsa-prime256v1").unwrap();
-        let csr = sign_request(
-            &leaf_key,
-            "/CN=a.example.com",
-            &["a.example.com".into()],
-            None,
-        )
-        .unwrap();
+        let csr = sign_request(&leaf_key, &format!("/CN={name}"), &[name.into()], None).unwrap();
         let leaf = openssl(
             &[
                 "x509",
@@ -1840,9 +1839,9 @@ mod tests {
     #[test]
     fn chain_order_follows_the_issuers() {
         let dir = crate::test_dir::TestDir::new("xpanel-ssl-test");
-        let (leaf, ca, key) = issued_chain(&dir, "Root One");
+        let (leaf, ca, key) = issued_chain(&dir, "Root One", "a.example.com");
         // The same subject with another key: only the signature check tells them apart.
-        let (_, other_ca, _) = issued_chain(&dir, "Root One");
+        let (_, other_ca, _) = issued_chain(&dir, "Root One", "a.example.com");
         let now = now_ms();
         let ok = check_material(&format!("{leaf}{ca}"), &key, now).unwrap();
         assert_eq!(ok.names, vec!["a.example.com".to_owned()]);
@@ -1857,8 +1856,9 @@ mod tests {
     fn an_expired_certificate_is_carried_with_the_chain_that_issued_it() {
         let dir = crate::test_dir::TestDir::new("xpanel-ssl-test");
         // It ends as it begins, so openssl's own clock finds it expired too.
-        let (leaf, ca, key) = issued_chain_ending(&dir, "Root Two", ["-days", "0"]);
-        let (_, other_ca, _) = issued_chain(&dir, "Root Two");
+        let (leaf, ca, key) =
+            issued_chain_ending(&dir, "Root Two", "a.example.com", ["-days", "0"]);
+        let (_, other_ca, _) = issued_chain(&dir, "Root Two", "a.example.com");
         let now = now_ms() + 1000;
         let chain = format!("{leaf}{ca}");
         let carried = check_carried_material(&chain, &key, now).unwrap();
@@ -1868,7 +1868,8 @@ mod tests {
         let err = check_material(&chain, &key, now).unwrap_err();
         assert_eq!(err.detail["reason"], "expired");
         // A manual install refuses an expired issuer as well.
-        let (leaf, ca, key) = issued_chain_ending(&dir, "Root Three", ["-days", "90"]);
+        let (leaf, ca, key) =
+            issued_chain_ending(&dir, "Root Three", "a.example.com", ["-days", "90"]);
         let later = now_ms() + 60 * 86_400_000;
         let err = check_material(&format!("{leaf}{ca}"), &key, later).unwrap_err();
         assert_eq!(err.detail["reason"], "expired");

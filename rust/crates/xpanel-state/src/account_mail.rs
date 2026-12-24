@@ -81,7 +81,7 @@ fn domain_part(address: &str) -> Option<&str> {
 }
 
 /// The domain a record belongs to: its own domain field, else the domain of its address.
-fn record_domain(record: &Value) -> Result<Option<String>> {
+pub fn record_domain(record: &Value) -> Result<Option<String>> {
     let named = ["domain", "sourceDomain"]
         .iter()
         .find_map(|k| record.get(*k).and_then(Value::as_str))

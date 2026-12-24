@@ -363,7 +363,7 @@
             ]
           }
         ],
-        "summary": "Accounts: create",
+        "summary": "Create an account; give domain=, plan= and password=@-",
         "tags": [
           "accounts"
         ],
@@ -3747,7 +3747,7 @@
             ]
           }
         ],
-        "summary": "Accounts: password",
+        "summary": "Set an account's password; give password=@-",
         "tags": [
           "accounts"
         ],
@@ -8297,7 +8297,7 @@
             ]
           }
         ],
-        "summary": "Audit: get",
+        "summary": "List the newest entries of the audit log",
         "tags": [
           "audit"
         ],
@@ -12013,7 +12013,7 @@
             ]
           }
         ],
-        "summary": "Databases: list",
+        "summary": "List the databases; give account= for one account",
         "tags": [
           "databases"
         ],
@@ -12115,7 +12115,7 @@
             ]
           }
         ],
-        "summary": "Databases: create",
+        "summary": "Create a database, named <account>_<name>; give account=",
         "tags": [
           "databases"
         ],
@@ -12243,7 +12243,7 @@
             ]
           }
         ],
-        "summary": "Databases: user password",
+        "summary": "Set a database user's password; give password=@-",
         "tags": [
           "databases"
         ],
@@ -12574,7 +12574,7 @@
             ]
           }
         ],
-        "summary": "Databases: delete",
+        "summary": "Delete a database; give account=; this cannot be undone",
         "tags": [
           "databases"
         ],
@@ -13422,7 +13422,7 @@
             ]
           }
         ],
-        "summary": "Dns: zones get",
+        "summary": "List the DNS zones and their records",
         "tags": [
           "dns"
         ],
@@ -14585,7 +14585,7 @@
             ]
           }
         ],
-        "summary": "Domains: list",
+        "summary": "List the domains",
         "tags": [
           "domains"
         ],
@@ -15025,7 +15025,7 @@
             ]
           }
         ],
-        "summary": "Domains: create",
+        "summary": "Add a domain to an account; give account=, and kind=addon|subdomain|alias",
         "tags": [
           "domains"
         ],
@@ -16424,7 +16424,7 @@
             ]
           }
         ],
-        "summary": "Domains: delete",
+        "summary": "Delete a domain; its files stay",
         "tags": [
           "domains"
         ],
@@ -17342,7 +17342,7 @@
             ]
           }
         ],
-        "summary": "Feature lists: list",
+        "summary": "List the feature lists of plans",
         "tags": [
           "feature-lists"
         ],
@@ -17442,7 +17442,7 @@
             ]
           }
         ],
-        "summary": "Feature lists: create",
+        "summary": "Create a feature list with every feature; give disabled:=[..] to leave some out",
         "tags": [
           "feature-lists"
         ],
@@ -17505,7 +17505,7 @@
             ]
           }
         ],
-        "summary": "Feature lists: delete",
+        "summary": "Delete a feature list no plan uses",
         "tags": [
           "feature-lists"
         ],
@@ -17928,7 +17928,7 @@
             ]
           }
         ],
-        "summary": "Firewall: get",
+        "summary": "Show the firewall policy and rules",
         "tags": [
           "firewall"
         ],
@@ -18001,7 +18001,7 @@
             ]
           }
         ],
-        "summary": "Firewall: bans list",
+        "summary": "List the addresses banned after failed sign-ins",
         "tags": [
           "firewall"
         ],
@@ -18063,7 +18063,7 @@
             ]
           }
         ],
-        "summary": "Firewall: bans unban create",
+        "summary": "Lift the ban of an address",
         "tags": [
           "firewall"
         ],
@@ -18134,7 +18134,7 @@
             ]
           }
         ],
-        "summary": "Firewall: confirm create",
+        "summary": "Keep the last firewall change",
         "tags": [
           "firewall"
         ],
@@ -19139,7 +19139,7 @@
             ]
           }
         ],
-        "summary": "Firewall: rules create",
+        "summary": "Allow an address or network; undone in two minutes without firewall confirm",
         "tags": [
           "firewall"
         ],
@@ -20417,7 +20417,7 @@
             ]
           }
         ],
-        "summary": "Ips: list",
+        "summary": "List the server's IP addresses",
         "tags": [
           "ips"
         ],
@@ -20514,7 +20514,7 @@
             ]
           }
         ],
-        "summary": "Ips: create",
+        "summary": "Add an IP address; give interfaceName= and prefixLength:=",
         "tags": [
           "ips"
         ],
@@ -21115,7 +21115,7 @@
             ]
           }
         ],
-        "summary": "Ips: delete",
+        "summary": "Remove an IP address nothing uses",
         "tags": [
           "ips"
         ],
@@ -25117,7 +25117,7 @@
             ]
           }
         ],
-        "summary": "Plans: list",
+        "summary": "List the plans",
         "tags": [
           "plans"
         ],
@@ -25225,7 +25225,7 @@
             ]
           }
         ],
-        "summary": "Plans: create",
+        "summary": "Create a plan; give featureList=, and resources:=<json> and caps:=<json> to limit it",
         "tags": [
           "plans"
         ],
@@ -25288,7 +25288,7 @@
             ]
           }
         ],
-        "summary": "Plans: delete",
+        "summary": "Delete a plan no account uses",
         "tags": [
           "plans"
         ],
@@ -25643,7 +25643,7 @@
             ]
           }
         ],
-        "summary": "Resellers: list",
+        "summary": "List the resellers",
         "tags": [
           "resellers"
         ],
@@ -25759,7 +25759,7 @@
             ]
           }
         ],
-        "summary": "Resellers: create",
+        "summary": "Create a reseller; give password=@-, and maxAccounts:= and totalDiskMb:= to limit it",
         "tags": [
           "resellers"
         ],
@@ -51900,7 +51900,7 @@
             ]
           }
         ],
-        "summary": "Server: mail queue list",
+        "summary": "List the messages waiting to be sent",
         "tags": [
           "server"
         ],
@@ -75626,7 +75626,7 @@
             ]
           }
         ],
-        "summary": "Server: settings get",
+        "summary": "Show the saved server settings",
         "tags": [
           "server"
         ],
@@ -75931,7 +75931,7 @@
             ]
           }
         ],
-        "summary": "Server: settings update",
+        "summary": "Save the server settings; the first time give hostname=, nameservers:=[..] and adminEmail=",
         "tags": [
           "server"
         ],
@@ -80571,7 +80571,7 @@
             ]
           }
         ],
-        "summary": "Server: ssl list",
+        "summary": "List the certificates and the domains they cover",
         "tags": [
           "server"
         ],
@@ -84968,7 +84968,7 @@
             ]
           }
         ],
-        "summary": "Server: upgrade",
+        "summary": "Show the installed xPanel version and the release on offer",
         "tags": [
           "server"
         ],
@@ -86120,7 +86120,7 @@
             ]
           }
         ],
-        "summary": "Service users: list",
+        "summary": "List the mailboxes and the FTP logins",
         "tags": [
           "service-users"
         ],
@@ -86216,7 +86216,7 @@
             ]
           }
         ],
-        "summary": "Service users: create",
+        "summary": "Create a mailbox; give account= and password=@-",
         "tags": [
           "service-users"
         ],
@@ -86279,7 +86279,7 @@
             ]
           }
         ],
-        "summary": "Service users: delete",
+        "summary": "Delete a mailbox and its mail; this cannot be undone",
         "tags": [
           "service-users"
         ],
@@ -87407,7 +87407,7 @@
             ]
           }
         ],
-        "summary": "Transfers: cpanel imports create",
+        "summary": "Read an account backup of another panel from the import folder",
         "tags": [
           "transfers"
         ],
@@ -87849,7 +87849,7 @@
             ]
           }
         ],
-        "summary": "Transfers: cpanel imports inbox get",
+        "summary": "List the backup files in this server's import folder",
         "tags": [
           "transfers"
         ],
@@ -88017,7 +88017,7 @@
             ]
           }
         ],
-        "summary": "Transfers: cpanel imports report get",
+        "summary": "Show what each import moved and what needs work by hand",
         "tags": [
           "transfers"
         ],
@@ -88279,7 +88279,7 @@
             ]
           }
         ],
-        "summary": "Transfers: cpanel imports ssh",
+        "summary": "Fetch an account over SSH; give host=, then hostKeyFingerprint= and reviewDigest= as the answers show them",
         "tags": [
           "transfers"
         ],
@@ -88470,7 +88470,7 @@
             ]
           }
         ],
-        "summary": "Transfers: cpanel imports ssh accounts create",
+        "summary": "List the accounts of a source server; give hostKeyFingerprint=",
         "tags": [
           "transfers"
         ],
@@ -89309,7 +89309,7 @@
             ]
           }
         ],
-        "summary": "Transfers: cpanel imports update",
+        "summary": "Import a read backup by file or account name; give plan=, or planFromSource:=true",
         "tags": [
           "transfers"
         ],
@@ -90387,7 +90387,7 @@
             ]
           }
         ],
-        "summary": "Transfers: sessions list",
+        "summary": "List the imports and transfers with their plans and warnings",
         "tags": [
           "transfers"
         ],
@@ -91109,7 +91109,7 @@
             ]
           }
         ],
-        "summary": "Transfers: ssh key",
+        "summary": "Show the public key to add on a source server before a fetch",
         "tags": [
           "transfers"
         ],

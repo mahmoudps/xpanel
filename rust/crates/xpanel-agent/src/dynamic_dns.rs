@@ -420,7 +420,7 @@ impl NicHost for AgentNicHost<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use xpanel_core::{FpmMode, Limit, PhpHandler, PlanCaps, ResourceLimits, ShellAccess};
     use xpanel_state::{
@@ -447,7 +447,12 @@ mod tests {
         async fn audit(&self, _: &DynamicDnsEntry, _: &str) {}
     }
 
-    fn seeded() -> (crate::test_dir::TestDir, StateStore, Host) {
+    /// A store that holds the account alice with its site alice.example.com.
+    pub(crate) fn account_store() -> (
+        crate::test_dir::TestDir,
+        StateStore,
+        xpanel_state::StoredAccount,
+    ) {
         let dir = crate::test_dir::TestDir::new("xpanel-nic");
         let store = StateStore::new(StateStoreConfig {
             root: dir.to_path_buf(),
@@ -534,6 +539,12 @@ mod tests {
                 &opts,
             )
             .unwrap();
+        (dir, store, acc)
+    }
+
+    fn seeded() -> (crate::test_dir::TestDir, StateStore, Host) {
+        let (dir, store, acc) = account_store();
+        let opts = MutationOptions::default();
         let zone = DnsZoneState {
             id: uuid::Uuid::new_v4().to_string(),
             account_id: Some(acc.id.clone()),

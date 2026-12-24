@@ -3,12 +3,14 @@
 //!
 //! - `package` (source): the account archive (home with mail, and a dump of each MariaDB
 //!   database under `.xpanel-backup-data/`), made by the account backup itself, then kept as
-//!   `source/<id>/account.tar.gz` with its size and SHA-256 for the source API to sign and stream.
+//!   `source/<id>/account.tar.gz` with its size and SHA-256 for the source API to sign and stream. The
+//!   certificate each site serves goes beside it with its key, as `certificates.json`.
 //! - `fetch` (destination): each signed artifact downloaded from the source into
 //!   `incoming/<id>/`; a file whose size or SHA-256 is not the signed one is removed.
 //! - `restore` (destination): the fetched archive extracted as the new account user (mail
 //!   included, the dump folder left out), compared with the archive, then each dump loaded into
-//!   its renamed database by a MariaDB user confined to that database.
+//!   its renamed database by a MariaDB user confined to that database. The certificates are
+//!   checked against their sites and written under new ids, which the API records and binds.
 //!
 //! A live transfer packages twice. The first package (`live`) archives the home against an empty
 //! GNU tar level file and keeps that file beside the archive; the final one (`live` with `base`,
@@ -20,14 +22,15 @@
 //! The API orchestrates the desired state; these tasks move and restore the bytes. A task that was
 //! queued or running when the agent stopped reads back as interrupted.
 
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
+use xpanel_state::{CertificateSource, StateStore};
 
 use crate::crypto_util::{Sha256, hex_encode};
 use crate::error::xpanel_err;
@@ -37,9 +40,13 @@ use crate::ports::{AccountRecord, DatabaseRecord};
 pub const DEFAULT_ROOT: &str = "/var/lib/xpanel/transfers";
 /// The one artifact of a package: the account archive.
 pub const ARCHIVE: &str = "account.tar.gz";
+/// The certificates the account's sites serve, each with its key; absent when there are none.
+pub const CERTIFICATES: &str = "certificates.json";
 /// A live package's GNU tar level file, kept in its root-only folder for the next level.
 const LEVEL: &str = "level.snar";
-pub const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+pub const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+/// One certificate chain or key; far above any real one.
+const MAX_PEM_BYTES: u64 = 256 * 1024;
 const MAX_TASKS: usize = 200;
 
 /// This process: a queued or running task another process recorded did not survive it.
@@ -98,7 +105,7 @@ fn io_err(e: std::io::Error) -> xpanel_core::XpanelError {
 }
 
 pub fn is_artifact_name(name: &str) -> bool {
-    name == ARCHIVE
+    matches!(name, ARCHIVE | CERTIFICATES)
 }
 
 fn is_sha256(s: &str) -> bool {
@@ -232,6 +239,96 @@ pub async fn discard(root: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+// ---- Certificates ----------------------------------------------------------------------------
+
+/// The certificate each site of the account serves, with its key. One whose files cannot be read
+/// is left out: the destination then has none for the site, as before.
+fn served_certificates(store: &StateStore, account_id: &str) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for domain in store.list_domains(Some(account_id))? {
+        let Some(id) = &domain.certificate_id else {
+            continue;
+        };
+        let Some(cert) = store.get_certificate(id)? else {
+            continue;
+        };
+        let read = |path: &str| -> Option<String> {
+            let mut text = String::new();
+            crate::peer_auth::open_nofollow_readonly(Path::new(path))
+                .ok()?
+                .take(MAX_PEM_BYTES)
+                .read_to_string(&mut text)
+                .ok()?;
+            Some(text)
+        };
+        let (Some(chain), Some(key)) = (read(&cert.cert_path), read(&cert.key_path)) else {
+            continue;
+        };
+        out.push(json!({
+            "domain": domain.name,
+            "acme": cert.source == CertificateSource::Acme,
+            "fullchainPem": chain,
+            "privateKeyPem": key,
+        }));
+    }
+    Ok(out)
+}
+
+/// Writes the served certificates into the package and names the file in its artifact list.
+fn package_certificates(
+    store: &StateStore,
+    account_id: &str,
+    dir: &Path,
+) -> Result<Option<Artifact>> {
+    let served = served_certificates(store, account_id)?;
+    if served.is_empty() {
+        return Ok(None);
+    }
+    let bytes = serde_json::to_vec(&served).map_err(|e| invalid(e.to_string()))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(CERTIFICATES))
+        .map_err(io_err)?;
+    file.write_all(&bytes).map_err(io_err)?;
+    Ok(Some(Artifact {
+        name: CERTIFICATES.to_owned(),
+        bytes: bytes.len() as u64,
+        sha256: crate::crypto_util::sha256_hex(&bytes),
+    }))
+}
+
+/// Checks each carried certificate against its site here and writes it under a new id; the panel
+/// then records and binds them. One the store refuses is named with its reason: the site moves
+/// without it.
+fn install_certificates(
+    store: &StateStore,
+    ssl_dir: &Path,
+    account_id: &str,
+    file: &Path,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let text = std::fs::read_to_string(file).map_err(io_err)?;
+    let carried: Vec<Value> = serde_json::from_str(&text)
+        .map_err(|_| invalid("the package's certificate list cannot be read"))?;
+    let (mut installed, mut left) = (Vec::new(), Vec::new());
+    for c in &carried {
+        let body = json!({
+            "domain": c["domain"],
+            "fullchainPem": c["fullchainPem"],
+            "privateKeyPem": c["privateKeyPem"],
+        });
+        match crate::ssl_store::prepare_domain_certificate(store, ssl_dir, account_id, &body, true)
+        {
+            Ok(ack) => installed.push(json!({
+                "domain": c["domain"], "acme": c["acme"] == true, "certificate": ack["certificate"],
+            })),
+            Err(e) => left.push(json!({ "domain": c["domain"], "reason": e.message })),
+        }
+    }
+    Ok((installed, left))
+}
+
 // ---- Source: package --------------------------------------------------------------------------
 
 /// A level file the account's tar can rewrite in place, holding `base`'s level (or nothing, for
@@ -258,10 +355,12 @@ async fn stage_level(
 }
 
 /// The account archive of a package, with its size and SHA-256. A `live` package also keeps the
-/// level file its archive was made against; `base` names the live package it follows.
+/// level file its archive was made against; `base` names the live package it follows, whose
+/// certificates are at the destination already.
 #[allow(clippy::too_many_arguments)]
 pub async fn package(
     executor: &LinuxHostExecutor,
+    store: StateStore,
     root: &Path,
     account: &AccountRecord,
     databases: &[DatabaseRecord],
@@ -313,8 +412,16 @@ pub async fn package(
         .map(|d| d.name.as_str())
         .collect();
     names.sort_unstable();
+    let mut artifacts = vec![Artifact {
+        name: ARCHIVE.to_owned(),
+        bytes: made.bytes,
+        sha256,
+    }];
+    if base.is_none() {
+        artifacts.extend(package_certificates(&store, &account.account.id, &dir)?);
+    }
     Ok(json!({
-        "artifacts": [{ "name": ARCHIVE, "bytes": made.bytes, "sha256": sha256 }],
+        "artifacts": artifacts,
         "databases": names,
         "level": live,
     }))
@@ -576,8 +683,10 @@ pub fn compare_problems(
         .lines()
         .flat_map(crate::cpanel_import::tar_compare_problems)
         .filter(|line| {
-            line.strip_suffix(": Contents differ")
-                .is_none_or(|name| !folders.contains(&name))
+            line.strip_suffix(": Contents differ").is_none_or(|name| {
+                let name = crate::cpanel_import::tar_unquote(name);
+                !folders.contains(&&*name.to_string_lossy())
+            })
         })
         .take(20)
         .collect()
@@ -703,6 +812,7 @@ async fn empty_database(executor: &LinuxHostExecutor, db: &str) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 pub async fn restore(
     executor: &LinuxHostExecutor,
+    store: StateStore,
     root: &Path,
     account: &AccountRecord,
     databases: &[DatabaseRecord],
@@ -875,10 +985,31 @@ pub async fn restore(
         }
         loaded.push(json!({ "name": target }));
     }
+    let (certificates, certificates_left) = match listed.iter().find(|a| a.name == CERTIFICATES) {
+        Some(signed) => {
+            let file = dir.join(CERTIFICATES);
+            verify_artifact(&file, signed)?;
+            let account_id = acc.id.clone();
+            tokio::task::spawn_blocking(move || {
+                let ssl_dir = Path::new(xpanel_os::web::XP_SSL_DIR);
+                install_certificates(&store, ssl_dir, &account_id, &file)
+            })
+            .await
+            .map_err(|_| {
+                xpanel_err(
+                    ErrorCode::ServiceUnavailable,
+                    "the certificate check stopped",
+                )
+            })??
+        }
+        None => Default::default(),
+    };
     std::fs::remove_dir_all(&dir).map_err(io_err)?;
     Ok(json!({
         "home": { "bytes": signed.bytes, "compared": true, "incremental": incremental },
         "databases": loaded,
+        "certificates": certificates,
+        "certificatesLeft": certificates_left,
     }))
 }
 
@@ -1080,6 +1211,69 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_site_takes_its_certificate_along_and_a_refused_one_is_named() {
+        let (dir, store, acc) = crate::dynamic_dns::tests::account_store();
+        let site = store.list_domains(Some(&acc.id)).unwrap().remove(0);
+        let made = |name: &str| {
+            let (leaf, ca, key) = crate::ssl_store::tests::issued_chain(&dir, "Root", name);
+            (format!("{leaf}{ca}"), key)
+        };
+        assert!(
+            package_certificates(&store, &acc.id, &dir)
+                .unwrap()
+                .is_none()
+        );
+
+        let (chain, key) = made(&site.name);
+        let (cert_path, key_path) = (dir.join("chain.pem"), dir.join("key.pem"));
+        std::fs::write(&cert_path, &chain).unwrap();
+        std::fs::write(&key_path, &key).unwrap();
+        let opts = xpanel_state::MutationOptions::default();
+        let cert = store
+            .upsert_certificate(
+                &serde_json::from_value(json!({
+                    "accountId": acc.id, "names": [site.name], "source": "acme",
+                    "challenge": "http-01", "notBefore": null,
+                    "notAfter": "2027-01-01T00:00:00.000Z", "autoRenew": true,
+                    "certPath": cert_path, "keyPath": key_path, "chainPath": null,
+                    "fingerprintSha256": null,
+                }))
+                .unwrap(),
+                &opts,
+            )
+            .unwrap();
+        let patch = xpanel_state::DomainPatch {
+            certificate_id: Some(Some(cert.id.clone())),
+            ..Default::default()
+        };
+        store.update_domain(&site.id, &patch, &opts).unwrap();
+
+        let packed = package_certificates(&store, &acc.id, &dir)
+            .unwrap()
+            .unwrap();
+        let file = dir.join(CERTIFICATES);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        verify_artifact(&file, &packed).unwrap();
+        let mut carried: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let (other, other_key) = made("other.example.com");
+        carried.push(json!({ "domain": site.name, "acme": false,
+                             "fullchainPem": other, "privateKeyPem": other_key }));
+        std::fs::write(&file, json!(carried).to_string()).unwrap();
+
+        let ssl_dir = dir.join("ssl");
+        let (installed, left) = install_certificates(&store, &ssl_dir, &acc.id, &file).unwrap();
+        assert_eq!((installed.len(), left.len()), (1, 1), "{left:?}");
+        assert_eq!(installed[0]["acme"], true);
+        assert!(!json!([installed, left]).to_string().contains("PRIVATE KEY"));
+        let id = installed[0]["certificate"]["id"].as_str().unwrap();
+        assert_ne!(id, cert.id);
+        let served = std::fs::read_to_string(ssl_dir.join(id).join("fullchain.pem")).unwrap();
+        assert_eq!(served.trim(), chain.trim());
+    }
+
     fn artifact(data: &[u8]) -> Artifact {
         Artifact {
             name: ARCHIVE.to_owned(),
@@ -1140,7 +1334,7 @@ mod tests {
     #[test]
     fn the_home_is_extracted_and_compared_as_the_account_without_the_dumps() {
         let argv = extract_argv(
-            "/run/xpanel-account-restores/carol2/x.tar.gz",
+            "/var/lib/xpanel-account-restores/carol2/x.tar.gz",
             "/home/carol2",
             false,
         );
@@ -1150,7 +1344,7 @@ mod tests {
                 "/usr/bin/tar",
                 "--extract",
                 "--gzip",
-                "--file=/run/xpanel-account-restores/carol2/x.tar.gz",
+                "--file=/var/lib/xpanel-account-restores/carol2/x.tar.gz",
                 "--directory=/home/carol2",
                 "--no-same-owner",
                 "--no-overwrite-dir",

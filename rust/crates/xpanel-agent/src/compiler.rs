@@ -3833,6 +3833,36 @@ pub(crate) fn skip_absent_ftp(
     Ok(())
 }
 
+/// Leaves out the files, checks and steps of a mail daemon the server does not have. Mail is
+/// optional at install, and a file that belongs to a missing daemon's group fails the whole change,
+/// and with one saved mailbox every later change too.
+pub(crate) fn skip_absent_mail(
+    compiled: &mut CompiledGeneration,
+    installed: impl Fn(&str) -> bool,
+) {
+    for (daemon, words) in [
+        ("dovecot", ["dovecot", "doveconf", "sievec"]),
+        ("postfix", ["postfix", "newaliases", "postmap"]),
+    ] {
+        if installed(daemon) {
+            continue;
+        }
+        let named = |text: &String| words.iter().any(|word| text.contains(word));
+        let step = |action: &HostAction| match action {
+            HostAction::EnsureDir { path, group, .. } => named(path) || named(group),
+            HostAction::Systemd { unit, .. } => named(unit),
+            HostAction::Exec { argv, .. } => argv.iter().any(named),
+            _ => false,
+        };
+        compiled
+            .files
+            .retain(|f| !named(&f.path) && !named(&f.group));
+        compiled.tests.retain(|t| !t.argv.iter().any(named));
+        compiled.pre_actions.retain(|a| !step(a));
+        compiled.post_actions.retain(|a| !step(a));
+    }
+}
+
 fn compile_ftp_stack(
     snapshot: &StateSnapshot,
     state_root: Option<&Path>,

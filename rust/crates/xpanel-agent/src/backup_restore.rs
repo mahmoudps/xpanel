@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Limit, Result};
 
 use crate::backups::{
-    ArchiveLink, MAX_BACKUP_BYTES, archive_link, assert_backup_account_target, bounded_writer,
-    is_valid_account_backup_name, local_unavailable, sha256_file_hex, tar_compression_flag,
+    ArchiveLink, MAX_BACKUP_BYTES, MAX_LOCAL_COPY_BYTES, archive_link,
+    assert_backup_account_target, bounded_writer, is_valid_account_backup_name, local_unavailable,
+    sha256_file_hex, tar_compression_flag,
 };
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::executor::{HostAction, LinuxHostExecutor, MAX_FILE_LISTING_BYTES};
 use crate::job_progress;
 use crate::peer_auth::open_nofollow_readonly;
 use crate::ports::{AccountRecord, DatabaseRecord, DnsZoneRecord, ServiceUserRecord};
@@ -27,7 +28,7 @@ pub const BACKUP_STAGING_DIR: &str = "/var/lib/xpanel-backup-staging";
 /// Archive members under this name (no leading `./`) come from the staged dumps, never from the
 /// home: the home part of an archive excludes `./.xpanel-backup-data`.
 pub const BACKUP_DATA_DIR: &str = ".xpanel-backup-data";
-const DUMP_TIMEOUT: Duration = Duration::from_secs(1800);
+const DUMP_TIMEOUT: Duration = crate::executor::ACCOUNT_DATA_TIMEOUT;
 const MAX_LISTED_FILES: usize = 10_000;
 const MAX_RESTORE_PATHS: usize = 500;
 const MAX_RESTORE_PATH_BYTES: usize = 4096;
@@ -60,7 +61,9 @@ pub fn parse_verbose_listing(listing: &str) -> Vec<ArchiveMember> {
         }
         let regular = fields[0].starts_with('-');
         out.push(ArchiveMember {
-            path: name.to_owned(),
+            path: crate::cpanel_import::tar_unquote(name)
+                .to_string_lossy()
+                .into_owned(),
             bytes: fields[2].parse().unwrap_or(0),
             regular,
         });
@@ -92,6 +95,7 @@ pub(crate) fn valid_db_name(name: &str) -> bool {
 
 async fn exec(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
     executor
+        .for_account_data()
         .run_action(&HostAction::Exec {
             argv,
             run_as_user: user.map(str::to_owned),
@@ -185,7 +189,7 @@ fn stage_allowance(
     }
     zone_files
         .iter()
-        .try_fold(MAX_BACKUP_BYTES, |remaining, (_, content)| {
+        .try_fold(MAX_LOCAL_COPY_BYTES, |remaining, (_, content)| {
             remaining
                 .checked_sub(content.len() as u64)
                 .ok_or_else(local_unavailable)
@@ -392,7 +396,7 @@ fn archive_path(root: &Path, account: &AccountRecord, file: &str) -> Result<Path
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BACKUP_BYTES {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
-            "backup archive invalid or exceeds 2 GiB",
+            "backup archive invalid or exceeds 1 TiB",
         ));
     }
     Ok(path)
@@ -405,6 +409,7 @@ pub(crate) async fn list_members(
     file: &str,
 ) -> Result<Vec<ArchiveMember>> {
     let res = executor
+        .for_file_listing()
         .run_command(&[
             "/usr/bin/tar".to_owned(),
             "--list".to_owned(),
@@ -468,6 +473,7 @@ pub(crate) async fn open_chain(
         )
     })?;
     let res = executor
+        .for_file_listing()
         .run_command(&[
             "/usr/bin/tar".to_owned(),
             "--list".to_owned(),
@@ -552,7 +558,7 @@ pub(crate) fn split_dumpdirs(
 fn assert_members_inside(members: &[ArchiveMember]) -> Result<()> {
     for m in members {
         let name = m.path.split(" -> ").next().unwrap_or("");
-        if name.starts_with('/') || name.contains('\\') || name.split('/').any(|seg| seg == "..") {
+        if name.starts_with('/') || name.split('/').any(|seg| seg == "..") {
             return Err(xpanel_err(
                 ErrorCode::Validation,
                 "the archive contains a path outside the account home",
@@ -711,9 +717,6 @@ async fn remaining_quota(
     }
 }
 
-/// Up to 16 MiB of `stat` lines, enough for about 150 000 paths of a home.
-const STAT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
-
 /// `stat` run as the account over the home paths it reads on stdin, never following a final
 /// symlink: a folder the account controls never makes root look elsewhere.
 fn stat_argv() -> Vec<String> {
@@ -757,12 +760,12 @@ async fn stat_as_account(
         .iter()
         .flat_map(|p| format!("{home}/{p}\0").into_bytes())
         .collect();
-    let lister = LinuxHostExecutor::with_limits(5 * 60 * 1000, STAT_OUTPUT_BYTES);
+    let lister = LinuxHostExecutor::default().for_file_listing();
     let res = lister
         .run_command_input(&stat_argv(), Some(&account.account.username), Some(&input))
         .await?;
     // xargs answers 123 when stat missed a path; anything else means the check did not run.
-    if !(res.ok || res.code == 123) || res.stdout.len() >= STAT_OUTPUT_BYTES {
+    if !(res.ok || res.code == 123) || res.stdout.len() >= MAX_FILE_LISTING_BYTES {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
             "the home could not be checked as the account",
@@ -1666,7 +1669,7 @@ async fn extract_chain(
 }
 
 /// Extracts the chosen members as the account user, so nothing is written where the account
-/// itself could not write. The archive is first copied to a staging file the account can read.
+/// itself could not write. Root reads the archive into the account's tar.
 async fn extract_as_account(
     executor: &LinuxHostExecutor,
     account: &AccountRecord,
@@ -1682,11 +1685,10 @@ async fn extract_as_account(
         Destination::InPlace | Destination::Replace => acc.home.clone(),
     };
     let stage_dir = PathBuf::from(crate::backups::RESTORE_STAGING_DIR).join(user);
-    let staged = stage_dir
-        .join(format!("{}-{file}", uuid::Uuid::new_v4().simple()))
+    let list = stage_dir
+        .join(format!("{}.list", uuid::Uuid::new_v4().simple()))
         .to_string_lossy()
         .into_owned();
-    let list = format!("{staged}.list");
     executor
         .run_action(&HostAction::EnsureDir {
             path: crate::backups::RESTORE_STAGING_DIR.to_owned(),
@@ -1704,39 +1706,6 @@ async fn extract_as_account(
         })
         .await?;
     let res: Result<()> = async {
-        exec(
-            executor,
-            vec![
-                "/usr/bin/cp".to_owned(),
-                "--".to_owned(),
-                archive.to_string_lossy().into_owned(),
-                staged.clone(),
-            ],
-            None,
-        )
-        .await?;
-        exec(
-            executor,
-            vec![
-                "/bin/chown".to_owned(),
-                format!("root:{user}"),
-                "--".to_owned(),
-                staged.clone(),
-            ],
-            None,
-        )
-        .await?;
-        exec(
-            executor,
-            vec![
-                "/bin/chmod".to_owned(),
-                "0640".to_owned(),
-                "--".to_owned(),
-                staged.clone(),
-            ],
-            None,
-        )
-        .await?;
         if dest == Destination::NewFolder {
             exec(
                 executor,
@@ -1755,7 +1724,7 @@ async fn extract_as_account(
             )
             .await?;
         }
-        // The member list sits beside the staged copy: root-owned, readable by the account.
+        // The member list is root-owned and readable by the account.
         executor
             .run_action(&HostAction::WriteFile {
                 path: list.clone(),
@@ -1765,17 +1734,21 @@ async fn extract_as_account(
                 group: user.to_owned(),
             })
             .await?;
-        exec(
-            executor,
-            extract_argv(&staged, &target, file, dest != Destination::Replace, &list),
-            Some(user),
-        )
-        .await
+        let executor = executor.for_account_data();
+        executor
+            .run_pipeline(
+                &crate::backups::archive_reader(archive),
+                None,
+                &extract_argv("-", &target, file, dest != Destination::Replace, &list),
+                Some(user),
+                executor.timeout,
+            )
+            .await
     }
     .await;
-    for path in [staged, list] {
-        let _ = executor.run_action(&HostAction::RemovePath { path }).await;
-    }
+    let _ = executor
+        .run_action(&HostAction::RemovePath { path: list })
+        .await;
     res
 }
 
@@ -1808,12 +1781,6 @@ fn parse_home_listing(out: &str) -> Result<Vec<HomeEntry>> {
         else {
             return Err(invalid());
         };
-        if entries.len() >= MAX_LISTED_FILES {
-            return Err(xpanel_err(
-                ErrorCode::LimitExceeded,
-                "the home holds too many entries for a bounded restore review",
-            ));
-        }
         entries.push(HomeEntry {
             kind: kind.chars().next().ok_or_else(invalid)?,
             bytes: bytes.parse().map_err(|_| invalid())?,
@@ -1855,6 +1822,7 @@ async fn read_home(
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
+    let executor = executor.for_file_listing();
     let res = executor
         .run_command_as(&argv, Some(&account.account.username))
         .await?;
@@ -1981,6 +1949,26 @@ pub async fn home_preview(
     )
 }
 
+/// The review as a page shows it: the first files, with counts that cover all of them.
+pub async fn home_preview_page(
+    executor: &LinuxHostExecutor,
+    root: &Path,
+    account: &AccountRecord,
+    file: &str,
+) -> Result<Value> {
+    let mut preview = home_preview(executor, root, account, file).await?;
+    preview["truncated"] = json!(cut_rows(&mut preview["rows"]));
+    Ok(preview)
+}
+
+fn cut_rows(rows: &mut Value) -> bool {
+    let Some(rows) = rows.as_array_mut().filter(|r| r.len() > MAX_LISTED_FILES) else {
+        return false;
+    };
+    rows.truncate(MAX_LISTED_FILES);
+    true
+}
+
 fn is_revision(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -2096,7 +2084,8 @@ pub async fn restore_home(
         crate::backups::restore_account_backup(executor, root, account, file).await
     }
     .await;
-    if restored.is_err() {
+    if let Err(e) = restored {
+        tracing::warn!(account = %account.account.username, error = %e.message, "home restore stopped");
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
             "restore requires inspection; the recovery archive is retained",
@@ -2106,6 +2095,11 @@ pub async fn restore_home(
     job_progress::phase("verify");
     let after = read_home(executor, account).await.ok();
     let read_back = after.as_ref().is_some_and(|home| {
+        let sizes: std::collections::HashMap<&str, u64> = home
+            .iter()
+            .filter(|e| e.kind == 'f')
+            .map(|e| (e.path.as_str(), e.bytes))
+            .collect();
         reviewed["rows"]
             .as_array()
             .into_iter()
@@ -2113,11 +2107,11 @@ pub async fn restore_home(
             .all(|row| {
                 let state = row["state"].as_str();
                 !matches!(state, Some("add" | "replace"))
-                    || home.iter().any(|e| {
-                        e.kind == 'f'
-                            && Some(e.path.as_str()) == row["path"].as_str()
-                            && Some(e.bytes) == row["archiveBytes"].as_u64()
-                    })
+                    || row["path"]
+                        .as_str()
+                        .and_then(|path| sizes.get(path))
+                        .copied()
+                        == row["archiveBytes"].as_u64()
             })
     });
     if !read_back {
@@ -2149,7 +2143,7 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(30);
         assert_eq!(
             stage_allowance(&files, 2, 64, end).unwrap(),
-            MAX_BACKUP_BYTES - 6
+            MAX_LOCAL_COPY_BYTES - 6
         );
         assert!(stage_allowance(&files, 2, 65, end).is_err());
         assert!(stage_allowance(&files, 3, 1, end).is_err());
@@ -2252,11 +2246,11 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
     #[test]
     fn file_extract_names_only_the_checked_members() {
         let argv = extract_argv(
-            "/run/xpanel-account-restores/alice/x.tar.gz",
+            "/var/lib/xpanel-account-restores/alice/x.tar.gz",
             "/home/alice/xpanel-restored/x",
             "x.tar.gz",
             true,
-            "/run/xpanel-account-restores/alice/x.tar.gz.list",
+            "/var/lib/xpanel-account-restores/alice/x.tar.gz.list",
         );
         assert_eq!(
             argv,
@@ -2264,13 +2258,13 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 "/usr/bin/tar",
                 "--extract",
                 "--gzip",
-                "--file=/run/xpanel-account-restores/alice/x.tar.gz",
+                "--file=/var/lib/xpanel-account-restores/alice/x.tar.gz",
                 "--directory=/home/alice/xpanel-restored/x",
                 "--no-same-owner",
                 "--skip-old-files",
                 "--null",
                 "--verbatim-files-from",
-                "--files-from=/run/xpanel-account-restores/alice/x.tar.gz.list",
+                "--files-from=/var/lib/xpanel-account-restores/alice/x.tar.gz.list",
             ]
         );
         let replace = extract_argv("/s.tar.gz", "/home/alice", "x.tar.gz", false, "/s.list");
@@ -2671,6 +2665,16 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             "cut off"
         );
         assert!(parse_home_listing("f\tx\t1.0\ta\0").is_err());
+        // A home of any size is reviewed whole; only a page gets a part of its rows.
+        let large: String = (0..=MAX_LISTED_FILES)
+            .map(|i| format!("f\t1\t1.0\t{i}\0"))
+            .collect();
+        let rows = parse_home_listing(&large).unwrap();
+        assert_eq!(rows.len(), MAX_LISTED_FILES + 1);
+        let mut rows = json!(rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>());
+        assert!(cut_rows(&mut rows));
+        assert_eq!(rows.as_array().unwrap().len(), MAX_LISTED_FILES);
+        assert!(!cut_rows(&mut rows));
         assert_eq!(parse_home_listing("").unwrap(), vec![]);
         let names = home(&[("f", 1, "with\ttab"), ("f", 2, "with\nline")]);
         let paths: Vec<_> = names.iter().map(|e| e.path.as_str()).collect();
@@ -2717,7 +2721,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 
     #[test]
     fn archives_with_escaping_members_are_refused() {
-        for bad in ["../etc/passwd", "./a/../../b", "/etc/shadow", "a\\b"] {
+        for bad in ["../etc/passwd", "./a/../../b", "/etc/shadow"] {
             let members = vec![ArchiveMember {
                 path: bad.to_owned(),
                 bytes: 1,
@@ -2725,6 +2729,12 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             }];
             assert!(assert_members_inside(&members).is_err(), "{bad}");
         }
+        // An escaped name is judged by what it stands for.
+        let listed = |name: &str| {
+            parse_verbose_listing(&format!("-rw-r--r-- 1/1 1 2026-12-16 02:00 {name}\n"))
+        };
+        assert!(assert_members_inside(&listed("./a/\\056\\056/b")).is_err());
+        assert!(assert_members_inside(&listed("./a\\\\b")).is_ok());
         assert!(assert_members_inside(&parse_verbose_listing(LISTING)).is_ok());
     }
 
@@ -2875,6 +2885,19 @@ drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
         let dir = crate::test_dir::TestDir::new("xpanel-restore");
         std::fs::create_dir_all(dir.join("home/public_html")).unwrap();
         std::fs::write(dir.join("home/public_html/index.php"), "<?php").unwrap();
+        // tar prints these names with escapes; they are the names of ordinary files.
+        std::fs::write(dir.join("home/public_html/صورة.jpg"), "jpg").unwrap();
+        std::fs::write(dir.join("home/public_html/a\\b"), "b").unwrap();
+        let named = vec![
+            ("public_html/a\\b".to_owned(), 1),
+            ("public_html/index.php".to_owned(), 5),
+            ("public_html/صورة.jpg".to_owned(), 3),
+        ];
+        let sorted = |members: &[ArchiveMember]| {
+            let mut files = home_files(members);
+            files.sort();
+            files
+        };
         std::fs::write(dir.join("outside.txt"), "x").unwrap();
         let exec = LinuxHostExecutor::default();
         let tar = |argv: &[&str]| {
@@ -2893,10 +2916,7 @@ drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
             ".",
         ]);
         let members = list_members(&exec, &good, "good.tar.gz").await.unwrap();
-        assert_eq!(
-            home_files(&members),
-            vec![("public_html/index.php".to_owned(), 5)]
-        );
+        assert_eq!(sorted(&members), named);
         // An uncompressed archive reads the same.
         let plain = dir.join("plain.tar");
         tar(&[
@@ -2906,10 +2926,22 @@ drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
             ".",
         ]);
         let members = list_members(&exec, &plain, "plain.tar").await.unwrap();
-        assert_eq!(
-            home_files(&members),
-            vec![("public_html/index.php".to_owned(), 5)]
-        );
+        assert_eq!(sorted(&members), named);
+
+        // The list of a large account is longer than what other commands may answer with.
+        let long = "n".repeat(200);
+        std::fs::write(dir.join("home").join(&long), "x").unwrap();
+        std::fs::write(dir.join("names"), format!("{long}\n").repeat(12_000)).unwrap();
+        let large = dir.join("large.tar.gz");
+        tar(&[
+            "--create",
+            "--gzip",
+            &format!("--file={}", large.display()),
+            &format!("--directory={}", dir.join("home").display()),
+            &format!("--files-from={}", dir.join("names").display()),
+        ]);
+        let members = list_members(&exec, &large, "large.tar.gz").await.unwrap();
+        assert_eq!(members.len(), 12_000);
 
         let dotdot = dir.join("dotdot.tar.gz");
         tar(&[

@@ -120,6 +120,26 @@ interface TransferResolution {
   readonly to?: string
 }
 
+/** The kinds of settings a transfer does not carry, as the source names them. */
+const LEFT_KINDS: Readonly<Record<string, Parameters<typeof translate>[1]>> = {
+  'web-extras': 'xwhmServer.transferSessionWizard.kindWebExtras',
+  'installed-apps': 'xwhmServer.transferSessionWizard.kindInstalledApps',
+  'nginx-cache': 'xwhmServer.transferSessionWizard.kindNginxCache',
+  'leech-protection': 'xwhmServer.transferSessionWizard.kindLeechProtection',
+  'proxy-projects': 'xwhmServer.transferSessionWizard.kindProxyProjects',
+  'proxy-rules': 'xwhmServer.transferSessionWizard.kindProxyRules',
+  'git': 'xwhmServer.transferSessionWizard.kindGit',
+  'team': 'xwhmServer.transferSessionWizard.kindTeam',
+  'staging': 'xwhmServer.transferSessionWizard.kindStaging',
+  'mail-archive': 'xwhmServer.transferSessionWizard.kindMailArchive',
+  'applications': 'xwhmServer.transferSessionWizard.kindApplications',
+  'web-directives': 'xwhmServer.transferSessionWizard.kindWebDirectives',
+  'boxtrapper': 'xwhmServer.transferSessionWizard.kindBoxtrapper',
+  'remote-database-hosts': 'xwhmServer.transferSessionWizard.kindRemoteDatabaseHosts',
+  'shell': 'xwhmServer.transferSessionWizard.kindShell',
+  'server-php': 'xwhmServer.transferSessionWizard.kindServerPhp',
+}
+
 interface ReviewAccount {
   readonly source: string
   readonly target: string
@@ -130,6 +150,7 @@ interface ReviewAccount {
   readonly mailboxes: number
   readonly diskBytes: number
   readonly phpFallback: readonly string[]
+  readonly leftBehind: readonly string[]
   readonly dedicatedIpv4: boolean | null
 }
 
@@ -381,6 +402,12 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       cell: row => (
         <span className="tabular-nums text-text-2">
           {formatCount(row.databases.length, locale)} / {formatCount(row.mailboxes, locale)}
+          {row.leftBehind.length > 0 && (
+            <p className="text-[12px] text-warn">
+              {translate(locale, 'xwhmServer.transferSessionWizard.settingsLeftBehind')}{' '}
+              {new Intl.ListFormat(locale, { style: 'short', type: 'unit' }).format(row.leftBehind.map(kind => LEFT_KINDS[kind] ? translate(locale, LEFT_KINDS[kind]) : kind))}
+            </p>
+          )}
         </span>
       ),
     },

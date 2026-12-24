@@ -446,6 +446,12 @@ pub async fn job_outcome(
         let job = read["job"].take();
         match job["status"].as_str() {
             Some("succeeded") => return Ok(job["result"].clone()),
+            Some("cancelled") if job["failure"].is_null() => {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "stopped as asked; nothing of it was kept",
+                ));
+            }
             Some("failed" | "cancelled") => {
                 return Err(
                     match serde_json::from_value::<XpanelError>(job["failure"].clone()) {

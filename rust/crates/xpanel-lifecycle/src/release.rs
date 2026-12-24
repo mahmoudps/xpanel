@@ -64,6 +64,10 @@ pub const REQUIRED_RUST_BINARIES: &[&str] = &[
     "rust/bin/xpanel-terminal-pty",
 ];
 
+/// The Apache module that tells Apache a request came over HTTPS. Every new release carries it, and
+/// an installed one runs without it, so a rollback to a release from before it stays possible.
+pub const APACHE_MODULE: &str = "rust/bin/mod_xpanel_https.so";
+
 /// The setup page of a new server and the program that serves it. Every new release carries them, and
 /// an installed one runs without them, so a rollback to a release from before them stays possible.
 pub const SETUP_FILES: [&str; 2] = ["rust/bin/xpanel-setup", "apps/ui/dist/setup.html"];
@@ -915,7 +919,10 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
     let mut files: BTreeMap<String, (Vec<u8>, u32)> = BTreeMap::new();
 
     // 1. Required Rust binaries (`rust/bin/xpanel-*`).
-    for rel in REQUIRED_RUST_BINARIES.iter().chain(&SETUP_FILES[..1]) {
+    for rel in REQUIRED_RUST_BINARIES
+        .iter()
+        .chain([&APACHE_MODULE, &SETUP_FILES[0]])
+    {
         let bytes = load_binary_bytes(&source_root, rel)?;
         files.insert((*rel).to_string(), (bytes, 0o755));
     }

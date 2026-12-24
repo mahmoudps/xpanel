@@ -31,6 +31,8 @@ pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
 /// answer at once. An account of hundreds of gigabytes takes hours over one network connection.
 pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(12 * 3600);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// The names of about two million files.
+pub const MAX_FILE_LISTING_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The file `/etc/os-release` links to on every supported system; `read_file` follows no link.
 pub(crate) const OS_RELEASE: &str = "/usr/lib/os-release";
@@ -340,13 +342,22 @@ fn is_versioned_php(bin: &str) -> bool {
 }
 
 impl LinuxHostExecutor {
-    /// For the restore of an account that came from another server: its commands read and write
-    /// the whole home and its databases.
-    pub fn for_account_data() -> Self {
-        Self::with_limits(
-            ACCOUNT_DATA_TIMEOUT.as_millis() as u64,
-            DEFAULT_MAX_OUTPUT_BYTES,
-        )
+    /// This executor for commands that read or write a whole account: its home, its databases or
+    /// an archive of them.
+    pub fn for_account_data(&self) -> Self {
+        Self {
+            timeout: self.timeout.max(ACCOUNT_DATA_TIMEOUT),
+            ..self.clone()
+        }
+    }
+
+    /// This executor for a command that names every file of an account: one line a file, for as
+    /// long as reading a whole archive takes. A home of 100 000 files answers with about 14 MiB.
+    pub fn for_file_listing(&self) -> Self {
+        Self {
+            max_output_bytes: MAX_FILE_LISTING_BYTES,
+            ..self.for_account_data()
+        }
     }
 
     pub fn with_limits(timeout_ms: u64, max_output_bytes: usize) -> Self {

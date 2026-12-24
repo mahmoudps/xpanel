@@ -20,6 +20,7 @@ use thiserror::Error;
 use tokio::net::UnixStream;
 
 pub use commands::{CliCommand, XUAPI_COMMANDS, XWHMAPI_COMMANDS, commands_for, find_command};
+use commands::{Take, commands_of};
 pub use functions::{
     CliApiCommand, CliApiFunction, CliApiMethod, XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS, find_function,
     functions_for,
@@ -109,14 +110,25 @@ pub struct CliCall {
     pub watch: bool,
 }
 
+/// A command whose names and revision are looked up before its call can be made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lookup {
+    command: &'static CliCommand,
+    params: OrderedParams,
+    /// The call as far as it is known; its path and body come from the parameters.
+    call: CliCall,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliInvocation {
-    Help,
+    /// The whole help, or the commands of one noun.
+    Help(Option<String>),
     List {
         command: CliApiCommand,
         module: Option<String>,
     },
     Call(CliCall),
+    Lookup(Lookup),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,8 +211,14 @@ pub fn help_text(command: CliApiCommand) -> String {
         ));
     }
     lines.extend([String::new(), description.to_string(), String::new()]);
-    lines.extend(commands_help(command));
+    let all: Vec<_> = commands_for(command).iter().collect();
+    if !all.is_empty() {
+        lines.push("Commands:".to_string());
+        lines.extend(commands_help(&all));
+        lines.push(String::new());
+    }
     lines.extend([
+        "A target may be a name or an id. <noun> --help lists the commands of one noun; list shows every other function.".to_string(),
         "key=value sends a string, key:=<json> a JSON value, key=@- one value read from standard input.".to_string(),
         "Passwords, passphrases, secrets, tokens, hashes and private, API, access or signing keys are accepted only through key=@-; settings about them, such as passwordAuth, are not.".to_string(),
         "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise.".to_string(),
@@ -211,24 +229,16 @@ pub fn help_text(command: CliApiCommand) -> String {
     lines.join("\n")
 }
 
-fn commands_help(command: CliApiCommand) -> Vec<String> {
-    let commands = commands_for(command);
-    if commands.is_empty() {
-        return Vec::new();
-    }
+fn commands_help(commands: &[&CliCommand]) -> Vec<String> {
     let usage = |c: &CliCommand| match c.target {
         Some(t) => format!("{} {} <{}>", c.noun, c.verb, t.trim_end_matches("[]")),
         None => format!("{} {}", c.noun, c.verb),
     };
     let width = commands.iter().map(|c| usage(c).len()).max().unwrap_or(0);
-    let mut lines = vec!["Commands:".to_string()];
-    lines.extend(
-        commands
-            .iter()
-            .map(|c| format!("  {:width$}  {}", usage(c), c.summary)),
-    );
-    lines.push(String::new());
-    lines
+    commands
+        .iter()
+        .map(|c| format!("  {:width$}  {}", usage(c), c.summary))
+        .collect()
 }
 
 pub fn list_functions(
@@ -380,6 +390,7 @@ where
         .map_err(|_| CliUsageError::new(format!("{key}:= needs a JSON value")))
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct OrderedParams {
     entries: Vec<(String, Value)>,
 }
@@ -397,6 +408,10 @@ impl OrderedParams {
         } else {
             self.entries.push((key, value));
         }
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.entries.iter().any(|(k, _)| k == key)
     }
 
     fn take(&mut self, key: &str) -> Option<Value> {
@@ -510,7 +525,10 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
 
     for arg in argv {
         if arg == "--help" || arg == "-h" {
-            return Ok(CliInvocation::Help);
+            let noun = rest
+                .first()
+                .filter(|noun| !commands_of(command, noun).is_empty());
+            return Ok(CliInvocation::Help(noun.map(ToString::to_string)));
         }
         if arg == "--no-wait" {
             wait = false;
@@ -558,7 +576,7 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
     }
 
     if rest.is_empty() {
-        return Ok(CliInvocation::Help);
+        return Ok(CliInvocation::Help(None));
     }
     if rest[0] == "list" {
         if rest.len() > 2 {
@@ -573,6 +591,9 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         });
     }
     if rest.len() < 2 {
+        if !commands_of(command, rest[0]).is_empty() {
+            return Ok(CliInvocation::Help(Some(rest[0].to_string())));
+        }
         let cmd = command.as_str();
         return Err(CliUsageError::new(format!(
             "usage: {cmd} <Module> <function> [params] or {cmd} <METHOD> <path> [params]"
@@ -619,7 +640,7 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
             }
         }
         for (key, json) in cmd.defaults {
-            if !params.entries.iter().any(|(k, _)| k == key) {
+            if !params.has(key) {
                 let value = serde_json::from_str(json).expect("command defaults are JSON");
                 params.insert((*key).to_string(), value);
             }
@@ -643,6 +664,15 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         (m, templ)
     } else {
         let found = find_function(command, rest[0], rest[1]).ok_or_else(|| {
+            let commands = commands_of(command, rest[0]);
+            if !commands.is_empty() {
+                return CliUsageError::new(format!(
+                    "unknown command {} {}; the commands are:\n{}",
+                    rest[0],
+                    rest[1],
+                    commands_help(&commands).join("\n")
+                ));
+            }
             CliUsageError::new(format!(
                 "unknown function {} {}; run {} list {}",
                 rest[0],
@@ -654,53 +684,198 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         (found.method, found.path.to_string())
     };
 
-    let mut default_account = || io.default_account();
-    let mut path = substitute_path_placeholders(
-        &template,
-        command,
-        act_as.as_ref(),
-        &mut params,
-        &mut default_account,
-    )?;
-
-    if method == CliApiMethod::Get && !params.is_empty() {
-        let mut query = String::new();
-        for (idx, (key, value)) in params.entries.iter().enumerate() {
-            if idx > 0 {
-                query.push('&');
-            }
-            let val_str = match value {
-                Value::String(s) => s.clone(),
-                other => serde_json::to_string(other).unwrap_or_default(),
-            };
-            query.push_str(&encode_query_component(key));
-            query.push('=');
-            query.push_str(&encode_query_component(&val_str));
-        }
-        path.push('?');
-        path.push_str(&query);
-    }
-
-    let body = if method == CliApiMethod::Get || params.is_empty() {
-        None
-    } else {
-        let mut map = Map::new();
-        for (k, v) in params.entries {
-            map.insert(k, v);
-        }
-        Some(map)
-    };
-
-    Ok(CliInvocation::Call(CliCall {
+    let call = CliCall {
         command,
         act_as,
         method,
-        path,
-        body,
+        path: template,
+        body: None,
         wait,
         json,
         watch: shortcut.is_some_and(commands::follows_job),
-    }))
+    };
+    match shortcut {
+        Some(command) if !command.takes.is_empty() => Ok(CliInvocation::Lookup(Lookup {
+            command,
+            params,
+            call,
+        })),
+        _ => fill_call(call, params, io).map(CliInvocation::Call),
+    }
+}
+
+/// Puts the parameters into the call: its path first, then the query of a GET or the body.
+fn fill_call<I: CliIo + ?Sized>(
+    mut call: CliCall,
+    mut params: OrderedParams,
+    io: &I,
+) -> Result<CliCall, CliUsageError> {
+    call.path = substitute_path_placeholders(
+        &call.path,
+        call.command,
+        call.act_as.as_ref(),
+        &mut params,
+        &mut || io.default_account(),
+    )?;
+    if params.is_empty() {
+        return Ok(call);
+    }
+    if call.method == CliApiMethod::Get {
+        let query: Vec<String> = params
+            .entries
+            .iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                format!(
+                    "{}={}",
+                    encode_query_component(key),
+                    encode_query_component(&value)
+                )
+            })
+            .collect();
+        call.path = format!("{}?{}", call.path, query.join("&"));
+    } else {
+        call.body = Some(params.entries.into_iter().collect());
+    }
+    Ok(call)
+}
+
+/// Why a command stopped before its own call.
+enum Stopped {
+    Usage(CliUsageError),
+    /// The answer of a read it needed, which the API refused.
+    Answer(CliResponse),
+    Transport(CliTransportError),
+}
+
+impl From<CliUsageError> for Stopped {
+    fn from(err: CliUsageError) -> Self {
+        Self::Usage(err)
+    }
+}
+
+/// Looks up what the command [`Take`]s and answers its call.
+async fn look_up<I, T, Fut>(lookup: Lookup, io: &I, transport: &mut T) -> Result<CliCall, Stopped>
+where
+    I: CliIo + ?Sized,
+    T: FnMut(CliCall) -> Fut,
+    Fut: Future<Output = Result<CliResponse, CliTransportError>>,
+{
+    let Lookup {
+        command,
+        mut params,
+        call,
+    } = lookup;
+    // A lookup reads as whoever makes the call.
+    let mut read = async |from: &str, params: &OrderedParams| {
+        let path = substitute_path_placeholders(
+            from,
+            call.command,
+            call.act_as.as_ref(),
+            &mut params.clone(),
+            &mut || None,
+        )?;
+        let answer = transport(CliCall {
+            method: CliApiMethod::Get,
+            path,
+            ..call.clone()
+        })
+        .await
+        .map_err(Stopped::Transport)?;
+        if !(200..300).contains(&answer.status) {
+            return Err(Stopped::Answer(answer));
+        }
+        serde_json::from_slice::<Value>(&answer.body)
+            .map_err(|err| Stopped::Transport(CliTransportError::new(err.to_string())))
+    };
+    for take in command.takes {
+        match *take {
+            Take::As { given, sent } => {
+                if let Some(value) = params.take(given) {
+                    params.insert(sent.to_string(), value);
+                } else if command.target == Some(given) && !params.has(sent) {
+                    return Err(CliUsageError::new(format!("{given}=<value> is required")).into());
+                }
+            }
+            Take::Entry {
+                given,
+                sent,
+                from,
+                list,
+                by,
+                also,
+            } => {
+                let Some(name) = params.take(given) else {
+                    if command.target == Some(given) && !params.has(sent) {
+                        return Err(
+                            CliUsageError::new(format!("{given}=<value> is required")).into()
+                        );
+                    }
+                    continue;
+                };
+                let answer = read(from, &params).await?;
+                let entry = find_entry(&answer[list], given, &name, by)?;
+                params.insert(sent.to_string(), entry["id"].clone());
+                for (key, pointer) in also {
+                    if let Some(value) = entry.pointer(pointer).filter(|_| !params.has(key)) {
+                        params.insert((*key).to_string(), value.clone());
+                    }
+                }
+            }
+            Take::Read {
+                sent,
+                from,
+                pointer,
+            } => {
+                if !params.has(sent) {
+                    let answer = read(from, &params).await?;
+                    let value = answer
+                        .pointer(pointer)
+                        .filter(|value| !value.is_null())
+                        .ok_or_else(|| {
+                            CliUsageError::new(format!("{from} has no {pointer} now"))
+                        })?;
+                    params.insert(sent.to_string(), value.clone());
+                }
+            }
+        }
+    }
+    Ok(fill_call(call, params, io)?)
+}
+
+/// The one entry with this id, or with this value at one of the pointers `by`.
+fn find_entry<'a>(
+    list: &'a Value,
+    given: &str,
+    name: &Value,
+    by: &[&str],
+) -> Result<&'a Value, CliUsageError> {
+    let rows = list.as_array().map_or(&[][..], Vec::as_slice);
+    if let Some(row) = rows.iter().find(|row| &row["id"] == name) {
+        return Ok(row);
+    }
+    let found: Vec<&Value> = rows
+        .iter()
+        .filter(|row| by.iter().any(|pointer| row.pointer(pointer) == Some(name)))
+        .collect();
+    let shown = name
+        .as_str()
+        .map_or_else(|| name.to_string(), str::to_owned);
+    match found[..] {
+        [row] => Ok(row),
+        [] => Err(CliUsageError::new(format!("no {given} is named {shown}"))),
+        _ => {
+            let ids: Vec<&str> = found.iter().filter_map(|row| row["id"].as_str()).collect();
+            Err(CliUsageError::new(format!(
+                "{} entries are named {shown}; give the id of one: {}",
+                found.len(),
+                ids.join(", ")
+            )))
+        }
+    }
 }
 
 struct BytesBody {
@@ -863,9 +1038,12 @@ where
     let call = {
         let parsed = parse_cli_args(command, argv, io);
         match parsed {
-            Ok(CliInvocation::Help) => {
-                let text = format!("{}\n", help_text(command));
-                io.write_stdout(text.as_bytes());
+            Ok(CliInvocation::Help(noun)) => {
+                let text = match noun {
+                    Some(noun) => commands_help(&commands_of(command, &noun)).join("\n"),
+                    None => help_text(command),
+                };
+                io.write_stdout(format!("{text}\n").as_bytes());
                 return EXIT_OK;
             }
             Ok(CliInvocation::List { command, module }) => {
@@ -881,17 +1059,27 @@ where
                     }
                 }
             }
-            Ok(CliInvocation::Call(call)) => call,
-            Err(err) => {
-                io.write_stderr(&format!("{}: {}\n", command.as_str(), err.message));
-                return EXIT_USAGE;
-            }
+            Ok(CliInvocation::Call(call)) => Ok(call),
+            Ok(CliInvocation::Lookup(lookup)) => look_up(lookup, io, &mut transport).await,
+            Err(err) => Err(err.into()),
         }
     };
 
-    let response = match transport(call.clone()).await {
-        Ok(resp) => resp,
-        Err(err) => {
+    let (call, answer) = match call {
+        Ok(call) => {
+            let answer = transport(call.clone()).await;
+            (Some(call), answer.map_err(Stopped::Transport))
+        }
+        Err(Stopped::Answer(answer)) => (None, Ok(answer)),
+        Err(stopped) => (None, Err(stopped)),
+    };
+    let response = match answer {
+        Ok(response) | Err(Stopped::Answer(response)) => response,
+        Err(Stopped::Usage(err)) => {
+            io.write_stderr(&format!("{}: {}\n", command.as_str(), err.message));
+            return EXIT_USAGE;
+        }
+        Err(Stopped::Transport(err)) => {
             io.write_stderr(&format!(
                 "{}: the xPanel API service is unreachable: {}\n",
                 command.as_str(),
@@ -931,9 +1119,10 @@ where
     } else {
         serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into_owned()))
     };
-    if call.wait
-        && (follow::started_job(response.status, &parsed) || follow::watched_job(&call, &parsed))
-    {
+    if let Some(call) = call.filter(|call| {
+        call.wait
+            && (follow::started_job(response.status, &parsed) || follow::watched_job(call, &parsed))
+    }) {
         return follow::follow(&call, parsed, io, &mut transport).await;
     }
 
@@ -1442,6 +1631,118 @@ mod tests {
         let rules = parse_call(CliApiCommand::Xwhmapi, &["alert-rule", "save"], None).unwrap();
         assert_eq!(rules.path, "/api/alerting/rules");
         assert!(parse_call(CliApiCommand::Xuapi, &["alert-rule", "save"], None).is_err());
+    }
+
+    /// A command by name reads the id and the revision first, then makes its one call.
+    #[tokio::test]
+    async fn a_command_looks_up_names_and_the_revision() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let run = async |argv: &[&str], stdin: Option<&str>, answers: Vec<(u16, Value)>| {
+            calls.lock().unwrap().clear();
+            let mut io = MockIo::new(stdin, None);
+            let mut answers = answers.into_iter();
+            let transport = |call: CliCall| {
+                let sent = format!("{} {}", call.method.as_str(), call.path);
+                calls
+                    .lock()
+                    .unwrap()
+                    .push((sent, call.body.map(Value::Object)));
+                let (status, body) = answers.next().expect("no more replies");
+                std::future::ready(Ok(CliResponse {
+                    status,
+                    content_type: "application/json".to_string(),
+                    body: body.to_string().into_bytes(),
+                }))
+            };
+            let exit = run_cli_api(CliApiCommand::Xwhmapi, &s(argv), &mut io, transport).await;
+            (exit, io, std::mem::take(&mut *calls.lock().unwrap()))
+        };
+        let ok = || (200, json!({}));
+
+        let revision = || (200, json!({ "revision": "r7" }));
+        let (exit, _, sent) = run(&["php", "install", "8.1"], None, vec![revision(), ok()]).await;
+        assert_eq!(exit, EXIT_OK);
+        assert_eq!(sent[0], ("GET /api/server/php/manage".to_string(), None));
+        let body =
+            json!({ "version": "8.1", "operation": "install-version", "expectedRevision": "r7" });
+        assert_eq!(
+            sent[1],
+            ("POST /api/server/php/manage/apply".to_string(), Some(body))
+        );
+
+        let plans = || {
+            (
+                200,
+                json!({ "plans": [{ "id": "p1", "name": "Small" }, { "id": "p2", "name": "Twin" }, { "id": "p3", "name": "Twin" }] }),
+            )
+        };
+        let account = [
+            "account",
+            "create",
+            "alice",
+            "domain=alice.test",
+            "password=@-",
+        ];
+        let with_plan = |plan| [&account[..], &[plan]].concat();
+        let (exit, _, sent) = run(&with_plan("plan=Small"), Some("s"), vec![plans(), ok()]).await;
+        assert_eq!(exit, EXIT_OK);
+        let body = json!({ "username": "alice", "primaryDomain": "alice.test", "password": "s", "planId": "p1" });
+        assert_eq!(sent[1], ("POST /api/accounts".to_string(), Some(body)));
+        for (plan, why) in [
+            ("plan=None", "no plan is named None"),
+            ("plan=Twin", "give the id of one: p2, p3"),
+        ] {
+            let (exit, io, sent) = run(&with_plan(plan), Some("s"), vec![plans()]).await;
+            assert_eq!((exit, sent.len()), (EXIT_USAGE, 1));
+            assert!(io.stderr.contains(why), "{}", io.stderr);
+        }
+
+        let databases = (
+            200,
+            json!({ "databases": [{ "id": "d1", "name": "alice_shop" }] }),
+        );
+        let argv = ["database", "delete", "alice_shop", "account=alice"];
+        let (_, _, sent) = run(&argv, None, vec![databases, ok()]).await;
+        assert_eq!(sent[0].0, "GET /api/databases?accountId=alice");
+        assert_eq!(sent[1].0, "DELETE /api/databases/d1");
+
+        let imports = (
+            200,
+            json!({ "cpanelImports": [{ "id": "i1", "revision": 3, "filename": "a.tar.gz",
+            "plan": { "account": { "username": "alice" } } }] }),
+        );
+        let argv = ["import", "start", "alice", "planFromSource:=true"];
+        let (_, _, sent) = run(&argv, None, vec![imports, ok()]).await;
+        assert_eq!(sent[1].0, "PATCH /api/transfers/cpanel-imports/i1");
+        let body = json!({ "action": "import", "cleanup": "all", "planFromSource": true, "expectedRevision": 3 });
+        assert_eq!(sent[1].1, Some(body));
+
+        // A refused read is the answer, and nothing is changed.
+        let refused = vec![(403, json!({ "code": "FORBIDDEN" }))];
+        let (exit, io, sent) = run(&["php", "remove", "8.1"], None, refused).await;
+        assert_eq!((exit, sent.len()), (EXIT_REFUSED, 1));
+        assert!(io.stdout_str().contains("FORBIDDEN"));
+
+        let idle = vec![(200, json!({ "pending": null }))];
+        let (exit, io, _) = run(&["firewall", "confirm"], None, idle).await;
+        assert_eq!(exit, EXIT_USAGE);
+        assert!(io.stderr.contains("has no /pending/id now"));
+
+        let (exit, io, _) = run(&["domain", "delete"], None, vec![]).await;
+        assert_eq!(exit, EXIT_USAGE);
+        assert!(io.stderr.contains("domain=<value> is required"));
+        for argv in [&["php", "--help"][..], &["php"]] {
+            let (exit, io, _) = run(argv, None, vec![]).await;
+            let help = io.stdout_str();
+            assert_eq!(exit, EXIT_OK);
+            assert!(help.contains("php install <version>") && !help.contains("account create"));
+        }
+        let (exit, io, _) = run(&["php", "upgrade"], None, vec![]).await;
+        assert_eq!(exit, EXIT_USAGE);
+        assert!(
+            io.stderr.contains("unknown command php upgrade")
+                && io.stderr.contains("php set-default")
+        );
     }
 
     #[test]

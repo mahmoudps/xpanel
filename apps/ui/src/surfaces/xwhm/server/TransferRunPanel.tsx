@@ -159,9 +159,9 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   }, [session.progress, session.results])
 
   const left = rows.filter(r => r.progress?.phase !== 'done').length
-  // What the run did about PHP versions this server lacked; a retry repeats a line, shown once.
-  const phpNotes = useMemo(
-    () => [...new Set((session.log ?? []).filter(e => e.event === 'php').map(e => e.detail))],
+  // What the run did about PHP versions this server lacked, and certificates that did not move; a retry repeats a line, shown once.
+  const runNotes = useMemo(
+    () => [...new Set((session.log ?? []).filter(e => e.event === 'php' || e.event === 'certificate').map(e => e.detail))],
     [session.log],
   )
   const recovery = rows.some(row => row.result?.recoveryRequired && (row.progress?.phase === 'done' || row.progress?.phase === 'failed'))
@@ -305,9 +305,9 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
       />
       <CardBody className="space-y-4">
         {job && <JobProgress job={job} />}
-        {phpNotes.length > 0 && (
+        {runNotes.length > 0 && (
           <ul className="space-y-1 p-0 list-none text-sm text-text-2">
-            {phpNotes.map(note => <li key={note}>{note}</li>)}
+            {runNotes.map(note => <li key={note}>{note}</li>)}
           </ul>
         )}
         {recovery ? (

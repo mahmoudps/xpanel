@@ -1974,6 +1974,26 @@ impl StateStore {
         self.create_account_as(input, Some(uid), opts)
     }
 
+    /// The IPv4 address a new account gets when none is asked for.
+    fn first_shared_ipv4(pool: &[ServerIpEntry]) -> Result<String> {
+        let v4 = || pool.iter().filter(|e| e.version == 4);
+        v4().find(|e| e.is_primary)
+            .or_else(|| v4().find(|e| e.role == IpRole::Shared))
+            .map(|e| e.address.clone())
+            .ok_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::PreconditionFailed,
+                    "the server has no shared IPv4 address: save the server settings or add \
+                     one under IP Addresses",
+                )
+            })
+    }
+
+    /// Refuses, before anything is copied, what would refuse every account at its creation.
+    pub fn assert_accounts_have_an_ipv4(&self) -> Result<()> {
+        Self::first_shared_ipv4(&self.get_ip_pool()?).map(drop)
+    }
+
     fn create_account_as(
         &self,
         input: &NewAccount,
@@ -2032,22 +2052,7 @@ impl StateStore {
         let ip_pool = self.get_ip_pool()?;
         let default_ipv4 = match &input.ipv4 {
             Some(ip) => ip.clone(),
-            None => ip_pool
-                .iter()
-                .find(|e| e.version == 4 && e.is_primary)
-                .or_else(|| {
-                    ip_pool
-                        .iter()
-                        .find(|e| e.version == 4 && e.role == IpRole::Shared)
-                })
-                .map(|e| e.address.clone())
-                .ok_or_else(|| {
-                    XpanelError::new(
-                        ErrorCode::PreconditionFailed,
-                        "the server has no shared IPv4 address: save the server settings or add \
-                         one under IP Addresses",
-                    )
-                })?,
+            None => Self::first_shared_ipv4(&ip_pool)?,
         };
 
         let home_base = input.home_base.as_deref().unwrap_or("/home");

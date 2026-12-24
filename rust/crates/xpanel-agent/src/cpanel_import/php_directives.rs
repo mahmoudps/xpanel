@@ -235,6 +235,86 @@ pub(super) fn guard(bytes: &[u8]) -> Outcome {
     })
 }
 
+/// Whether a home path may be PHP code of a site; libraries never rely on short tags.
+pub(super) fn is_site_code(rel: &str) -> bool {
+    let ext = rel.rsplit_once('.').map_or("", |(_, ext)| ext);
+    ["php", "phtml", "inc"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+        && !rel.starts_with("mail/")
+        && !rel
+            .split('/')
+            .any(|part| matches!(part, ".trash" | "vendor" | "node_modules"))
+}
+
+/// Passes a file on and looks for PHP code that opens with a bare `<?`: a space, a line end,
+/// `}` or a control word follows it, never `php`, `=` or `xml`. It also sees a file encoded with
+/// ionCube, whose first line asks for the loader.
+pub(super) struct PhpScan<R> {
+    inner: R,
+    /// The end of what has passed, which may hold the start of a tag.
+    tail: Vec<u8>,
+    /// The first bytes, up to [`HEAD_LEN`].
+    head: Vec<u8>,
+    short_tags: bool,
+}
+
+const HEAD_LEN: usize = 1024;
+
+/// `<?` and the longest word looked for after it.
+const TAG_LEN: usize = 2 + "foreach".len();
+
+impl<R: std::io::Read> PhpScan<R> {
+    pub(super) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            tail: Vec::new(),
+            head: Vec::new(),
+            short_tags: false,
+        }
+    }
+
+    pub(super) fn short_tags(&self) -> bool {
+        self.short_tags
+    }
+
+    pub(super) fn encoded(&self) -> bool {
+        const ASKS: &[u8] = b"extension_loaded('ionCube Loader')";
+        self.head.windows(ASKS.len()).any(|w| w == ASKS)
+    }
+}
+
+fn opens_short(text: &[u8]) -> bool {
+    text.windows(3).enumerate().any(|(at, w)| {
+        w.starts_with(b"<?")
+            && (matches!(w[2], b' ' | b'\t' | b'\r' | b'\n' | b'}')
+                || ["if", "echo", "foreach", "include"]
+                    .iter()
+                    .any(|word| text[at + 2..].starts_with(word.as_bytes())))
+    })
+}
+
+impl<R: std::io::Read> std::io::Read for PhpScan<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let room = HEAD_LEN - self.head.len();
+        self.head.extend_from_slice(&buf[..n.min(room)]);
+        if !self.short_tags && n > 0 {
+            // Only a tag cut by the last read needs the bytes before this one.
+            self.tail.extend_from_slice(&buf[..n.min(TAG_LEN)]);
+            self.short_tags = opens_short(&self.tail) || opens_short(&buf[..n]);
+            if n >= TAG_LEN {
+                self.tail.clear();
+                self.tail.extend_from_slice(&buf[n - TAG_LEN..n]);
+            } else {
+                let extra = self.tail.len().saturating_sub(TAG_LEN);
+                self.tail.drain(..extra);
+            }
+        }
+        Ok(n)
+    }
+}
+
 /// The `.user.ini` of a folder with the carried settings added; a setting the file already
 /// has keeps its value. None when there is nothing to add.
 pub(super) fn merged_user_ini(existing: &[u8], carried: &[(String, String)]) -> Option<Vec<u8>> {
@@ -253,7 +333,7 @@ pub(super) fn merged_user_ini(existing: &[u8], carried: &[(String, String)]) -> 
         out.push(b'\n');
     }
     out.extend_from_slice(
-        b"; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\n",
+        b"; PHP settings this folder had on its old server, kept for PHP-FPM by the import\n",
     );
     for (key, value) in added {
         out.extend_from_slice(format!("{key} = {value}\n").as_bytes());
@@ -311,6 +391,59 @@ mod tests {
         list.iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn short_tags_are_found_across_reads_and_not_in_other_openings() {
+        let found = |text: &[u8], step: usize| {
+            struct Steps<'a>(&'a [u8], usize);
+            impl std::io::Read for Steps<'_> {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    let n = self.1.min(self.0.len()).min(buf.len());
+                    buf[..n].copy_from_slice(&self.0[..n]);
+                    self.0 = &self.0[n..];
+                    Ok(n)
+                }
+            }
+            let mut tags = PhpScan::new(Steps(text, step));
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut tags, &mut out).unwrap();
+            assert_eq!(out, text);
+            tags.short_tags()
+        };
+        for step in [1, 2, 5, 9, 4096] {
+            for text in [
+                "<html><body class=wide><?\n$db = 'x';",
+                "<b><? echo 1 ?>",
+                "a long line before it <?if($x){?>",
+                "<?php if ($a) { ?>x<?}?>",
+            ] {
+                assert!(found(text.as_bytes(), step), "{step} {text}");
+            }
+            for text in [
+                "<?php echo '<?xml version=\"1.0\"?>';",
+                "<?PHP\n?><?= $x ?>",
+                "<?xml version=\"1.0\"?>",
+                "$open = '<?';",
+                "",
+            ] {
+                assert!(!found(text.as_bytes(), step), "{step} {text}");
+            }
+        }
+        let mut file = PhpScan::new(
+            &b"<?php //0046a\nif(!extension_loaded('ionCube Loader')){echo 'x';}\n?>\nHR+cPx"[..],
+        );
+        std::io::copy(&mut file, &mut std::io::sink()).unwrap();
+        assert!(file.encoded() && !file.short_tags());
+        assert!(is_site_code("public_html/a.PHP"));
+        for rel in [
+            "public_html/a.html",
+            "public_html/vendor/x/a.php",
+            "mail/a.php",
+            "php",
+        ] {
+            assert!(!is_site_code(rel), "{rel}");
+        }
     }
 
     #[test]
@@ -408,7 +541,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(merged_user_ini(b"; mine\nmemory_limit = 64M", &carried).unwrap())
                 .unwrap(),
-            "; mine\nmemory_limit = 64M\n; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\ndisplay_errors = Off\n"
+            "; mine\nmemory_limit = 64M\n; PHP settings this folder had on its old server, kept for PHP-FPM by the import\ndisplay_errors = Off\n"
         );
         assert_eq!(
             merged_user_ini(b"display_errors=On\r\n memory_limit =1G\r\n", &carried),
@@ -416,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             String::from_utf8(merged_user_ini(b"", &carried[..1]).unwrap()).unwrap(),
-            "; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\nmemory_limit = 300M\n"
+            "; PHP settings this folder had on its old server, kept for PHP-FPM by the import\nmemory_limit = 300M\n"
         );
     }
 

@@ -676,6 +676,10 @@ fn record_archive(rec: &mut Value, got: &Value) {
     if let Some(php) = got.get("sourcePhp").filter(|v| v.is_object()) {
         rec["sourcePhp"] = php.clone();
     }
+    // The Apache files of the source's administrator, which the review names.
+    if let Some(files) = got.get("sourceWebFiles").filter(|v| v.is_array()) {
+        rec["sourceWebFiles"] = files.clone();
+    }
 }
 
 /// How long one of the host's jobs on an archive may run: as long as the archive is large.
@@ -887,6 +891,9 @@ pub(crate) async fn start_inspect(
     if rec["sourcePhp"].is_object() {
         request["sourcePhp"] = rec["sourcePhp"].clone();
     }
+    if rec["sourceWebFiles"].is_array() {
+        request["sourceWebFiles"] = rec["sourceWebFiles"].clone();
+    }
     start_or_fail(state, caller, id, "inspect", request).await
 }
 
@@ -976,8 +983,17 @@ pub(crate) fn discard(store: &StateStore, params: &Value) -> xpanel_core::Result
     }
     imports.remove(at);
     set_running(id, false);
+    // An archive is no setting: the store's own removal would first copy all of it into memory.
     for rel in [part_rel(id), archive_rel(id)] {
-        store.server_settings().remove(&rel)?;
+        match std::fs::remove_file(store.server_settings().resolve_rel(&rel)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("the archive could not be removed: {e}"),
+                ));
+            }
+            _ => {}
+        }
     }
     write_all(store, &imports)?;
     Ok(json!({ "discarded": true, "capabilities": crate::transfer_sessions::capabilities() }))
@@ -1175,8 +1191,9 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         &mut effective.default_mailbox_quota_mb,
         &limits,
     );
-    if adopted.is_some() {
-        // What an adopted account holds stays, past its old limits too, which then rise to it.
+    if from_source {
+        // What the account holds on its source comes along, past its old limits too, which then
+        // rise to it.
         let held = shortfalls(&effective.caps, &plan)
             .into_iter()
             .map(|(cap, needed, _)| (cap, needed));
@@ -1603,18 +1620,13 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
     read["plan"]["phpInstallable"] = json!(installable);
 }
 
-/// `adopted`: the account's databases and their users are the ones on this server already, so
-/// their names are not checked as free.
-fn build(
+/// The new account with the limits of its own, which stand over its plan's.
+pub(crate) fn with_own_limits(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
-    plan: &Value,
-    params: &Value,
     own_limits: Option<xpanel_state::AccountLimits>,
-    mut report: carry::Report,
-    adopted: bool,
-) -> xpanel_core::Result<Value> {
-    let opts = MutationOptions::default();
+    opts: &MutationOptions,
+) -> xpanel_core::Result<xpanel_state::StoredAccount> {
     let mut account = account.clone();
     if let Some(limits) = own_limits {
         let limits = xpanel_state::validate::validate_account_limits(&limits)?;
@@ -1629,10 +1641,25 @@ fn build(
             &xpanel_state::paths::account_file(&account.username),
             &account,
             0o600,
-            &opts,
+            opts,
         )?;
     }
-    let account = &account;
+    Ok(account)
+}
+
+/// `adopted`: the account's databases and their users are the ones on this server already, so
+/// their names are not checked as free.
+fn build(
+    store: &StateStore,
+    account: &xpanel_state::StoredAccount,
+    plan: &Value,
+    params: &Value,
+    own_limits: Option<xpanel_state::AccountLimits>,
+    mut report: carry::Report,
+    adopted: bool,
+) -> xpanel_core::Result<Value> {
+    let opts = MutationOptions::default();
+    let account = &with_own_limits(store, account, own_limits, &opts)?;
     let package = store
         .get_plan(&account.plan_id)?
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?;
@@ -1895,7 +1922,11 @@ fn build(
                 Limit::Bounded(held)
             }
         } else {
-            mailbox_quota(m)
+            // The source let a mailbox have more than its whole account; here the disk is the most.
+            match (mailbox_quota(m), effective.resources.disk_mb) {
+                (Limit::Bounded(quota), Limit::Bounded(disk)) => Limit::Bounded(quota.min(disk)),
+                (quota, _) => quota,
+            }
         };
         let address = m["address"].as_str().unwrap_or_default();
         report.same("mailbox", address, Some(address), address);
@@ -1925,7 +1956,7 @@ fn build(
                 address,
                 Some(&source_quota),
                 &here_quota,
-                "quota-converted: in whole MB",
+                "quota-converted: in whole MB, and never above the account's disk",
             );
         }
         let mailbox = store.create_service_user(
@@ -2307,15 +2338,10 @@ pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::R
     }
     for c in params["certificates"].as_array().into_iter().flatten() {
         let name = c["domain"].as_str().unwrap_or_default();
-        let domain = store
-            .list_domains(Some(&aid))?
-            .into_iter()
-            .find(|d| d.name == name)
-            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
         // An ACME issuer at the source (Let's Encrypt, Sectigo's AutoSSL) renews here too.
         let acme =
             list_ref(&plan["certificates"]).any(|p| p["domain"] == name && p["acme"] == true);
-        let saved = crate::save_uploaded_certificate(store, Some(&aid), c, acme, &opts)?;
+        let saved = crate::bind_certificate(store, &aid, name, c, acme, &opts)?;
         let note = certificate_note(&saved.not_after, acme, &crate::session::now_iso_utc());
         if let Some(note) = note {
             report.converted(
@@ -2333,14 +2359,6 @@ pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::R
                 &saved.not_after,
             );
         }
-        store.update_domain(
-            &domain.id,
-            &DomainPatch {
-                certificate_id: Some(Some(saved.id)),
-                ..DomainPatch::default()
-            },
-            &opts,
-        )?;
         bound += 1;
     }
     let rec = update(store, &id, |rec| {

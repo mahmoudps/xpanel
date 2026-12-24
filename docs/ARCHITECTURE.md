@@ -15,6 +15,7 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 16 crates under 
 | `xpanel-peer-identity` | Linux `SO_PEERCRED` kernel peer-credential verification over `AF_UNIX` sockets |
 | `xpanel-account-files` | Confined tenant account file operations binary (`rust/bin/xpanel-account-files`) |
 | `xpanel-terminal-pty` | Confined terminal PTY helper binary (`rust/bin/xpanel-terminal-pty`) |
+| `xpanel-apache-https` | Apache module (`rust/bin/mod_xpanel_https.so`): a request nginx received over HTTPS is HTTPS to Apache too, so `%{HTTPS}` in a site's `.htaccess` is right |
 | `xpanel-host-programs` | Confined host execution binaries (`rust/bin/xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) |
 | `xpanel-api` | Unprivileged HTTP/WS/CLI-socket daemon (`rust/bin/xpanel-api`): validation, authentication, authorization, orchestration, ingress gate, and WebSocket transport |
 | `xpanel-agent` | Privileged root daemon (`rust/bin/xpanel-agent`): reconciliation, executors, service adapters, and confined helper dispatch |

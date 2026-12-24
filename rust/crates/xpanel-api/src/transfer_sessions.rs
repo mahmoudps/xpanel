@@ -86,6 +86,8 @@ pub(crate) struct SourceAccount {
     pub dedicated_ipv4: Option<bool>,
     /// Maximum TTL for address and MX records saved on the primary zone, if present.
     pub primary_zone_ttl: Option<u32>,
+    /// Kinds of settings the account has that no transfer carries ([`left_behind`]).
+    pub left_behind: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +291,8 @@ pub(crate) struct ReviewAccount {
     pub php_fallback: Vec<String>,
     pub dedicated_ipv4: Option<bool>,
     pub primary_zone_ttl: Option<u32>,
+    /// Kinds of settings to make again here by hand.
+    pub left_behind: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -460,6 +464,15 @@ fn check_source_account(a: &SourceAccount) -> Result<()> {
             .any(|d| xpanel_os::validate::db_grant_pattern(d).is_err())
     {
         return Err(invalid(format!("invalid databases for {who}")));
+    }
+    let kind = |k: &String| {
+        !k.is_empty() && k.len() <= 40 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    };
+    if a.left_behind
+        .as_ref()
+        .is_some_and(|kinds| kinds.len() > 40 || !kinds.iter().all(kind))
+    {
+        return Err(invalid(format!("invalid settings list for {who}")));
     }
     let php = |v: &String| {
         let (major, minor) = v.split_once('.').unwrap_or_default();
@@ -720,6 +733,7 @@ pub(crate) fn build_review(s: &Session) -> Review {
                 uid: "new",
                 dedicated_ipv4: a.dedicated_ipv4,
                 primary_zone_ttl: a.primary_zone_ttl,
+                left_behind: a.left_behind.clone().unwrap_or_default(),
                 php_fallback: a
                     .php_versions
                     .iter()
@@ -1522,6 +1536,9 @@ pub(crate) fn update(store: &StateStore, params: &Value) -> Result<Value> {
         "review" => Event::Review,
         _ => Event::Cancel,
     };
+    if action == "review" {
+        store.assert_accounts_have_an_ipv4()?;
+    }
     change(store, id, expected, |s| {
         if action == "review" && s.local.as_ref() != Some(&local) {
             return Err(fail(
@@ -1662,6 +1679,87 @@ pub(crate) fn source_available(account: &xpanel_state::StoredAccount) -> bool {
     account.trash.is_none() && account.status != AccountStatus::Terminating
 }
 
+/// The kinds of settings `a` has here that a transfer does not carry, so the review can name
+/// them before the move.
+fn left_behind(
+    store: &StateStore,
+    snap: &xpanel_state::StateSnapshot,
+    a: &xpanel_state::StoredAccount,
+    php: &BTreeSet<&str>,
+) -> Result<Vec<&'static str>> {
+    use xpanel_state::paths::{self, AccountSetting};
+    /// Whether a saved setting says anything: an entry, or something switched on.
+    fn says(v: &Value) -> bool {
+        match v {
+            Value::Bool(on) => *on,
+            Value::Array(rows) => !rows.is_empty(),
+            Value::Object(fields) => fields.values().any(says),
+            _ => false,
+        }
+    }
+    let mut kinds = Vec::new();
+    for (kind, setting) in [
+        ("web-extras", AccountSetting::WebExtras),
+        ("installed-apps", AccountSetting::WebApps),
+        ("nginx-cache", AccountSetting::EdgeCache),
+        ("leech-protection", AccountSetting::EdgeLeech),
+        ("proxy-projects", AccountSetting::EdgeProxyProjects),
+        ("proxy-rules", AccountSetting::EdgeProxyRules),
+        ("git", AccountSetting::Git),
+        ("team", AccountSetting::Team),
+        ("staging", AccountSetting::Staging),
+        ("mail-archive", AccountSetting::MailArchive),
+    ] {
+        if store
+            .read_account_setting::<Value>(&a.id, setting)?
+            .is_some_and(|saved| says(&saved))
+        {
+            kinds.push(kind);
+        }
+    }
+    if store
+        .read_json_value(&paths::account_runtime(&a.username))?
+        .is_some_and(|saved| says(&saved))
+    {
+        kinds.push("applications");
+    }
+    if !store.list_domain_custom_configs(Some(&a.id))?.is_empty() {
+        kinds.push("web-directives");
+    }
+    for user in snap.service_users.iter().filter(|u| u.account_id == a.id) {
+        let Some((_, domain)) = user.login.split_once('@') else {
+            continue;
+        };
+        let saved = paths::account_mailbox_boxtrapper(&a.username, domain, &user.login);
+        if store.read_json_value(&saved)?.is_some_and(|v| says(&v)) {
+            kinds.push("boxtrapper");
+            break;
+        }
+    }
+    if a.database_remote_access
+        .as_ref()
+        .is_some_and(|hosts| !hosts.is_empty())
+    {
+        kinds.push("remote-database-hosts");
+    }
+    if a.shell != xpanel_core::ShellAccess::None {
+        kinds.push("shell");
+    }
+    // A site leans on these without saying so, such as `short_open_tag`.
+    if snap
+        .server
+        .as_ref()
+        .and_then(|s| s.settings.php_ini.as_ref())
+        .is_some_and(|ini| {
+            ini.iter()
+                .any(|(version, values)| php.contains(version.as_str()) && !values.is_empty())
+        })
+    {
+        kinds.push("server-php");
+    }
+    Ok(kinds)
+}
+
 /// `transfers.source.inventory`: what this server can hand to another xPanel destination,
 /// observed facts only. `disk` is the host's account disk usage reading.
 pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value> {
@@ -1757,6 +1855,7 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
             "domains": names, "plan": plan, "diskBytes": disk_bytes, "databases": databases,
             "postgresqlDatabases": postgresql_databases,
             "mailboxes": snap.service_users.iter().filter(|u| u.account_id == a.id && u.services.email).count(),
+            "leftBehind": left_behind(store, &snap, a, &php)?,
             "phpVersions": php,
         }));
     }
@@ -1784,6 +1883,7 @@ mod tests {
             postgresql_databases: Some(0),
             mailboxes: 2,
             php_versions: vec!["8.3".into(), "5.3".into()],
+            left_behind: None,
             dedicated_ipv4: Some(false),
             primary_zone_ttl: Some(300),
         }

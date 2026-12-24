@@ -20,7 +20,7 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 | Source | Count | Notes / Admission consequence |
 |---|---:|---|
 | Rust workspace crates (`rust/crates/*`) | 15 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
-| Production Rust executables (`rust/bin/*`) | 13 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`); `xpanel-setup` serves the setup page of a new server |
+| Production Rust executables (`rust/bin/*`) | 13 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`); `xpanel-setup` serves the setup page of a new server; beside them the Apache module `mod_xpanel_https.so` |
 | Catalog tool definitions (`catalog_manifest.json`) | 602 | 538 in-scope (516 `0.1.69`-sealed single-server + 22 `researched`), 64 `out-of-scope` |
 | Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 204 | 69 xPanel, 116 xWHM, 19 xMail |
 

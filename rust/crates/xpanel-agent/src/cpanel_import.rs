@@ -882,6 +882,10 @@ struct ReadState {
     php_guarded: Vec<String>,
     php_unread: Vec<String>,
     php_not_carried: Vec<String>,
+    /// The folders with PHP code that opens with `<?`, each with the newest such file's time.
+    php_short_tags: BTreeMap<String, u64>,
+    /// The folders with PHP code encoded with ionCube.
+    php_encoded: BTreeSet<String>,
     /// Archive paths of links: an entry below one would be written through it.
     links: HashSet<String>,
     files: u64,
@@ -1498,6 +1502,53 @@ fn php_settings_apply(rel: &str) -> bool {
     !rel.starts_with("mail/") && !rel.starts_with(".trash/")
 }
 
+/// An `.htaccess` with its Passenger lines guarded, and what they say of the application. Apache
+/// here has no Passenger, and one unknown line fails every page of the folder.
+fn passenger_guarded(bytes: &[u8]) -> Option<(Vec<u8>, String)> {
+    let is_line = |line: &[u8]| {
+        line.trim_ascii_start()
+            .get(..9)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"Passenger"))
+    };
+    let mut out = Vec::with_capacity(bytes.len() + 64);
+    let mut app = Vec::new();
+    let mut open = false;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if is_line(line) != open {
+            open = !open;
+            if open {
+                out.extend_from_slice(b"<IfModule mod_passenger.c>\n");
+            } else {
+                out.extend_from_slice(b"</IfModule>\n");
+            }
+        }
+        out.extend_from_slice(line);
+        if open {
+            if !line.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            let text = String::from_utf8_lossy(line);
+            let mut words = text.split_whitespace();
+            let key = words.next().unwrap_or_default().to_ascii_lowercase();
+            let label = match key.as_str() {
+                "passengerapproot" => "folder",
+                "passengerapptype" => "type",
+                "passengerstartupfile" => "startup file",
+                "passengernodejs" => "Node.js",
+                "passengerpython" => "Python",
+                "passengerruby" => "Ruby",
+                _ => continue,
+            };
+            let value = words.collect::<Vec<_>>().join(" ");
+            app.push(format!("{label} {}", value.trim_matches('"')));
+        }
+    }
+    if open {
+        out.extend_from_slice(b"</IfModule>\n");
+    }
+    (out.len() != bytes.len()).then(|| (out, app.join(", ")))
+}
+
 /// The body of an `.htaccess` as this server takes it: a full path of the source home names the
 /// new one (a password file or an include it points at moved with the home), and PHP lines
 /// Apache does not know here are guarded, their settings carried to the folder's `.user.ini`.
@@ -1535,6 +1586,20 @@ fn htaccess_for_here(
     if !php_settings_apply(e.rel) {
         return Ok(Some(bytes));
     }
+    if let Some((guarded, app)) = passenger_guarded(&bytes) {
+        bytes = guarded;
+        if !app.is_empty() {
+            s.warn(
+                "application-not-carried",
+                format!(
+                    "the old server ran the application behind {} with Passenger: {}; its files are here, so register it as an application of this account and start it",
+                    e.rel,
+                    clip(&app, 400)
+                ),
+                Some(e.rel),
+            );
+        }
+    }
     let named = |list: &mut Vec<String>, item: String| {
         if list.len() < PHP_NAMED {
             list.push(item);
@@ -1559,9 +1624,37 @@ fn htaccess_for_here(
     Ok(Some(bytes))
 }
 
+/// Stores a home entry and notes the folder of PHP code that opens with `<?`: with
+/// `short_open_tag` off, which is PHP's own advice and this server's default, PHP sends such
+/// code to the visitor as text, passwords in it included.
+fn store_home(
+    s: &mut ReadState,
+    e: &HomeEntry<'_>,
+    link: Option<String>,
+    replaced: Option<Vec<u8>>,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
+    if e.kind != Kind::File || !php_directives::is_site_code(e.rel) {
+        return store_entry(s, e, link, replaced, body, sink);
+    }
+    let mut body = php_directives::PhpScan::new(body);
+    store_entry(s, e, link, replaced, &mut body, sink)?;
+    // A review stores nothing, so nobody has read the file yet.
+    std::io::copy(&mut body, &mut std::io::sink()).map_err(unreadable)?;
+    if body.encoded() {
+        s.php_encoded.insert(parent_dir(e.rel));
+    }
+    if body.short_tags() {
+        let newest = s.php_short_tags.entry(parent_dir(e.rel)).or_default();
+        *newest = e.mtime.max(*newest);
+    }
+    Ok(())
+}
+
 /// Counts a home entry and, when restoring, writes it into the staged home tar. `link` is a
 /// symlink's target or a hardlink's path in the new home; `replaced` is a rewritten file body.
-fn store_home(
+fn store_entry(
     s: &mut ReadState,
     e: &HomeEntry<'_>,
     link: Option<String>,
@@ -1729,8 +1822,12 @@ fn on_meta_file(
         let Some(t) = text_of(s, body, META_CAP, path)? else {
             return Ok(());
         };
-        // cPanel's own cache of the files beside it.
-        if name == "cache.json" {
+        // cPanel's own cache of the files beside it, and its lists of registered applications:
+        // what those serve is named from the web server files they made.
+        if matches!(
+            name,
+            "cache.json" | "applications.json" | "ruby-on-rails-rewrites.db"
+        ) {
             return Ok(());
         }
         let parsed = if name == "main" {
@@ -4065,6 +4162,58 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
             None,
         );
     }
+    // The folder of the site that serves a path.
+    let site_of = |folder: &str| {
+        domains
+            .iter()
+            .map(|d| d.doc_root.as_str())
+            .filter(|root| {
+                root.is_empty() || folder == *root || folder.starts_with(&format!("{root}/"))
+            })
+            .max_by_key(|root| root.len())
+            .map(|root| if root.is_empty() { "." } else { root }.to_owned())
+    };
+    let mut short: BTreeMap<String, u64> = BTreeMap::new();
+    for (folder, mtime) in std::mem::take(&mut s.php_short_tags) {
+        if let Some(root) = site_of(&folder) {
+            let newest = short.entry(root).or_default();
+            *newest = mtime.max(*newest);
+        }
+    }
+    let encoded: BTreeSet<String> = std::mem::take(&mut s.php_encoded)
+        .iter()
+        .filter_map(|folder| site_of(folder))
+        .collect();
+    if !encoded.is_empty() {
+        let sites: Vec<String> = encoded.into_iter().collect();
+        s.warn(
+            "php-encoded",
+            format!(
+                "PHP code in {} is encoded with ionCube; it runs only where the ionCube Loader is installed for the site's PHP version, and this server does not install the loader",
+                list(&sites)
+            ),
+            None,
+        );
+    }
+    if !short.is_empty() {
+        let sites: Vec<String> = short.keys().cloned().collect();
+        s.warn(
+            "php-short-tags",
+            format!(
+                "PHP code in {} opens with <?, which this server would show to visitors as text; short_open_tag is on in the .user.ini of each of these folders",
+                list(&sites)
+            ),
+            None,
+        );
+    }
+    for (folder, mtime) in short {
+        let ini = s.php_ini.entry(folder).or_default();
+        ini.mtime = ini.mtime.max(mtime);
+        if !ini.carried.iter().any(|(k, _)| k == "short_open_tag") {
+            ini.carried
+                .push(("short_open_tag".to_owned(), "On".to_owned()));
+        }
+    }
     let mut not_carried = std::mem::take(&mut s.php_not_carried);
     let (mut files, mut above) = (Vec::new(), Vec::new());
     for (folder, ini) in std::mem::take(&mut s.php_ini) {
@@ -4218,9 +4367,33 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
     db_names::settle(&mut read, server)?;
     php_directives::note_large_uploads(&mut read, server.upload_mb);
     source_php::settle(&mut read, &body["sourcePhp"]);
+    note_web_files(&mut read, &body["sourceWebFiles"]);
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
+}
+
+/// Names the Apache files the source's administrator wrote for the account: a site that lives
+/// behind one, such as a proxy to an application, answers differently here without it.
+fn note_web_files(read: &mut ReadResult, files: &Value) {
+    let names: Vec<&str> = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let message = format!(
+        "the old server's administrator wrote Apache settings for this account, which its archive does not hold: {}; set up here what its sites need of them, such as a proxy to an application",
+        clip(&names.join(", "), 600)
+    );
+    read.unmapped
+        .push(json!({ "tag": "skipped", "code": "web-config-not-carried", "message": message }));
+    if let Some(warnings) = read.plan["warnings"].as_array_mut() {
+        warnings.push(json!({ "code": "web-config-not-carried", "message": message }));
+    }
 }
 
 /// Why GNU tar `--compare`, run as the account, did not compare the restored `home`: what tar
@@ -4231,7 +4404,8 @@ pub fn tar_compare_refusal(result: &crate::executor::CommandResult, home: &Path)
     const END: &str = "Exiting with failure status due to previous errors";
     const DENIED: &[&str] = &[
         ": Cannot open: Permission denied",
-        ": Warning: Cannot stat: Permission denied",
+        ": Cannot stat: Permission denied",
+        ": Cannot readlink: Permission denied",
     ];
     let errors: Vec<&str> = result
         .stderr
@@ -5051,7 +5225,7 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("xpanel-archive-sync");
         let store = crate::state_store::FileDesiredStateStore::new(dir.to_path_buf());
         let account = crate::staging::tests::account();
-        let executor = LinuxHostExecutor::for_account_data();
+        let executor = LinuxHostExecutor::default().for_account_data();
         let id = uuid::Uuid::new_v4().to_string();
         let run = |source: Value| {
             let (executor, store, account, id) = (&executor, &store, &account, &id);
@@ -5690,6 +5864,8 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             sample(&[
                 Item::File("cpmove-bob/mysql.sql-auth.json", auth.as_bytes()),
                 Item::File("cpmove-bob/userdata/cache.json", b"[1]"),
+                Item::File("cpmove-bob/userdata/applications.json", b"{}"),
+                Item::File("cpmove-bob/userdata/ruby-on-rails-rewrites.db", b"--- []\n"),
                 Item::File("cpmove-bob/bandwidth_db.json", b"{}"),
                 Item::File("cpmove-bob/has_sslstorage", b"1"),
                 Item::Dir("cpmove-bob/psql"),
@@ -6687,7 +6863,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             .collect();
         assert!(compared(&run(2, denied(&quoted)), &home));
         // Started by its bare name, tar names itself `tar`.
-        let bare = "tar: ./modes/shut/inside.txt: Warning: Cannot stat: Permission denied\n\
+        let bare = "tar: ./modes/shut/inside.txt: Cannot stat: Permission denied\n\
                     tar: Exiting with failure status due to previous errors\n";
         assert!(compared(&run(2, bare.to_owned()), &home));
         // A file its owner may read, an error of another kind, and a failure tar gave no reason for.
@@ -6719,6 +6895,61 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         );
         mode("modes/shut", 0o700);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// cPanel closes `public_ftp` (mode 0) when it suspends an account. The words are tar's own.
+    #[test]
+    fn a_folder_closed_to_its_owner_does_not_fail_the_comparison() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!("xpanel-shut-{}", uuid::Uuid::new_v4()));
+        let home = base.join("home");
+        let shut = home.join("public_ftp");
+        std::fs::create_dir_all(shut.join("incoming/deep")).unwrap();
+        std::fs::write(shut.join("welcome.msg"), b"x").unwrap();
+        std::fs::write(shut.join("incoming/deep/file"), b"x").unwrap();
+        symlink("welcome.msg", shut.join("link")).unwrap();
+        if std::fs::metadata(&home).unwrap().uid() == 0 {
+            // Nothing is closed to root, so tar would refuse nothing.
+            std::fs::remove_dir_all(&base).unwrap();
+            return;
+        }
+        let archive = base.join("home.tar");
+        let tar = |mode: &str| {
+            let out = std::process::Command::new("/usr/bin/tar")
+                .env("LC_ALL", "C")
+                .args([mode, "--file"])
+                .arg(&archive)
+                .arg("--directory")
+                .arg(&home)
+                .arg(".")
+                .output()
+                .unwrap();
+            crate::executor::CommandResult {
+                ok: out.status.success(),
+                code: out.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            }
+        };
+        assert_eq!(tar("--create").code, 0);
+        let mode = |m| {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0);
+        let closed = tar("--compare");
+        let refusal = tar_compare_refusal(&closed, &home);
+        mode(0o700);
+        assert_eq!(closed.code, 2, "{}", closed.stderr);
+        assert!(closed.stderr.contains("Cannot stat"), "{}", closed.stderr);
+        assert!(
+            closed.stderr.contains("Cannot readlink"),
+            "{}",
+            closed.stderr
+        );
+        assert_eq!(refusal, None);
+        // The same words about a folder its owner may enter still refuse.
+        assert!(tar_compare_refusal(&closed, &home).is_some());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// An account with one site and no database, so staging it writes no dump.
@@ -6852,6 +7083,59 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
+    fn passenger_lines_are_guarded_and_their_application_is_named() {
+        let (text, app) = passenger_guarded(
+            b"Options -Indexes\nPassengerAppRoot \"/home/bob/app\"\n  PassengerStartupFile app.cjs\nPassengerBaseURI /\n# end\npassengerapptype node",
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            "Options -Indexes\n<IfModule mod_passenger.c>\nPassengerAppRoot \"/home/bob/app\"\n  PassengerStartupFile app.cjs\nPassengerBaseURI /\n</IfModule>\n# end\n<IfModule mod_passenger.c>\npassengerapptype node\n</IfModule>\n"
+        );
+        assert_eq!(app, "folder /home/bob/app, startup file app.cjs, type node");
+        assert!(passenger_guarded(b"# Passenger\nOptions -Indexes\n").is_none());
+    }
+
+    #[test]
+    fn short_php_tags_stay_on_and_encoded_code_is_named() {
+        let data = site_with(vec![
+            Item::File(
+                "cpmove-bob/homedir/public_html/.user.ini",
+                b"memory_limit = 64M\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/lib/db.php",
+                b"<?\n$password = 'x';\n",
+            ),
+            Item::File("cpmove-bob/homedir/tools/old.php", b"<? echo 1;"),
+            Item::File(
+                "cpmove-bob/homedir/public_html/lib/core.php",
+                b"<?php //0046a\nif(!extension_loaded('ionCube Loader')){}\n?>\nHR+c",
+            ),
+        ]);
+        let (plan, home, _) = staged_home(&data, &[], false).unwrap();
+        assert_eq!(home["public_html/lib/db.php"], b"<?\n$password = 'x';\n");
+        let ini = String::from_utf8(home["public_html/.user.ini"].clone()).unwrap();
+        assert!(
+            ini.starts_with("memory_limit = 64M\n") && ini.ends_with("\nshort_open_tag = On\n")
+        );
+        // No site serves this folder.
+        assert!(!home.contains_key("tools/.user.ini"));
+        for (code, part) in [
+            ("php-short-tags", "public_html opens"),
+            ("php-encoded", "public_html is encoded"),
+        ] {
+            let named = plan["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["code"] == code)
+                .unwrap();
+            assert!(named["message"].as_str().unwrap().contains(part), "{named}");
+        }
+    }
+
+    #[test]
     fn php_settings_of_htaccess_files_reach_the_user_ini_of_each_folder_once() {
         let data = site_with(vec![
             Item::File("cpmove-bob/homedir/public_html/.user.ini", b"memory_limit = 64M\n"),
@@ -6875,7 +7159,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             Item::File("cpmove-bob/homedir/tools/.htaccess", b"php_flag log_errors on\n"),
         ]);
         const NOTE: &str =
-            "; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\n";
+            "; PHP settings this folder had on its old server, kept for PHP-FPM by the import\n";
         // The staged home holds each path once: `staged_home` refuses a second entry.
         let (plan, home, _) = staged_home(&data, &[], false).unwrap();
         let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();

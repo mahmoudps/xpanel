@@ -1478,6 +1478,41 @@ pub struct MailRoutingState {
     pub spam_policies: Option<Vec<serde_json::Value>>,
 }
 
+impl MailRoutingState {
+    /// Every list of records, for a change that treats them alike.
+    pub fn lists_mut(&mut self) -> impl Iterator<Item = &mut Vec<serde_json::Value>> {
+        [
+            &mut self.forwarders,
+            &mut self.domain_forwarders,
+            &mut self.default_addresses,
+            &mut self.filters,
+            &mut self.vacations,
+        ]
+        .into_iter()
+        .chain(&mut self.autoresponders)
+        .chain(&mut self.mailing_lists)
+        .chain(&mut self.spam_policies)
+    }
+
+    /// Adds the records of `more` after the ones held.
+    pub fn append(&mut self, more: Self) {
+        self.forwarders.extend(more.forwarders);
+        self.domain_forwarders.extend(more.domain_forwarders);
+        self.default_addresses.extend(more.default_addresses);
+        self.filters.extend(more.filters);
+        self.vacations.extend(more.vacations);
+        for (held, added) in [
+            (&mut self.autoresponders, more.autoresponders),
+            (&mut self.mailing_lists, more.mailing_lists),
+            (&mut self.spam_policies, more.spam_policies),
+        ] {
+            if let Some(added) = added.filter(|rows| !rows.is_empty()) {
+                held.get_or_insert_with(Vec::new).extend(added);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailDomainSummary {

@@ -2,6 +2,8 @@
 //!
 //! Each one names an API call and the values it sends unless given; the API still
 //! authorizes and validates every call, so a command adds no power the API lacks.
+//! A command takes names where the API takes ids, and reads the revision a change needs
+//! ([`Take`]).
 
 use crate::functions::{CliApiCommand, CliApiMethod};
 
@@ -16,6 +18,108 @@ pub struct CliCommand {
     /// Parameters sent when not given, as `(key, JSON value)`.
     pub defaults: &'static [(&'static str, &'static str)],
     pub summary: &'static str,
+    /// What the command looks up or renames before its call, in this order.
+    pub takes: &'static [Take],
+}
+
+/// How a parameter of a command becomes one of its API call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    /// `given` is sent as `sent`.
+    As {
+        given: &'static str,
+        sent: &'static str,
+    },
+    /// `given` is the id of an entry of the array `list` that `from` answers, or its value at one
+    /// of the pointers `by`. The entry's id is sent as `sent`, and its value at each pointer of
+    /// `also` as that parameter unless given.
+    Entry {
+        given: &'static str,
+        sent: &'static str,
+        from: &'static str,
+        list: &'static str,
+        by: &'static [&'static str],
+        also: &'static [(&'static str, &'static str)],
+    },
+    /// The value at `pointer` of what `from` answers is sent as `sent` unless given.
+    Read {
+        sent: &'static str,
+        from: &'static str,
+        pointer: &'static str,
+    },
+}
+
+const ACCOUNT: Take = Take::As {
+    given: "account",
+    sent: "accountId",
+};
+const PLAN: Take = Take::Entry {
+    given: "plan",
+    sent: "planId",
+    from: "/api/plans",
+    list: "plans",
+    by: &["/name"],
+    also: &[],
+};
+const DOMAIN: Take = Take::Entry {
+    given: "domain",
+    sent: "id",
+    from: "/api/domains",
+    list: "domains",
+    by: &["/name"],
+    also: &[],
+};
+/// Root lists the databases of one account; an account sees its own.
+const ACCOUNT_DATABASES: &str = "/api/databases?accountId={accountId}";
+const DATABASE: Take = Take::Entry {
+    given: "database",
+    sent: "id",
+    from: "/api/databases",
+    list: "databases",
+    by: &["/name"],
+    also: &[],
+};
+const MAILBOX: Take = Take::Entry {
+    given: "address",
+    sent: "id",
+    from: "/api/service-users",
+    list: "serviceUsers",
+    by: &["/login"],
+    also: &[],
+};
+const DATABASE_USER: Take = Take::Entry {
+    given: "user",
+    sent: "id",
+    from: "/api/databases/users",
+    list: "users",
+    by: &["/name"],
+    also: &[],
+};
+const PHP_REVISION: Take = Take::Read {
+    sent: "expectedRevision",
+    from: "/api/server/php/manage",
+    pointer: "/revision",
+};
+const FIREWALL_REVISION: Take = Take::Read {
+    sent: "expectedRevision",
+    from: "/api/firewall",
+    pointer: "/revision",
+};
+const IMPORT: Take = Take::Entry {
+    given: "import",
+    sent: "id",
+    from: "/api/transfers/sessions",
+    list: "cpanelImports",
+    by: &["/filename", "/plan/account/username"],
+    also: &[("expectedRevision", "/revision")],
+};
+const UNLIMITED: &str = r#""unlimited""#;
+
+impl CliCommand {
+    const fn takes(mut self, takes: &'static [Take]) -> Self {
+        self.takes = takes;
+        self
+    }
 }
 
 const fn c(
@@ -35,10 +139,11 @@ const fn c(
         target,
         defaults,
         summary,
+        takes: &[],
     }
 }
 
-use CliApiMethod::{Delete, Get, Post, Put};
+use CliApiMethod::{Delete, Get, Patch, Post, Put};
 
 pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     c(
@@ -49,6 +154,64 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         None,
         &[],
         "Show the server's health, load and counts",
+    ),
+    c(
+        "server",
+        "settings",
+        Get,
+        "/api/server/settings",
+        None,
+        &[],
+        "Show the saved server settings",
+    ),
+    c(
+        "server",
+        "setup",
+        Put,
+        "/api/server/settings",
+        None,
+        &[],
+        "Save the server settings; the first time give hostname=, nameservers:=[..] and adminEmail=",
+    ),
+    c(
+        "update",
+        "show",
+        Get,
+        "/api/server/upgrade",
+        None,
+        &[],
+        "Show the installed xPanel version and the release on offer",
+    ),
+    c(
+        "package-update",
+        "list",
+        Get,
+        "/api/server/updates/plan",
+        None,
+        &[],
+        "List the system packages that have an update",
+    ),
+    c(
+        "package-update",
+        "apply",
+        Post,
+        "/api/server/updates/apply",
+        None,
+        &[("mode", r#""all""#)],
+        "Update the system packages; mode=security takes only security updates",
+    ).takes(&[Take::Read {
+        sent: "expectedRevision",
+        from: "/api/server/updates/plan",
+        pointer: "/plan/revision",
+    }]),
+    c(
+        "audit",
+        "list",
+        Get,
+        "/api/audit",
+        None,
+        &[],
+        "List the newest entries of the audit log",
     ),
     c(
         "config",
@@ -96,6 +259,73 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Restart one service",
     ),
     c(
+        "php",
+        "list",
+        Get,
+        "/api/server/php/manage",
+        None,
+        &[],
+        "List the PHP versions, installed and on offer, with their extensions",
+    ),
+    c(
+        "php",
+        "install",
+        Post,
+        "/api/server/php/manage/apply",
+        Some("version"),
+        &[("operation", r#""install-version""#)],
+        "Install a PHP version",
+    ).takes(&[PHP_REVISION]),
+    c(
+        "php",
+        "remove",
+        Post,
+        "/api/server/php/manage/apply",
+        Some("version"),
+        &[("operation", r#""remove-version""#)],
+        "Remove a PHP version no domain uses",
+    ).takes(&[PHP_REVISION]),
+    c(
+        "php",
+        "set-default",
+        Put,
+        "/api/server/php/default-version",
+        Some("version"),
+        &[],
+        "Choose the PHP version of new domains",
+    )
+    .takes(&[Take::As {
+        given: "version",
+        sent: "defaultPhpVersion",
+    }]),
+    c(
+        "php",
+        "assign",
+        Post,
+        "/api/server/php/assign",
+        Some("version"),
+        &[],
+        "Run domains on a PHP version; give account=, or domains:=[..]",
+    ).takes(&[PHP_REVISION]),
+    c(
+        "php-extension",
+        "enable",
+        Post,
+        "/api/server/php/manage/apply",
+        Some("extension"),
+        &[("operation", r#""set-extension""#), ("enabled", "true")],
+        "Switch a PHP extension on for sites; give version=",
+    ).takes(&[PHP_REVISION]),
+    c(
+        "php-extension",
+        "disable",
+        Post,
+        "/api/server/php/manage/apply",
+        Some("extension"),
+        &[("operation", r#""set-extension""#), ("enabled", "false")],
+        "Switch a PHP extension off for sites; give version=",
+    ).takes(&[PHP_REVISION]),
+    c(
         "account",
         "list",
         Get,
@@ -112,6 +342,45 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("id"),
         &[],
         "Show one account",
+    ),
+    c(
+        "account",
+        "create",
+        Post,
+        "/api/accounts",
+        Some("username"),
+        &[],
+        "Create an account; give domain=, plan= and password=@-",
+    ).takes(&[Take::As {
+        given: "domain",
+        sent: "primaryDomain",
+    }, PLAN]),
+    c(
+        "account",
+        "change-plan",
+        Patch,
+        "/api/accounts/{account}",
+        Some("account"),
+        &[],
+        "Move an account to another plan; give plan=",
+    ).takes(&[PLAN]),
+    c(
+        "account",
+        "set-password",
+        Post,
+        "/api/accounts/{account}/password",
+        Some("account"),
+        &[],
+        "Set an account's password; give password=@-",
+    ),
+    c(
+        "account",
+        "delete",
+        Delete,
+        "/api/accounts/{account}",
+        Some("account"),
+        &[],
+        "Delete an account with its files, databases and mail; this cannot be undone",
     ),
     c(
         "account",
@@ -150,6 +419,359 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Repair an account's file ownership and configuration",
     ),
     c(
+        "plan",
+        "list",
+        Get,
+        "/api/plans",
+        None,
+        &[],
+        "List the plans",
+    ),
+    c(
+        "plan",
+        "create",
+        Post,
+        "/api/plans",
+        Some("name"),
+        &[("dedicatedIp", "false"), ("shell", r#""none""#), ("defaultMailboxQuotaMb", UNLIMITED), ("resources", r#"{"diskMb":"unlimited","bandwidthMbMonth":"unlimited","ioReadBps":"unlimited","ioWriteBps":"unlimited","ioReadIops":"unlimited","ioWriteIops":"unlimited","memoryMb":"unlimited","maxProcesses":"unlimited","cpuPercent":"unlimited"}"#), ("caps", r#"{"addonDomains":"unlimited","aliasDomains":"unlimited","subdomains":"unlimited","mailboxes":"unlimited","forwarders":"unlimited","mailingLists":"unlimited","ftpAccounts":"unlimited","databases":"unlimited","phpWorkers":"unlimited"}"#)],
+        "Create a plan; give featureList=, and resources:=<json> and caps:=<json> to limit it",
+    ).takes(&[Take::Entry {
+        given: "featureList",
+        sent: "featureListId",
+        from: "/api/feature-lists",
+        list: "featureLists",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "plan",
+        "delete",
+        Delete,
+        "/api/plans/{id}",
+        Some("plan"),
+        &[],
+        "Delete a plan no account uses",
+    ).takes(&[Take::Entry {
+        given: "plan",
+        sent: "id",
+        from: "/api/plans",
+        list: "plans",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "feature-list",
+        "list",
+        Get,
+        "/api/feature-lists",
+        None,
+        &[],
+        "List the feature lists of plans",
+    ),
+    c(
+        "feature-list",
+        "create",
+        Post,
+        "/api/feature-lists",
+        Some("name"),
+        &[("disabled", "[]")],
+        "Create a feature list with every feature; give disabled:=[..] to leave some out",
+    ),
+    c(
+        "feature-list",
+        "delete",
+        Delete,
+        "/api/feature-lists/{id}",
+        Some("featureList"),
+        &[],
+        "Delete a feature list no plan uses",
+    ).takes(&[Take::Entry {
+        given: "featureList",
+        sent: "id",
+        from: "/api/feature-lists",
+        list: "featureLists",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "reseller",
+        "list",
+        Get,
+        "/api/resellers",
+        None,
+        &[],
+        "List the resellers",
+    ),
+    c(
+        "reseller",
+        "create",
+        Post,
+        "/api/resellers",
+        Some("username"),
+        &[],
+        "Create a reseller; give password=@-, and maxAccounts:= and totalDiskMb:= to limit it",
+    ),
+    c(
+        "domain",
+        "list",
+        Get,
+        "/api/domains",
+        None,
+        &[],
+        "List the domains",
+    ),
+    c(
+        "domain",
+        "create",
+        Post,
+        "/api/domains",
+        Some("name"),
+        &[],
+        "Add a domain to an account; give account=, and kind=addon|subdomain|alias",
+    ).takes(&[ACCOUNT]),
+    c(
+        "domain",
+        "delete",
+        Delete,
+        "/api/domains/{id}",
+        Some("domain"),
+        &[],
+        "Delete a domain; its files stay",
+    ).takes(&[DOMAIN]),
+    c(
+        "dns-zone",
+        "list",
+        Get,
+        "/api/dns/zones",
+        None,
+        &[],
+        "List the DNS zones and their records",
+    ),
+    c(
+        "dns-zone",
+        "show",
+        Get,
+        "/api/dns/zones/{zone}/zone-file",
+        Some("zone"),
+        &[],
+        "Show a DNS zone as a zone file",
+    ),
+    c(
+        "database",
+        "list",
+        Get,
+        "/api/databases",
+        None,
+        &[],
+        "List the databases; give account= for one account",
+    ).takes(&[ACCOUNT]),
+    c(
+        "database",
+        "create",
+        Post,
+        "/api/databases",
+        Some("name"),
+        &[],
+        "Create a database, named <account>_<name>; give account=",
+    ).takes(&[ACCOUNT]),
+    c(
+        "database",
+        "delete",
+        Delete,
+        "/api/databases/{id}",
+        Some("database"),
+        &[],
+        "Delete a database; give account=; this cannot be undone",
+    ).takes(&[ACCOUNT, Take::Entry {
+        given: "database",
+        sent: "id",
+        from: ACCOUNT_DATABASES,
+        list: "databases",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "database-user",
+        "list",
+        Get,
+        "/api/databases/users",
+        None,
+        &[],
+        "List the database users",
+    ),
+    c(
+        "database-user",
+        "create",
+        Post,
+        "/api/databases/users",
+        Some("name"),
+        &[("privileges", r#"["ALL PRIVILEGES"]"#)],
+        "Create a database user, named <account>_<name>; give account=, password=@-, and database= for full rights on it",
+    ).takes(&[ACCOUNT, Take::Entry {
+        given: "database",
+        sent: "databaseId",
+        from: ACCOUNT_DATABASES,
+        list: "databases",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "database-user",
+        "set-password",
+        Post,
+        "/api/databases/users/{id}/password",
+        Some("user"),
+        &[],
+        "Set a database user's password; give password=@-",
+    ).takes(&[DATABASE_USER]),
+    c(
+        "database-user",
+        "delete",
+        Delete,
+        "/api/databases/users/{id}",
+        Some("user"),
+        &[],
+        "Delete a database user",
+    ).takes(&[DATABASE_USER]),
+    c(
+        "mailbox",
+        "list",
+        Get,
+        "/api/service-users",
+        None,
+        &[],
+        "List the mailboxes and the FTP logins",
+    ),
+    c(
+        "mailbox",
+        "create",
+        Post,
+        "/api/service-users",
+        Some("address"),
+        &[("services", r#"{"email":true,"ftp":false,"webdisk":false}"#)],
+        "Create a mailbox; give account= and password=@-",
+    ).takes(&[Take::As {
+        given: "address",
+        sent: "login",
+    }, ACCOUNT]),
+    c(
+        "mailbox",
+        "delete",
+        Delete,
+        "/api/service-users/{id}",
+        Some("address"),
+        &[],
+        "Delete a mailbox and its mail; this cannot be undone",
+    ).takes(&[MAILBOX]),
+    c(
+        "backup",
+        "list",
+        Get,
+        "/api/backups/accounts/{account}",
+        Some("account"),
+        &[],
+        "List the backups of an account",
+    ),
+    c(
+        "backup",
+        "create",
+        Post,
+        "/api/backups/accounts/{account}",
+        Some("account"),
+        &[],
+        "Back up an account",
+    ),
+    c(
+        "import",
+        "files",
+        Get,
+        "/api/transfers/cpanel-imports/inbox",
+        None,
+        &[],
+        "List the backup files in this server's import folder",
+    ),
+    c(
+        "import",
+        "add",
+        Post,
+        "/api/transfers/cpanel-imports",
+        Some("filename"),
+        &[("inbox", "true")],
+        "Read an account backup of another panel from the import folder",
+    ),
+    c(
+        "import",
+        "key",
+        Get,
+        "/api/transfers/ssh-key",
+        None,
+        &[],
+        "Show the public key to add on a source server before a fetch",
+    ),
+    c(
+        "import",
+        "accounts",
+        Post,
+        "/api/transfers/cpanel-imports/ssh/accounts",
+        Some("host"),
+        &[("port", "22")],
+        "List the accounts of a source server; give hostKeyFingerprint=",
+    ),
+    c(
+        "import",
+        "fetch",
+        Post,
+        "/api/transfers/cpanel-imports/ssh",
+        Some("cpanelUser"),
+        &[("port", "22")],
+        "Fetch an account over SSH; give host=, then hostKeyFingerprint= and reviewDigest= as the answers show them",
+    ),
+    c(
+        "import",
+        "list",
+        Get,
+        "/api/transfers/sessions",
+        None,
+        &[],
+        "List the imports and transfers with their plans and warnings",
+    ),
+    c(
+        "import",
+        "start",
+        Patch,
+        "/api/transfers/cpanel-imports/{id}",
+        Some("import"),
+        &[("action", r#""import""#), ("cleanup", r#""all""#)],
+        "Import a read backup by file or account name; give plan=, or planFromSource:=true",
+    ).takes(&[IMPORT, PLAN]),
+    c(
+        "import",
+        "sync",
+        Patch,
+        "/api/transfers/cpanel-imports/{id}",
+        Some("import"),
+        &[("action", r#""sync""#)],
+        "Bring over what changed on the source since the account's last fetch",
+    ).takes(&[IMPORT]),
+    c(
+        "import",
+        "discard",
+        Patch,
+        "/api/transfers/cpanel-imports/{id}",
+        Some("import"),
+        &[("action", r#""discard""#)],
+        "Remove a read backup and its record; imported accounts stay",
+    ).takes(&[IMPORT]),
+    c(
+        "import",
+        "report",
+        Get,
+        "/api/transfers/cpanel-imports/report",
+        None,
+        &[],
+        "Show what each import moved and what needs work by hand",
+    ),
+    c(
         "ssl",
         "renew",
         Post,
@@ -157,6 +779,117 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         None,
         &[],
         "Issue and renew the certificates that are due",
+    ),
+    c(
+        "ssl",
+        "list",
+        Get,
+        "/api/server/ssl",
+        None,
+        &[],
+        "List the certificates and the domains they cover",
+    ),
+    c(
+        "ip",
+        "list",
+        Get,
+        "/api/ips",
+        None,
+        &[],
+        "List the server's IP addresses",
+    ),
+    c(
+        "ip",
+        "add",
+        Post,
+        "/api/ips",
+        Some("address"),
+        &[],
+        "Add an IP address; give interfaceName= and prefixLength:=",
+    ),
+    c(
+        "ip",
+        "remove",
+        Delete,
+        "/api/ips/{id}",
+        Some("ip"),
+        &[],
+        "Remove an IP address nothing uses",
+    ).takes(&[Take::Entry {
+        given: "ip",
+        sent: "id",
+        from: "/api/ips",
+        list: "ips",
+        by: &["/address"],
+        also: &[],
+    }]),
+    c(
+        "firewall",
+        "show",
+        Get,
+        "/api/firewall",
+        None,
+        &[],
+        "Show the firewall policy and rules",
+    ),
+    c(
+        "firewall",
+        "allow",
+        Post,
+        "/api/firewall/rules",
+        Some("source"),
+        &[("kind", r#""ip""#), ("action", r#""accept""#), ("enabled", "true")],
+        "Allow an address or network; undone in two minutes without firewall confirm",
+    ).takes(&[FIREWALL_REVISION]),
+    c(
+        "firewall",
+        "block",
+        Post,
+        "/api/firewall/rules",
+        Some("source"),
+        &[("kind", r#""ip""#), ("action", r#""drop""#), ("enabled", "true")],
+        "Block an address or network; undone in two minutes without firewall confirm",
+    ).takes(&[FIREWALL_REVISION]),
+    c(
+        "firewall",
+        "confirm",
+        Post,
+        "/api/firewall/confirm",
+        None,
+        &[],
+        "Keep the last firewall change",
+    )
+    .takes(&[Take::Read {
+        sent: "id",
+        from: "/api/firewall",
+        pointer: "/pending/id",
+    }]),
+    c(
+        "firewall",
+        "bans",
+        Get,
+        "/api/firewall/bans",
+        None,
+        &[],
+        "List the addresses banned after failed sign-ins",
+    ),
+    c(
+        "firewall",
+        "unban",
+        Post,
+        "/api/firewall/bans/unban",
+        Some("addresses[]"),
+        &[],
+        "Lift the ban of an address",
+    ),
+    c(
+        "mail-queue",
+        "list",
+        Get,
+        "/api/server/mail-queue",
+        None,
+        &[],
+        "List the messages waiting to be sent",
     ),
     c(
         "login",
@@ -406,6 +1139,200 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
 /// Everyday account commands of `xuapi`, in the same form.
 pub const XUAPI_COMMANDS: &[CliCommand] = &[
     c(
+        "domain",
+        "list",
+        Get,
+        "/api/domains",
+        None,
+        &[],
+        "List the domains",
+    ),
+    c(
+        "domain",
+        "create",
+        Post,
+        "/api/domains",
+        Some("name"),
+        &[],
+        "Add a domain; give kind=addon|subdomain|alias",
+    ),
+    c(
+        "domain",
+        "delete",
+        Delete,
+        "/api/domains/{id}",
+        Some("domain"),
+        &[],
+        "Delete a domain; its files stay",
+    )
+    .takes(&[DOMAIN]),
+    c(
+        "dns-zone",
+        "list",
+        Get,
+        "/api/dns/zones",
+        None,
+        &[],
+        "List the DNS zones and their records",
+    ),
+    c(
+        "dns-zone",
+        "show",
+        Get,
+        "/api/dns/zones/{zone}/zone-file",
+        Some("zone"),
+        &[],
+        "Show a DNS zone as a zone file",
+    ),
+    c(
+        "database",
+        "list",
+        Get,
+        "/api/databases",
+        None,
+        &[],
+        "List the databases",
+    ),
+    c(
+        "database",
+        "create",
+        Post,
+        "/api/databases",
+        Some("name"),
+        &[],
+        "Create a database, named <account>_<name>",
+    ),
+    c(
+        "database",
+        "delete",
+        Delete,
+        "/api/databases/{id}",
+        Some("database"),
+        &[],
+        "Delete a database; this cannot be undone",
+    )
+    .takes(&[DATABASE]),
+    c(
+        "database-user",
+        "list",
+        Get,
+        "/api/databases/users",
+        None,
+        &[],
+        "List the database users",
+    ),
+    c(
+        "database-user",
+        "create",
+        Post,
+        "/api/databases/users",
+        Some("name"),
+        &[("privileges", r#"["ALL PRIVILEGES"]"#)],
+        "Create a database user, named <account>_<name>; give password=@-, and database= for full rights on it",
+    ).takes(&[Take::Entry {
+        given: "database",
+        sent: "databaseId",
+        from: "/api/databases",
+        list: "databases",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "database-user",
+        "set-password",
+        Post,
+        "/api/databases/users/{id}/password",
+        Some("user"),
+        &[],
+        "Set a database user's password; give password=@-",
+    ).takes(&[DATABASE_USER]),
+    c(
+        "database-user",
+        "delete",
+        Delete,
+        "/api/databases/users/{id}",
+        Some("user"),
+        &[],
+        "Delete a database user",
+    ).takes(&[DATABASE_USER]),
+    c(
+        "mailbox",
+        "list",
+        Get,
+        "/api/service-users",
+        None,
+        &[],
+        "List the mailboxes and the FTP logins",
+    ),
+    c(
+        "mailbox",
+        "create",
+        Post,
+        "/api/service-users",
+        Some("address"),
+        &[("services", r#"{"email":true,"ftp":false,"webdisk":false}"#)],
+        "Create a mailbox; give password=@-",
+    )
+    .takes(&[Take::As {
+        given: "address",
+        sent: "login",
+    }]),
+    c(
+        "mailbox",
+        "delete",
+        Delete,
+        "/api/service-users/{id}",
+        Some("address"),
+        &[],
+        "Delete a mailbox and its mail; this cannot be undone",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "cron-job",
+        "list",
+        Get,
+        "/api/account/cron",
+        None,
+        &[],
+        "List the scheduled tasks",
+    ),
+    c(
+        "cron-job",
+        "create",
+        Post,
+        "/api/account/cron",
+        Some("command"),
+        &[],
+        "Add a scheduled task; give schedule='0 3 * * *'",
+    ),
+    c(
+        "cron-job",
+        "delete",
+        Delete,
+        "/api/account/cron/{id}",
+        Some("id"),
+        &[],
+        "Delete a scheduled task",
+    ),
+    c(
+        "backup",
+        "list",
+        Get,
+        "/api/account/backups",
+        None,
+        &[],
+        "List the account's backups",
+    ),
+    c(
+        "backup",
+        "create",
+        Post,
+        "/api/account/backups",
+        None,
+        &[],
+        "Back up the account",
+    ),
+    c(
         "alert",
         "list",
         Get,
@@ -563,6 +1490,14 @@ pub fn follows_job(cmd: &CliCommand) -> bool {
     cmd.noun == "job" && cmd.verb == "watch"
 }
 
+/// The commands of one noun, such as `php`.
+pub fn commands_of(command: CliApiCommand, noun: &str) -> Vec<&'static CliCommand> {
+    commands_for(command)
+        .iter()
+        .filter(|cmd| cmd.noun == noun)
+        .collect()
+}
+
 pub fn find_command(command: CliApiCommand, noun: &str, verb: &str) -> Option<&'static CliCommand> {
     commands_for(command)
         .iter()
@@ -602,19 +1537,15 @@ mod tests {
                 for (_, json) in cmd.defaults {
                     serde_json::from_str::<serde_json::Value>(json).expect("default is JSON");
                 }
-                let placeholder = cmd
-                    .path
-                    .split('{')
-                    .nth(1)
-                    .map(|s| s.split('}').next().unwrap_or(""));
-                if let Some(name) = placeholder {
-                    assert_eq!(
-                        cmd.target,
-                        Some(name),
-                        "{} {} fills {{{name}}}",
-                        cmd.noun,
-                        cmd.verb
-                    );
+                let filled = |name: &str| {
+                    cmd.target == Some(name) || cmd.takes.iter().any(|take| {
+                        matches!(take, Take::As { given, sent } | Take::Entry { given, sent, .. }
+                                if *sent == name && cmd.target == Some(*given))
+                    })
+                };
+                for name in cmd.path.split('{').skip(1) {
+                    let name = name.split('}').next().unwrap_or("");
+                    assert!(filled(name), "{} {} fills {{{name}}}", cmd.noun, cmd.verb);
                 }
             }
         }

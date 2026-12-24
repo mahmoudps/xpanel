@@ -55,7 +55,9 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
             format!("{domain} does not answer on this server"),
         );
     };
-    if h >= 400 && h != 401 {
+    // A name that answers visitors with 403 or 404 at the source, such as one used only for
+    // mail, is moved well when it does so here too. An error of the server never is.
+    if h >= 500 || (h >= 400 && h != 401 && status(there) != Some(h)) {
         return check(
             "web",
             "failed",
@@ -428,7 +430,10 @@ mod tests {
             "unverified"
         );
         assert_eq!(state(&page(500, "Error"), &page(200, "Shop")), "failed");
-        assert_eq!(state(&page(404, ""), &page(404, "")), "failed");
+        assert_eq!(state(&page(500, "Error"), &page(500, "Error")), "failed");
+        assert_eq!(state(&page(403, ""), &page(403, "")), "passed");
+        assert_eq!(state(&page(403, ""), &page(200, "Shop")), "failed");
+        assert_eq!(state(&page(404, ""), &none), "failed");
         assert_eq!(state(&none, &page(200, "Shop")), "failed");
         let full = |s: u64, url: &str, bytes: u64| json!({ "status": s, "title": "Shop", "finalUrl": url, "bytes": bytes });
         let at = "https://a.test/";
