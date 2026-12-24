@@ -229,25 +229,21 @@ impl View {
         // The rate and the time left were measured while the bytes still came.
         let shown = if quiet.is_some() { 1 } else { usize::MAX };
         let width = pen.width - INDENT;
-        let mut figures = String::new();
+        // Figures and a path take the whole terminal; what does not fit goes on the next line.
+        let room = pen.columns.saturating_sub(INDENT + 1).max(width);
+        let mut figures: Vec<String> = Vec::new();
         for figure in moved(meter).into_iter().take(shown).chain(units(meter)) {
-            let next = if figures.is_empty() {
-                cut(&figure, width)
-            } else {
-                format!("{figures}  ·  {figure}")
-            };
-            // The last ones stay away from a narrow line instead of being cut in two.
-            if next.chars().count() > width {
-                break;
+            match figures.last_mut() {
+                Some(line) if line.chars().count() + 5 + figure.chars().count() <= room => {
+                    *line += &format!("  ·  {figure}");
+                }
+                _ => figures.push(cut(&figure, room)),
             }
-            figures = next;
         }
-        if !figures.is_empty() {
-            out.push_str(&pen.line(DIM, &figures));
+        for line in figures {
+            out.push_str(&pen.line(DIM, &line));
         }
         if let Some(path) = path {
-            // A path takes the whole terminal before it is shortened.
-            let room = pen.columns.saturating_sub(INDENT + 1).max(width);
             out.push_str(&pen.line(DIM, &cut_path(path, room)));
         }
         if job["cancelRequested"] == true {
@@ -498,11 +494,15 @@ mod tests {
                 color: false,
             };
             let out = View::new(None).draw(&job, terminal, Instant::now());
-            let limit = WIDTH.min(columns.max(25) - 1);
+            let limit = columns.max(25) - 1;
             assert!(
                 out.lines().all(|l| l.chars().count() <= limit),
                 "{columns}: {out}"
             );
+            // Nothing measured is left out, on however many lines.
+            for figure in ["94.4 MiB/s", "1h 6m left", "7 of 100 files"] {
+                assert!(out.contains(figure), "{columns}: {out}");
+            }
         }
     }
 
