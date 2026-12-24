@@ -343,6 +343,19 @@ pub fn clean_string(s: &str, max: usize) -> String {
     }
 }
 
+/// A finished job's log as it is kept: whole, with its lines and tabs, since pages and readers go
+/// by them. Secrets and every other control character go as in an audit entry.
+pub fn clean_log(log: &str) -> String {
+    redact_inline_secrets(log)
+        .split_inclusive(['\n', '\t'])
+        .map(|part| match part.strip_suffix(['\n', '\t']) {
+            // One character grows to six at most, so nothing is cut here.
+            Some(text) => clean_string(text, 6 * text.len()) + &part[text.len()..],
+            None => clean_string(part, 6 * part.len()),
+        })
+        .collect()
+}
+
 pub fn redact_inline_secrets(s: &str) -> String {
     xpanel_core::audit::redact_inline_secrets(s)
 }

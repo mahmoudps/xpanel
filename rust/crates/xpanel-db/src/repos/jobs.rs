@@ -7,7 +7,8 @@ use crate::repos::official_references::{
 use crate::repos::util::{clamp_limit, must_exist};
 use crate::validation::{
     assert_abs_path, assert_id, assert_id_or_null, assert_int_range, assert_line,
-    canonicalize_json, format_iso_ms, is_uuid, now_iso, parse_iso_ms, redact_secrets, sha256_hex,
+    canonicalize_json, clean_log, format_iso_ms, is_uuid, now_iso, parse_iso_ms, redact_secrets,
+    sha256_hex,
 };
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
@@ -653,7 +654,19 @@ pub fn finish_job(
         }
         let next_summary = clean_summary.unwrap_or(current.summary);
         let next_detail = match detail {
-            Some(d) => redact_secrets(d),
+            Some(d) => {
+                let mut rest = d.clone();
+                let log = rest
+                    .get("log")
+                    .and_then(serde_json::Value::as_str)
+                    .map(clean_log);
+                if log.is_some() {
+                    rest.remove("log");
+                }
+                let mut kept = redact_secrets(&rest);
+                kept.extend(log.map(|log| ("log".to_owned(), log.into())));
+                kept
+            }
             None => current.detail,
         };
         let detail_json = serde_json::to_string(&next_detail).unwrap_or_else(|_| "{}".to_string());
@@ -1178,6 +1191,41 @@ mod tests {
             serde_json::json!({ "meter": { "steps": [{ "id": "archive", "state": "done" }] } });
         assert_eq!(recorded_log(&meter, None), "archive: done\n");
         assert_eq!(recorded_log(&serde_json::json!({}), None), "");
+    }
+
+    #[test]
+    fn a_finished_job_keeps_its_whole_log_and_its_lines() {
+        let db = Db::open_test().unwrap();
+        let input = EnqueueDurableJobInput {
+            kind: "host.scan".into(),
+            actor: "root".into(),
+            ..Default::default()
+        };
+        let job = enqueue_durable_job(&db, &input).unwrap().job;
+        let line = "/home/alice/a.txt:\tTest-Signature FOUND\n";
+        let log = format!("{}\u{1b}[1mpassword=hunter22\n", line.repeat(1000));
+        let detail = BTreeMap::from([
+            ("log".to_owned(), log.into()),
+            ("target".to_owned(), "a\nb".into()),
+        ]);
+        finish_job(
+            &db,
+            &job.id,
+            JobStatus::Succeeded,
+            None,
+            None,
+            Some(&detail),
+        )
+        .unwrap();
+        let kept = get_durable_job(&db, &job.id).unwrap().unwrap().detail;
+        let log = kept["log"].as_str().unwrap();
+        assert_eq!(log.matches(line).count(), 1000);
+        assert!(
+            log.contains("\\u001b[1m") && !log.contains("hunter22"),
+            "{}",
+            &log[log.len() - 80..]
+        );
+        assert_eq!(kept["target"], "a\\u000ab");
     }
 
     fn queued(db: &Db) -> DurableJobRecord {
