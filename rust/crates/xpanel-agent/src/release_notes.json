@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.269",
+    "notes": [
+      "xPanel installs on AlmaLinux 8 and Rocky Linux 8. The server is switched to cgroup v2 first, and accounts are less isolated there than on 9 and 10: the install guide says how and where.",
+      "The log of a finished job is kept whole. Until now it was cut after 2048 characters and lost its lines, so a virus scan said that it found an infected file and named none. Logs already cut stay as they are.",
+      "Accounts move between two linked xPanel servers with `xwhmapi transfer` commands, and an account restores a backup with `xuapi backup restore <file>`. A fetch that loses its connection now says so; until now it named a wrong digest.",
+      "An install that stopped after its DNS packages can be started again with the same command. Until now it refused, because it took its own packages for a DNS service you had set up."
+    ]
+  },
+  {
     "version": "0.1.268",
     "notes": [
       "xPanel installs on AlmaLinux 10 and Rocky Linux 10 with SELinux enforcing. Until now the install stopped half way there, because the SELinux policy of version 10 names the runtime folder differently."
