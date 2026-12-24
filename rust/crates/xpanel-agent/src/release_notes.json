@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.1.268",
+    "notes": [
+      "xPanel installs on AlmaLinux 10 and Rocky Linux 10 with SELinux enforcing. Until now the install stopped half way there, because the SELinux policy of version 10 names the runtime folder differently."
+    ]
+  },
+  {
     "version": "0.1.267",
     "notes": [
       "A server whose first settings are not saved yet refuses a new, imported or moved account and says what to do. Until now it answered that the account was created while the account had no system user, no home folder and no site."
