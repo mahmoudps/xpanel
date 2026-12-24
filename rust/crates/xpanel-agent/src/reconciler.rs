@@ -5522,7 +5522,7 @@ mod tests {
                 HostAction::Exec { argv, run_as_user } if argv.iter().any(|x| inside(x)) => {
                     panic!("{argv:?} as {run_as_user:?}");
                 }
-                HostAction::LabelAccountDirs { paths, user } => {
+                HostAction::LabelAccountDirs { paths, user, .. } => {
                     assert!(
                         user != "bob" || paths.iter().all(|p| inside(p)),
                         "{paths:?}"

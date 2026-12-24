@@ -5107,9 +5107,10 @@ server {{\n\
                 && Path::new("/sys/fs/selinux/enforce").exists()
             {
                 // A new directory takes its parent's home_root_t, and every file the account then writes inherits
-                // it, which httpd may not read. Only these directories are relabelled, never their contents.
+                // it, which httpd may not read.
                 // As the account, as every relabel of a tenant-writable tree (docs/decisions/2026-11-07-el-account-home-contexts.md).
                 pre_actions.push(HostAction::LabelAccountDirs {
+                    home: acc.account.home.clone(),
                     paths: dirs,
                     user: acc.account.username.clone(),
                 });

@@ -132,10 +132,11 @@ pub enum HostAction {
         path: String,
         user: String,
     },
-    /// Gives the account's own folders the SELinux types of the policy, never their contents. As
-    /// the account, as every relabel of a tree it can write to. Folders that hold no type a new
-    /// folder is born with stay as they are.
+    /// Gives the account's own folders the SELinux types of the policy, and the contents of the
+    /// ones for the web that still had the type a new folder is born with. As the account, as
+    /// every relabel of a tree it can write to. Folders with another type stay as they are.
     LabelAccountDirs {
+        home: String,
         paths: Vec<String>,
         user: String,
     },
@@ -1255,14 +1256,14 @@ impl LinuxHostExecutor {
                 )
                 .await
             }
-            HostAction::LabelAccountDirs { paths, user } => {
-                let unlabelled = paths.iter().any(|path| {
-                    inherited_type(
-                        selinux_type(path).as_deref(),
-                        crate::ports::is_account_home(path, user),
-                    )
-                });
-                if !unlabelled {
+            HostAction::LabelAccountDirs { home, paths, user } => {
+                let born: Vec<&str> = paths
+                    .iter()
+                    .map(|path| (path, home_entry(home, path)))
+                    .filter(|(path, entry)| inherited_type(selinux_type(path).as_deref(), entry))
+                    .map(|(_, entry)| entry)
+                    .collect();
+                if born.is_empty() {
                     return Ok(());
                 }
                 Box::pin(
@@ -1275,7 +1276,15 @@ impl LinuxHostExecutor {
                         run_as_user: Some(user.clone()),
                     }),
                 )
-                .await
+                .await?;
+                // What was written before the folder had its type, and the folders above it.
+                let trees: BTreeSet<&str> = born.into_iter().filter(|e| web_entry(e)).collect();
+                let long = self.for_account_data();
+                for entry in trees {
+                    let tree = format!("{home}/{entry}");
+                    Box::pin(crate::selinux::relabel_home(&long, user, &tree)).await;
+                }
+                Ok(())
             }
             HostAction::WriteFile {
                 path,
@@ -1557,13 +1566,29 @@ fn selinux_type(path: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether a folder of an account still has the type it was created with: `/home`'s own, the
-/// home's for a folder below it, or none. A label that cannot be read counts, so the folder is
-/// relabelled as before.
-fn inherited_type(label: Option<&str>, home: bool) -> bool {
+/// The first folder of `path` below `home`; empty for the home itself.
+fn home_entry<'a>(home: &str, path: &'a str) -> &'a str {
+    path.strip_prefix(home)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or_default()
+}
+
+/// Whether `scripts/selinux-account-homes.sh` gives this folder of a home the type web programs use.
+fn web_entry(entry: &str) -> bool {
+    !entry.is_empty()
+        && !entry.starts_with('.')
+        && !matches!(entry, "mail" | "etc" | "ssl" | "backups")
+}
+
+/// Whether a folder of an account still has the type it was created with: `/home`'s own, for a
+/// folder below the home the home's or the one its content is born with, or none. A label that
+/// cannot be read counts, so the folder is relabelled as before.
+fn inherited_type(label: Option<&str>, entry: &str) -> bool {
     match label {
         None | Some("home_root_t" | "default_t" | "unlabeled_t") => true,
-        Some("user_home_dir_t") => !home,
+        Some("user_home_dir_t") => !entry.is_empty(),
+        Some("user_home_t") => web_entry(entry),
         Some(_) => false,
     }
 }
@@ -1661,20 +1686,33 @@ mod tests {
 
     #[test]
     fn only_a_folder_with_the_type_it_was_born_with_is_relabelled() {
-        use super::inherited_type;
+        use super::{home_entry, inherited_type};
 
+        for (path, entry) in [
+            ("/home/alice", ""),
+            ("/home/alice/public_html", "public_html"),
+            ("/home/alice/sites/blog", "sites"),
+        ] {
+            assert_eq!(home_entry("/home/alice", path), entry);
+        }
         for born in [None, Some("home_root_t"), Some("default_t")] {
             assert!(
-                inherited_type(born, true) && inherited_type(born, false),
+                inherited_type(born, "") && inherited_type(born, "logs"),
                 "{born:?}"
             );
         }
         // Right for the home, and what a folder made directly in it inherits.
-        assert!(!inherited_type(Some("user_home_dir_t"), true));
-        assert!(inherited_type(Some("user_home_dir_t"), false));
-        for policy in ["httpd_sys_rw_content_t", "user_home_t"] {
-            assert!(!inherited_type(Some(policy), false), "{policy}");
+        assert!(!inherited_type(Some("user_home_dir_t"), ""));
+        assert!(inherited_type(Some("user_home_dir_t"), "logs"));
+        // What the account's own `mkdir` gives a document root, and right for its mail.
+        assert!(inherited_type(Some("user_home_t"), "blog.example"));
+        for private in ["mail", "etc", "ssl", "backups", ".trash"] {
+            assert!(!inherited_type(Some("user_home_t"), private), "{private}");
         }
+        assert!(!inherited_type(
+            Some("httpd_sys_rw_content_t"),
+            "public_html"
+        ));
     }
 
     #[test]
