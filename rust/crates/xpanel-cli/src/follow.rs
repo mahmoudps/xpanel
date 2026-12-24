@@ -1,6 +1,8 @@
-//! Follows the job a call starts until it ends: its progress goes to standard error, as one
-//! redrawn line on a terminal and one line per step otherwise, or to standard output as one
+//! Follows the job a call starts until it ends: its progress goes to standard error, as a list of
+//! steps on a terminal (`view`) and one line per step otherwise, or to standard output as one
 //! JSON object a line with `--json`; the result and the exit status are the job's own.
+
+mod view;
 
 use crate::{
     ActAs, CliApiCommand, CliApiMethod, CliCall, CliIo, CliResponse, CliTransportError,
@@ -15,8 +17,6 @@ use tokio::time::Instant;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the panel may stay away while a job runs: an update of xPanel restarts it under its own job.
 const PANEL_AWAY: Duration = Duration::from_secs(600);
-/// A redrawn line longer than a narrow terminal would wrap and break the redraw.
-const LINE_CHARS: usize = 100;
 
 /// Whether the reply says the call started a job.
 pub(crate) fn started_job(status: u16, reply: &Value) -> bool {
@@ -56,14 +56,22 @@ where
         json: false,
         watch: false,
     };
-    let redraw = !call.json && io.stderr_is_terminal();
+    let mut view = (!call.json && io.stderr_terminal().is_some()).then(|| {
+        // A job watched from its middle began before this call: its times are not known here.
+        view::View::new((!call.watch).then(Instant::now))
+    });
     let mut shown = String::new();
     let mut first = true;
     let mut away: Option<Instant> = None;
     // Ctrl-C ends the wait between two reads; the job itself goes on.
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
-        show(io, call.json, redraw, &job, &mut shown);
+        match (&mut view, io.stderr_terminal()) {
+            (Some(view), Some(terminal)) => {
+                io.write_stderr(&view.draw(&job, terminal, Instant::now()));
+            }
+            _ => show(io, call.json, &job, &mut shown),
+        }
         if finished(&job) {
             break;
         }
@@ -76,7 +84,7 @@ where
         let answer = tokio::select! {
             answer = read_once => answer,
             _ = &mut interrupt => {
-                return interrupted(io, command, call.act_as.as_ref(), &id, redraw);
+                return interrupted(io, command, call.act_as.as_ref(), &id, view.is_some());
             }
         };
         let why = match answer {
@@ -84,30 +92,29 @@ where
                 let next = serde_json::from_slice::<Value>(&res.body)
                     .map_or(Value::Null, |mut v| v["job"].take());
                 if !next.is_object() {
-                    return lost(io, command, &id, redraw, "the reply holds no job");
+                    return lost(io, command, &id, "the reply holds no job");
                 }
                 away = None;
                 job = next;
                 continue;
             }
             Ok(res) if matches!(res.status, 502..=504) => format!("HTTP {}", res.status),
-            Ok(res) => return lost(io, command, &id, redraw, &format!("HTTP {}", res.status)),
+            Ok(res) => return lost(io, command, &id, &format!("HTTP {}", res.status)),
             Err(err) => err.message,
         };
         let since = *away.get_or_insert_with(|| {
-            let line = if redraw { "\n" } else { "" };
+            if let Some(view) = &mut view {
+                view.leave();
+            }
             io.write_stderr(&format!(
-                "{line}{}: the panel does not answer ({why}); waiting for it to come back\n",
+                "{}: the panel does not answer ({why}); waiting for it to come back\n",
                 command.as_str()
             ));
             Instant::now()
         });
         if since.elapsed() >= PANEL_AWAY {
-            return lost(io, command, &id, redraw, &why);
+            return lost(io, command, &id, &why);
         }
-    }
-    if redraw {
-        io.write_stderr("\n");
     }
 
     let (exit, status, payload) = match job["status"].as_str() {
@@ -180,9 +187,10 @@ fn interrupted<I: CliIo + ?Sized>(
     command: CliApiCommand,
     act_as: Option<&ActAs>,
     id: &str,
-    redraw: bool,
+    terminal: bool,
 ) -> i32 {
-    if redraw {
+    // The terminal wrote ^C on the line the cursor was on.
+    if terminal {
         io.write_stderr("\n");
     }
     io.write_stderr(&format!(
@@ -195,16 +203,7 @@ fn interrupted<I: CliIo + ?Sized>(
 }
 
 /// The job's state could not be read: the work may still run, so the outcome is unknown.
-fn lost<I: CliIo + ?Sized>(
-    io: &mut I,
-    command: CliApiCommand,
-    id: &str,
-    redraw: bool,
-    why: &str,
-) -> i32 {
-    if redraw {
-        io.write_stderr("\n");
-    }
+fn lost<I: CliIo + ?Sized>(io: &mut I, command: CliApiCommand, id: &str, why: &str) -> i32 {
     io.write_stderr(&format!(
         "{}: the job's state could not be read ({why}); it may still be running: job {id}\n",
         command.as_str()
@@ -212,8 +211,8 @@ fn lost<I: CliIo + ?Sized>(
     EXIT_FAILED
 }
 
-/// Writes the job's progress when it changed: a new line for each step, or the redrawn line.
-fn show<I: CliIo + ?Sized>(io: &mut I, json: bool, redraw: bool, job: &Value, shown: &mut String) {
+/// Writes the job's progress when it changed: a line for each step, or a JSON object.
+fn show<I: CliIo + ?Sized>(io: &mut I, json: bool, job: &Value, shown: &mut String) {
     let line = describe(job);
     if json {
         if line != *shown {
@@ -228,14 +227,6 @@ fn show<I: CliIo + ?Sized>(io: &mut I, json: bool, redraw: bool, job: &Value, sh
             });
             io.write_stdout(event.to_string().as_bytes());
             io.write_stdout(b"\n");
-            line.clone_into(shown);
-        }
-        return;
-    }
-    if redraw {
-        if line != *shown {
-            let cut: String = line.chars().take(LINE_CHARS).collect();
-            io.write_stderr(&format!("\r\x1b[2K{cut}"));
             line.clone_into(shown);
         }
         return;
@@ -279,26 +270,44 @@ fn describe(job: &Value) -> String {
         .and_then(|steps| steps.iter().find(|s| s["state"] == "running"))
         .and_then(|s| s["title"].as_str());
     let mut parts = vec![match meter["phase"].as_str().or(step) {
-        Some(phase) => phase.to_owned(),
+        Some(phase) => view::label(phase).to_owned(),
         None => status.to_owned(),
     }];
-    let percent = meter["percent"].as_u64().or_else(|| {
-        job["progress"]
-            .as_u64()
-            .filter(|p| *p > 0 && meter.is_null())
-    });
+    let percent = percent(job);
     if let Some(percent) = percent {
         parts[0].push_str(&format!(" {percent}%"));
     }
-    if let (Some(done), Some(unit)) = (meter["done"].as_u64(), meter["unit"].as_str()) {
-        parts.push(match meter["total"].as_u64() {
-            Some(total) => format!("{done} of {total} {unit}"),
-            None => format!("{done} {unit}"),
-        });
-    }
+    parts.extend(units(meter));
     if let Some(item) = meter["item"].as_str() {
         parts.push(item.to_owned());
     }
+    parts.extend(moved(meter));
+    format!("{title}: {}", parts.join(" · "))
+}
+
+/// The measured share; a host job reports its own.
+fn percent(job: &Value) -> Option<u64> {
+    job.pointer("/meter/percent")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            job["progress"]
+                .as_u64()
+                .filter(|p| *p > 0 && job["meter"].is_null())
+        })
+}
+
+/// `1 of 3 accounts`.
+fn units(meter: &Value) -> Option<String> {
+    let (done, unit) = (meter["done"].as_u64()?, meter["unit"].as_str()?);
+    Some(match meter["total"].as_u64() {
+        Some(total) => format!("{done} of {total} {unit}"),
+        None => format!("{done} {unit}"),
+    })
+}
+
+/// The bytes of the phase, their rate and the time left, as far as they are measured.
+fn moved(meter: &Value) -> Vec<String> {
+    let mut parts = Vec::new();
     if let Some(bytes) = meter["bytes"].as_u64() {
         parts.push(match meter["bytesTotal"].as_u64() {
             Some(total) => format!("{} of {}", size(bytes), size(total)),
@@ -311,7 +320,7 @@ fn describe(job: &Value) -> String {
     if let Some(eta) = meter["etaSeconds"].as_u64() {
         parts.push(format!("{} left", duration(eta)));
     }
-    format!("{title}: {}", parts.join(" · "))
+    parts
 }
 
 fn size(bytes: u64) -> String {
@@ -367,10 +376,10 @@ mod tests {
         });
         assert_eq!(
             describe(&job),
-            "Back up 3 accounts (manual): accounts 33% · 1 of 3 accounts · alice · 1.5 MiB · 512.0 KiB/s · 1m 15s left"
+            "Back up 3 accounts (manual): Backing up accounts 33% · 1 of 3 accounts · alice · 1.5 MiB · 512.0 KiB/s · 1m 15s left"
         );
         let unmeasured = json!({ "summary": "Restore files", "status": "running", "meter": { "phase": "files" } });
-        assert_eq!(describe(&unmeasured), "Restore files: files");
+        assert_eq!(describe(&unmeasured), "Restore files: Restoring files");
         let failed = json!({ "summary": "Restore files", "status": "failed", "error": "Disk quota exceeded" });
         assert_eq!(
             describe(&failed),
@@ -429,8 +438,8 @@ mod tests {
         fn default_account(&self) -> Option<String> {
             None
         }
-        fn stderr_is_terminal(&self) -> bool {
-            false
+        fn stderr_terminal(&self) -> Option<crate::Terminal> {
+            None
         }
     }
 

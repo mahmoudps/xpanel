@@ -138,13 +138,20 @@ pub struct CliResponse {
     pub body: Vec<u8>,
 }
 
+/// A terminal that can move its cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Terminal {
+    pub columns: usize,
+    pub color: bool,
+}
+
 pub trait CliIo {
     fn write_stdout(&mut self, bytes: &[u8]);
     fn write_stderr(&mut self, text: &str);
     fn read_stdin(&mut self) -> io::Result<String>;
     fn default_account(&self) -> Option<String>;
-    /// Whether standard error is a terminal, where a job's progress is one redrawn line.
-    fn stderr_is_terminal(&self) -> bool;
+    /// The terminal standard error goes to, where a job's progress is redrawn in place.
+    fn stderr_terminal(&self) -> Option<Terminal>;
 }
 
 /// Resolves the CLI persona (`xuapi` or `xwhmapi`) from `XPANEL_CLI_COMMAND` or `argv[0]` basename.
@@ -221,7 +228,7 @@ pub fn help_text(command: CliApiCommand) -> String {
         "A target may be a name or an id. <noun> --help lists the commands of one noun; list shows every other function.".to_string(),
         "key=value sends a string, key:=<json> a JSON value, key=@- one value read from standard input.".to_string(),
         "Passwords, passphrases, secrets, tokens, hashes and private, API, access or signing keys are accepted only through key=@-; settings about them, such as passwordAuth, are not.".to_string(),
-        "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise.".to_string(),
+        "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: a list of steps with times on a terminal, one line a step otherwise. NO_COLOR switches the colors off.".to_string(),
         "--no-wait answers as soon as the job started; --json writes the progress as one JSON object a line on standard output, then the result.".to_string(),
         "Ctrl-C stops following, not the job: job watch <id> follows it again, job stop <id> stops it where it can stop safely.".to_string(),
         "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable, 4 the job was stopped before it finished, 130 Ctrl-C stopped following.".to_string(),
@@ -1191,8 +1198,11 @@ mod tests {
             self.account.clone()
         }
 
-        fn stderr_is_terminal(&self) -> bool {
-            self.terminal
+        fn stderr_terminal(&self) -> Option<Terminal> {
+            self.terminal.then_some(Terminal {
+                columns: 80,
+                color: false,
+            })
         }
     }
 
@@ -1285,7 +1295,7 @@ mod tests {
         // One line a step when standard error is not a terminal.
         assert_eq!(
             io.stderr,
-            "Back up alice: archive · 2.0 KiB\nBack up alice: done\n"
+            "Back up alice: Writing the archive · 2.0 KiB\nBack up alice: done\n"
         );
     }
 
@@ -1348,7 +1358,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_terminal_sees_one_redrawn_line() {
+    async fn a_terminal_sees_the_running_step_and_then_the_end() {
         let (_, transport) = replies(vec![
             (202, backup_job("running", json!({}))),
             (200, backup_job("succeeded", json!({ "result": {} }))),
@@ -1364,7 +1374,11 @@ mod tests {
         .await;
         assert_eq!(
             io.stderr,
-            "\r\x1b[2KBack up alice: archive · 2.0 KiB\r\x1b[2KBack up alice: done\n"
+            concat!(
+                "\n  Back up alice\n\n",
+                "  ●  Writing the archive                                          0s\n     2.0 KiB\n",
+                "\x1b[2A\r\x1b[J\n  ✓  Done in 0s\n\n",
+            )
         );
     }
 

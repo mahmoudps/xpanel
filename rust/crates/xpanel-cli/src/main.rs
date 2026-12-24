@@ -2,7 +2,8 @@ use std::ffi::CStr;
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use xpanel_cli::{
-    CliIo, EXIT_USAGE, resolve_command, run_cli_api, send_unix_http_request, socket_path_for,
+    CliIo, EXIT_USAGE, Terminal, resolve_command, run_cli_api, send_unix_http_request,
+    socket_path_for,
 };
 
 struct StdCliIo;
@@ -30,8 +31,24 @@ impl CliIo for StdCliIo {
         current_os_username()
     }
 
-    fn stderr_is_terminal(&self) -> bool {
-        io::stderr().is_terminal()
+    fn stderr_terminal(&self) -> Option<Terminal> {
+        let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+        if !io::stderr().is_terminal() || set("TERM").is_none_or(|t| t == "dumb") {
+            return None;
+        }
+        // SAFETY: winsize is plain integers, for which zero is valid.
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: TIOCGWINSZ writes one winsize to the pointer, which is valid for it.
+        let read = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &raw mut size) };
+        let columns = if read == 0 && size.ws_col > 0 {
+            usize::from(size.ws_col)
+        } else {
+            80
+        };
+        Some(Terminal {
+            columns,
+            color: set("NO_COLOR").is_none(),
+        })
     }
 }
 
