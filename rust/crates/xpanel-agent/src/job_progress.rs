@@ -141,6 +141,17 @@ pub async fn blocking<T: Send + 'static>(
     .await
 }
 
+/// Runs `work` beside the current job's own, so what it reports reaches that job.
+pub fn spawn<F>(work: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future<Output: Send> + Send + 'static,
+{
+    match CURRENT.try_with(Arc::clone) {
+        Ok(live) => tokio::spawn(CURRENT.scope(live, work)),
+        Err(_) => tokio::spawn(work),
+    }
+}
+
 /// Runs `work` while reporting the size of the file at `path` as the bytes of the current phase:
 /// what a child process (tar, a dump) has written so far. The link itself is read, never what
 /// it points to, because the file may lie in an account's home.

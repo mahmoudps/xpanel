@@ -171,7 +171,18 @@ impl Tracker {
     }
 
     pub fn item(&mut self, item: Option<&str>, now: OffsetDateTime) {
-        let item = item.map(|s| s.chars().take(MAX_ITEM_CHARS).collect::<String>());
+        let item = item.map(|s| {
+            let long = s.chars().count();
+            if long <= MAX_ITEM_CHARS {
+                return s.to_owned();
+            }
+            // A long path keeps its beginning and the name it ends with.
+            let half = MAX_ITEM_CHARS / 2;
+            let head = s.chars().take(half - 1);
+            head.chain(['…'])
+                .chain(s.chars().skip(long - half))
+                .collect()
+        });
         if self.progress.item != item {
             self.progress.item = item;
             self.touch(now);
@@ -310,6 +321,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_path_keeps_its_beginning_and_its_name() {
+        let mut t = Tracker::new(&[], at(0));
+        let path = format!("alice/{}/photo.jpg", "é".repeat(400));
+        t.item(Some(&path), at(0));
+        let kept = t.progress().item.clone().unwrap();
+        assert_eq!(kept.chars().count(), MAX_ITEM_CHARS);
+        assert!(kept.starts_with("alice/") && kept.ends_with("é/photo.jpg"));
+        t.item(Some("alice/photo.jpg"), at(1));
+        assert_eq!(t.progress().item.as_deref(), Some("alice/photo.jpg"));
+    }
+
+    #[test]
     fn an_unknown_total_has_no_percent_and_no_eta() {
         let mut t = Tracker::new(&["archive"], at(0));
         t.phase("archive", at(0));
@@ -412,7 +435,10 @@ mod tests {
         let mut t = Tracker::new(&["files"], at(0));
         t.item(Some(&"x".repeat(MAX_ITEM_CHARS + 10)), at(0));
         assert_eq!(
-            t.progress().item.as_deref().map(str::len),
+            t.progress()
+                .item
+                .as_deref()
+                .map(|item| item.chars().count()),
             Some(MAX_ITEM_CHARS)
         );
         t.phase("files", at(0));

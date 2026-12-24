@@ -1,10 +1,12 @@
 //! The progress of a followed job on a terminal. A finished step keeps one line with its size and
-//! time; only the running step is redrawn: its name, its share as a bar, and its figures. Times and
-//! percentages end at one edge, so nothing moves sideways while the numbers change.
+//! time; only the running step is redrawn: its name, its share as a bar, its figures and the file
+//! it works on, above the steps still to come. Times and percentages end at one edge, so nothing
+//! moves sideways while the numbers change.
 
 use super::{duration, moved, percent, size, units};
 use crate::Terminal;
 use serde_json::Value;
+use std::time::Duration;
 use tokio::time::Instant;
 
 /// The names of the steps, as the panel shows them (`progress.phase` of its English catalogue).
@@ -58,6 +60,9 @@ const WIDTH: usize = 68;
 /// What stands before the text of every line: `  ✓  `.
 const INDENT: usize = 5;
 
+/// A copy that brought nothing new for this long is said to stand still.
+const QUIET: Duration = Duration::from_secs(10);
+
 const BOLD: &str = "1";
 const DIM: &str = "2";
 const RED: &str = "31";
@@ -76,6 +81,8 @@ struct Running {
     since: Option<Instant>,
     /// The bytes of the whole step, once the server knows them.
     bytes: Option<u64>,
+    /// The bytes moved when they last changed, and when that was.
+    moved: (Option<u64>, Instant),
 }
 
 pub(super) struct View {
@@ -84,6 +91,8 @@ pub(super) struct View {
     /// The steps whose line stays.
     settled: Vec<String>,
     running: Option<Running>,
+    /// The account or database a path belongs to: what the job named before the path.
+    subject: Option<String>,
     /// The redrawn lines, and how many of them stand above the cursor.
     live: String,
     lines: usize,
@@ -97,6 +106,7 @@ impl View {
             titled: false,
             settled: Vec::new(),
             running: None,
+            subject: None,
             live: String::new(),
             lines: 0,
         }
@@ -112,6 +122,7 @@ impl View {
     pub(super) fn draw(&mut self, job: &Value, terminal: Terminal, now: Instant) -> String {
         let pen = Pen {
             width: WIDTH.min(terminal.columns.saturating_sub(1)).max(24),
+            columns: terminal.columns,
             color: terminal.color,
         };
         let status = job["status"].as_str().unwrap_or("queued");
@@ -173,7 +184,7 @@ impl View {
         let step = steps.and_then(|s| s.iter().find(|s| s["state"] == "running"));
         let phase = meter["phase"].as_str();
         let Some(id) = step.and_then(|s| s["id"].as_str()).or(phase) else {
-            return pen.row("○", DIM, "Waiting to start", "", "");
+            return pen.row("○", DIM, "Waiting to start", "", "") + &pen.coming(steps);
         };
         if self.running.as_ref().is_none_or(|r| r.id != id) {
             // The first step seen began with the job; a later one began just now.
@@ -182,9 +193,20 @@ impl View {
                 id: id.to_owned(),
                 since: if first { self.began } else { Some(now) },
                 bytes: None,
+                moved: (None, now),
             });
         }
+        let item = meter["item"].as_str();
+        let path = item.filter(|i| i.contains('/'));
+        if path.is_none() {
+            self.subject = item.map(str::to_owned);
+        }
         let running = self.running.as_mut().expect("set above");
+        let bytes = meter["bytes"].as_u64();
+        if running.moved.0 != bytes {
+            running.moved = (bytes, now);
+        }
+        let quiet = Some(now - running.moved.1).filter(|q| bytes.is_some() && *q >= QUIET);
         running.bytes = meter["bytesTotal"].as_u64().or(running.bytes);
         let time = running
             .since
@@ -198,18 +220,44 @@ impl View {
             .filter(|p| *p != id)
             .map(label)
             .into_iter()
-            .chain(meter["item"].as_str())
+            .chain(self.subject.as_deref())
             .collect();
         let mut out = pen.row("●", CYAN, name, &about.join(" · "), &time);
         if let Some(percent) = percent(job) {
             out.push_str(&pen.bar(percent));
         }
-        let figures: Vec<String> = units(meter).into_iter().chain(moved(meter)).collect();
-        if !figures.is_empty() {
-            let line = cut(&figures.join("  ·  "), pen.width - INDENT);
-            out.push_str(&format!("{:INDENT$}{}\n", "", pen.paint(DIM, &line)));
+        // The rate and the time left were measured while the bytes still came.
+        let shown = if quiet.is_some() { 1 } else { usize::MAX };
+        let width = pen.width - INDENT;
+        let mut figures = String::new();
+        for figure in moved(meter).into_iter().take(shown).chain(units(meter)) {
+            let next = if figures.is_empty() {
+                cut(&figure, width)
+            } else {
+                format!("{figures}  ·  {figure}")
+            };
+            // The last ones stay away from a narrow line instead of being cut in two.
+            if next.chars().count() > width {
+                break;
+            }
+            figures = next;
         }
-        out
+        if !figures.is_empty() {
+            out.push_str(&pen.line(DIM, &figures));
+        }
+        if let Some(path) = path {
+            // A path takes the whole terminal before it is shortened.
+            let room = pen.columns.saturating_sub(INDENT + 1).max(width);
+            out.push_str(&pen.line(DIM, &cut_path(path, room)));
+        }
+        if job["cancelRequested"] == true {
+            let words = "Stopping at the next safe point";
+            out.push_str(&pen.line(YELLOW, &cut(words, width)));
+        } else if let Some(quiet) = quiet {
+            let words = format!("No new data for {}", duration(quiet.as_secs()));
+            out.push_str(&pen.line(YELLOW, &cut(&words, width)));
+        }
+        out + &pen.coming(steps)
     }
 
     /// The last line: how the job ended, and after how long.
@@ -226,8 +274,11 @@ impl View {
                 ("✗", RED, format!("Failed: {}", plain(why)))
             }
         };
+        // How much was done, where the job counted it.
+        let count = units(&job["meter"]).filter(|_| status == "succeeded");
+        let count = count.map_or(String::new(), |c| pen.paint(DIM, &format!("  ·  {c}")));
         format!(
-            "\n  {}  {}\n\n",
+            "\n  {}  {}{count}\n\n",
             pen.paint(color, mark),
             pen.paint(BOLD, &words)
         )
@@ -236,6 +287,7 @@ impl View {
 
 struct Pen {
     width: usize,
+    columns: usize,
     color: bool,
 }
 
@@ -277,6 +329,26 @@ impl Pen {
         line
     }
 
+    /// A line under the running step.
+    fn line(&self, color: &str, text: &str) -> String {
+        format!("{:INDENT$}{}\n", "", self.paint(color, text))
+    }
+
+    /// The steps that wait for their turn.
+    fn coming(&self, steps: Option<&Vec<Value>>) -> String {
+        let waiting = steps.into_iter().flatten();
+        waiting
+            .filter(|s| s["state"] == "pending")
+            .map(|s| {
+                let name = s["title"]
+                    .as_str()
+                    .unwrap_or_else(|| label(s["id"].as_str().unwrap_or_default()));
+                let line = format!("○  {}", cut(name, self.width - INDENT));
+                format!("  {}\n", self.paint(DIM, &line))
+            })
+            .collect()
+    }
+
     /// The share of the step, its figure ending at the edge.
     fn bar(&self, percent: u64) -> String {
         let cells = self.width - INDENT - 6;
@@ -308,11 +380,26 @@ fn cut(text: &str, chars: usize) -> String {
     short
 }
 
+/// A path too long for its line loses its middle: where it lies and its name both stay.
+fn cut_path(path: &str, chars: usize) -> String {
+    let path = plain(path);
+    let long = path.chars().count();
+    if long <= chars {
+        return path;
+    }
+    let head = chars / 3;
+    let tail = chars.saturating_sub(head + 1);
+    path.chars()
+        .take(head)
+        .chain(['…'])
+        .chain(path.chars().skip(long - tail))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::time::Duration;
 
     const PLAIN: Terminal = Terminal {
         columns: 120,
@@ -342,7 +429,7 @@ mod tests {
         assert_eq!(
             first,
             format!(
-                "\n  Fetch an account archive\n\n  ●  Copying to this server  alice{}1s\n     {}{}   50%\n     1.0 MiB of 2.0 MiB  ·  1.0 MiB/s  ·  1s left\n",
+                "\n  Fetch an account archive\n\n  ●  Copying to this server  alice{}1s\n     {}{}   50%\n     1.0 MiB of 2.0 MiB  ·  1.0 MiB/s  ·  1s left\n  ○  Copying the home folder\n  ○  Checking the archive\n",
                 " ".repeat(32),
                 "━".repeat(28),
                 "─".repeat(29),
@@ -358,17 +445,26 @@ mod tests {
         );
         let next = view.draw(&home, PLAIN, at(4));
         assert!(
-            next.starts_with("\x1b[3A\r\x1b[J  ✓  Copying to this server"),
+            next.starts_with("\x1b[5A\r\x1b[J  ✓  Copying to this server"),
             "{next}"
         );
         assert!(next.contains("2.0 MiB       4s\n  ●  Copying the home folder  alice"));
-        assert!(next.ends_with("0s\n     512 B\n"), "{next}");
-        let mut done = fetch(["done", "done", "done"], json!({}));
+        assert!(
+            next.ends_with("0s\n     512 B\n  ○  Checking the archive\n"),
+            "{next}"
+        );
+        let mut done = fetch(
+            ["done", "done", "done"],
+            json!({ "done": 12_480, "unit": "files" }),
+        );
         done["status"] = json!("succeeded");
         let last = view.draw(&done, PLAIN, at(75));
         assert!(last.contains("  ✓  Copying the home folder"));
         assert!(!last.contains("Copying to this server"));
-        assert!(last.ends_with("\n\n  ✓  Done in 1m 15s\n\n"), "{last}");
+        assert!(
+            last.ends_with("\n\n  ✓  Done in 1m 15s  ·  12,480 files\n\n"),
+            "{last}"
+        );
     }
 
     #[test]
@@ -408,6 +504,47 @@ mod tests {
                 "{columns}: {out}"
             );
         }
+    }
+
+    #[test]
+    fn the_file_on_its_way_has_its_own_line_and_a_still_copy_is_told() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut view = View::new(Some(start));
+        let states = ["done", "running", "pending"];
+        let account = json!({ "phase": "home", "item": "alice" });
+        view.draw(&fetch(states, account), PLAIN, at(0));
+        let mut job = fetch(
+            states,
+            json!({ "phase": "home", "item": "alice/public_html/img/a.jpg", "bytes": 512,
+                    "rate": 512, "done": 1200, "unit": "files" }),
+        );
+        let out = view.draw(&job, PLAIN, at(2));
+        assert!(
+            out.contains("  ●  Copying the home folder  alice "),
+            "{out}"
+        );
+        assert!(
+            out.ends_with(
+                "     512 B  ·  512 B/s  ·  1,200 files\n     alice/public_html/img/a.jpg\n  ○  Checking the archive\n"
+            ),
+            "{out}"
+        );
+        let out = view.draw(&job, PLAIN, at(14));
+        assert!(
+            out.contains("     512 B  ·  1,200 files\n     alice/public_html/img/a.jpg\n     No new data for 12s\n"),
+            "{out}"
+        );
+        job["cancelRequested"] = json!(true);
+        let out = view.draw(&job, PLAIN, at(15));
+        assert!(
+            out.contains("a.jpg\n     Stopping at the next safe point\n  ○"),
+            "{out}"
+        );
+        assert_eq!(
+            cut_path("alice/public_html/img/a.jpg", 16),
+            "alice…/img/a.jpg"
+        );
     }
 
     #[test]

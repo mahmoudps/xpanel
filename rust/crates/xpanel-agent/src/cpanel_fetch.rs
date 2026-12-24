@@ -918,7 +918,8 @@ async fn copy_archive(
             let part = target_dir.join(format!("{id}.part"));
             let _guard = Removed(part.clone());
             let (bytes, digest) =
-                store_script_output(executor, source, known_hosts, &words, &log, &part).await?;
+                store_script_output(executor, source, known_hosts, user, &words, &log, &part)
+                    .await?;
             std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
             Ok::<_, xpanel_core::XpanelError>((bytes, digest, started))
         }
@@ -1045,6 +1046,7 @@ async fn copy_archive(
     let (mut child, stdout, said) = spawn_stream(
         &ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]),
         false,
+        None,
     )?;
     let copied = tokio::time::timeout(STEP_TIMEOUT, async {
         let stored = store_stream(stdout, &part, bytes, &digest).await;
@@ -1072,7 +1074,8 @@ async fn copy_archive(
     // A second gzip part always names the files the way the account reader expects.
     job_progress::phase("home");
     let argv = export::home_command(method, source, known_hosts, &home, user, changed_since);
-    let (mut child, stdout, said) = spawn_stream(&argv, false)?;
+    let base = argv.last().map(|base| format!("{base}/"));
+    let (mut child, stdout, said) = spawn_stream(&argv, false, base)?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         let added = append_stream(stdout, &part, crate::cpanel_import::room(&part)).await;
         (added, child.wait().await)
@@ -1084,13 +1087,12 @@ async fn copy_archive(
             "copying the account home did not finish in time",
         )
     })?;
+    let said = said.await.unwrap_or_default();
+    job_progress::item(Some(user));
     let added = streamed.0?;
     // tar exits 1 when a file changed while it was read: the copy is still whole.
     if !streamed.1.is_ok_and(|s| s.success() || s.code() == Some(1)) || added == 0 {
-        return Err(fetch_failed(
-            "copying the account home",
-            &said.await.unwrap_or_default(),
-        ));
+        return Err(fetch_failed("copying the account home", &said));
     }
     let (bytes, whole) = read_back(&part).await?;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
@@ -1104,6 +1106,7 @@ async fn store_script_output(
     executor: &LinuxHostExecutor,
     source: &Source,
     known_hosts: &Path,
+    user: &str,
     words: &[&str],
     log: &str,
     part: &Path,
@@ -1116,7 +1119,9 @@ async fn store_script_output(
         .open(part)
         .map_err(io_err)?;
     job_progress::phase("copying");
-    let (mut child, stdout, _) = spawn_stream(&ssh_argv(source, known_hosts, words), true)?;
+    let every = Some(String::new());
+    let (mut child, stdout, said) =
+        spawn_stream(&ssh_argv(source, known_hosts, words), true, every)?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         if let Some(mut input) = child.stdin.take() {
             use tokio::io::AsyncWriteExt as _;
@@ -1134,6 +1139,9 @@ async fn store_script_output(
             "copying the account did not finish in time",
         )
     })?;
+    // The last file is told before the job goes on with the whole archive.
+    let _ = said.await;
+    job_progress::item(Some(user));
     let bytes = streamed.0?;
     if !streamed.1.is_ok_and(|s| s.success()) || bytes == 0 {
         let said = executor
@@ -1189,7 +1197,7 @@ impl ExportFolder {
         let mut argv = ssh_argv(source, known_hosts, &["/bin/sh", "-c", &script]);
         // The connection says nothing for hours: a firewall on the way must not forget it.
         argv.splice(1..1, ["-o", "ServerAliveInterval=30"].map(str::to_owned));
-        let (child, mut stdout, _) = spawn_stream(&argv, true)?;
+        let (child, mut stdout, _) = spawn_stream(&argv, true, None)?;
         let mut ready = [0u8; 6];
         let answered = tokio::time::timeout(
             Duration::from_millis(LIST_TIMEOUT_MS),
@@ -1216,7 +1224,8 @@ type Stream = (
     tokio::task::JoinHandle<String>,
 );
 
-fn spawn_stream(argv: &[String], script: bool) -> Result<Stream> {
+/// With `names`, the lines that begin so are the files it packs: the job tells them as they pass.
+fn spawn_stream(argv: &[String], script: bool, names: Option<String>) -> Result<Stream> {
     LinuxHostExecutor::validate_argv(argv)?;
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
@@ -1239,18 +1248,79 @@ fn spawn_stream(argv: &[String], script: bool) -> Result<Stream> {
             "ssh has no output",
         ));
     };
-    Ok((child, stdout, tokio::spawn(last_words(stderr))))
+    Ok((
+        child,
+        stdout,
+        job_progress::spawn(last_words(stderr, names)),
+    ))
 }
 
-/// The last 300 bytes of `from`, which is read to its end so that the writer never waits.
-async fn last_words(mut from: impl tokio::io::AsyncRead + Unpin) -> String {
-    use tokio::io::AsyncReadExt as _;
-    let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
-    while let Ok(n @ 1..) = from.read(&mut buf).await {
-        kept.extend_from_slice(&buf[..n]);
-        kept.drain(..kept.len().saturating_sub(300));
+/// The last 300 bytes of `from`, which is read to its end so that the writer never waits. A line
+/// that begins with `names` is a file `tar --verbose` packs now: it is counted and shown instead.
+async fn last_words(mut from: impl tokio::io::AsyncRead + Unpin, names: Option<String>) -> String {
+    let (mut kept, mut line, mut buf) = (Vec::new(), Vec::new(), [0u8; 16 * 1024]);
+    let mut files = Files::default();
+    // Thousands of small files pass in a second; the last one stands for them, and a large one
+    // is named while it is still on its way.
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        let n = tokio::select! {
+            read = from.read(&mut buf) => match read {
+                Ok(n @ 1..) => n,
+                _ => break,
+            },
+            _ = tick.tick() => {
+                files.report();
+                continue;
+            }
+        };
+        for part in buf[..n].split_inclusive(|b| *b == b'\n') {
+            // The longest path is 4096 bytes, each of them at most four characters here.
+            if line.len() < 16 * 1024 {
+                line.extend_from_slice(part);
+            }
+            if part.ends_with(b"\n") {
+                let name = names.as_ref().filter(|n| line.starts_with(n.as_bytes()));
+                if name.is_some() {
+                    files.passed(&line);
+                } else {
+                    kept.extend_from_slice(&line);
+                    kept.drain(..kept.len().saturating_sub(300));
+                }
+                line.clear();
+            }
+        }
     }
+    files.report();
+    kept.extend_from_slice(&line);
+    kept.drain(..kept.len().saturating_sub(300));
     String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// The files a stream has named so far; `last` is one not told yet.
+#[derive(Default)]
+struct Files {
+    count: u64,
+    last: Option<String>,
+}
+
+impl Files {
+    fn passed(&mut self, line: &[u8]) {
+        let name = line.strip_suffix(b"\n").unwrap_or(line);
+        // A folder is no file of its own.
+        if !name.is_empty() && !name.ends_with(b"/") {
+            self.count += 1;
+            self.last = Some(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+
+    fn report(&mut self) {
+        if let Some(name) = self.last.take() {
+            let path = crate::cpanel_import::tar_unquote(&name);
+            job_progress::units(self.count, None, "files");
+            job_progress::item(Some(&path.to_string_lossy()));
+        }
+    }
 }
 
 /// The home folder in a `getent passwd` line, when it is a plain absolute path. Its parts go
@@ -1333,6 +1403,41 @@ mod tests {
     const ED: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo";
     const ED_FP: &str = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+
+    #[tokio::test]
+    async fn the_files_of_a_home_reach_the_job_and_tar_s_own_words_the_error() {
+        let dir = std::env::temp_dir().join(format!("xpanel-names-{}", uuid::Uuid::new_v4()));
+        let db: std::sync::Arc<dyn crate::ports::AgentDbPort> = std::sync::Arc::new(
+            crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &dir),
+        );
+        let spec = job_progress::JobSpec {
+            kind: "restore.cpanel-import.fetch",
+            account_id: None,
+            actor: "root".to_owned(),
+            summary: "Fetch an account archive".to_owned(),
+            steps: FETCH_STEPS,
+            cancellable: false,
+        };
+        let heard = async {
+            let lines = "alice/\nalice/a.txt\ntar: alice/b: Permission denied\n\
+                         alice/public_html/\\330\\265 1.jpg\nalice/public_html/\ntar: failed";
+            let said = job_progress::spawn(last_words(lines.as_bytes(), Some("alice/".to_owned())));
+            Ok(json!(said.await.unwrap()))
+        };
+        let said = job_progress::TrackedJobs::new(db.clone())
+            .run(spec, heard)
+            .await
+            .unwrap();
+        assert_eq!(said, "tar: alice/b: Permission denied\ntar: failed");
+        let jobs = db.list_durable_jobs(None, None, 1).await.unwrap();
+        let meter = &jobs[0].detail["meter"];
+        assert_eq!(meter["item"], "alice/public_html/ص 1.jpg");
+        assert_eq!(
+            (&meter["done"], &meter["unit"]),
+            (&json!(2), &json!("files"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn only_a_plain_home_path_reaches_the_remote_command() {

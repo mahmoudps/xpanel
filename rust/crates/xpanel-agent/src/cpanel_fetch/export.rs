@@ -276,7 +276,7 @@ umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 panel=$1 account=$2 dir=$3 since=$4
 export TMPDIR=$dir
-exec 3>&1 >"$dir/log" 2>&1
+exec 3>&1 4>&2 >"$dir/log" 2>&1
 fail() { echo "$*" >&2; exit 1; }
 # A name the panel's records give becomes one path segment, a database name also a file name.
 plain() { case $1 in ''|.*|-*|*/*|*[[:space:][:cntrl:]]*) fail "the panel records hold the name $1" ;; esac; }
@@ -516,7 +516,8 @@ status=0
 # GNU tar refuses a `--directory` that no member follows: the settings part alone has none.
 root=()
 [ "${#members[@]}" -eq 0 ] || root=(--directory=/ "${members[@]}")
-tar --create --gzip --one-file-system --numeric-owner "${options[@]}" "--directory=$s" . \
+# The names of the members go to the caller, what tar has to say stays in the log.
+tar --create --gzip --verbose --index-file=>(cat >&4) --one-file-system --numeric-owner "${options[@]}" "--directory=$s" . \
     "${root[@]}" >&3 || status=$?
 [ "$status" -le 1 ] || fail "the archive was not written"
 }
@@ -547,6 +548,7 @@ pub(super) fn home_command(
         TAR,
         "--create",
         "--gzip",
+        "--verbose",
         "--one-file-system",
         "--numeric-owner",
     ]);
@@ -797,7 +799,7 @@ mod tests {
         // The whole account without a second, only what changed with one; dumps are made anew
         // either way, and nothing reaches the output before the one tar.
         assert!(PANEL_STREAM.contains(r#"*) options+=("--newer-mtime=@$since") ;;"#));
-        assert!(PANEL_STREAM.contains(r#"exec 3>&1 >"$dir/log" 2>&1"#));
+        assert!(PANEL_STREAM.contains(r#"exec 3>&1 4>&2 >"$dir/log" 2>&1"#));
         assert_eq!(PANEL_STREAM.matches(">&3").count(), 1);
         assert!(PANEL_STREAM.trim_end().ends_with(r#"main "$@" </dev/null"#));
     }

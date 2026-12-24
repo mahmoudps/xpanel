@@ -300,9 +300,22 @@ fn percent(job: &Value) -> Option<u64> {
 fn units(meter: &Value) -> Option<String> {
     let (done, unit) = (meter["done"].as_u64()?, meter["unit"].as_str()?);
     Some(match meter["total"].as_u64() {
-        Some(total) => format!("{done} of {total} {unit}"),
-        None => format!("{done} {unit}"),
+        Some(total) => format!("{} of {} {unit}", grouped(done), grouped(total)),
+        None => format!("{} {unit}", grouped(done)),
     })
+}
+
+/// `12,480`
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The bytes of the phase, their rate and the time left, as far as they are measured.

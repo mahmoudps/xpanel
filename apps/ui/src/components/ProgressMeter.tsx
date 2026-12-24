@@ -115,7 +115,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
     setSpoken(announcement)
   }, [announcement])
 
-  const facts: { key: string; label: string; value: ReactNode }[] = []
+  const facts: { key: string; label: string; value: ReactNode; wide?: boolean }[] = []
   if (meter?.unit && meter.done !== undefined) {
     facts.push({
       key: 'count',
@@ -123,7 +123,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
       value: meter.total !== undefined ? t('progress.of', { done: meter.done, total: meter.total }) : meter.done,
     })
   }
-  if (meter?.item) facts.push({ key: 'item', label: t('progress.item'), value: <Bdi className="wrap-anywhere">{meter.item}</Bdi> })
+  const countFacts = facts.length
   if (meter?.bytes !== undefined) {
     const done = formatBytes(meter.bytes, locale)
     facts.push({
@@ -136,6 +136,11 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
   if (elapsed !== undefined) facts.push({ key: 'elapsed', label: t('progress.elapsed'), value: formatDuration(elapsed, locale) })
   if (running && meter?.etaSeconds !== undefined) {
     facts.push({ key: 'eta', label: t('progress.eta'), value: formatDuration(meter.etaSeconds, locale) })
+  }
+  if (meter?.item) {
+    // A path changes with every file: a row of its own keeps the figures in their places.
+    const wide = meter.item.includes('/')
+    facts.splice(wide ? facts.length : countFacts, 0, { key: 'item', label: t('progress.item'), value: <Bdi className="wrap-anywhere">{meter.item}</Bdi>, wide })
   }
   const steps = meter?.steps ?? []
 
@@ -161,7 +166,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
       {facts.length > 0 && (
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
           {facts.map(fact => (
-            <div key={fact.key} className="grid min-w-0 content-start gap-2">
+            <div key={fact.key} className={`grid min-w-0 content-start gap-2${fact.wide ? ' col-span-full' : ''}`}>
               <dt className="text-[12px] leading-(--ds-lh-12) text-text-2">{fact.label}</dt>
               <dd className="text-[13px] leading-(--ds-lh-13) font-medium tabular-nums text-text min-w-0">{fact.value}</dd>
             </div>
