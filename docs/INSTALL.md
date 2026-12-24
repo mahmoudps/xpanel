@@ -224,7 +224,7 @@ Before selecting an existing release directory the installer verifies its comple
 
 An install that ends with status 4 is complete and running, and only its certificate is missing: the installer prints the reason and the `xpanel-ctl tls apply` command that asks for it again.
 
-If the run stops after the release was prepared, resume it with `--resume-prepared` and the same release inputs instead of `--new-install`.
+If the run stops, correct the cause it names and run the same command again. The repeated run keeps the credentials and certificates of the stopped one. It takes over the DNS files that run left: the package's own as they came, or the installer's without a zone. Any other DNS configuration is kept and stops the install ("An existing DNS configuration requires a reviewed backend migration"). `--resume-prepared` replaces `--new-install` only where a kernel package was prepared from a snapshot.
 
 ## 6. First start
 

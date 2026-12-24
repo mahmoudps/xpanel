@@ -192,3 +192,37 @@ test('the SELinux rules name the runtime folder as the policy of the system does
   // No rule goes round the step.
   assert.doesNotMatch(source, /semanage fcontext .*["']\/(?:var\/)?run\//)
 })
+
+test('a repeated install takes over the DNS files its stopped run left, and nobody else\'s', { skip: process.platform !== 'linux' }, () => {
+  const steps = ['render_empty_named_catalog', 'package_file_untouched', 'stopped_install_dns'].map((name) => source.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm'))?.[0])
+  steps.push(source.match(/^own_pdns_config\(\) \{.*\}\n/m)?.[0])
+  assert.ok(steps.every(Boolean), 'a DNS step is missing from install.sh')
+  const root = mkdtempSync(join(tmpdir(), 'xpanel-stopped-dns-'))
+  try {
+    const own = "echo '# Managed by xPanel fresh BIND installation v1.' > pdns.conf"
+    const accepts = (change, family = 'debian') => spawnSync('bash', ['-c', `set -euo pipefail
+rm -rf ${root}/*; mkdir -p ${root}/var/lib/xpanel ${root}/etc/powerdns/pdns.d ${root}/etc/powerdns/xpanel.d; cd ${root}/etc/powerdns
+OS_FAMILY=${family}
+echo vendor | tee pdns.conf > pdns.d/bind.conf
+dpkg-query() { case "$*" in -S*pdns.conf) echo "pdns-server: x" ;; -S*bind.conf) echo "pdns-backend-bind:amd64: x" ;; -W*) for f in pdns.conf pdns.d/bind.conf; do echo " ${root}/etc/powerdns/$f $(echo vendor | md5sum | cut -d' ' -f1)"; done ;; *) return 1 ;; esac; }
+rpm() { [[ "\${*: -1}" == */pdns.conf ]] || return 1; case "$*" in *ALGO*) echo -n 8 ;; *) echo "\${*: -1} $(echo vendor | sha256sum | cut -d' ' -f1)" ;; esac; }
+${steps.join('\n').replaceAll(/(?<=\s)\/(etc|var)\//g, `${root}/$1/`)}
+${change}
+stopped_install_dns`]).status === 0
+    // Stopped after the packages, between the two files, and after both; a backup of an earlier step is not read.
+    assert.ok(accepts(''))
+    assert.ok(accepts('rm -r pdns.d', 'rhel'))
+    assert.ok(accepts(`cp pdns.conf pdns.conf.bak.1; ${own}`))
+    assert.ok(accepts(`${own}; render_empty_named_catalog > named.conf.xpanel-zones`))
+    // No earlier run, an edited or added file, a link, or a catalog with a zone: someone's DNS.
+    assert.ok(!accepts(`rmdir ${root}/var/lib/xpanel`))
+    assert.ok(!accepts('echo launch=gmysql >> pdns.conf'))
+    assert.ok(!accepts('rm -r pdns.d; echo launch=gmysql >> pdns.conf', 'rhel'))
+    assert.ok(!accepts('echo launch=gmysql > pdns.d/mysql.conf'))
+    assert.ok(!accepts(`${own}; echo allow-axfr-ips=192.0.2.1 > xpanel.d/peers.conf`))
+    assert.ok(!accepts('mv pdns.conf ../mine; ln -s ../mine pdns.conf'))
+    assert.ok(!accepts(`${own}; { render_empty_named_catalog; echo 'zone "example.test" { type master; };'; } > named.conf.xpanel-zones`))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
