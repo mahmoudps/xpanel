@@ -1078,17 +1078,24 @@ selinux_http_port() {
     || die "SELinux refused to label TCP port $1 for the management ingress."
 }
 
+# The runtime folder's name in the SELinux policy: Enterprise Linux 9 aliases /run to /var/run, 10 the other way round,
+# and semanage refuses a rule under the aliased name.
+selinux_runtime_root() {
+  if grep -qE '^/var/run[[:space:]]+/run[[:space:]]*$' "$1"; then echo /run; else echo /var/run; fi
+}
+
 configure_selinux() {
-  local port runtime_dir
+  local port runtime_dir runtime_root
   for port in 2078 2080 2083 2087 2096; do selinux_http_port "$port"; done
   setsebool -P httpd_can_network_connect 1 || die "SELinux refused httpd_can_network_connect."
   semanage fcontext -a -t httpd_log_t '/var/log/xpanel(/.*)?' 2> /dev/null \
     || semanage fcontext -m -t httpd_log_t '/var/log/xpanel(/.*)?' || die "SELinux refused the xPanel log context."
   restorecon -R /var/log/xpanel
   bash "$INSTALL_SOURCE_ROOT/scripts/selinux-account-homes.sh" || die "SELinux refused the account home policy."
+  runtime_root="$(selinux_runtime_root /etc/selinux/targeted/contexts/files/file_contexts.subs_dist)"
   for runtime_dir in xpanel-account-probe xpanel-webdisk xpanel-webdiskd xpanel-webdisk-state xpanel-caldav xpanel-app-proxy xpanel-apps xpanel-fpm; do
-    semanage fcontext -a -t httpd_var_run_t "/var/run/${runtime_dir}(/.*)?" 2> /dev/null \
-      || semanage fcontext -m -t httpd_var_run_t "/var/run/${runtime_dir}(/.*)?" || die "SELinux refused the ${runtime_dir} context."
+    semanage fcontext -a -t httpd_var_run_t "${runtime_root}/${runtime_dir}(/.*)?" 2> /dev/null \
+      || semanage fcontext -m -t httpd_var_run_t "${runtime_root}/${runtime_dir}(/.*)?" || die "SELinux refused the ${runtime_dir} context."
   done
   # The agent's own file lists the accounts' folders too: a repeated install keeps it.
   [[ -e /etc/tmpfiles.d/xpanel-account-probe.conf ]] \

@@ -182,3 +182,13 @@ test('the DNS address check accepts an address the server holds, however much ip
   assert.equal(check('192.0.2.1'), 1)
   assert.equal(check('192.0.2.100'), 1)
 })
+
+test('the SELinux rules name the runtime folder as the policy of the system does', { skip: process.platform !== 'linux' }, () => {
+  const step = source.match(/^selinux_runtime_root\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(step, 'selinux_runtime_root is missing from install.sh')
+  const root = (aliases) => spawnSync('bash', ['-c', `set -euo pipefail\n${step}\nselinux_runtime_root <(printf '${aliases}')`], { encoding: 'utf8' }).stdout.trim()
+  assert.equal(root('# aliases\\n/run /var/run\\n/run/lock /var/lock\\n'), '/var/run')
+  assert.equal(root('# aliases\\n/var/run /run\\n/var/lock /run/lock\\n'), '/run')
+  // No rule goes round the step.
+  assert.doesNotMatch(source, /semanage fcontext .*["']\/(?:var\/)?run\//)
+})
