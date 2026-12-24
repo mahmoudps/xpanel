@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.1.271",
+    "notes": [
+      "On servers with SELinux (AlmaLinux, Rocky, CentOS Stream) a site whose folder is outside public_html opens. Until now addon domains and subdomains with a folder of their own answered 403 there. Sites that have the fault are repaired by the first saved change after the update, or at once by xwhmapi config apply.",
+      "Moving accounts between two xPanel servers by command: node allow and transfer create take the plain name of the linked server, and transfer start reports the finished state. The guide now has the steps before linking and the answers to a conflict."
+    ]
+  },
+  {
     "version": "0.1.270",
     "notes": [
       "A site without a certificate answers HTTPS with the server's own certificate, which browsers warn about, until AutoSSL issues one. Until now HTTPS gave a page with status 404 there. A server set to refuse HTTPS for unknown names still refuses it.",
