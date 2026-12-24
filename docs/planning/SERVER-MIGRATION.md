@@ -1870,8 +1870,12 @@ sites answered as before with the same certificates. How long the site asked eac
 - **Mail filters.** These rounds ran before filters were read: the mail store stayed because it held a mailbox's Sieve
   script. Filters now arrive as Email Filters rules, and the store goes in the cleanup once the last verification
   shows every filter of its mailboxes carried; with one that is not, it stays, with the reason.
-- **Redirects to HTTPS on Plesk.** Nine sites without a certificate of their own lose the redirect. It is expected to
-  return once a certificate is issued, which a lab name does not get.
+- **HTTPS without a certificate.** Twelve of 16 Plesk names had none of their own and answered HTTPS with status 404
+  after the conversion; nine of them also lost the redirect to HTTPS. Such a name now answers HTTPS with the server's
+  own certificate, and AutoSSL starts once the checks have passed instead of up to twelve hours later. On 2026-12-24 a
+  Plesk server was converted again with a lab build: all 16 names gave the HTTPS status they had before, and AutoSSL
+  started two seconds after the checks. Each of the nine then got a self-signed certificate: eight redirected again, and
+  the suspended one shows its page over HTTP. A lab name gets no public certificate, so no issue by AutoSSL was seen.
 - **Kernel.** One the quota step installs stays after a rollback.
 
 The panel's certificate, the last step of the cutover, was tested against a stand-in only: a lab name gets no public
@@ -1879,8 +1883,8 @@ certificate.
 
 Not covered there: the portals from outside (a lab name gets no public certificate, so they were asked on the
 loopback address), a server that had disk quotas on before, and a server with real traffic. A hosted name without a
-certificate answered HTTPS with HestiaCP's redirect to HTTP; it now gets xPanel's default page with status 404, which
-the plan names (`https-without-certificate`).
+certificate answered HTTPS with HestiaCP's redirect to HTTP; it now reaches its site with the server's own
+certificate, which the plan names (`https-without-certificate`).
 
 The `state <user>` step (18.4.2) ran for the ten accounts of these rounds, their certificates included. Open: a
 database user with a hash that is neither native nor `ed25519` gets a new password, so its site's settings need the
