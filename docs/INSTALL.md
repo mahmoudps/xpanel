@@ -56,7 +56,7 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 
 | Requirement | Detail |
 |---|---|
-| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the qualification profiles. On 2026-12-24 the public release 0.1.266 was installed on a clean lab guest of each with MariaDB, mail, DNS and FTP, then updated to 0.1.267 while every one of these services kept answering. This includes mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13. Mail to and from other hosts was not part of these trials. The installer also accepts Enterprise Linux 10, which is not a qualification profile yet: releases up to 0.1.267 stop there at the SELinux step with "SELinux refused the xpanel-account-probe context". Release 0.1.268 corrects that step; with its installer the same install and update passed on AlmaLinux 10.3 and Rocky Linux 10.3 on 2026-12-24. |
+| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux 9 or 10, Rocky Linux 9 or 10, or CentOS Stream 9 or 10. These are the qualification profiles. On 2026-12-24 the public release 0.1.266 was installed on a clean lab guest of each system except the three of version 10 with MariaDB, mail, DNS and FTP, then updated to 0.1.267 while every one of these services kept answering. This includes mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13. Mail to and from other hosts was not part of these trials. AlmaLinux 10, Rocky Linux 10 and CentOS Stream 10 joined them the same day: the public release 0.1.268 installed on a clean lab guest of each with the same services and SELinux enforcing, ran a site on every PHP version from 7.4 to 8.6 across them, and kept every service after a restart. On CentOS Stream 10, a 0.1.267 installed with the installer of 0.1.268 was updated to 0.1.268 while every service kept answering. Install 0.1.268 or later on version 10: earlier releases stop there with "SELinux refused the xpanel-account-probe context". |
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel keeps its panel: install xPanel on another one and transfer the accounts from xWHM → Transfers. Converting a server in place is planned only in this release ([CONVERT.md](CONVERT.md)). |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
@@ -86,7 +86,7 @@ The versions a server can install are the ones its PHP package source builds, re
 | Ubuntu 22.04 and 24.04 | `ppa:ondrej/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 | Ubuntu 26.04 | Ubuntu's own archive | 8.5 only |
 | Debian 12 and 13 | `packages.sury.org/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
-| Enterprise Linux 9 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
+| Enterprise Linux 9 and 10 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
 
 - **Software, PHP** offers exactly that list for the server it runs on. Asking for another version is refused with the
   range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
@@ -102,7 +102,6 @@ The versions a server can install are the ones its PHP package source builds, re
   no PHP in that range, so phpMyAdmin has no PHP to run on there.
 - On Ubuntu 26.04 the default `--php` is 8.5, its only version. The installer refuses any other version there
   ("PHP 8.3 is not built for this system: it has only its own PHP 8.5").
-- Enterprise Linux 10 uses the same Remi rule; its package list was not read on that date.
 
 The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
 
