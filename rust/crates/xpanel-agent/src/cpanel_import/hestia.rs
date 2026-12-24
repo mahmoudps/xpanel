@@ -1085,7 +1085,7 @@ mod tests {
         let files = |home: &std::collections::BTreeMap<String, Vec<u8>>| -> Vec<(String, Vec<u8>)> {
             let kept = home.iter().filter(|(path, _)| {
                 !matches!(
-                    path.as_str(),
+                    path.trim_end_matches('/'),
                     "web" | "web/bob.example" | "mail" | "mail/bob.example"
                 ) && !path.starts_with("mail/bob.example/info")
                     || path.ends_with("/cur/1")

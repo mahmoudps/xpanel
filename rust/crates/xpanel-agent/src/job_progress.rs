@@ -96,6 +96,15 @@ pub fn units(done: u64, total: Option<u64>, unit: &str) {
     with_tracker(|t, now| t.units(done, total, unit, now));
 }
 
+/// The file the current job works on now, the `done`th of `total`. Thousands may pass in a second:
+/// what is saved is the last one.
+pub fn file(done: u64, total: Option<u64>, path: &str) {
+    with_tracker(|t, now| {
+        t.units(done, total, "files", now);
+        t.item(Some(path), now);
+    });
+}
+
 /// Bytes the current phase has moved, of `total` when it is known.
 pub fn bytes(done: u64, total: Option<u64>) {
     with_tracker(|t, now| t.bytes(done, total, now));
@@ -153,9 +162,50 @@ where
 }
 
 /// Runs `work` while reporting the size of the file at `path` as the bytes of the current phase:
-/// what a child process (tar, a dump) has written so far. The link itself is read, never what
-/// it points to, because the file may lie in an account's home.
+/// what a child process (tar, a dump) has written so far.
 pub async fn watch_size<F: Future>(path: &Path, total: Option<u64>, work: F) -> F::Output {
+    watch_bytes(|| file_size(path), total, work).await
+}
+
+/// The size of the file at `path`. A link itself is read, never what it points to, because the
+/// file may lie in an account's home.
+pub fn file_size(path: &Path) -> Option<u64> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    meta.is_file().then_some(meta.len())
+}
+
+/// How far a running `cat` has read the file at `path`; nothing while none reads it.
+pub fn read_by_cat(path: &Path) -> Option<u64> {
+    let path = std::fs::canonicalize(path).ok()?;
+    for process in std::fs::read_dir("/proc").ok()?.flatten() {
+        let process = process.path();
+        if std::fs::read(process.join("comm")).is_ok_and(|name| name == b"cat\n")
+            && let Ok(files) = std::fs::read_dir(process.join("fd"))
+        {
+            for file in files.flatten() {
+                if std::fs::read_link(file.path()).is_ok_and(|open| open == path) {
+                    let info = process.join("fdinfo").join(file.file_name());
+                    let info = std::fs::read_to_string(info).ok()?;
+                    return info
+                        .strip_prefix("pos:")?
+                        .lines()
+                        .next()?
+                        .trim()
+                        .parse()
+                        .ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Runs `work` while reporting what `written` measures as the bytes of the current phase.
+pub async fn watch_bytes<F: Future>(
+    written: impl Fn() -> Option<u64>,
+    total: Option<u64>,
+    work: F,
+) -> F::Output {
     if CURRENT.try_with(|_| ()).is_err() {
         return work.await;
     }
@@ -166,10 +216,8 @@ pub async fn watch_size<F: Future>(path: &Path, total: Option<u64>, work: F) -> 
         tokio::select! {
             out = &mut work => return out,
             _ = tick.tick() => {
-                if let Ok(meta) = std::fs::symlink_metadata(path)
-                    && meta.is_file()
-                {
-                    bytes(meta.len(), total);
+                if let Some(done) = written() {
+                    bytes(done, total);
                 }
             }
         }
@@ -440,6 +488,31 @@ mod tests {
         let db: Arc<dyn AgentDbPort> =
             Arc::new(LocalAgentDb::new(std::path::Path::new(":memory:"), &dir));
         (dir, db)
+    }
+
+    #[test]
+    fn the_place_a_cat_has_reached_in_a_file_is_read() {
+        let path = std::env::temp_dir().join(format!("xpanel-cat-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, vec![b'x'; 4 << 20]).unwrap();
+        assert_eq!(read_by_cat(&path), None);
+        // Nobody empties the pipe, so cat stops on its way.
+        let mut cat = std::process::Command::new("cat")
+            .arg(&path)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut read = None;
+        for _ in 0..100 {
+            read = read_by_cat(&path).filter(|read| *read > 0);
+            if read.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        cat.kill().unwrap();
+        cat.wait().unwrap();
+        assert!(read.is_some_and(|read| read < 4 << 20), "{read:?}");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

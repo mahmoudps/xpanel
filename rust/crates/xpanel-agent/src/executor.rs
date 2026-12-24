@@ -46,6 +46,14 @@ pub struct CommandResult {
     pub stderr: String,
 }
 
+/// The error of a command that had to succeed.
+pub(crate) fn command_failed(out: &CommandResult) -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::ConfigTestFailed,
+        format!("command failed ({}): {}", out.code, out.stderr.trim()),
+    )
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSliceMetrics {
@@ -1285,10 +1293,7 @@ impl LinuxHostExecutor {
             HostAction::Exec { argv, run_as_user } => {
                 let res = self.run_command_as(argv, run_as_user.as_deref()).await?;
                 if !res.ok {
-                    return Err(xpanel_err(
-                        ErrorCode::ConfigTestFailed,
-                        format!("command failed ({}): {}", res.code, res.stderr.trim()),
-                    ));
+                    return Err(command_failed(&res));
                 }
                 Ok(())
             }

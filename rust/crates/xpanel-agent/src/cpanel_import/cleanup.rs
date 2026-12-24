@@ -258,7 +258,7 @@ impl Sink {
             h.set_mtime(0);
             h.set_entry_type(EntryType::Directory);
             self.home
-                .append_data(&mut h, &name, std::io::empty())
+                .append_data(&mut h, format!("{name}/"), std::io::empty())
                 .map_err(io_err)?;
             self.trash = Some(name);
         }

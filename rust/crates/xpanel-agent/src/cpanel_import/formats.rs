@@ -416,6 +416,9 @@ impl<'k> Walk<'k> {
             let Some(path) = clean_path(&raw)? else {
                 continue;
             };
+            if kind == Kind::File {
+                crate::job_progress::item(Some(&path));
+            }
             let header = entry.header();
             let link = matches!(kind, Kind::Symlink | Kind::Hardlink).then(|| {
                 entry

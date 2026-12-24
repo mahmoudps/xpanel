@@ -879,10 +879,7 @@ pub async fn create_account_backup(
                 if content.local.is_none() && filled(&plain, room) {
                     return Err(no_archive_room());
                 }
-                return Err(xpanel_err(
-                    ErrorCode::ConfigTestFailed,
-                    format!("command failed ({}): {}", made.code, made.stderr.trim()),
-                ));
+                return Err(crate::executor::command_failed(&made));
             }
         }
         let made = match &steps.compress {

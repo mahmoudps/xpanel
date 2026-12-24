@@ -9,7 +9,7 @@
       "The import of a cPanel account names what it cannot bring: encoded PHP files that need ionCube, Node, Ruby and Python applications, and Apache settings the old server's administrator made for the account.",
       "Fetching an account over SSH can be stopped with `xwhmapi job stop`, and nothing of the export stays on the old server.",
       "`xwhmapi` has a command for everyday work on PHP, accounts, plans, resellers, domains, databases, mailboxes, backups, imports, certificates, addresses and the firewall. It takes names instead of ids; `xwhmapi --help` lists the commands.",
-      "A long job followed with `xwhmapi` or `xuapi` shows a list on a terminal: each finished step with its size and time, the running step with a bar, its speed, the time left and the path of the file on its way, and the steps still to come. It says when a copy stands still or a stop was asked, and the panel shows the same path.",
+      "A long job followed with `xwhmapi` or `xuapi` shows a list on a terminal: each finished step with its size and time, the running step with a bar, its speed, the time left and the path of the file on its way, and the steps still to come. An import shows the same while it unpacks, writes and checks the files and loads the databases. It says when a copy stands still or a stop was asked, and the panel shows the same path.",
       "A new server without a shared IPv4 address, or whose root user still has the first password, says so before a move instead of failing in the middle of it."
     ]
   },

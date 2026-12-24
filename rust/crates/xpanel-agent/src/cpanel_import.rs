@@ -23,7 +23,7 @@ use xpanel_os::service_password;
 use xpanel_os::validate as v;
 
 use crate::error::xpanel_err;
-use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::executor::{HostAction, LinuxHostExecutor, command_failed};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
 pub mod check;
@@ -1727,7 +1727,12 @@ fn store_entry(
     match e.kind {
         Kind::Dir => {
             h.set_entry_type(EntryType::Directory);
-            w.append_data(&mut h, rel, std::io::empty())
+            // As tar itself writes it: its messages then tell a folder from a file.
+            w.append_data(
+                &mut h,
+                names::on_disk(&format!("{dest}/")),
+                std::io::empty(),
+            )
         }
         Kind::Symlink | Kind::Hardlink => {
             let target = link.unwrap_or_default();
@@ -2352,6 +2357,9 @@ fn walk(
             s.top = top;
             s.source_user = user;
             s.format = format;
+        }
+        if kind == Kind::File {
+            crate::job_progress::item(Some(&path));
         }
         let top = s.top.clone();
         if path != top && !path.starts_with(&format!("{top}/")) {
@@ -4550,6 +4558,27 @@ struct RestoreRequest {
     inbox: Option<inbox::Inbox>,
 }
 
+/// The files tar has written so far, by the names it prints as it starts each one.
+#[derive(Default)]
+struct Written {
+    files: u64,
+    /// The bytes of the files before the one at `path`, which may still grow.
+    before: u64,
+    path: PathBuf,
+}
+
+impl Written {
+    fn next(&mut self, path: PathBuf) {
+        self.before = self.bytes();
+        self.files += 1;
+        self.path = path;
+    }
+
+    fn bytes(&self) -> u64 {
+        self.before + crate::job_progress::file_size(&self.path).unwrap_or_default()
+    }
+}
+
 fn verify_restore_account(account_id: &str, other_id: Option<&str>) -> Result<()> {
     if account_id.is_empty() || other_id != Some(account_id) {
         return Err(xpanel_err(
@@ -4840,7 +4869,7 @@ async fn stage_restore(
         (archive.to_path_buf(), user.to_owned(), home_tar.clone());
     let selection = req.cleanup.clone();
     let inbox = req.inbox.clone();
-    let (read, trash) = tokio::task::spawn_blocking(move || {
+    let (read, trash) = crate::job_progress::blocking(move || {
         let out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -4915,18 +4944,15 @@ async fn restore_in(
     let acc = &account.account;
     let user = acc.username.clone();
     crate::job_progress::phase("unpack");
+    crate::job_progress::item(Some(&user));
     let packed = std::fs::metadata(archive)
         .map_err(|e| before_restore(io_err(e)))?
         .len();
     needs_room(Path::new(IMPORT_STAGING_DIR), packed).map_err(before_restore)?;
-    // The bytes are the home's tarball as the reader writes it into the staging folder.
-    let (read, trash) = crate::job_progress::watch_size(
-        &stage.join("home.tar.gz"),
-        None,
-        stage_restore(executor, archive, stage, &user, req),
-    )
-    .await
-    .map_err(before_restore)?;
+    // The bytes are those of the archive, as its reader takes them.
+    let (read, trash) = stage_restore(executor, archive, stage, &user, req)
+        .await
+        .map_err(before_restore)?;
     // Staging can take time. Recheck the username immediately before extraction
     // so a replacement account cannot inherit the original account's archive.
     let current = store
@@ -4938,23 +4964,52 @@ async fn restore_in(
     needs_room(Path::new(&acc.home), unpacked).map_err(before_restore)?;
     let home_s = stage.join("home.tar.gz").to_string_lossy().into_owned();
     crate::job_progress::phase("files");
-    run(
-        executor,
-        vec![
-            "/usr/bin/tar".into(),
-            "--extract".into(),
-            "--gzip".into(),
-            format!("--file={home_s}"),
-            format!("--directory={}", acc.home),
-            "--no-same-owner".into(),
-            "--no-overwrite-dir".into(),
-            "--preserve-permissions".into(),
-        ],
-        Some(&user),
+    crate::job_progress::item(Some(&user));
+    // A file of the home as tar names it, where it lies on this server.
+    let placed = |name: &str| {
+        let name = name.strip_prefix("./").unwrap_or(name);
+        Path::new(&acc.home).join(tar_unquote(name))
+    };
+    let written = Mutex::new(Written::default());
+    let argv = owned(&[
+        "/usr/bin/tar",
+        "--extract",
+        "--gzip",
+        "--verbose",
+        &format!("--file={home_s}"),
+        &format!("--directory={}", acc.home),
+        "--no-same-owner",
+        "--no-overwrite-dir",
+        "--preserve-permissions",
+    ]);
+    let mut named = |name: &str| {
+        if !name.ends_with('/') {
+            let mut written = written.lock().expect("restored files");
+            written.next(placed(name));
+            let path = written.path.to_string_lossy();
+            crate::job_progress::file(written.files, None, &path);
+        }
+    };
+    let extracted = crate::job_progress::watch_bytes(
+        || {
+            Some(
+                written
+                    .lock()
+                    .expect("restored files")
+                    .bytes()
+                    .min(unpacked),
+            )
+        },
+        Some(unpacked),
+        executor.run_command_lines_as(&argv, Some(&user), &mut named),
     )
     .await?;
+    if !extracted.ok {
+        return Err(command_failed(&extracted));
+    }
     // tar names every file whose owner is not the archive's, which is every file here.
     crate::job_progress::phase("verify");
+    crate::job_progress::item(Some(&user));
     let (mut problems, mut modes) = (Vec::new(), Vec::new());
     let compared = executor
         .run_command_lines_as(
@@ -4962,11 +5017,16 @@ async fn restore_in(
                 "/usr/bin/tar",
                 "--compare",
                 "--gzip",
+                "--verbose",
                 &format!("--file={home_s}"),
                 &format!("--directory={}", acc.home),
             ]),
             Some(&user),
             &mut |line| {
+                // tar names each file before it reads it, then what differs of it.
+                if !line.ends_with('/') && !line.ends_with(" differs") {
+                    crate::job_progress::item(Some(&placed(line).to_string_lossy()));
+                }
                 if problems.len() < 20 {
                     problems.extend(tar_compare_problems(line));
                 }
@@ -4978,6 +5038,7 @@ async fn restore_in(
             },
         )
         .await?;
+    crate::job_progress::item(Some(&user));
     if let Some(reason) = tar_compare_refusal(&compared, Path::new(&acc.home)) {
         return Err(xpanel_err(
             ErrorCode::ConfigTestFailed,
@@ -5005,10 +5066,15 @@ async fn restore_in(
     let mut loaded = Vec::new();
     crate::job_progress::phase("databases");
     let count = req.databases.len() as u64;
+    let dump_of = |source: &str| stage.join("sql").join(format!("{source}.sql"));
+    let size_of = |dump: &Path| crate::job_progress::file_size(dump).unwrap_or_default();
+    let dumps = req.databases.iter().map(|(source, _)| dump_of(source));
+    let all = Some(dumps.map(|dump| size_of(&dump)).sum());
+    let mut before = 0;
     for (done, (source, target)) in req.databases.iter().enumerate() {
         crate::job_progress::units(done as u64, Some(count), "databases");
         crate::job_progress::item(Some(target));
-        let dump = stage.join("sql").join(format!("{source}.sql"));
+        let dump = dump_of(source);
         if !dump.is_file() {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -5020,8 +5086,13 @@ async fn restore_in(
             "--".to_owned(),
             dump.to_string_lossy().into_owned(),
         ];
-        crate::mariadb_ops::load_into_database(executor, account, databases, target, &reader, None)
-            .await?;
+        let load = crate::mariadb_ops::load_into_database(
+            executor, account, databases, target, &reader, None,
+        );
+        let read = || crate::job_progress::read_by_cat(&dump).map(|read| before + read);
+        crate::job_progress::watch_bytes(read, all, load).await?;
+        before += size_of(&dump);
+        crate::job_progress::bytes(before, all);
         checks.push(proof::database(executor, &dump, target).await?);
         loaded.push(json!({ "name": target }));
     }
@@ -5128,6 +5199,26 @@ mod tests {
         assert_eq!(meter["bytes"], 600 * 1024);
         assert_eq!(meter["bytesTotal"], 600 * 1024);
         assert_eq!(meter["steps"][0]["state"], "done");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn written_bytes_hold_the_files_before_and_the_one_that_still_grows() {
+        let dir = std::env::temp_dir().join(format!("xpanel-written-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut written = Written::default();
+        assert_eq!(written.bytes(), 0);
+        std::fs::write(dir.join("a"), [0; 10]).unwrap();
+        written.next(dir.join("a"));
+        std::os::unix::fs::symlink("a", dir.join("link")).unwrap();
+        written.next(dir.join("link"));
+        assert_eq!(written.bytes(), 10);
+        written.next(dir.join("b"));
+        for size in [3, 7] {
+            std::fs::write(dir.join("b"), vec![0; size]).unwrap();
+            assert_eq!(written.bytes(), 10 + size as u64);
+        }
+        assert_eq!(written.files, 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6195,7 +6286,10 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         let mut home = BTreeMap::new();
         for entry in tar.entries().unwrap() {
             let mut entry = entry.unwrap();
-            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+            let folder = entry.header().entry_type() == EntryType::Directory;
+            assert_eq!(folder, name.ends_with('/'), "{name}");
+            let name = name.trim_end_matches('/').to_owned();
             let mut bytes = vec![];
             entry.read_to_end(&mut bytes).unwrap();
             assert!(home.insert(name, bytes).is_none());

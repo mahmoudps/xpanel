@@ -1256,71 +1256,35 @@ fn spawn_stream(argv: &[String], script: bool, names: Option<String>) -> Result<
 }
 
 /// The last 300 bytes of `from`, which is read to its end so that the writer never waits. A line
-/// that begins with `names` is a file `tar --verbose` packs now: it is counted and shown instead.
-async fn last_words(mut from: impl tokio::io::AsyncRead + Unpin, names: Option<String>) -> String {
-    let (mut kept, mut line, mut buf) = (Vec::new(), Vec::new(), [0u8; 16 * 1024]);
-    let mut files = Files::default();
-    // Thousands of small files pass in a second; the last one stands for them, and a large one
-    // is named while it is still on its way.
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    loop {
-        let n = tokio::select! {
-            read = from.read(&mut buf) => match read {
-                Ok(n @ 1..) => n,
-                _ => break,
-            },
-            _ = tick.tick() => {
-                files.report();
-                continue;
+/// that begins with `names` is a file `tar --verbose` packs now: the job is told it instead.
+async fn last_words(from: impl tokio::io::AsyncRead + Unpin, names: Option<String>) -> String {
+    use tokio::io::AsyncBufReadExt as _;
+    let mut from = tokio::io::BufReader::new(from);
+    let (mut kept, mut line, mut files) = (Vec::new(), Vec::new(), 0);
+    // A line longer than any path is taken in pieces.
+    while let Ok(1..) = (&mut from)
+        .take(16 * 1024)
+        .read_until(b'\n', &mut line)
+        .await
+    {
+        if names
+            .as_ref()
+            .is_some_and(|n| line.starts_with(n.as_bytes()))
+        {
+            let name = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
+            // A folder is no file of its own.
+            if !name.ends_with('/') {
+                files += 1;
+                let path = crate::cpanel_import::tar_unquote(&name);
+                job_progress::file(files, None, &path.to_string_lossy());
             }
-        };
-        for part in buf[..n].split_inclusive(|b| *b == b'\n') {
-            // The longest path is 4096 bytes, each of them at most four characters here.
-            if line.len() < 16 * 1024 {
-                line.extend_from_slice(part);
-            }
-            if part.ends_with(b"\n") {
-                let name = names.as_ref().filter(|n| line.starts_with(n.as_bytes()));
-                if name.is_some() {
-                    files.passed(&line);
-                } else {
-                    kept.extend_from_slice(&line);
-                    kept.drain(..kept.len().saturating_sub(300));
-                }
-                line.clear();
-            }
+        } else {
+            kept.extend_from_slice(&line);
+            kept.drain(..kept.len().saturating_sub(300));
         }
+        line.clear();
     }
-    files.report();
-    kept.extend_from_slice(&line);
-    kept.drain(..kept.len().saturating_sub(300));
     String::from_utf8_lossy(&kept).into_owned()
-}
-
-/// The files a stream has named so far; `last` is one not told yet.
-#[derive(Default)]
-struct Files {
-    count: u64,
-    last: Option<String>,
-}
-
-impl Files {
-    fn passed(&mut self, line: &[u8]) {
-        let name = line.strip_suffix(b"\n").unwrap_or(line);
-        // A folder is no file of its own.
-        if !name.is_empty() && !name.ends_with(b"/") {
-            self.count += 1;
-            self.last = Some(String::from_utf8_lossy(name).into_owned());
-        }
-    }
-
-    fn report(&mut self) {
-        if let Some(name) = self.last.take() {
-            let path = crate::cpanel_import::tar_unquote(&name);
-            job_progress::units(self.count, None, "files");
-            job_progress::item(Some(&path.to_string_lossy()));
-        }
-    }
 }
 
 /// The home folder in a `getent passwd` line, when it is a plain absolute path. Its parts go

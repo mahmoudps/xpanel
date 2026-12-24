@@ -71,7 +71,8 @@ pub struct Progress {
     /// Bytes per second over the last seconds of the current phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate: Option<u64>,
-    /// Items done of `total` when it is known, else bytes of `bytes_total`; `None` is unknown.
+    /// The share of the bytes that a step of the plan moves itself. Else items done of `total` when
+    /// it is known, then bytes of `bytes_total`; `None` is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
     /// Seconds left for the bytes of the current phase, at the measured rate.
@@ -145,7 +146,7 @@ impl Tracker {
     }
 
     /// Enters `phase`. A phase of the plan ends the running step and starts its own. The bytes,
-    /// rate and ETA belong to one phase and start again.
+    /// rate and ETA belong to one phase and start again; so does a share of items with a new step.
     pub fn phase(&mut self, phase: &str, now: OffsetDateTime) {
         if self.progress.phase.as_deref() == Some(phase) {
             return;
@@ -161,6 +162,11 @@ impl Tracker {
                 }
             }
             self.progress.steps[index].state = StepState::Running;
+            // `3 of 3 databases` says nothing about the certificates that come after them.
+            if self.progress.total.take().is_some() {
+                self.progress.done = None;
+                self.progress.unit = None;
+            }
         }
         self.progress.phase = Some(phase.to_owned());
         self.progress.bytes = None;
@@ -263,7 +269,13 @@ impl Tracker {
 
     fn touch(&mut self, now: OffsetDateTime) {
         let p = &mut self.progress;
+        // The bytes of a finer activity inside a step are those of one item only.
+        let whole_step = p
+            .steps
+            .iter()
+            .any(|s| s.state == StepState::Running && Some(&s.id) == p.phase.as_ref());
         p.percent = match (p.done, p.total, p.bytes, p.bytes_total) {
+            (_, _, Some(bytes), Some(total)) if whole_step => Some(share(bytes, total)),
             (Some(done), Some(total), _, _) if total > 0 => Some(share(done, total)),
             (_, _, Some(bytes), Some(total)) => Some(share(bytes, total)),
             _ => None,
@@ -305,6 +317,35 @@ mod tests {
         assert_eq!(t.progress().phase.as_deref(), Some("upload"));
         t.finish(Outcome::Succeeded, at(7));
         assert_eq!(states(&t), [Done, Skipped, Done]);
+    }
+
+    #[test]
+    fn a_share_of_items_ends_with_its_step_and_a_plain_count_stays() {
+        let mut t = Tracker::new(&["databases", "files", "verify"], at(0));
+        t.phase("databases", at(0));
+        t.units(3, Some(3), "databases", at(1));
+        t.phase("dump", at(1));
+        assert_eq!(t.progress().percent, Some(100));
+        t.phase("files", at(2));
+        let p = t.progress();
+        assert_eq!((p.done, p.total, p.percent), (None, None, None));
+        assert_eq!(p.unit, None);
+        t.units(9, None, "files", at(3));
+        t.phase("verify", at(4));
+        assert_eq!(t.progress().done, Some(9));
+    }
+
+    #[test]
+    fn the_bytes_of_a_step_lead_its_items_and_those_inside_one_item_do_not() {
+        let mut t = Tracker::new(&["databases"], at(0));
+        t.phase("databases", at(0));
+        t.units(1, Some(3), "databases", at(1));
+        t.bytes(80, Some(100), at(1));
+        let p = t.progress();
+        assert_eq!((p.done, p.total, p.percent), (Some(1), Some(3), Some(80)));
+        t.phase("dump", at(2));
+        t.bytes(80, Some(100), at(2));
+        assert_eq!(t.progress().percent, Some(33));
     }
 
     #[test]
