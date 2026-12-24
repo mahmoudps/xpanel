@@ -4317,9 +4317,10 @@ mod tests {
                 .iter()
                 .any(|f| f.path.starts_with("/etc/xpanel/ssl/"))
         );
+        // A site without a certificate answers HTTPS with the server's own.
         assert!(
-            !file(&compiled, "/etc/xpanel/accounts/bob/nginx/site.conf")
-                .contains("ssl_certificate")
+            file(&compiled, "/etc/xpanel/accounts/bob/nginx/site.conf")
+                .contains("ssl_certificate /etc/xpanel/ssl/default/fullchain.pem;")
         );
 
         // Without the hostname certificate's files on disk mail keeps the distribution's TLS and

@@ -2592,6 +2592,11 @@ pub fn render_nginx_site(
         }
     });
 
+    // Where the server refuses HTTPS for a name it does not know, it does so without a certificate.
+    let refuse_https = settings
+        .default_site
+        .as_ref()
+        .is_some_and(|p| p.refuse_https);
     let mut addr_owner: BTreeMap<String, usize> = BTreeMap::new();
     for idx in sorted_indices {
         let (v4, v6) = bind_of(&groups[idx]);
@@ -2709,9 +2714,14 @@ pub fn render_nginx_site(
             out.extend(nginx_block("server", &srv));
         }
 
-        for p in cert_parts.iter().filter(|p| p.cert.is_some()) {
-            let cert = p.cert.unwrap();
-            let (cert_f, key_f) = cert_paths(&cert.id)?;
+        // A name no certificate covers answers with the server's own: a browser warns, and a proxy
+        // in front of the server, or an address saved as HTTPS, still reaches the site.
+        for p in &cert_parts {
+            let (cert_f, key_f) = match p.cert {
+                Some(cert) => cert_paths(&cert.id)?,
+                None if refuse_https => continue,
+                None => (DEFAULT_TLS_CERT.to_string(), DEFAULT_TLS_KEY.to_string()),
+            };
             let b443 = make_bind(idx, 443);
             let mut srv = listen_lines(443, &e, "", Some(&b443));
             srv.extend(head(&p.names));
@@ -2726,7 +2736,7 @@ pub fn render_nginx_site(
                 && !certs.iter().any(|c| &c.id == cid)
             {
                 out.push(format!(
-                        "# tls: certificate {cid} of {} was not supplied; names without a covering certificate fall to the default site on 443",
+                        "# tls: certificate {cid} of {} was not supplied; names without a covering certificate answer with the server's own",
                         d.name
                     ));
             }

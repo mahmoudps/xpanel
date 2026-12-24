@@ -75,8 +75,10 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
   or panel port, and names that program.
 - Afterwards it asks each site over HTTP and HTTPS again. A worse HTTPS answer fails the run where a certificate of the
   site's own named it, valid or expired; the old panel's default certificate is no site's own. An expired certificate the site was served with is therefore carried as it is; the report
-  names it, the panel shows it as expired, and AutoSSL renews it at its next run. A domain no certificate names answers
-  HTTPS with the server's default page until AutoSSL issues one; the plan and the report name it.
+  names it, the panel shows it as expired, and AutoSSL renews it. A domain no certificate names answers
+  HTTPS with the server's own certificate, which browsers warn about, and a site that redirected to HTTPS answers over
+  HTTP without the redirect; the plan and the report name it. AutoSSL starts as soon as the checks have passed, and the
+  redirect returns with the certificate.
 - A rollback deletes nothing it finds where an original goes back: it moves it to the run's quarantine folder
   `<run>.replaced`, and `xpanel-ctl inplace status <run>` lists each path. It sets all of `/etc` back to what it was
   before the run, so a setting you changed there after the conversion is in that folder too. Mail and files that

@@ -1116,6 +1116,24 @@ impl<'a> Engine<'a> {
                     format!("critical checks failed: {}", failures.join(", ")),
                 ))
             }
+        })?;
+        // The scheduled run passed before the accounts came, and the next is hours away. A site
+        // without a certificate redirects to HTTPS again once it has one.
+        self.step(Phase::Verify, "site-certificates", &Undo::None, || {
+            let argv = [
+                checks::XWHMAPI,
+                "--no-wait",
+                "POST",
+                "/api/server/ssl/autossl/run",
+            ];
+            let out = run(self.host, &argv)?;
+            Ok((!out.ok()).then(|| {
+                format!(
+                    "AutoSSL did not start: {}; run {}",
+                    last_line(&out.stderr),
+                    argv.join(" ")
+                )
+            }))
         })
         .map(|_| ())
     }

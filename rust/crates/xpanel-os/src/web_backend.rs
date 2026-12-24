@@ -1833,7 +1833,9 @@ impl crate::ServiceConfigRenderer for XpanelServiceConfigRenderer {
 mod ols_tests {
     use super::*;
     use crate::SupportedOsId;
-    use crate::types::{AccountRenderExt, DomainRedirect, FpmSettings};
+    use crate::types::{
+        AccountRenderExt, Certificate, CertificateSource, DomainRedirect, FpmSettings,
+    };
     use xpanel_core::{AccountStatus, DomainKind, ShellAccess};
 
     fn debian() -> XpanelOsProfile {
@@ -2246,6 +2248,63 @@ listener xpanel-backend {{
         let mut bad = site(true);
         bad.redirect.as_mut().unwrap().to = "https://new.example/?from=old".to_string();
         assert!(crate::validate::assert_domain_belongs(&alice(), &bad).is_err());
+    }
+
+    #[test]
+    fn a_site_without_a_certificate_answers_https_and_redirects_to_it_only_once_it_has_one() {
+        let render = |certs: &[Certificate], refuse_https| {
+            let mut d = domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice/public_html",
+                "8.3",
+            );
+            d.php.handler = PhpHandler::Fpm;
+            d.force_https = Some(true);
+            d.certificate_id = certs.first().map(|c| c.id.clone());
+            let mut s = settings(Engine::Apache);
+            s.default_site = Some(crate::types::DefaultSitePolicy {
+                response: crate::types::DefaultSiteResponse::Reject,
+                redirect_to: None,
+                site: None,
+                refuse_https,
+            });
+            crate::web::render_nginx_site(
+                &AccountRenderExt {
+                    account: alice(),
+                    bandwidth_limited_month: None,
+                    extra_ips: Vec::new(),
+                },
+                &[d],
+                &s,
+                certs,
+                &crate::web::NginxSiteOptions::default(),
+            )
+            .unwrap()
+        };
+        let own = format!("ssl_certificate {};", crate::web::DEFAULT_TLS_CERT);
+        let to_https = "return 301 https://$host$request_uri;";
+        let bare = render(&[], false);
+        assert!(bare.contains(&own), "{bare}");
+        assert!(!bare.contains(to_https), "{bare}");
+        // The names of one site share one server, with its folder.
+        assert_eq!(bare.matches("listen 443 ").count(), 1, "{bare}");
+        assert_eq!(bare.matches("proxy_pass ").count(), 2, "{bare}");
+        // A server set to refuse HTTPS for a name without a certificate still does.
+        assert!(!render(&[], true).contains("listen 443 "));
+        let cert = Certificate {
+            id: "11111111-1111-4111-8111-111111111111".to_string(),
+            account_id: Some("acc_1".to_string()),
+            names: vec!["example.com".to_string(), "www.example.com".to_string()],
+            source: CertificateSource::Acme,
+            challenge: None,
+            not_after: "2027-03-01T00:00:00.000Z".to_string(),
+            auto_renew: true,
+        };
+        let covered = render(&[cert], false);
+        assert!(!covered.contains(&own), "{covered}");
+        assert!(covered.contains(to_https), "{covered}");
     }
 
     #[test]

@@ -2011,7 +2011,7 @@ fn a_rollback_names_each_package_it_could_not_bring_back() {
 /// an original goes back is set aside and named.
 #[test]
 fn a_rollback_puts_the_server_back_from_each_state_after_the_cutover() {
-    for from in ["start-units", "certificate", "verify"] {
+    for from in ["start-units", "certificate", "site-certificates"] {
         let host = Fixture::new();
         // Ubuntu's own folder, where the agent puts the FTP server's certificate.
         host.write("etc/ssl/private/ssl-cert-snakeoil.key", "the system's\n");
@@ -2487,6 +2487,9 @@ fn a_refused_panel_certificate_is_named_and_does_not_undo_the_run() {
         assert!(tls.iter().all(|c| c.len() == 7), "{tls:?}");
         let (_, text) = cli::run(&strings(&["status", &id]), &host, &parts).unwrap();
         assert_eq!(text.contains("ACME_FAILED"), refused, "{text}");
+        // The sites' own certificates are asked for once every check has passed.
+        let autossl = strings(&["--no-wait", "POST", "/api/server/ssl/autossl/run"]);
+        assert_eq!(calls.iter().filter(|c| c[1..] == autossl).count(), 1);
     }
 }
 

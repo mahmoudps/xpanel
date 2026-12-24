@@ -584,7 +584,7 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         .expect("sites no certificate names are listed");
     assert_eq!(
         bare.message,
-        "no certificate names shop.test, blog.example.test, alias.test, old.test, bad-root.test: HTTPS answers there with the server's default page until AutoSSL issues one"
+        "no certificate names shop.test, blog.example.test, alias.test, old.test, bad-root.test: HTTPS answers there with the server's own certificate, which browsers warn about, and HTTP does not redirect to it, until AutoSSL issues one"
     );
     let unnamed = plan
         .notices

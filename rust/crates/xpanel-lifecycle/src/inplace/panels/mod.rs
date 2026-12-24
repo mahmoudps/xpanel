@@ -1767,7 +1767,7 @@ fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
         out.push(notice(
             "https-without-certificate",
             format!(
-                "no certificate names {}: HTTPS answers there with the server's default page until AutoSSL issues one",
+                "no certificate names {}: HTTPS answers there with the server's own certificate, which browsers warn about, and HTTP does not redirect to it, until AutoSSL issues one",
                 bare.join(", ")
             ),
             Some(&a.user),
