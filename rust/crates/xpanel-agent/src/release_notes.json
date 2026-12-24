@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.1.270",
+    "notes": [
+      "A site without a certificate answers HTTPS with the server's own certificate, which browsers warn about, until AutoSSL issues one. Until now HTTPS gave a page with status 404 there. A server set to refuse HTTPS for unknown names still refuses it.",
+      "After a conversion from another panel, AutoSSL starts as soon as the checks have passed, so a site that redirected to HTTPS does so again once it has its certificate. Until now this could take twelve hours. The conversion itself is still planned only in this release."
+    ]
+  },
+  {
     "version": "0.1.269",
     "notes": [
       "xPanel installs on AlmaLinux 8 and Rocky Linux 8. The server is switched to cgroup v2 first, and accounts are less isolated there than on 9 and 10: the install guide says how and where.",
