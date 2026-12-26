@@ -1,6 +1,6 @@
 # Project status
 
-Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.271` (2026-12-25); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
+Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.272` (2026-12-27); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
@@ -28,15 +28,16 @@ In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay
 
 ## What was tried on real servers
 
-Trials on throw-away lab servers and on the staging server, from 2026-12-21 to 2026-12-25. Each one shows that the named release did this once, on that system. None is acceptance evidence for a catalog tool.
+Trials on throw-away lab servers and on the staging server, from 2026-12-21 to 2026-12-27. Each one shows that the named release, or a lab build of the next one, did this on that system. None is acceptance evidence for a catalog tool.
 
 | Area | Tried | Not tried |
 |---|---|---|
 | Installation | A clean install with MariaDB, mail, DNS and FTP on each of the 13 supported systems, on Enterprise Linux with SELinux enforcing. [The install guide](INSTALL.md#1-check-the-host) names the release for each | Real Let's Encrypt certificate through the setup page |
-| Update | 0.1.266 to 0.1.267 on eight systems with no failed request from a web, mail, DNS or FTP client; 0.1.264 to 0.1.265 on a server with 363 accounts, after which every site answered | A server of that size with real sites and traffic |
-| Move between two xPanel servers | 0.1.270, Rocky Linux 9 and Ubuntu 24.04: three accounts with equal files, database rows and messages, their mail and FTP passwords, cron jobs and DNS; a stop with a retry; a live move | Many or large accounts; a move over a slow or lossy network |
+| Update | 0.1.266 to 0.1.267 on eight systems with no failed request from a web, mail, DNS or FTP client; 0.1.264 to 0.1.265 on a server with 363 accounts, after which every site answered; 0.1.271 to a lab build of 0.1.272 on each of the 13 supported systems, with at most one failed web request of about 1,400 on each | A server of that size with real sites and traffic |
+| Move between two xPanel servers | 0.1.270, Rocky Linux 9 and Ubuntu 24.04: three accounts with equal files, database rows and messages, their mail and FTP passwords, cron jobs and DNS; a stop with a retry; a live move. Lab builds of 0.1.272: live moves of one account that was written to all the time, and back, with no confirmed write lost and its sites closed for 66 to 107 seconds; a move that could not finish opened them at the old server again | Many or large accounts; a move over a slow or lossy network |
 | Import from another panel | cPanel over SSH: one account with 12 sites, 5 databases and 7 mailboxes (0.1.263), and its redirects to HTTPS (0.1.264). Lab builds: 25 accounts from cPanel, Plesk, HestiaCP and CyberPanel over SSH, and four from DirectAdmin 1.718 by a backup file and over SSH | A large DirectAdmin account |
 | Conversion of a server in place | Lab builds, on servers with cPanel, Plesk, CyberPanel and HestiaCP | Two passed rounds on a released build; until then a release [only plans a conversion](CONVERT.md) |
+| Recovery of a lost server | A lab build of 0.1.272, Rocky Linux 9: a new server at another address, brought back from the encrypted copy of the settings and the archives of the accounts [by the guide](OPERATIONS.md) | Many or large accounts |
 | Mail | Delivery, IMAP and SMTP on the server itself | Mail to and from other hosts |
 | Outside services | A lab build with Hetzner Object Storage: archives of 87 MB, 1.4 GB and 5.8 GB sent, fetched back and equal | Other S3 providers; Telegram alerts of a release |
 
