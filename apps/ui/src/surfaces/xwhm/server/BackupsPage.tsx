@@ -12,6 +12,7 @@ import {
   CronBuilder,
   DataTable,
   DateCell,
+  Dialog,
   ErrorState,
   Field,
   Input,
@@ -33,7 +34,8 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useJobRun, useRunningJobs, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
+import { formatBytes, formatNumber, isolate } from '../../../lib/formatters.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   extractErrorInfo,
   formatCount,
@@ -41,7 +43,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -90,6 +92,8 @@ interface BackupRestorePoint {
   readonly kind: 'standalone' | 'full' | 'differential'
   /** The full archive a differential restores over. */
   readonly base: string | null
+  /** Why the archive cannot be restored, when that is known. */
+  readonly problem: string | null
 }
 
 interface BackupWorkspaceResponse {
@@ -106,15 +110,94 @@ interface BackupWorkspaceResponse {
   }
 }
 
+interface ArchiveOutcome {
+  readonly outcome: 'created' | 'upload_failed' | 'failed' | 'cancelled' | 'interrupted'
+  readonly error?: string
+  readonly uploads?: readonly { readonly destinationId: string; readonly outcome: 'sent' | 'failed'; readonly error: string | null }[]
+}
+
 interface BackupRunRecord {
   readonly id: string
   readonly trigger: 'scheduled' | 'manual'
   readonly startedAt: string
   readonly finishedAt: string | null
-  readonly state: 'running' | 'completed' | 'partial' | 'failed' | 'unknown'
-  readonly accounts: readonly { readonly username: string; readonly archive: string | null; readonly outcome: string }[]
+  readonly state: 'succeeded' | 'partial' | 'failed' | 'cancelled' | 'interrupted'
+  readonly accountCount: number
+  readonly failedCount: number
+  /** The first accounts whose archive failed; one run read by its id has them all. */
+  readonly accounts: readonly (ArchiveOutcome & { readonly username: string })[]
+  /** The archive of the server settings, or null when the run made none. */
+  readonly control: ArchiveOutcome | null
   /** Each destination's cleanup after the run: `applied` or `verified`, `skipped` or `failed`. */
-  readonly retention: readonly { readonly destinationId: string; readonly outcome: string; readonly deleted?: number }[]
+  readonly retention: readonly { readonly destinationId: string; readonly outcome: string; readonly deleted?: number; readonly error?: string }[]
+}
+
+interface RunFailure {
+  readonly id: string
+  /** The account, or null for the archive of the server settings and for a destination. */
+  readonly username: string | null
+  readonly what: string
+  readonly reason: string | null
+}
+
+/** Everything a finished run left undone, with its reason. */
+export function runFailures(
+  { accounts, control, retention }: Pick<BackupRunRecord, 'accounts' | 'control' | 'retention'>,
+  destinations: readonly Pick<BackupDestinationItem, 'id' | 'name'>[],
+  locale: LocaleCode,
+): readonly RunFailure[] {
+  const destination = (id: string) => isolate(destinations.find(item => item.id === id)?.name ?? id, locale)
+  const rows = accounts.flatMap(({ username, outcome, error, uploads = [] }): RunFailure[] => {
+    if (outcome === 'upload_failed') {
+      return uploads.filter(upload => upload.outcome !== 'sent').map(upload => ({
+        id: `${username}:${upload.destinationId}`,
+        username,
+        what: translate(locale, 'xwhmServer.backups.notSentDestination', { destination: destination(upload.destinationId) }),
+        reason: upload.error,
+      }))
+    }
+    if (outcome === 'created') return []
+    return [{
+      id: username,
+      username,
+      what: outcome === 'cancelled' || outcome === 'interrupted' ? stateLabel(locale, outcome) : translate(locale, 'xwhmServer.backups.archiveNotMade'),
+      reason: error ?? null,
+    }]
+  })
+  if (control && control.outcome !== 'created') {
+    rows.push({
+      id: 'server-settings',
+      username: null,
+      what: translate(locale, 'xwhmServer.backups.settingsArchiveFailed'),
+      reason: control.error ?? control.uploads?.find(upload => upload.outcome !== 'sent')?.error ?? null,
+    })
+  }
+  return [...rows, ...retention.filter(({ outcome }) => outcome === 'failed').map(({ destinationId, error }) => ({
+    id: `cleanup:${destinationId}`,
+    username: null,
+    what: translate(locale, 'xwhmServer.backups.cleanupFailedDestination', { destination: destination(destinationId) }),
+    reason: error ?? null,
+  }))]
+}
+
+export function RunFailures({ rows, locale }: { readonly rows: readonly RunFailure[]; readonly locale: LocaleCode }) {
+  return (
+    <DataTable
+      rows={rows}
+      columns={[
+        {
+          id: 'account',
+          header: translate(locale, 'xwhmServer.common.account'),
+          cell: row => row.username ? <Bdi className="font-mono">{row.username}</Bdi> : '—',
+          mobileRole: 'primary',
+        },
+        { id: 'what', header: translate(locale, 'xwhmServer.backups.whatFailed'), cell: row => row.what, mobileRole: 'secondary' },
+        { id: 'reason', header: translate(locale, 'xwhmServer.backups.reason'), cell: row => <bdi>{reasonLabel(locale, row.reason) ?? '—'}</bdi> },
+      ]}
+      getRowId={row => row.id}
+      searchable={rows.length > 10}
+    />
+  )
 }
 
 interface BackupRunsResponse {
@@ -143,12 +226,8 @@ const DEFAULT_SCHEDULE: BackupSchedule = {
   updatedAt: '',
 }
 
-function runStateTone(state: BackupRunRecord['state']): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
-  if (state === 'completed') return 'ok'
-  if (state === 'running') return 'info'
-  if (state === 'partial' || state === 'unknown') return 'warn'
-  if (state === 'failed') return 'bad'
-  return 'neutral'
+const RUN_TONE: Readonly<Record<BackupRunRecord['state'], 'ok' | 'warn' | 'bad' | 'neutral'>> = {
+  succeeded: 'ok', partial: 'warn', failed: 'bad', cancelled: 'neutral', interrupted: 'bad',
 }
 
 export default function BackupsPage(props: WorkspacePageProps) {
@@ -166,6 +245,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
   }, { topics: ['state'] })
   // Runs in progress, the scheduler's included; the ledger is read again when one ends.
   const runJob = useJobRun()
+  const [failedRun, setFailedRun] = useState<BackupRunRecord | null>(null)
   const followedRun = runJob.job
   const runningIds = useRunningJobs('backup.run').map(job => job.id).join(',')
   const seenRuns = useRef<string | null>(null)
@@ -228,6 +308,18 @@ export default function BackupsPage(props: WorkspacePageProps) {
       })
     } finally {
       setSaving(false)
+    }
+  }
+
+  // The list names the first failed accounts of a run; the run read by its id names all of them.
+  const openFailures = async (row: BackupRunRecord) => {
+    setFailedRun(row)
+    if (row.failedCount <= row.accounts.length) return
+    try {
+      const { run } = await apiGet<{ run: BackupRunRecord }>(`/api/backups/workspace/runs/${encodeURIComponent(row.id)}`)
+      setFailedRun(shown => shown?.id === row.id ? { ...row, ...run } : shown)
+    } catch (err) {
+      pushToast({ title: translate(locale, 'table.onlyFirstShown', { count: formatNumber(row.accounts.length, locale) }), description: extractErrorInfo(err, locale).message, tone: 'warn' })
     }
   }
 
@@ -332,14 +424,14 @@ export default function BackupsPage(props: WorkspacePageProps) {
     {
       id: 'accounts',
       header: translate(locale, 'xwhmServer.common.accounts'),
-      cell: row => <span className="tabular-nums">{formatNumber(row.accounts.length, locale)}</span>,
+      cell: row => <span className="tabular-nums">{formatNumber(row.accountCount, locale)}</span>,
       numeric: true,
       mobileRole: 'metric',
     },
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={runStateTone(row.state)} label={stateLabel(locale, row.state)} />,
+      cell: row => <StatusBadge tone={RUN_TONE[row.state] ?? 'neutral'} label={stateLabel(locale, row.state)} />,
     },
     {
       id: 'retention',
@@ -398,6 +490,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
               ) : null}
             </span>
           ) : null}
+          {row.problem ? <span className="mt-1 block text-[12px] text-bad">{stateLabel(locale, row.problem)}</span> : null}
         </div>
       ),
       sortValue: row => row.file,
@@ -736,6 +829,14 @@ export default function BackupsPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={runsData?.runs ?? []}
                     columns={runColumns}
+                    rowActions={[{
+                      id: 'failures',
+                      action: row => runFailures(row, workspace?.destinations ?? [], locale).length > 0 && (
+                        <Button size="sm" onClick={() => void openFailures(row)}>
+                          {translate(locale, 'xwhmServer.backups.showFailures')}
+                        </Button>
+                      ),
+                    }]}
                     getRowId={r => r.id}
                     getRowLabel={r => r.startedAt}
                     emptyTitle={translate(locale, 'xwhmServer.backups.noBackupRunsRecorded')}
@@ -761,6 +862,13 @@ export default function BackupsPage(props: WorkspacePageProps) {
           />
         </>
       )}
+      <Dialog
+        open={failedRun !== null}
+        onOpenChange={open => { if (!open) setFailedRun(null) }}
+        title={translate(locale, 'xwhmServer.backups.failuresRun', { started: failedRun ? isolate(formatTimestamp(failedRun.startedAt, locale), locale) : '' })}
+      >
+        {failedRun && <RunFailures rows={runFailures(failedRun, workspace?.destinations ?? [], locale)} locale={locale} />}
+      </Dialog>
     </div>
   )
 }

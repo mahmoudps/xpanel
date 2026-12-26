@@ -1,6 +1,6 @@
 //! Managed systemd unit rendering (`xpanel.slice`, `xpanel-agent.service`,
 //! `xpanel-api.service`, `xpanel-management-tls.service`, `xpanel-management-tls.timer`,
-//! `xpanel-lifecycle.service`, `xpanel-lifecycle.socket`).
+//! `xpanel-recover.service`, `xpanel-lifecycle.service`, `xpanel-lifecycle.socket`).
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,7 @@ pub const MANAGED_UNIT_NAMES: &[&str] = &[
     "xpanel-api.service",
     "xpanel-management-tls.service",
     "xpanel-management-tls.timer",
+    "xpanel-recover.service",
 ];
 
 pub const COORDINATOR_UNIT_NAMES: &[&str] =
@@ -130,6 +131,10 @@ ExecStartPre=/usr/bin/test -f /var/lib/xpanel/control.db{participant_pre}
 ExecStart={program_root}/rust/bin/xpanel-agent
 Restart=always
 RestartSec=2
+OOMScoreAdjust=-500
+OOMPolicy=continue
+# `nginx -t` runs in this unit and opens the two logs of every site.
+LimitNOFILE=65536:524288
 UMask=0007
 
 [Install]
@@ -149,7 +154,7 @@ fn render_api_service(program_root: &str, lifecycle_participants: bool) -> Strin
 [Unit]
 Description=xPanel Control Plane API (xPanel / xWHM / xMail private backends)
 After=network-online.target xpanel-agent.service
-Requires=xpanel-agent.service
+Wants=xpanel-agent.service
 
 [Service]
 Type=simple
@@ -164,6 +169,7 @@ EnvironmentFile=/etc/xpanel/api.env
 ExecStart={program_root}/rust/bin/xpanel-api
 RuntimeDirectory=xpanel-api
 RuntimeDirectoryMode=0755
+LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
 UMask=0007
@@ -193,6 +199,8 @@ fn render_management_tls_service(program_root: &str) -> String {
 Description=xPanel management TLS renewal and served-certificate verification
 After=network-online.target nginx.service
 Wants=network-online.target
+# Made with the management certificate: without one there is nothing to renew.
+ConditionPathExists=/var/lib/xpanel-management-tls/lifecycle.lock
 
 [Service]
 Type=oneshot
@@ -209,6 +217,35 @@ KillMode=control-group
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
+"
+    )
+}
+
+/// A change of the release holds the writer barrier from its first step to its last, so one that
+/// is there at boot was cut by the restart.
+fn render_recover_service(program_root: &str) -> String {
+    format!(
+        "\
+# Managed by xPanel.
+[Unit]
+Description=xPanel recovery of a release change that a restart cut
+After=xpanel-agent.service xpanel-api.service nginx.service
+ConditionPathExists=/var/lib/xpanel-lifecycle/writer-barrier.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart={program_root}/rust/bin/xpanel-ctl recover --apply --yes
+TimeoutStartSec=720
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
 "
     )
 }
@@ -301,6 +338,7 @@ pub fn render_all_units(
             render_management_tls_service(root),
         ),
         unit_image("xpanel-management-tls.timer", render_management_tls_timer()),
+        unit_image("xpanel-recover.service", render_recover_service(root)),
     ])
 }
 
@@ -480,6 +518,10 @@ mod tests {
             (
                 "xpanel-management-tls.timer",
                 include_str!("../../../../deploy/systemd/xpanel-management-tls.timer"),
+            ),
+            (
+                "xpanel-recover.service",
+                include_str!("../../../../deploy/systemd/xpanel-recover.service"),
             ),
             (
                 "xpanel-lifecycle.service",

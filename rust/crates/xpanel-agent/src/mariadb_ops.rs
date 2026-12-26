@@ -43,27 +43,55 @@ pub(crate) fn owned_database(
         .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "database not found"))
 }
 
-/// The statements that remove what a rename left behind. `database` is the side this account's
-/// state holds: the new name once the rename is saved, the old one when it was not. `leftover`
-/// is the other copy, and it goes only when no account's state holds it. `databases` are those
-/// of every account.
-pub fn rename_leftover(
+/// Whether this account may move database `from` to the name `to`. One of the two is its saved
+/// database and the other is a new name of the account that no account's state records: `to`, or
+/// `from` when a rename that could not be saved goes back. `databases` are those of every account.
+pub fn check_rename(
     acc: &AccountRecord,
     databases: &[crate::ports::DatabaseRecord],
-    database: &str,
-    leftover: &str,
-) -> Result<Vec<String>> {
-    owned_database(acc, databases, database)?;
-    if databases
-        .iter()
-        .any(|d| d.name.eq_ignore_ascii_case(leftover))
-    {
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    // Capitals make no other name: MariaDB may keep both and the state cannot.
+    let saved = |name: &str| databases.iter().any(|d| d.name.eq_ignore_ascii_case(name));
+    let (record, new) = if saved(from) { (from, to) } else { (to, from) };
+    owned_database(acc, databases, record)?;
+    if !new.starts_with(&format!("{}_", acc.account.username)) {
         return Err(xpanel_err(
-            ErrorCode::Conflict,
-            format!("{leftover} is a saved database; it was not removed"),
+            ErrorCode::Validation,
+            "the new name must start with the account name and _",
         ));
     }
-    xpanel_os::db::drop_database(leftover)
+    if saved(new) {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("database {new} already exists"),
+        ));
+    }
+    Ok(())
+}
+
+/// Moves a database of this account to another name, with its views, routines, triggers, events and
+/// grants ([`crate::inplace_adopt::db::rename`]).
+pub async fn rename_database(
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    from: &str,
+    to: &str,
+) -> Result<Value> {
+    check_rename(acc, databases, from, to)?;
+    let (old, new) = (from.to_owned(), to.to_owned());
+    tokio::task::spawn_blocking(move || {
+        crate::inplace_adopt::db::rename(&crate::inplace_adopt::SystemHost, &old, &new)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the database rename stopped; ask for the same rename again",
+        )
+    })??;
+    Ok(json!({ "from": from, "to": to }))
 }
 
 /// Reads `CHECK TABLE` / `REPAIR TABLE` output (Table, Op, Msg_type, Msg_text per row)
@@ -219,7 +247,7 @@ pub async fn set_charset(
 
 pub(crate) const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
 /// Dumps and imports pass through the agent with no size cap, but must finish before the
-/// management proxy (300 s) gives up on the request.
+/// API (295 s) gives up on the request.
 const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(280);
 
 /// The bound of one dump or load. A restore that came with a longer bound for its commands (an
@@ -275,126 +303,6 @@ fn held_names(rows: &str) -> (Vec<String>, Vec<String>) {
             .collect()
     };
     (of("D"), of("U"))
-}
-
-async fn schema_exists(exec: &LinuxHostExecutor, name: &str) -> Result<bool> {
-    let out = exec
-        .run_mariadb(&format!(
-            "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = {};",
-            quote_string(name)?
-        ))
-        .await?;
-    Ok(out.trim() != "0")
-}
-
-/// Copies database `from` into a new database `to` with its routines, triggers and events.
-/// The caller moves the desired state and then drops `from`.
-pub async fn copy_database(
-    exec: &LinuxHostExecutor,
-    acc: &AccountRecord,
-    databases: &[crate::ports::DatabaseRecord],
-    from: &str,
-    to: &str,
-) -> Result<Value> {
-    let src = owned_database(acc, databases, from)?;
-    if !to.starts_with(&format!("{}_", acc.account.username)) {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "the new name must start with the account name and _",
-        ));
-    }
-    xpanel_os::validate::db_grant_pattern(to)?;
-    // Capitals make no other name: a copy beside a saved name that differs only in them could
-    // never be dropped again (`rename_leftover`).
-    if databases.iter().any(|d| d.name.eq_ignore_ascii_case(to)) || schema_exists(exec, to).await? {
-        return Err(xpanel_err(
-            ErrorCode::Conflict,
-            format!("database {to} already exists"),
-        ));
-    }
-    let cs = exec
-        .run_mariadb(&format!(
-            "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA \
-             WHERE SCHEMA_NAME = {};",
-            quote_string(&src)?
-        ))
-        .await?;
-    let (charset, collation) = cs.trim().split_once('\t').ok_or_else(|| {
-        xpanel_err(
-            ErrorCode::NotFound,
-            "the database does not exist on the server",
-        )
-    })?;
-    let valid_word =
-        |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !valid_word(charset) || !valid_word(collation) {
-        return Err(xpanel_err(
-            ErrorCode::ServiceUnavailable,
-            "unexpected character set reported",
-        ));
-    }
-    exec.run_mariadb(&format!(
-        "CREATE DATABASE {} CHARACTER SET {charset} COLLATE {collation};",
-        quote_ident(to)?
-    ))
-    .await?;
-    let mut dump = admin_args(client_bin(&[
-        "/usr/bin/mariadb-dump",
-        "/usr/bin/mysqldump",
-    ])?);
-    dump.extend(
-        [
-            "--single-transaction",
-            "--routines",
-            "--triggers",
-            "--events",
-            "--hex-blob",
-            "--",
-            &src,
-        ]
-        .map(str::to_owned),
-    );
-    let mut load = admin_args(client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?);
-    load.push(format!("--database={to}"));
-    // What ran as the old database's definer runs as the copy's own.
-    let (old, new) = (
-        xpanel_os::db::definer_user(&src),
-        xpanel_os::db::definer_user(to),
-    );
-    let held = exec
-        .run_mariadb(&format!(
-            "SELECT COUNT(*) FROM mysql.user WHERE User = {} AND Host = 'localhost';",
-            quote_string(&old)?
-        ))
-        .await?;
-    if held.trim() != "0" {
-        let target = format!("{}@'localhost'", quote_string(&new)?);
-        exec.run_mariadb(&format!(
-            "CREATE USER IF NOT EXISTS {target} IDENTIFIED BY {} ACCOUNT LOCK;\n\
-             GRANT ALL PRIVILEGES ON {}.* TO {target};",
-            quote_string(&uuid::Uuid::new_v4().simple().to_string())?,
-            quote_ident(&xpanel_os::validate::db_grant_pattern(to)?)?
-        ))
-        .await?;
-        dump = edited(
-            &dump,
-            &format!(
-                "s/`{}`@`localhost`/`{new}`@`localhost`/g\n",
-                old.replace('.', "\\.")
-            ),
-        );
-    }
-    if let Err(e) = exec
-        .run_pipeline(&dump, None, &load, None, transfer_timeout(exec))
-        .await
-    {
-        // Leave nothing half-copied behind.
-        let _ = exec
-            .run_mariadb(&xpanel_os::db::drop_database(to)?.join("\n"))
-            .await;
-        return Err(e);
-    }
-    Ok(json!({ "from": src, "to": to }))
 }
 
 /// A dump path inside the account's home: relative, `.sql` or `.sql.gz`, no `..`.
@@ -479,6 +387,11 @@ s/\\b(utf8mb4|ucs2|utf16|utf32)_uca1400_[a-z0-9_]+/\\1_unicode_520_ci/g\n";
 const MAP_0900: &str = "s/\\butf8mb4_([a-z0-9]+_)*0900_(as_cs|bin)\\b/utf8mb4_bin/g\n\
 s/\\butf8mb4_([a-z0-9]+_)*0900_[a-z0-9_]+/utf8mb4_unicode_520_ci/g\n";
 
+/// Empties a table that the dump itself made again, once it is locked for its rows: a program of the
+/// site may write between the two, and a row of its own with the key of a dumped one stops the load.
+const EMPTY_LOCKED: &str = "/^DROP TABLE IF EXISTS `/h\n/^LOCK TABLES `/{\nG\n\
+s/^(LOCK TABLES (`.+`) WRITE;)\\nDROP TABLE IF EXISTS \\2;$/\\1\\nDELETE FROM \\2;/\ns/\\nDROP TABLE .*$//\ns/\\n$//\nx\ns/.*//\nx\n}\n";
+
 /// `reader` with the statements it writes edited by the sed commands `edits`.
 fn edited(reader: &[String], edits: &str) -> Vec<String> {
     let mut argv: Vec<String> = [
@@ -488,7 +401,7 @@ fn edited(reader: &[String], edits: &str) -> Vec<String> {
         "-c",
         r#"edits=$1; shift; "$@" | LC_ALL=C exec /usr/bin/sed -E -e "$edits""#,
         "bash",
-        &format!("{DATA_ROWS}{edits}"),
+        &format!("{DATA_ROWS}{EMPTY_LOCKED}{edits}"),
     ]
     .map(str::to_owned)
     .to_vec();
@@ -644,7 +557,7 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorCode, LinuxHostExecutor, table_results};
+    use super::{ErrorCode, table_results};
 
     #[test]
     fn a_failed_load_names_the_database_and_the_error_alone() {
@@ -665,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_drops_only_the_copy_that_no_account_s_state_holds() {
+    fn a_rename_moves_an_account_s_own_database_to_a_name_no_state_holds() {
         let acc = crate::account_software::tests::account();
         let db = |account: &str, name: &str, engine: &str| crate::ports::DatabaseRecord {
             id: name.to_owned(),
@@ -674,53 +587,30 @@ mod tests {
             engine: engine.to_owned(),
             trashed_at: None,
         };
-        // The rename is saved: alice_new is the record, the kept name psrc1_shop the old copy.
+        // A kept name of an import has no prefix.
         let saved = [
-            db("acc-1", "alice_new", "mariadb"),
+            db("acc-1", "psrc1_shop", "mariadb"),
             db("acc-1", "alice_pg", "postgresql"),
+            db("acc-2", "alice_Shop", ""),
             db("acc-2", "bob_shop", ""),
         ];
-        let stmts = super::rename_leftover(&acc, &saved, "alice_new", "psrc1_shop").unwrap();
-        assert_eq!(stmts[0], "DROP DATABASE IF EXISTS `psrc1_shop`;");
-        // The saved rename failed: the old name is still the record, the new copy goes.
-        let unsaved = [db("acc-1", "psrc1_shop", "mariadb")];
-        assert!(super::rename_leftover(&acc, &unsaved, "psrc1_shop", "alice_new").is_ok());
-        // Never a name some state holds, in any case, and only beside this account's database.
-        for (database, leftover) in [
-            ("alice_new", "bob_shop"),
-            ("alice_new", "BOB_SHOP"),
-            ("alice_new", "alice_new"),
-            ("alice_new", "alice_pg"),
-            ("alice_new", "mysql"),
-            ("bob_shop", "old"),
-            ("alice_pg", "old"),
-            ("alice_gone", "old"),
+        let check = |from: &str, to: &str| super::check_rename(&acc, &saved, from, to);
+        check("psrc1_shop", "alice_new").unwrap();
+        // The rename was not saved: the database goes back to the name of its record.
+        check("alice_new", "psrc1_shop").unwrap();
+        for (from, to, code) in [
+            // Capitals make no other name, whoever holds it.
+            ("psrc1_shop", "PSRC1_shop", ErrorCode::Validation),
+            ("psrc1_shop", "alice_shop", ErrorCode::Conflict),
+            ("psrc1_shop", "alice_pg", ErrorCode::Conflict),
+            ("psrc1_shop", "bob_new", ErrorCode::Validation),
+            ("psrc1_shop", "mysql", ErrorCode::Validation),
+            ("bob_shop", "alice_new", ErrorCode::NotFound),
+            ("alice_new", "bob_shop", ErrorCode::NotFound),
+            ("alice_pg", "alice_new", ErrorCode::NotFound),
+            ("alice_gone", "alice_new", ErrorCode::NotFound),
         ] {
-            assert!(
-                super::rename_leftover(&acc, &saved, database, leftover).is_err(),
-                "{database} {leftover}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_copy_never_lands_beside_a_saved_name_that_differs_only_in_capitals() {
-        let acc = crate::account_software::tests::account();
-        let db = |account: &str, name: &str| crate::ports::DatabaseRecord {
-            id: name.to_owned(),
-            account_id: account.to_owned(),
-            name: name.to_owned(),
-            engine: "mariadb".to_owned(),
-            trashed_at: None,
-        };
-        // Refused before MariaDB is asked anything: this account's name and another's.
-        let saved = [db("acc-1", "alice_old"), db("acc-2", "alice_Shop")];
-        let exec = LinuxHostExecutor::with_limits(1_000, 1024);
-        for to in ["alice_OLD", "alice_shop"] {
-            let err = super::copy_database(&exec, &acc, &saved, "alice_old", to)
-                .await
-                .unwrap_err();
-            assert_eq!(err.code, ErrorCode::Conflict, "{to}");
+            assert_eq!(check(from, to).unwrap_err().code, code, "{from} {to}");
         }
     }
 
@@ -746,6 +636,36 @@ mod tests {
             ACCOUNT_DATA_TIMEOUT
         );
         assert!(ACCOUNT_DATA_TIMEOUT > super::TRANSFER_TIMEOUT);
+    }
+
+    #[test]
+    fn a_table_the_dump_makes_again_is_empty_when_its_rows_go_in() {
+        let loaded = |dump: &str| {
+            let reader = ["/usr/bin/printf", "%s", dump].map(str::to_owned);
+            let argv = super::edited(&reader, super::DROP_DEFINERS);
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let made = "DROP TABLE IF EXISTS `a``b`;\nCREATE TABLE `a``b` (`n` int);\n\nLOCK TABLES `a``b` WRITE;\n";
+        let rows = "INSERT INTO `a``b` VALUES (1);\nUNLOCK TABLES;\n";
+        assert_eq!(
+            loaded(&format!("{made}{rows}")),
+            format!("{made}DELETE FROM `a``b`;\n{rows}")
+        );
+        let more = format!("{made}{rows}LOCK TABLES `a``b` WRITE;\n{rows}");
+        assert_eq!(loaded(&more).matches("DELETE FROM").count(), 1);
+        // A dump of rows alone adds to what the table holds.
+        for kept in [
+            "LOCK TABLES `t` WRITE;\nINSERT INTO `t` VALUES (1);\n",
+            "DROP TABLE IF EXISTS `s`;\nCREATE TABLE `s` (`n` int);\nLOCK TABLES `t` WRITE;\n",
+            "DROP TABLE IF EXISTS `t`;\nLOCK TABLES `t` WRITE, `s` WRITE;\n",
+        ] {
+            assert_eq!(loaded(kept), kept);
+        }
     }
 
     #[test]

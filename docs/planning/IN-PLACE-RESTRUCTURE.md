@@ -30,8 +30,8 @@ No password, hash, key or token appears in this document: only schemes, lengths 
 | Shell | `ShellAccess` `none` or `jailed` only | `/usr/sbin/nologin` or the jail shell | `xpanel-core` |
 | Reseller | `state/resellers/<r>/reseller.json` (acl, max_accounts, totals, oversell, nameservers, delegated_ips, package_limits) | | `types.rs` (`StoredReseller`) |
 | Plan, features | `state/server/plans/<id>.json`, `state/resellers/<r>/plans/<id>.json`; `.../feature-lists/<id>.json` | | `types.rs` (`Plan`, `FeatureList`) |
-| Domain | `state/accounts/<u>/domains/<d>.json` (kind `primary`, `addon`, `alias`, `subdomain`; `doc_root` relative to the home; `wildcard`; `redirect {to, code, keepPath}`; `php`) | | `types.rs` (`Domain`) |
-| Custom web config | `state/accounts/<u>/userdata/<domain id>.json` (`nginx_include`, `apache_include`, `user_ini`, headers) | | `types.rs` (`DomainCustomConfig`) |
+| Domain | `state/accounts/<u>/domains/<d>.json` (kind `primary`, `addon`, `alias`, `subdomain`; `doc_root` relative to the home; `wildcard`, `wildcardDocRoot`; `redirect {to, code, keepPath}`; `php`) | | `types.rs` (`Domain`) |
+| Response headers, cache paths | `state/accounts/<u>/userdata/<domain id>.json` (`customHeaders`, `cacheBypassPaths`) | `site.conf` | `types.rs` (`DomainCustomConfig`) |
 | Web server | | `/etc/xpanel/accounts/<u>/nginx/site.conf`, `apache/site-<d>.conf`; OpenLiteSpeed `/usr/local/lsws/conf/vhosts/<site>/vhconf.conf` | `compiler.rs`, `xpanel-os/src/web_backend.rs:2364` |
 | PHP | `domains/<d>.json php`; plan `caps.php_workers` | `/etc/xpanel/accounts/<u>/php-fpm/<version>.conf`; unit `xpanel-php-fpm-<u>-<version>.service` | `compiler.rs` |
 | Web extras | `state/accounts/<u>/web/extras.json` (IP blocker, redirects, error pages, MIME), `edge/leech.json` | | STATE-LAYOUT.md |
@@ -207,7 +207,7 @@ MariaDB 10.11.20, OpenDKIM, firewalld, user and group quotas.
 | CY-04 | Permissions | `loginSystem_acl` (permission columns and a JSON config) | panel user | reseller `acl`, feature list | rewrite | gap | `feature` | cyberpanel |
 | CY-05 | Home | `/home/<domain>/` (`public_html`, `logs` root:nogroup, `backup`, `.ssh`) | website | `/home/<u>` | rename `/home/<domain>` to `/home/<u>` | carried (copy) | check `site` | cyberpanel |
 | CY-06 | Shell, SSH keys | `/bin/bash`; `/home/<domain>/.ssh/authorized_keys` (3 keys) | website | `shell`; `~/.ssh` | rewrite the shell (F9); keep the keys | gap (shell) | `shell`, *`ssh-key`* | cyberpanel |
-| CY-07 | Suspension | `websiteFunctions_websites.state` 0 | website | `status` | rewrite | named `site-suspended` | `account` | cyberpanel |
+| CY-07 | Suspension | `state` 0 of `websiteFunctions_websites` and of `websiteFunctions_childdomains` | website | `domains/<d>.json suspended` | rewrite | named `site-suspended` | `domain` | cyberpanel |
 
 ### 5.2 Package and limits
 
@@ -303,7 +303,7 @@ Plesk PHP-FPM 8.3 and 8.4, Postfix, Dovecot 2.4, MariaDB 10.11.14 (distribution)
 | PL-13 | Other sites, subdomains | `domains.webspace_id`, `parentDomainId`; folders in the subscription root | subscription | `kind=addon`, `subdomain` | keep | carried | `domain` | plesk |
 | PL-14 | Aliases | `domain_aliases` (name, dom_id, mail, web and dns flags, seoRedirect) | domain | `kind=alias` | keep | carried (`domain-alias`, `seo-redirect`) | `domain` | plesk |
 | PL-15 | Forwarding | `domains.htype std_fwd` and `forwarding` (lab: 301 to a path) | domain | `redirect` | rewrite | carried; named `redirect-not-imported`, `redirect-path-not-kept` | `domain` | plesk |
-| PL-16 | Wildcard | wildcard subdomain, folder `wildcard.<d>` | domain | `wildcard` | keep | named `wildcard-docroot` | `domain` | plesk |
+| PL-16 | Wildcard | wildcard subdomain, folder `wildcard.<d>` | domain | `wildcard`, `wildcardDocRoot` | keep | carried; `wildcard-docroot` for a folder outside the home, `wildcard-php-version` | `domain` | plesk |
 | PL-17 | PHP | `hosting.php_handler_id` (`plesk-php84-fpm`); `.php-version`; pool `/opt/plesk/php/<v>/etc/php-fpm.d/<d>.conf` (user `<u>`, group `psacln`) | domain | `php`; xPanel's pool | rewrite | carried | `domain` | plesk |
 | PL-18 | PHP settings | `PhpSettingsParameters` (disable_functions, error_reporting, open_basedir, `pm.*`); `/var/www/vhosts/system/<d>/etc/php.ini`; `.php-ini` | domain | `userdata user_ini` | rewrite | not verified | *`php-setting`* | plesk |
 | PL-19 | Web server settings | `WebServerSettingsParameters` (nginxProxyMode, restrictFollowSymLinks); `system/<d>/conf/vhost.conf`, `vhost_ssl.conf`, `vhost_nginx.conf` (none in the lab); generated `httpd.conf`, `nginx.conf` | domain | `userdata` includes; generated `site.conf` | rewrite the custom files; generate the rest | named `web-config-not-imported`, `apache-files` | *`web-config`* | plesk |
@@ -387,7 +387,7 @@ cPanel's Exim and Dovecot, PowerDNS reading `/var/named`, ProFTPD, MariaDB 10.11
 |---|---|---|---|---|---|---|---|---|
 | CP-17 | Domain map | `userdata/<u>/main` (main_domain; addon_domains as addon to subdomain; parked_domains; sub_domains); `/etc/userdomains` | account | `domains/*.json` kinds | keep | carried | `domain` | cpanel |
 | CP-18 | Domain file | `userdata/<u>/<d>` (documentroot, serveralias, ip, phpversion `ea-php83`, hascgi, phpopenbasedirprotect); `<d>_SSL`; `.cache` files | domain | `domains/<d>.json` | keep the roots (`public_html/<sub>`, `/home/<u>/<addon>`) | carried | `domain` | cpanel |
-| CP-19 | Wildcard | `userdata/<u>/*.<sub>` file | domain | `wildcard` | keep | carried | `domain` | cpanel |
+| CP-19 | Wildcard | `userdata/<u>/*.<sub>` or `_wildcard_.<sub>` file | domain | `wildcard`, `wildcardDocRoot` | keep | carried; `wildcard-docroot` for a folder outside the home, `wildcard-php-version` | `domain` | cpanel |
 | CP-20 | Redirects | `.htaccess` rewrite rules (cPanel keeps redirects there) | site | `web/extras.json`, or the `.htaccess` as it is | keep | carried (the file) | check `site` | docs |
 | CP-21 | PHP | `phpversion`; `<d>.php-fpm.yaml` (only `_is_present` in the lab); `/opt/cpanel/ea-php83/root/etc/php-fpm.d/<d>.conf`; `.user.ini`, `php.ini` in the roots | domain | `php`; generated pool | rewrite | carried (`php-version-installable`, `php-version-not-built`, `htaccess-php-*`) | `domain` | cpanel |
 | CP-22 | Custom includes | `/etc/apache2/conf.d/userdata/{std,ssl}/2_4/<u>/<d>/*.conf` (none in the lab) | domain | `userdata` includes | rewrite | named `web-config-not-imported` | *`web-config`* | cpanel |
@@ -484,7 +484,7 @@ Retired at cleanup: `/usr/local/directadmin`, `/etc/virtual` (after DA-14 to DA-
 | # | Object | Source | Linked by | xPanel | Method | Import today | Check | Read |
 |---|---|---|---|---|---|---|---|---|
 | NP-01 | Account | a user in `/etc/passwd` (uid 1000 or above) that owns a document root | account | `account.json` | rewrite uid (F1) | gap: no reader; the plan is built from the facts below | `account` | docs |
-| NP-02 | Sites | `/etc/nginx/sites-enabled/*`, `/etc/nginx/conf.d/*.conf`, `/etc/apache2/sites-enabled/*`, `/etc/httpd/conf.d/*.conf` (server_name, root, aliases, PHP socket) | account (owner of the root) | `domains/<d>.json`; roots kept | keep; custom directives to `userdata` includes | gap | `domain`, check `site` | docs |
+| NP-02 | Sites | `/etc/nginx/sites-enabled/*`, `/etc/nginx/conf.d/*.conf`, `/etc/apache2/sites-enabled/*`, `/etc/httpd/conf.d/*.conf` (server_name, root, aliases, PHP socket) | account (owner of the root) | `domains/<d>.json`; roots kept | keep; custom directives are named in the report | gap | `domain`, check `site` | docs |
 | NP-03 | Certificates | `/etc/letsencrypt/live/<name>/`, `renewal/<name>.conf`; paths named by the vhosts | domain | certificates; `auto_renew` | rewrite | gap | `certificate` | docs |
 | NP-04 | Databases | MariaDB databases; their owner is inferred from `SHOW GRANTS` and the site's config | account | databases, users | keep | gap (no ownership record) | `database`, `grant` | docs |
 | NP-05 | Mail | `doveconf -n` (`mail_location`, passdb), `postconf -n` (virtual maps); Maildirs wherever `mail_location` says | domain | users json; `~/mail/<d>/<l>/` | hash; rename (G1) | gap | `mailbox` | docs |

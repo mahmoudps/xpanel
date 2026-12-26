@@ -171,6 +171,11 @@ impl Host for Fake {
 impl Ops for Fake {
     fn stat(&self, path: &Path) -> io::Result<Meta> {
         let m = fs::symlink_metadata(path)?;
+        // The real place of an entry named by its opened folder.
+        let path = match (path.parent(), path.file_name()) {
+            (Some(dir), Some(name)) => fs::canonicalize(dir)?.join(name),
+            _ => path.to_owned(),
+        };
         let (uid, gid) = self
             .owners
             .borrow()
@@ -803,7 +808,7 @@ fn a_database_moves_by_rename_table_in_order_and_its_undo_is_journaled() {
         "CREATE USER IF NOT EXISTS 'bob2_wp.definer'@'localhost'",
         "DROP TRIGGER IF EXISTS `bob_wp`.`bump`;",
         "RENAME TABLE `bob_wp`.`we``ird` TO `bob2_wp`.`we``ird`, `bob_wp`.`wp_posts` TO `bob2_wp`.`wp_posts`;",
-        "USE `bob2_wp`;\nDELIMITER $xpanel_inplace$\nDROP PROCEDURE IF EXISTS `count_posts`$xpanel_inplace$\nCREATE DEFINER=`bob2_wp.definer`@`localhost` PROCEDURE",
+        "USE `bob2_wp`;\nDELIMITER $xpanel_move$\nDROP PROCEDURE IF EXISTS `count_posts`$xpanel_move$\nCREATE DEFINER=`bob2_wp.definer`@`localhost` PROCEDURE",
         "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`bob2_wp.definer`@`localhost` SQL SECURITY DEFINER VIEW `v_posts` AS select `bob2_wp`.`wp_posts`.`ID` AS `ID` from `bob2_wp`.`wp_posts`",
         "CREATE DEFINER=`bob2_wp.definer`@`localhost` TRIGGER `bump`",
         "GRANT ALL PRIVILEGES ON `bob2\\_wp`.* TO `bob_wp`@`localhost`;\nDELETE FROM mysql.db WHERE Db IN ('bob_wp', 'bob\\\\_wp') AND User = 'bob_wp' AND Host = 'localhost';",
@@ -856,7 +861,7 @@ fn a_failed_database_move_is_put_back_in_reverse_order() {
         "CREATE DATABASE IF NOT EXISTS `bob_wp` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
         "DROP TRIGGER IF EXISTS `bob2_wp`.`bump`;",
         "RENAME TABLE `bob2_wp`.`wp_posts` TO `bob_wp`.`wp_posts`, `bob2_wp`.`we``ird` TO `bob_wp`.`we``ird`;",
-        "USE `bob_wp`;\nDELIMITER $xpanel_inplace$\nDROP PROCEDURE IF EXISTS `count_posts`$xpanel_inplace$\nCREATE DEFINER=`bob`@`localhost` PROCEDURE",
+        "USE `bob_wp`;\nDELIMITER $xpanel_move$\nDROP PROCEDURE IF EXISTS `count_posts`$xpanel_move$\nCREATE DEFINER=`bob`@`localhost` PROCEDURE",
         "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`bob`@`localhost`",
         "CREATE DEFINER=`bob`@`localhost` TRIGGER `bump`",
         "GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`;\nDELETE FROM mysql.db WHERE Db IN ('bob2_wp', 'bob2\\\\_wp') AND User = 'bob_wp' AND Host = 'localhost';",
@@ -875,6 +880,287 @@ fn a_failed_database_move_is_put_back_in_reverse_order() {
             .iter()
             .all(|i| !i.contains("ON `bob2\\_wp`.* TO `bob_wp`"))
     );
+}
+
+#[test]
+fn a_database_in_use_moves_under_one_lock_that_begins_before_its_triggers_go() {
+    let fake = Fake::new();
+    database_world(&fake);
+    fake.answers
+        .borrow_mut()
+        .retain(|(needle, _)| !needle.starts_with("TABLE_SCHEMA = 'bob2_wp'"));
+    fake.answer(
+        "TABLE_SCHEMA = 'bob2_wp' AND TABLE_TYPE <> 'VIEW';",
+        &[(0, "2\n")],
+    );
+    fake.answer(STATE, &[(0, FRESH), (0, MOVED)]);
+    db::rename(&fake, "bob_wp", "bob2_wp").unwrap();
+    let inputs = fake.inputs();
+    let moved = after(
+        &inputs,
+        0,
+        "LOCK TABLES `bob_wp`.`we``ird` WRITE, `bob_wp`.`wp_posts` WRITE;\n\
+         DROP TRIGGER IF EXISTS `bob_wp`.`bump`;\n\
+         ALTER TABLE `bob_wp`.`we``ird` RENAME TO `bob2_wp`.`we``ird`;\n\
+         ALTER TABLE `bob_wp`.`wp_posts` RENAME TO `bob2_wp`.`wp_posts`;\n\
+         UNLOCK TABLES;",
+    );
+    let at = after(&inputs, moved, "TRIGGER `bump` BEFORE INSERT");
+    after(&inputs, at, "DROP USER IF EXISTS 'bob_wp.definer'");
+    assert!(
+        fake.calls
+            .borrow()
+            .iter()
+            .all(|(argv, _)| argv.iter().any(|a| a.contains("lock_wait_timeout=30")))
+    );
+    // Nothing is left to go on with, and the same rename asked again finds it made.
+    assert!(
+        !fake
+            .at("var/lib/xpanel/database-renames/bob_wp.json")
+            .exists()
+    );
+    let asked = fake.inputs().len();
+    fake.answer("SCHEMA_NAME IN ('bob_wp', 'bob2_wp')", &[(0, "bob2_wp\n")]);
+    db::rename(&fake, "bob_wp", "bob2_wp").unwrap();
+    assert_eq!(fake.inputs().len(), asked + 1);
+}
+
+#[test]
+fn a_rename_that_cannot_have_the_tables_leaves_the_old_database_alone() {
+    let fake = Fake::new();
+    database_world(&fake);
+    fake.answer(STATE, &[(0, FRESH), (0, BACK)]);
+    fake.answer(
+        "LOCK TABLES",
+        &[(1, "ERROR 1205 (HY000): Lock wait timeout exceeded")],
+    );
+    let refused = db::rename(&fake, "bob_wp", "bob2_wp").unwrap_err();
+    assert!(refused.message.contains("Lock wait"), "{}", refused.message);
+    let inputs = fake.inputs();
+    let failed = after(&inputs, 0, "LOCK TABLES");
+    after(&inputs, failed, "DROP DATABASE IF EXISTS `bob2_wp`;");
+    // Its trigger is not made again while sites write.
+    assert!(
+        inputs[failed + 1..]
+            .iter()
+            .all(|i| !i.contains("CREATE DEFINER") && !i.contains("DROP TRIGGER"))
+    );
+    assert!(
+        !fake
+            .at("var/lib/xpanel/database-renames/bob_wp.json")
+            .exists()
+    );
+}
+
+/// A real MariaDB or MySQL server in the container `XPANEL_TEST_DATABASE` names (docs/TESTING.md).
+struct Server {
+    files: Fake,
+    container: String,
+}
+
+impl Host for Server {
+    fn root(&self) -> &Path {
+        self.files.root()
+    }
+
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> io::Result<Output> {
+        let inside = [&["/usr/bin/docker", "exec", "-i", &self.container], argv].concat();
+        SystemHost.run(&inside, input)
+    }
+}
+
+impl Ops for Server {
+    fn stat(&self, path: &Path) -> io::Result<Meta> {
+        self.files.stat(path)
+    }
+
+    fn lchown(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+        self.files.lchown(path, uid, gid)
+    }
+
+    fn flags(&self, path: &Path) -> io::Result<u32> {
+        Ops::flags(&self.files, path)
+    }
+
+    fn set_flags(&self, path: &Path, flags: u32) -> io::Result<()> {
+        self.files.set_flags(path, flags)
+    }
+}
+
+impl Server {
+    fn sql(&self, sql: &str) -> String {
+        let out = self
+            .run(&[self.client(), "-N", "--batch"], Some(sql.as_bytes()))
+            .unwrap();
+        assert!(out.ok(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn client(&self) -> &'static str {
+        if self.files.at("usr/bin/mariadb").exists() {
+            "/usr/bin/mariadb"
+        } else {
+            "/usr/bin/mysql"
+        }
+    }
+
+    /// Writes rows 1, 2, 3 ... with `insert` as the site's own user until the server refuses one:
+    /// the last number it acknowledged.
+    fn write(&self, insert: &str) -> std::thread::JoinHandle<u64> {
+        use std::io::{BufRead as _, Write as _};
+        let mut site = std::process::Command::new("/usr/bin/docker")
+            .args(["exec", "-i", &self.container, self.client()])
+            .args(["-ubob_wp", "-pthrowaway", "-N", "--unbuffered", "bob_wp"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = site.stdin.take().unwrap();
+        let insert = insert.to_owned();
+        std::thread::spawn(move || {
+            for n in 1.. {
+                let row = insert.replace('?', &n.to_string());
+                if writeln!(stdin, "{row}; SELECT {n};").is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            let read = io::BufReader::new(site.stdout.take().unwrap()).lines();
+            let last = read.map(|l| l.unwrap().parse().unwrap()).last();
+            site.wait().unwrap();
+            last.unwrap_or(0)
+        })
+    }
+}
+
+/// The property a rename exists for, on a real server: every row it acknowledged is in the new
+/// database, and so is what each row's trigger wrote. Not tried without a server.
+#[test]
+fn a_rename_keeps_every_row_a_server_in_use_acknowledged() {
+    let Ok(container) = std::env::var("XPANEL_TEST_DATABASE") else {
+        return;
+    };
+    let server = Server {
+        files: Fake::new(),
+        container,
+    };
+    let mariadb = server
+        .run(&["test", "-x", "/usr/bin/mariadb"], None)
+        .unwrap()
+        .ok();
+    let client = if mariadb {
+        "usr/bin/mariadb"
+    } else {
+        "usr/bin/mysql"
+    };
+    server.files.write(client, "");
+    let sequence = if mariadb {
+        "CREATE SEQUENCE numbers;"
+    } else {
+        ""
+    };
+    server.sql(&format!(
+        "SET GLOBAL log_bin_trust_function_creators = 1;
+         DROP DATABASE IF EXISTS bob_wp; DROP DATABASE IF EXISTS bob2_wp;
+         DROP USER IF EXISTS bob_wp@localhost; DROP USER IF EXISTS reader@localhost;
+         CREATE DATABASE bob_wp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; USE bob_wp;
+         CREATE TABLE orders (n INT PRIMARY KEY) ENGINE=InnoDB;
+         CREATE TABLE items (n INT PRIMARY KEY, parent INT, FOREIGN KEY (parent) REFERENCES orders (n)) ENGINE=InnoDB;
+         CREATE TABLE `we``ird` (n INT PRIMARY KEY) ENGINE=MyISAM;
+         CREATE TABLE log (n INT) ENGINE=InnoDB; {sequence}
+         CREATE TRIGGER noted AFTER INSERT ON orders FOR EACH ROW INSERT INTO log VALUES (NEW.n);
+         CREATE FUNCTION twice(n INT) RETURNS INT DETERMINISTIC RETURN n * 2;
+         CREATE PROCEDURE total() SELECT COUNT(*) FROM orders;
+         CREATE VIEW doubled AS SELECT twice(n) AS n FROM orders;
+         CREATE EVENT tidy ON SCHEDULE EVERY 1 DAY STARTS '2037-01-01 00:00:00' DO DELETE FROM log;
+         CREATE USER bob_wp@localhost IDENTIFIED BY 'throwaway';
+         GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO bob_wp@localhost;
+         CREATE USER reader@localhost IDENTIFIED BY 'throwaway';
+         GRANT SELECT ON bob_wp.orders TO reader@localhost;"
+    ));
+    let whole = |db: &str| {
+        let gone = if db == "bob_wp" { "bob2_wp" } else { "bob_wp" };
+        assert_eq!(server.sql(&format!("SHOW DATABASES LIKE '{gone}';")), "");
+        assert_eq!(
+            server.sql(&format!(
+                "SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{db}';
+                 SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '{db}';
+                 SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA = '{db}';
+                 SELECT User FROM mysql.user WHERE User LIKE 'bob%.definer';
+                 SELECT User FROM mysql.tables_priv WHERE Db = '{db}' AND Table_name = 'orders';"
+            )),
+            format!("total,twice\nnoted\ntidy\n{db}.definer\nreader")
+        );
+        let rows = server.sql(&format!(
+            "SELECT COUNT(*) FROM {db}.orders; SELECT COUNT(*) FROM {db}.log;
+             SELECT COUNT(*) FROM {db}.doubled; CALL {db}.total();"
+        ));
+        let rows: Vec<&str> = rows.lines().collect();
+        assert!(rows.iter().all(|n| *n == rows[0]), "{rows:?}");
+        let refused = format!("INSERT INTO {db}.items VALUES (1, 0);");
+        let refused = server
+            .run(&[server.client()], Some(refused.as_bytes()))
+            .unwrap();
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("foreign key"));
+    };
+
+    let writers = [
+        ("orders", server.write("INSERT INTO orders VALUES (?)")),
+        (
+            "`we``ird`",
+            server.write("INSERT INTO `we``ird` VALUES (?)"),
+        ),
+    ];
+    std::thread::sleep(Duration::from_secs(1));
+    db::rename(&server, "bob_wp", "bob2_wp").unwrap();
+    for (table, writer) in writers {
+        let acknowledged = writer.join().unwrap();
+        assert!(acknowledged > 10, "{table}: {acknowledged}");
+        let kept = server.sql(&format!(
+            "SELECT COUNT(*) FROM bob2_wp.{table} WHERE n <= {acknowledged};"
+        ));
+        assert_eq!(kept, acknowledged.to_string(), "{table}");
+    }
+    whole("bob2_wp");
+
+    // One that was cut off after the triggers went and a table moved goes on.
+    server.sql("CREATE DATABASE bob_wp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
+    let record = db::rename(&server, "bob2_wp", "bob_wp").unwrap_err();
+    assert_eq!(record.code, ErrorCode::Conflict, "{}", record.message);
+    server.sql("DROP DATABASE bob_wp;");
+    db::cut_off(&server, "bob2_wp", "bob_wp");
+    server.sql(
+        "CREATE DATABASE bob_wp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+         DROP TRIGGER bob2_wp.noted; ALTER TABLE bob2_wp.items RENAME TO bob_wp.items;",
+    );
+    let other = db::rename(&server, "bob2_wp", "bob3_wp").unwrap_err();
+    assert!(
+        other.message.contains("rename it to bob_wp first"),
+        "{}",
+        other.message
+    );
+    db::rename(&server, "bob2_wp", "bob_wp").unwrap();
+    whole("bob_wp");
+
+    // A query that keeps a table longer than the wait: nothing of the database changes.
+    let mut long = std::process::Command::new("/usr/bin/docker")
+        .args(["exec", &server.container, server.client()])
+        .args(["-e", "SELECT SLEEP(45) FROM bob_wp.orders LIMIT 1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let kept = db::rename(&server, "bob_wp", "bob2_wp").unwrap_err();
+    assert!(
+        kept.message.contains("Lock wait timeout"),
+        "{}",
+        kept.message
+    );
+    long.wait().unwrap();
+    whole("bob_wp");
+    server.sql("DROP DATABASE bob_wp; DROP USER bob_wp@localhost, reader@localhost, 'bob_wp.definer'@localhost;");
 }
 
 #[test]
@@ -1081,19 +1367,21 @@ fn the_folders_on_the_way_to_a_site_become_the_accounts_and_are_given_back() {
         0o751
     );
 
-    // A document root that leaves the home is refused before any change.
+    // A document root that leaves the home, a site's or its wildcard's, is refused before any change.
     let fresh = Fake::new();
     home_world(&fresh);
     let fresh_job = job(&fresh, "hestia", "bob2", "/home/bob2", home_adopt());
-    let outside = json!({
-        "plan": { "domains": [{ "name": "x.example", "docRoot": "web/../../etc" }] },
-        "adopt": home_adopt(),
-    });
-    fresh.write(&fresh_job.plan.to_string_lossy(), &outside.to_string());
-    assert_eq!(
-        list(&fresh, &fresh_job).unwrap_err().code,
-        ErrorCode::Validation
-    );
+    for domain in [
+        json!({ "name": "x.example", "docRoot": "web/../../etc" }),
+        json!({ "name": "x.example", "docRoot": "web/x", "wildcardDocRoot": "web/../../etc" }),
+    ] {
+        let outside = json!({ "plan": { "domains": [domain] }, "adopt": home_adopt() });
+        fresh.write(&fresh_job.plan.to_string_lossy(), &outside.to_string());
+        assert_eq!(
+            list(&fresh, &fresh_job).unwrap_err().code,
+            ErrorCode::Validation
+        );
+    }
 }
 
 /// CyberPanel keeps a site's archives in `~/backup`, which the plan sends to the Trash, and its web
@@ -1140,4 +1428,54 @@ fn the_web_logs_of_an_account_move_with_its_new_numbers_and_come_back_with_their
     undo_all(&fake, &job, &changes);
     assert_eq!(fake.read(log), "GET /\n");
     assert_eq!(fake.owner(log), (0, SOURCE.1));
+}
+
+/// The account may be at work while the run changes its home: a folder of the list can be a link by
+/// the time its step comes.
+#[test]
+fn no_step_works_through_a_link_that_leaves_the_home() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let job = job(&fake, "hestia", "bob2", "/home/bob2", home_adopt());
+    let ctx = Ctx::load(&fake, &job).unwrap();
+    symlink("/etc", fake.at("home/bob/out")).unwrap();
+    symlink("public_html", fake.at("home/bob/www")).unwrap();
+    let out = Path::new("/home/bob/out");
+    let (inside, saved) = (out.join("hosts"), Path::new("/var/lib/saved"));
+    fake.write("var/lib/saved", "other bytes");
+    let owners = fake.owners.borrow().clone();
+
+    assert!(
+        give(
+            &ctx,
+            Path::new("/var/lib/list"),
+            std::slice::from_ref(&inside),
+            &[],
+            true
+        )
+        .is_err()
+    );
+    fake.write("var/lib/owners", "0:0:4755:/home/bob/out/hosts\0");
+    owners_back(&ctx, Path::new("/var/lib/owners")).unwrap();
+    assert!(make_dir(&ctx, out).is_err());
+    assert!(make_dir(&ctx, &out.join("new")).is_err());
+    assert!(rename_once(&ctx, &inside, Path::new("/home/bob/taken")).is_err());
+    assert!(rename_once(&ctx, Path::new("/home/bob/theirs.txt"), &out.join("new")).is_err());
+    assert!(restore(&ctx, &inside, saved).is_err());
+    assert!(
+        rewrite(
+            &ctx,
+            &inside,
+            Path::new("/var/lib/kept"),
+            &Content::HomePath
+        )
+        .is_err()
+    );
+    assert!(create(&ctx, &out.join("new"), saved, 0o600).is_err());
+    assert_eq!(*fake.owners.borrow(), owners);
+    assert!(!fake.at("var/lib/kept").exists());
+
+    // A link to another folder of the account still leads.
+    make_dir(&ctx, Path::new("/home/bob/www/new")).unwrap();
+    assert!(fake.at("home/bob/public_html/new").is_dir());
 }

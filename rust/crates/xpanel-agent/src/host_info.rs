@@ -778,10 +778,18 @@ impl HostMetricsService {
             let _ = self.db.record_host_metrics(&now_str, &obs).await;
         }
         if should_prune {
-            let cutoff = (time::OffsetDateTime::now_utc() - time::Duration::days(8))
-                .format(&time::format_description::well_known::Rfc3339)
-                .unwrap_or_else(|_| now_str.clone());
-            let _ = self.db.prune_metrics_history(&cutoff).await;
+            let days_ago = |days| {
+                (time::OffsetDateTime::now_utc() - time::Duration::days(days))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_else(|_| now_str.clone())
+            };
+            if let Err(err) = self
+                .db
+                .prune_metrics_history(&days_ago(8), &days_ago(1))
+                .await
+            {
+                tracing::warn!(error = %err.message, "old usage samples were not removed");
+            }
         }
 
         Ok(obs)
@@ -1346,6 +1354,60 @@ const HOST_SERVICES: &[(&str, &str, &[&str])] = &[
     ("ssh", "ssh", &["ssh.service", "sshd.service"]),
 ];
 
+/// Debian's units of these services only start their instances, and stay active whatever becomes
+/// of them.
+const INSTANCES: [(&str, &str); 2] = [
+    ("postgresql.service", "postgresql@"),
+    ("postfix.service", "postfix@"),
+];
+
+async fn list_instances(executor: &LinuxHostExecutor) -> Option<String> {
+    let argv: Vec<String> = [
+        "list-units",
+        "--all",
+        "--plain",
+        "--no-legend",
+        "--no-pager",
+    ]
+    .iter()
+    .map(|a| (*a).to_owned())
+    .chain(INSTANCES.map(|(_, prefix)| format!("{prefix}*.service")))
+    .collect();
+    let argv = [vec!["/usr/bin/systemctl".to_owned()], argv].concat();
+    let listed = executor.run_command(&argv).await.ok()?;
+    listed.ok.then_some(listed.stdout)
+}
+
+/// The instance of `unit` that does not run, with its state, from [`list_instances`]: one that
+/// failed, or the first when none runs.
+fn down_instance<'a>(unit: &str, listed: &'a str) -> Option<(&'a str, &'a str)> {
+    let (_, prefix) = INSTANCES.iter().find(|(frame, _)| *frame == unit)?;
+    let instances: Vec<(&str, &str)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.nth(1)?))
+        })
+        .filter(|(instance, _)| instance.starts_with(prefix))
+        .collect();
+    let runs = |state: &str| matches!(state, "active" | "reloading");
+    let failed = instances.iter().find(|(_, state)| *state == "failed");
+    let none_runs = instances.iter().all(|(_, state)| !runs(state));
+    failed
+        .or_else(|| instances.first().filter(|_| none_runs))
+        .copied()
+}
+
+/// [`down_instance`] of a unit that says it is active, as the server is now.
+pub(crate) async fn read_down_instance(
+    executor: &LinuxHostExecutor,
+    unit: &str,
+) -> Option<(String, String)> {
+    INSTANCES.iter().find(|(frame, _)| *frame == unit)?;
+    let listed = list_instances(executor).await?;
+    down_instance(unit, &listed).map(|(unit, state)| (unit.to_owned(), state.to_owned()))
+}
+
 /// Every PHP version a host may run, newest first.
 fn php_versions_newest_first() -> impl Iterator<Item = &'static str> {
     xpanel_os::validate::SUPPORTED_PHP_VERSIONS
@@ -1372,14 +1434,21 @@ fn unit_states<'a>(stdout: &'a str, units: &[&'a str]) -> Option<BTreeMap<&'a st
     (blocks.len() == units.len()).then(|| units.iter().copied().zip(blocks).collect())
 }
 
-/// The rows of the fixed services, each on the first of its units the host has. Without unit
-/// states every row is `unchecked`.
-fn service_rows(states: Option<&BTreeMap<&str, [&str; 2]>>) -> Vec<HostServiceStatus> {
+/// The rows of the fixed services, each on the first of its units the host has, or on the instance
+/// of it that does not run (`instances`, from [`list_instances`]). Without unit states every row is
+/// `unchecked`.
+fn service_rows(
+    states: Option<&BTreeMap<&str, [&str; 2]>>,
+    instances: &str,
+) -> Vec<HostServiceStatus> {
     HOST_SERVICES
         .iter()
         .map(|&(id, label, units)| {
             let loaded = states.and_then(|states| {
                 units.iter().find_map(|unit| match states.get(unit) {
+                    Some(["loaded", "active"]) => {
+                        Some(down_instance(unit, instances).unwrap_or((unit, "active")))
+                    }
                     Some(["loaded", active]) => Some((unit, *active)),
                     _ => None,
                 })
@@ -1420,14 +1489,17 @@ pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<Host
     .chain(&units)
     .map(|a| (*a).to_owned())
     .collect();
-    let (shown, fpm_rows) =
-        tokio::join!(executor.run_command(&argv), read_fpm_version_rows(executor));
+    let (shown, instances, fpm_rows) = tokio::join!(
+        executor.run_command(&argv),
+        list_instances(executor),
+        read_fpm_version_rows(executor)
+    );
     let shown = shown?;
     let states = shown
         .ok
         .then(|| unit_states(&shown.stdout, &units))
         .flatten();
-    let mut rows = service_rows(states.as_ref());
+    let mut rows = service_rows(states.as_ref(), &instances.unwrap_or_default());
     if let Some(apache_idx) = rows.iter().position(|r| r.id == "apache") {
         let mut tail = rows.split_off(apache_idx + 1);
         rows.extend(fpm_rows);
@@ -1490,10 +1562,17 @@ fn fpm_version_rows(units: &str, files: &str) -> Vec<HostServiceStatus> {
             Some((words.next()?, words.nth(1)?))
         })
         .collect();
-    let files: BTreeSet<&str> = files
+    let files: BTreeMap<&str, &str> = files
         .lines()
-        .filter_map(|line| line.split_whitespace().next())
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.next()?))
+        })
         .collect();
+    // The pool of a suspended account, stopped on purpose; systemd may still list it.
+    let stopped = |unit: &str, state: &str| {
+        state == "inactive" && files.get(unit).is_some_and(|s| *s == "disabled")
+    };
     let mut rows = Vec::new();
     for ver in php_versions_newest_first() {
         let compact = ver.replace('.', "");
@@ -1502,11 +1581,12 @@ fn fpm_version_rows(units: &str, files: &str) -> Vec<HostServiceStatus> {
             format!("php{compact}-php-fpm.service"),
         ]
         .into_iter()
-        .find(|unit| states.contains_key(unit.as_str()) || files.contains(unit.as_str()));
+        .find(|unit| states.contains_key(unit.as_str()) || files.contains_key(unit.as_str()));
         let suffix = format!("-{ver}.service");
         let masters: Vec<(&str, &str)> = states
             .iter()
             .filter(|(unit, _)| unit.starts_with("xpanel-php-fpm-") && unit.ends_with(&suffix))
+            .filter(|(unit, state)| !stopped(unit, state))
             .map(|(unit, state)| (*unit, *state))
             .collect();
         let count = |wanted: &str| masters.iter().filter(|(_, s)| *s == wanted).count();
@@ -1624,6 +1704,7 @@ pub async fn restart_host_service(
     }
 
     let restarted = executor
+        .for_unit_job()
         .run_command(&[
             "/usr/bin/systemctl".to_string(),
             "restart".to_string(),
@@ -1661,51 +1742,9 @@ pub struct QuotaUsageRead {
     pub state: String,
     pub reason: Option<String>,
     pub observed_at: String,
+    /// Whether the filesystem holds its users to a limit; `None` when that could not be read.
+    pub enforced: Option<bool>,
     pub users: Vec<QuotaUserRow>,
-}
-
-pub fn parse_repquota_usage(stdout: &str) -> Option<Vec<QuotaUserRow>> {
-    if !stdout.to_ascii_lowercase().contains("block limits") {
-        return None;
-    }
-    let lower = stdout.to_ascii_lowercase();
-    if lower.contains("(mb)")
-        || lower.contains("(gb)")
-        || lower.contains("(mib)")
-        || lower.contains("(gib)")
-        || lower.contains("mbytes")
-        || lower.contains("gbytes")
-    {
-        return None;
-    }
-    let mut users = BTreeMap::<String, u64>::new();
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let user = parts[0];
-        let flags = parts[1];
-        if flags.len() != 2 || !flags.bytes().all(|b| b == b'+' || b == b'-') {
-            continue;
-        }
-        let Ok(used_kb) = parts[2].parse::<u64>() else {
-            continue;
-        };
-        if users.contains_key(user) {
-            return None;
-        }
-        users.insert(user.to_string(), used_kb.saturating_mul(1024));
-    }
-    Some(
-        users
-            .into_iter()
-            .map(|(username, used_bytes)| QuotaUserRow {
-                username,
-                used_bytes,
-            })
-            .collect(),
-    )
 }
 
 pub fn validate_quota_filesystem(raw: &str) -> Result<String> {
@@ -1817,49 +1856,52 @@ pub async fn observe_user_quota(
     }))
 }
 
+/// Whether a filesystem holds its users to a limit; `None` when that could not be read.
+fn quota_enforced(observed: &serde_json::Value) -> Option<bool> {
+    match (observed["status"].as_str(), observed["reason"].as_str()) {
+        (Some("enabled"), _) => Some(true),
+        (Some("disabled"), _) | (_, Some("filesystem_not_supported")) => Some(false),
+        _ => None,
+    }
+}
+
 pub async fn read_quota_usage(executor: &LinuxHostExecutor, home: &str) -> QuotaUsageRead {
-    let observed_at = now_iso_utc();
+    let mut usage = QuotaUsageRead {
+        state: "unavailable".to_string(),
+        reason: Some("quota_unavailable".to_string()),
+        observed_at: now_iso_utc(),
+        enforced: None,
+        users: Vec::new(),
+    };
     let Ok(mount) = resolve_home_quota_filesystem(executor, home).await else {
-        return QuotaUsageRead {
-            state: "unavailable".to_string(),
-            reason: Some("quota_unavailable".to_string()),
-            observed_at,
-            users: Vec::new(),
-        };
+        return usage;
     };
-    let Ok(report) = executor
-        .run_command(&["/usr/sbin/repquota".to_string(), "-u".to_string(), mount])
+    usage.enforced = observe_user_quota(executor, &mount)
         .await
-    else {
-        return QuotaUsageRead {
-            state: "unavailable".to_string(),
-            reason: Some("quota_unavailable".to_string()),
-            observed_at,
-            users: Vec::new(),
-        };
-    };
-    if !report.ok {
-        return QuotaUsageRead {
-            state: "unavailable".to_string(),
-            reason: Some("quota_unavailable".to_string()),
-            observed_at,
-            users: Vec::new(),
-        };
+        .ok()
+        .and_then(|observed| quota_enforced(&observed));
+    let report = executor
+        .run_command(&["/usr/sbin/repquota".to_string(), "-u".to_string(), mount])
+        .await;
+    if let Ok(report) = report
+        && report.ok
+    {
+        match crate::disk_limits::parse_repquota(&report.stdout) {
+            Some(users) => {
+                usage.state = "read".to_string();
+                usage.reason = None;
+                usage.users = users
+                    .into_iter()
+                    .map(|(username, (used_kb, _))| QuotaUserRow {
+                        username,
+                        used_bytes: used_kb.saturating_mul(1024),
+                    })
+                    .collect();
+            }
+            None => usage.reason = Some("report_unreadable".to_string()),
+        }
     }
-    match parse_repquota_usage(&report.stdout) {
-        Some(users) => QuotaUsageRead {
-            state: "read".to_string(),
-            reason: None,
-            observed_at,
-            users,
-        },
-        None => QuotaUsageRead {
-            state: "unavailable".to_string(),
-            reason: Some("report_unreadable".to_string()),
-            observed_at,
-            users: Vec::new(),
-        },
-    }
+    usage
 }
 
 pub async fn read_account_usage(
@@ -2409,14 +2451,52 @@ mod tests {
         let units = ["nginx.service", "apache2.service", "httpd.service"];
         let shown = "LoadState=loaded\nActiveState=active\n\nLoadState=not-found\nActiveState=inactive\n\nActiveState=failed\nLoadState=loaded\n";
         let states = unit_states(shown, &units).unwrap();
-        let rows = service_rows(Some(&states));
+        let rows = service_rows(Some(&states), "");
         let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
         assert_eq!(row("nginx").state, "active");
         assert_eq!(row("apache").state, "failed");
         assert_eq!(row("apache").unit.as_deref(), Some("httpd.service"));
         assert_eq!(row("mariadb").state, "not-installed");
         assert!(unit_states("LoadState=loaded\nActiveState=active", &units).is_none());
-        assert!(service_rows(None).iter().all(|r| r.state == "unchecked"));
+        assert!(
+            service_rows(None, "")
+                .iter()
+                .all(|r| r.state == "unchecked")
+        );
+    }
+
+    #[test]
+    fn a_unit_that_only_starts_its_instances_is_as_they_are() {
+        let units = ["postfix.service", "postgresql.service"];
+        let shown =
+            "LoadState=loaded\nActiveState=active\n\nLoadState=loaded\nActiveState=active\n";
+        let states = unit_states(shown, &units).unwrap();
+        let postgresql = |instances: &str| {
+            let rows = service_rows(Some(&states), instances);
+            let state = |id: &str| rows.iter().find(|r| r.id == id).unwrap().clone();
+            assert_eq!(state("postfix").state, "active");
+            let row = state("postgresql");
+            (row.unit.unwrap(), row.state)
+        };
+        let is = |unit: &str, state: &str| (unit.to_owned(), state.to_owned());
+        let postfix = "postfix@-.service loaded active running Postfix Mail Transport Agent\n";
+        // One unit for the daemon itself, as on Enterprise Linux.
+        assert_eq!(postgresql(""), is("postgresql.service", "active"));
+        let runs = format!("{postfix}postgresql@15-main.service loaded active running Cluster\n");
+        assert_eq!(postgresql(&runs), is("postgresql.service", "active"));
+        let failed = runs.replace("active running Cluster", "failed failed Cluster");
+        assert_eq!(
+            postgresql(&failed),
+            is("postgresql@15-main.service", "failed")
+        );
+        let ended = runs.replace("active running Cluster", "inactive dead Cluster");
+        assert_eq!(
+            postgresql(&ended),
+            is("postgresql@15-main.service", "inactive")
+        );
+        // An older cluster left off beside the one in use.
+        let beside = format!("postgresql@14-main.service loaded inactive dead Cluster\n{runs}");
+        assert_eq!(postgresql(&beside), is("postgresql.service", "active"));
     }
 
     #[test]
@@ -2502,6 +2582,25 @@ mod tests {
         );
         assert_eq!(rows[1].fpm.as_ref().unwrap().masters, 2);
         assert_eq!(fpm_version_rows("", "")[0].state, "not-installed");
+    }
+
+    /// A suspended account's pool is stopped and disabled; systemd may keep listing it.
+    #[test]
+    fn a_pool_stopped_with_its_account_does_not_make_a_php_version_inactive() {
+        let units = "xpanel-php-fpm-alice-8.3.service loaded active running x\n\
+            xpanel-php-fpm-bob-8.3.service loaded inactive dead x\n";
+        let state = |files: &str| {
+            let row = fpm_version_rows(units, files).remove(0);
+            (row.state, row.fpm.unwrap().masters)
+        };
+        let bob = |state: &str| {
+            format!(
+                "xpanel-php-fpm-alice-8.3.service enabled enabled\n\
+                 xpanel-php-fpm-bob-8.3.service {state} enabled\n"
+            )
+        };
+        assert_eq!(state(&bob("disabled")), ("active".to_string(), 1));
+        assert_eq!(state(&bob("enabled")), ("inactive".to_string(), 2));
     }
 
     #[test]

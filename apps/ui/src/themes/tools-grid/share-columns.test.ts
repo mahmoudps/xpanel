@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { panelsHeight } from './AccountInfo.tsx'
+import { isStatShown, panelsHeight } from './AccountInfo.tsx'
 import { SECTION_GAP, sectionHeight, shareColumns } from './tools.ts'
 
 // The sections of the account home, in catalog order, by how many tools each has.
 const SECTIONS = [10, 7, 6, 9, 6, 8, 8, 9, 5]
 const text = 'Mail that matches this rule is moved to the archive folder and kept for thirty days.'
-const LONG = panelsHeight({ notices: [{ title: 'Notice', body: 'Text' }, { title: 'Notice', body: 'Text' }, { title: text, body: text }], plugins: 5 }, 'en')
-const SHORT = panelsHeight({ notices: [{ title: 'Notice', body: 'Text' }], plugins: 2 }, 'en')
-const EMPTY = panelsHeight({ notices: [], plugins: 0 }, 'en')
+const LONG = panelsHeight({ notices: [{ title: 'Notice', body: 'Text' }, { title: 'Notice', body: 'Text' }, { title: text, body: text }], stats: 10, plugins: 5 }, 'en')
+const SHORT = panelsHeight({ notices: [{ title: 'Notice', body: 'Text' }], stats: 10, plugins: 2 }, 'en')
+const EMPTY = panelsHeight({ notices: [], stats: 10, plugins: 0 }, 'en')
 
 function apart(heights: readonly number[], split: readonly (readonly number[])[], top: number): number {
   const ends = split.map((indexes, column) => indexes.reduce((end, index) => end + SECTION_GAP + (heights[index] ?? 0), column === split.length - 1 && top ? top : -SECTION_GAP))
@@ -79,5 +79,17 @@ describe('shareColumns', () => {
     // [0, 1] and [2, 3] end together; so do [0, 2] and [1, 3].
     expect(shareColumns([100, 100, 100, 100], 2, 0)).toEqual([[0, 1], [2, 3]])
     expect(shareColumns([], 2, 0)).toEqual([[], []])
+  })
+})
+
+describe('the statistics of the account home', () => {
+  it('leave out a count when every page it belongs to is closed', () => {
+    const closed = ['domains', 'ftp', 'mariadb']
+    expect(['disk', 'aliases', 'ftp', 'mailboxes', 'databases'].filter(id => isStatShown(id, closed))).toEqual(['disk', 'mailboxes', 'databases'])
+    expect(isStatShown('databases', [...closed, 'postgresql'])).toBe(false)
+    expect(isStatShown('aliases', undefined)).toBe(true)
+  })
+  it('take a row less when two are left out', () => {
+    expect(panelsHeight({ notices: [], stats: 10, plugins: 0 }, 'en')).toBeGreaterThan(panelsHeight({ notices: [], stats: 8, plugins: 0 }, 'en'))
   })
 })

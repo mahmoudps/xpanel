@@ -584,7 +584,8 @@ fn static_security_headers(cache_control: &str) -> String {
 
 fn proxy_directives(backend: u16) -> String {
     format!(
-        "        proxy_pass http://127.0.0.1:{backend};\n        include {PATH_INCLUDE_CONF};\n        proxy_http_version 1.1;\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Forwarded-Proto https;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header Forwarded \"\";\n        proxy_set_header X-Forwarded-Host \"\";\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $xpanel_management_connection_upgrade;\n        # Account provisioning answers synchronously within its 180 s host deadline; nginx's 60 s default cut it off.\n        proxy_read_timeout 300s;"
+        "        proxy_pass http://127.0.0.1:{backend};\n        include {PATH_INCLUDE_CONF};\n        proxy_http_version 1.1;\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Forwarded-Proto https;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header Forwarded \"\";\n        proxy_set_header X-Forwarded-Host \"\";\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $xpanel_management_connection_upgrade;\n        # A change answers when it is applied, which may take minutes; nginx's own default is 60 s.\n        proxy_read_timeout {}s;",
+        xpanel_core::protocol::PROXY_APPLY_WAIT_SECS
     )
 }
 
@@ -678,21 +679,30 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
         proxy_set_header Forwarded \"\";
         proxy_set_header X-Forwarded-Host \"\";
     }}
+    # The gate cannot be asked while the panel is stopped or closed by an update.
+    location = /closed.html {{
+        internal;
+        add_header Retry-After 10 always;
+{index_headers}
+    }}
     location ^~ /assets/ {{
         auth_request /_xpanel_gate;
         error_page 403 = @gate_proxy;
+        error_page 500 =503 /closed.html;
         try_files $uri =404;
 {assets_headers}
     }}
     location ^~ /fonts/ {{
         auth_request /_xpanel_gate;
         error_page 403 = @gate_proxy;
+        error_page 500 =503 /closed.html;
         try_files $uri =404;
 {assets_headers}
     }}
     location / {{
         auth_request /_xpanel_gate;
         error_page 403 = @gate_proxy;
+        error_page 500 =503 /closed.html;
         try_files $uri {shell} =404;
 {index_headers}
     }}
@@ -732,6 +742,7 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
     location ~ ^/(?!api/).*\\. {{
         auth_request /_xpanel_gate;
         error_page 403 = @gate_proxy;
+        error_page 500 =503 /closed.html;
         try_files $uri =404;
 {index_headers}
     }}",
@@ -993,7 +1004,33 @@ fn assert_no_certbot_hooks() -> Result<()> {
     Ok(())
 }
 
-pub fn certbot_arguments(cfg: &ManagementTlsState, new_names: bool) -> Vec<String> {
+/// The ACME account the panel's certificate belongs to, from its renewal file. The store of a lost
+/// server put back over that of a new one holds two, and certbot asks which one to use.
+fn acme_account(renewal: &str) -> Option<&str> {
+    let (_, id) = (renewal.lines())
+        .filter_map(|l| l.split_once('='))
+        .find(|(key, _)| key.trim() == "account")?;
+    let id = id.trim();
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+fn saved_acme_account() -> Result<Option<String>> {
+    let store = Path::new(PATH_ACME);
+    let renewal = store.join("renewal/xpanel-management.conf");
+    let Some(text) = read_trusted_optional(&renewal, 64 * 1024, None)? else {
+        return Ok(None);
+    };
+    let accounts = (store.join("accounts")).join(ACME_DIRECTORY.trim_start_matches("https://"));
+    Ok(acme_account(&String::from_utf8_lossy(&text))
+        .filter(|id| accounts.join(id).is_dir())
+        .map(str::to_owned))
+}
+
+pub fn certbot_arguments(
+    cfg: &ManagementTlsState,
+    new_names: bool,
+    account: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "certonly".to_string(),
         "--config".to_string(),
@@ -1025,6 +1062,9 @@ pub fn certbot_arguments(cfg: &ManagementTlsState, new_names: bool) -> Vec<Strin
     ];
     if new_names {
         args.push("--renew-with-new-domains".to_string());
+    }
+    if let Some(id) = account {
+        args.extend(["--account".to_string(), id.to_string()]);
     }
     for point in management_profiles(cfg) {
         args.push("-d".to_string());
@@ -1210,10 +1250,12 @@ fn ensure_ingress_secret_conf() -> Result<String> {
 
 /// The include each nginx proxy to xPanel's API sends the ingress secret with: the management
 /// ingress and every account's Web Disk. The install writes it whatever the certificate options,
-/// since a Web Disk vhost includes it before any certificate is set; `tls apply` keeps it current.
-pub fn ensure_ingress_include() -> Result<()> {
+/// since a Web Disk vhost includes it before any certificate is set; `tls apply` and each start of
+/// the agent keep it current. Answers whether it changed.
+pub fn ensure_ingress_include() -> Result<bool> {
     ensure_root_dir(Path::new(PATH_INCLUDE_DIR), 0o700)?;
-    ensure_ingress_secret_conf().map(|_| ())
+    let before = fs::read(PATH_INCLUDE_CONF).ok().map(|now| sha256_hex(&now));
+    Ok(before != Some(ensure_ingress_secret_conf()?))
 }
 
 fn ensure_tls_policy_conf() -> Result<()> {
@@ -1250,7 +1292,15 @@ fn observe_nginx_http2() -> Result<NginxHttp2Style> {
     })
 }
 
-fn nginx_refuses(stderr: &str, allow_stale_http2_warn: bool) -> bool {
+/// nginx's own test of its settings, the addresses it is to listen on included.
+pub(crate) fn test_nginx() -> Result<()> {
+    run_trusted_command(Path::new("/usr/sbin/nginx"), &["-t"], &[], &[0])?;
+    Ok(())
+}
+
+/// Whether an `nginx -t` that passed still names a conflict in what it loaded. The two HTTP/2
+/// notes are none: a newer nginx prints them for the `listen ... http2` lines of account sites.
+fn nginx_refuses(stderr: &str) -> bool {
     for line in stderr.lines() {
         let lower = line.to_ascii_lowercase();
         if lower.contains("conflicting server name")
@@ -1260,9 +1310,8 @@ fn nginx_refuses(stderr: &str, allow_stale_http2_warn: bool) -> bool {
             return true;
         }
         if lower.contains("warn") {
-            if allow_stale_http2_warn
-                && (line.contains("protocol options redefined for")
-                    || line.contains("the \"listen ... http2\" directive is deprecated"))
+            if line.contains("protocol options redefined for")
+                || line.contains("the \"listen ... http2\" directive is deprecated")
             {
                 continue;
             }
@@ -1270,6 +1319,19 @@ fn nginx_refuses(stderr: &str, allow_stale_http2_warn: bool) -> bool {
         }
     }
     false
+}
+
+/// Why nginx's settings are not taken: a name another site has already is said in plain words.
+fn nginx_refusal(stderr: &str) -> String {
+    let taken = stderr
+        .split_once("conflicting server name \"")
+        .and_then(|(_, rest)| rest.split_once('"'));
+    match taken {
+        Some((name, _)) => format!(
+            "{name} is served by another site of this server already: its saved host name, a website or a domain forward; give the panel another name, or change that one first"
+        ),
+        None => format!("nginx -t failed: {}", stderr.trim()),
+    }
 }
 
 fn read_nginx_service_state() -> Result<NginxServiceState> {
@@ -1616,6 +1678,14 @@ fn observe_nginx_listeners(nginx: &NginxServiceState, cfg: &ManagementTlsState) 
     }))
 }
 
+/// What `tls status` says of the ports nginx answers the panel on.
+fn listener_report(observed: Result<Value>) -> Value {
+    match observed {
+        Ok(seen) => json!({ "ok": true, "ports": seen["listeningPorts"] }),
+        Err(e) => json!({ "ok": false, "reason": e.to_string() }),
+    }
+}
+
 fn probe_https_readiness(cfg: &ManagementTlsState, verify_application: bool) -> Result<Vec<Value>> {
     let curl = if Path::new("/usr/bin/curl").exists() {
         Path::new("/usr/bin/curl")
@@ -1772,6 +1842,30 @@ fn extract_cert_generation_from_ingress(text: &str) -> Option<String> {
     }
 }
 
+/// The served site on `addresses` with its own names and certificate, or `None` when it listens on
+/// no other address. nginx refuses a site on an address that has left the server, and with it
+/// every change after that.
+fn site_moved_to(
+    addresses: &[String],
+    program_root: &str,
+    site: &str,
+    mut served: ManagementTlsState,
+) -> Result<Option<String>> {
+    let kept = |ip: IpAddr| ip.is_unspecified() || addresses.iter().any(|a| a.parse() == Ok(ip));
+    let left_behind = site
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("listen ")?.rsplit_once(':'))
+        .filter_map(|(host, _)| host.trim_matches(['[', ']']).parse().ok())
+        .any(|ip| !kept(ip));
+    let Some(generation) = extract_cert_generation_from_ingress(site).filter(|_| left_behind)
+    else {
+        return Ok(None);
+    };
+    served.config.addresses = addresses.to_vec();
+    served.certificate_generation = generation;
+    render_management_nginx(program_root, &served).map(Some)
+}
+
 fn resolve_program_root() -> String {
     if Path::new(DEFAULT_PROGRAM_ROOT).exists() {
         DEFAULT_PROGRAM_ROOT.to_string()
@@ -1883,6 +1977,8 @@ fn execute_apply_or_renew(
 
     assert_no_certbot_hooks()?;
 
+    // The names and the certificate of the site that is served now.
+    let served = load_host_tls_state().ok();
     let config = if let Some(cfg) = override_cfg {
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| LifecycleError::json("serialize management-tls.json", e))?;
@@ -1947,14 +2043,27 @@ fn execute_apply_or_renew(
     ensure_tls_policy_conf()?;
     ensure_ingress_secret_conf()?;
 
+    let program_root = resolve_program_root();
+    if let Some(served) = served
+        && let Some(site) = read_trusted_optional(Path::new(PATH_INGRESS_CONF), 1024 * 1024, None)?
+        && let Some(moved) = site_moved_to(
+            &state.config.addresses,
+            &program_root,
+            &String::from_utf8_lossy(&site),
+            served,
+        )?
+    {
+        write_atomic_file(Path::new(PATH_INGRESS_CONF), moved.as_bytes(), 0o644)?;
+    }
+
     // Reload or start nginx before certbot if needed.
     let nginx_before = read_nginx_service_state()?;
     let (_, _, test_stderr) =
         run_trusted_command(Path::new("/usr/sbin/nginx"), &["-t"], &[], &[0])?;
-    if nginx_refuses(&test_stderr, true) {
+    if nginx_refuses(&test_stderr) {
         return Err(LifecycleError::prerequisite(
             "NGINX_CONFIG_CONFLICT",
-            format!("nginx -t failed: {}", test_stderr.trim()),
+            nginx_refusal(&test_stderr),
         ));
     }
     if nginx_before.active_state == "active" {
@@ -1974,7 +2083,7 @@ fn execute_apply_or_renew(
     }
 
     // Invoke certbot HTTP-01 (--webroot) cleanly without breaking existing ACME cert lineage.
-    let cb_args = certbot_arguments(&state, new_names);
+    let cb_args = certbot_arguments(&state, new_names, saved_acme_account()?.as_deref());
     let cb_refs: Vec<&str> = cb_args.iter().map(String::as_str).collect();
     run_trusted_command(
         Path::new("/usr/bin/certbot"),
@@ -2010,16 +2119,15 @@ fn execute_apply_or_renew(
         }
     }
 
-    let program_root = resolve_program_root();
     let ingress_conf = render_management_nginx(&program_root, &state)?;
     write_atomic_file(Path::new(PATH_INGRESS_CONF), ingress_conf.as_bytes(), 0o644)?;
 
     let (_, _, final_test_err) =
         run_trusted_command(Path::new("/usr/sbin/nginx"), &["-t"], &[], &[0])?;
-    if nginx_refuses(&final_test_err, false) {
+    if nginx_refuses(&final_test_err) {
         return Err(LifecycleError::prerequisite(
             "NGINX_CONFIG_CONFLICT",
-            format!("final nginx -t failed: {}", final_test_err.trim()),
+            nginx_refusal(&final_test_err),
         ));
     }
     run_trusted_command(
@@ -2261,9 +2369,13 @@ pub fn run_tls_command(args: &[String]) -> Result<Value> {
             let status_json = read_trusted_optional(Path::new(PATH_STATUS), 1024 * 1024, None)?
                 .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
             let cert = read_live_certificate(&state).ok();
+            let listeners = listener_report(
+                read_nginx_service_state().and_then(|n| observe_nginx_listeners(&n, &state)),
+            );
             Ok(json!({
-                "ok": true,
+                "ok": listeners["ok"],
                 "command": "tls.status",
+                "listeners": listeners,
                 "config": state.config,
                 "access": state.access,
                 "http2": match state.http2 {
@@ -2324,6 +2436,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_certificate_is_renewed_with_the_account_it_belongs_to() {
+        let id = "d1c8".repeat(8);
+        let renewal = format!(
+            "version = 2.9.0\n[renewalparams]\naccount = {id}\nserver = {ACME_DIRECTORY}\n"
+        );
+        assert_eq!(acme_account(&renewal), Some(id.as_str()));
+        assert_eq!(acme_account("[renewalparams]\naccount = ../../x\n"), None);
+        assert_eq!(acme_account(""), None);
+    }
+
+    #[test]
+    fn the_served_site_follows_the_server_to_its_new_address() {
+        let served = |addresses: &[&str]| ManagementTlsState {
+            config: ManagementTlsConfig {
+                hostname: "panel.example.com".to_owned(),
+                addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
+                acme_email: "admin@example.com".to_owned(),
+                accept_acme_terms: true,
+                schema_version: 1,
+            },
+            access: None,
+            certificate_generation: "a".repeat(64),
+            http2: NginxHttp2Style::Directive,
+            spa_listeners: Vec::new(),
+        };
+        let old = served(&["203.0.113.18", "2001:db8::18"]);
+        let site = render_management_nginx("/opt/xpanel/current", &old).unwrap();
+        let moved = |addresses: &[&str]| {
+            let addresses: Vec<String> = addresses.iter().map(|a| (*a).to_owned()).collect();
+            // A renewed certificate the site does not serve yet changes nothing here.
+            let mut now = old.clone();
+            now.certificate_generation = "b".repeat(64);
+            site_moved_to(&addresses, "/opt/xpanel/current", &site, now).unwrap()
+        };
+        assert_eq!(moved(&["203.0.113.18", "2001:db8:0::18"]), None);
+        assert_eq!(
+            moved(&["203.0.113.18", "2001:db8::18", "203.0.113.19"]),
+            None
+        );
+        assert_eq!(
+            moved(&["203.0.113.19"]),
+            Some(
+                render_management_nginx("/opt/xpanel/current", &served(&["203.0.113.19"])).unwrap()
+            )
+        );
+    }
+
+    #[test]
     fn a_failed_command_tells_what_it_wrote_to_either_output() {
         let why = "  Domain: whm.panel.example.com\n  Detail: DNS problem: NXDOMAIN\n";
         let all = said(why, "Some challenges have failed.\n");
@@ -2335,6 +2495,42 @@ mod tests {
             said("", " nginx: [emerg] bind() failed\n"),
             "nginx: [emerg] bind() failed"
         );
+    }
+
+    #[test]
+    fn only_a_conflict_in_the_loaded_sites_stops_an_apply() {
+        let http2 = "nginx: [warn] the \"listen ... http2\" directive is deprecated, use the \"http2\" directive instead in /etc/nginx/sites-enabled/000-xpanel-default.conf:4\n\
+             nginx: [warn] protocol options redefined for 0.0.0.0:443 in /etc/nginx/sites-enabled/shop.example.com.conf:12\n\
+             nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\n\
+             nginx: configuration file /etc/nginx/nginx.conf test is successful\n";
+        assert!(!nginx_refuses(http2));
+        for refusal in [
+            "nginx: [emerg] unknown directive \"serve\" in /etc/nginx/nginx.conf:3",
+            "nginx: [emerg] a duplicate listen 0.0.0.0:2087 in /etc/nginx/conf.d/a.conf:2",
+            "nginx: [warn] conflicting server name \"panel.example.com\" on 0.0.0.0:443, ignored",
+            "nginx: [warn] could not build optimal types_hash",
+        ] {
+            assert!(nginx_refuses(&format!("{http2}{refusal}\n")), "{refusal}");
+        }
+        let taken =
+            "nginx: [warn] conflicting server name \"s1.example.test\" on 0.0.0.0:80, ignored";
+        assert!(nginx_refusal(taken).starts_with("s1.example.test is served by another site"));
+        assert_eq!(nginx_refusal("[emerg] x\n"), "nginx -t failed: [emerg] x");
+    }
+
+    #[test]
+    fn the_status_is_not_ok_while_a_panel_port_does_not_answer() {
+        let ready = listener_report(Ok(json!({ "listeningPorts": [443, 2083, 2087, 2096] })));
+        assert_eq!(
+            ready,
+            json!({ "ok": true, "ports": [443, 2083, 2087, 2096] })
+        );
+        let silent = listener_report(Err(LifecycleError::prerequisite(
+            "ACTIVATION_ACCEPTING_WORKER_UNOBSERVED",
+            "no nginx worker listening on port 2087",
+        )));
+        assert_eq!(silent["ok"], false);
+        assert!(silent["reason"].as_str().unwrap().contains("port 2087"));
     }
 
     #[test]

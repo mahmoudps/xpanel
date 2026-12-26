@@ -736,7 +736,6 @@
   },
   "services": {
     "serviceInventoryRevisionUnavailable": "Service inventory revision is unavailable.",
-    "serviceActionSubmitted": "Service action submitted",
     "couldNotEnableService": "Could not enable the service",
     "serviceRestarted": "Service restarted",
     "serverRebootRequested": "Server reboot requested",
@@ -762,7 +761,7 @@
     "searchCoreServices": "Search core services...",
     "filterState": "Filter by state",
     "allStates": "All states",
-    "systemdUnitsCount": "Systemd units ({count})",
+    "systemdUnits": "Systemd units",
     "observed": "Observed:",
     "bootTime": "Boot time:",
     "searchSystemdUnits": "Search systemd units...",
@@ -772,7 +771,9 @@
     "watchdog": "Watchdog",
     "start": "Start",
     "serviceStarted": "Service started",
-    "couldNotStartService": "Could not start the service"
+    "couldNotStartService": "Could not start the service",
+    "serviceStartsBoot": "Service starts at boot",
+    "serviceNoLongerStartsBoot": "Service no longer starts at boot"
   },
   "nginxProxy": {
     "failedLoadDomainProxyRules": "Failed to load domain proxy rules",

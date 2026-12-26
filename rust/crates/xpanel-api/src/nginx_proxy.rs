@@ -258,8 +258,10 @@ pub(crate) async fn domain_change(
                 "a rule takes path, target, websocket and hostHeader",
             ));
         }
-        let host_header: HostHeaderMode = serde_json::from_value(add["hostHeader"].clone())
-            .map_err(|_| {
+        let host_header = serde_json::from_value(add["hostHeader"].clone())
+            .ok()
+            .filter(|mode| !matches!(mode, HostHeaderMode::Other(_)))
+            .ok_or_else(|| {
                 ApiError::from_xpanel(field(
                     "choose the WebSocket and Host header options",
                     "hostHeader",
@@ -382,7 +384,7 @@ pub(crate) async fn domain_change(
         Ok(pre)
     })
     .await?;
-    apply_or_restore(state, caller, pre).await?;
+    apply_or_restore(state, caller, Some(&s.domain.account_id), pre).await?;
     audit(
         state,
         caller,

@@ -782,7 +782,6 @@ impl<H: ClusterHost> Pass<'_, H> {
         req: &SyncRequest,
     ) -> Result<Value> {
         let mut out = Outcome::new(&m.name);
-        let last_contact = state.last_attempt_at.clone();
         let (all, names) = local_zones(store, self.host).await?;
         let local: Vec<&LocalZone> = all
             .iter()
@@ -812,7 +811,7 @@ impl<H: ClusterHost> Pass<'_, H> {
                 .collect()
         };
         state.pending = work.len() + removals.len() > PASS_LIMIT;
-        let mut changed = false;
+        let (mut changed, mut sent) = (false, false);
         let mut spent = 0;
         let ack = |z: &LocalZone, st: &str, reason: Option<String>| ZoneAck {
             serial: z.serial,
@@ -841,6 +840,7 @@ impl<H: ClusterHost> Pass<'_, H> {
                 }
             }
             let body = json!({ "serial": z.serial, "text": z.text, "force": req.force });
+            sent = true;
             let Some((status, reply)) = self
                 .command(
                     m,
@@ -878,6 +878,7 @@ impl<H: ClusterHost> Pass<'_, H> {
                 break;
             }
             spent += 1;
+            sent = true;
             let Some((status, reply)) = self
                 .command(
                     m,
@@ -917,9 +918,11 @@ impl<H: ClusterHost> Pass<'_, H> {
                 return Ok(out.failed(state));
             }
         }
-        // A pass that sent nothing proves nothing about the member.
-        if state.last_attempt_at != last_contact {
+        // A pass with nothing to send proves nothing about the member, so it asks whether it is there.
+        if sent {
             self.succeeded(state);
+        } else if !self.hello(m, state).await {
+            return Ok(out.failed(state));
         }
         if let (Some(zone), Some(z)) = (&req.zone, local.first())
             && out.withheld.is_empty()
@@ -1557,11 +1560,25 @@ mod tests {
             (calls[1].0.as_str(), calls[1].1.as_str()),
             ("POST", "/api/cluster/dns/commit")
         );
-        // Nothing moved: no call, and no claim about the member.
+        // Nothing moved: the member is still asked, and one that is down is not in step.
         fake.calls.lock().unwrap().clear();
         let out = sync(&store, &fake, &req(&m)).await.unwrap();
         assert_eq!(out["members"][0]["unchanged"], 1);
-        assert!(fake.calls.lock().unwrap().is_empty());
+        assert_eq!(out["members"][0]["failure"], Value::Null);
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| (c.0.as_str(), c.1.as_str()))
+                .collect::<Vec<_>>(),
+            [("GET", "/api/cluster/dns/hello")]
+        );
+        fake.replies.lock().unwrap().push(Err("unreachable"));
+        let out = sync(&store, &fake, &req(&m)).await.unwrap();
+        assert_eq!(out["members"][0]["failure"], "unreachable");
+        assert_eq!(out["members"][0]["pending"], true);
+        let out = sync(&store, &fake, &req(&m)).await.unwrap();
+        assert_eq!(out["members"][0]["state"], "ok");
         assert_eq!(
             read_runtime(&store).members["ns2.example.com"].zones["signed.example"].state,
             "dnssec_signed"

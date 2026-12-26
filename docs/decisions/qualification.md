@@ -68,7 +68,7 @@ with its own plan and feature list, so existing accounts are never touched. Ever
 a rerun cannot meet an earlier run's objects. Receipts are written only after that account is confirmed gone.
 
 Every driver's page and the actor who opens it come from the catalog navigation at load time, so a moved route cannot
-leave a stale declaration, and a tool that is not on a page cannot declare a driver. All 537 in-scope tools have a page,
+leave a stale declaration, and a tool that is not on a page cannot declare a driver. All 538 in-scope tools have a page,
 so no tool has a path to `verified` without the browser slot.
 
 The browser slot signs in as that actor, opens the page, waits for it to settle and requires no closed surface. The evidence

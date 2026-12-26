@@ -2,11 +2,13 @@
 //! over saved account homes, run as host jobs. Ownership runs as root through
 //! `find -execdir chown -h`, so a path component swapped for a symlink is never followed, and only
 //! directories and single-link files are touched, so a hard link to a root file is left alone.
+//! What containers wrote as one of the account's sub-ids is the account's own and keeps its owner.
 //! Mail modes run as the account, which cannot change anything it could not already change.
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, StoredMessage};
 
+use crate::account_runtime::subordinate_ids;
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::host_jobs::{JobPlan, JobStep};
@@ -28,6 +30,9 @@ pub struct RepairTarget {
     pub uid: String,
     pub gid: String,
     pub home: String,
+    /// The first and last sub-ids of the account, for users and for groups.
+    pub sub_uids: Vec<(u64, u64)>,
+    pub sub_gids: Vec<(u64, u64)>,
 }
 
 impl RepairTarget {
@@ -55,6 +60,8 @@ impl RepairTarget {
             uid: id(a.uid)?,
             gid: id(a.gid)?,
             home: a.home.clone(),
+            sub_uids: sub_ids("/etc/subuid", &a.username, a.uid),
+            sub_gids: sub_ids("/etc/subgid", &a.username, a.uid),
         })
     }
 
@@ -63,17 +70,41 @@ impl RepairTarget {
     }
 }
 
+fn sub_ids(file: &str, user: &str, uid: u32) -> Vec<(u64, u64)> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    subordinate_ids(&text, user, uid)
+        .filter(|(first, count)| *first > 0 && *count > 0)
+        .map(|(first, count)| (first, first + count - 1))
+        .collect()
+}
+
+/// `find` words for an owner (`-uid`) or group (`-gid`) that is neither the account nor one of its
+/// sub-ids.
+fn foreign(test: &str, id: &str, sub_ids: &[(u64, u64)]) -> Vec<String> {
+    let mut words = vec!["!".to_owned(), test.to_owned(), id.to_owned()];
+    for (first, last) in sub_ids {
+        // `+n` is more than n and `-n` is less than n.
+        let (over, under) = (format!("+{}", first - 1), format!("-{}", last + 1));
+        words.extend(["!", "(", test, &over, test, &under, ")"].map(str::to_owned));
+    }
+    words
+}
+
 /// Paths under `root` not owned by the account. The probe mount point is skipped: systemd
 /// owns it, and a chown of it would not survive the next unit start.
 fn owner_match(root: &str, t: &RepairTarget) -> Vec<String> {
     let probe = xpanel_os::web::account_probe_target(&t.home);
-    [
+    let mut words: Vec<String> = [
         root, "-xdev", "-path", &probe, "-prune", "-o", "!", "-type", "l", "(", "-type", "d", "-o",
-        "-links", "1", ")", "(", "!", "-uid", &t.uid, "-o", "!", "-gid", &t.gid, ")",
+        "-links", "1", ")", "(",
     ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect()
+    .map(str::to_owned)
+    .into();
+    words.extend(foreign("-uid", &t.uid, &t.sub_uids));
+    words.push("-o".to_owned());
+    words.extend(foreign("-gid", &t.gid, &t.sub_gids));
+    words.push(")".to_owned());
+    words
 }
 
 /// `find -print` names each path it repairs, so the job log is the report.
@@ -396,6 +427,35 @@ mod tests {
         let check = owner_check_argv(&t.mail(), &t);
         assert_eq!(check[1], "/home/alice/mail");
         assert_eq!(&check[check.len() - 2..], ["-print", "-quit"]);
+    }
+
+    #[test]
+    fn files_of_the_accounts_containers_keep_their_owner() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = crate::test_dir::TestDir::new("xpanel-owner-repair");
+        std::fs::write(dir.join("ibdata1"), "x").unwrap();
+        let me = std::fs::metadata(&dir).unwrap();
+        let (uid, gid) = (u64::from(me.uid()), u64::from(me.gid()));
+        let found = |sub_uids: Vec<(u64, u64)>| {
+            let t = RepairTarget {
+                uid: "59999".to_owned(),
+                gid: "59999".to_owned(),
+                sub_uids,
+                sub_gids: vec![(gid, gid)],
+                ..target()
+            };
+            let argv = owner_check_argv(dir.to_str().unwrap(), &t);
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            !out.stdout.is_empty()
+        };
+        assert!(!found(vec![(uid, uid)]));
+        assert!(!found(vec![(1, 2), (uid - 1, uid + 1)]));
+        assert!(found(vec![(uid + 1, uid + 65536)]));
+        assert!(found(vec![]));
     }
 
     #[test]

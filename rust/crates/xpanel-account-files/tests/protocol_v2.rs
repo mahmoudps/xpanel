@@ -729,6 +729,8 @@ fn binary_protocol_v2_supervisor_enforces_privilege_boundary() {
         let err = envelope.error.expect("non-root must return error envelope");
         assert_eq!(err.code, "PRECONDITION_FAILED");
         assert_eq!(err.errno_name, "EPERM");
+    } else {
+        xpanel_core::testing::skip("root is not refused");
     }
 
     // Also verify helper telemetry & error payload contract shape

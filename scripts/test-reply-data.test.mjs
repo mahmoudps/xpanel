@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { completeReply } from '../tests/ui/fixtures/reply-data.mjs'
-import { records } from '../tests/ui/fixtures/reply-records.mjs'
+import { HOST_READINGS, records } from '../tests/ui/fixtures/reply-records.mjs'
 
 const now = Date.UTC(2026, 11, 22, 8)
 const complete = (surface, url, real, mode) => completeReply(surface, url, real, { mode, now })
@@ -107,6 +107,22 @@ describe('generated replies of the interface audit', () => {
     assert.equal(list('list').entries.length, 40)
     assert.equal(list('list-trash').items.length, 40)
     assert.equal(list('delete'), undefined)
+  })
+
+  it('reports one server, whatever the machine under the audit is short of', () => {
+    const machine = full => ({
+      '/api/server/server-health': { checks: ['memory', 'swap', 'disk-space', 'reboot', 'drift'].map(id => ({ id, state: full && id !== 'drift' ? 'problem' : 'ok', reason: full && id !== 'drift' ? 'space_low' : 'ok', facts: {}, ...(id === 'disk-space' && { items: [{ name: full ? '/srv' : '/' }] }) })) },
+      '/api/server/overview': { services: full ? [] : [{ id: 'nginx' }], hostSample: { load1: full ? 90 : 0, disk: { usedBytes: full ? 99 : 1 } }, performanceHistory: { cpuPercent: full ? [100] : [], memoryMb: [], samples: full ? [{ load1: 90 }] : [] } },
+      '/api/server/monitoring/disk': { filesystems: { state: 'read', items: full ? [{ mount: '/srv' }] : [] } },
+      '/api/server/ops-assistant': { history: [], summary: { diskPercent: full ? 99 : 5, memoryPercent: full ? 97 : 5 }, checks: { api: 'ok', disk: full ? 'high' : 'ok', memory: full ? 'high' : 'ok', backup: 'unknown' }, overall: full ? 'critical' : 'incomplete',
+        explanation: full ? 'Low free space can interrupt writes and backups.' : 'There is no recent confirmed backup run. Check the schedule and last run before starting another.' },
+    })
+    const [busy, idle] = [true, false].map(machine)
+    for (const path of Object.keys(busy)) {
+      assert.match(path, HOST_READINGS)
+      const answer = body => ({ ...body, ...records('GET', path, body, { mode: 'server', now }) })
+      assert.deepEqual(answer(busy[path]), answer(idle[path]), path)
+    }
   })
 
   it('answers a detail with the record that was asked for, and nothing for an undeclared read', () => {

@@ -5,6 +5,7 @@
 //! accounts' users of the database server.
 //! Never a home, a mail folder or a database's data (18.4).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -20,17 +21,19 @@ use xpanel_os::db::quote_string;
 use super::held;
 use super::journal::SnapshotFile;
 use super::model::{Account, Host};
-use super::panels::stack;
+use super::panels::{cyberpanel, stack};
 use super::system::{
     GENERATED_SETTINGS, HOME_FOLDERS, HOMES, IDENTITY_FILES, INSTALL_LEAVES, PROBE_FOLDER,
-    Packager, SYSCTL_FOLDER, SYSTEM_MADE, UnitState, exists, local_mounts, outermost, private_dir,
-    quota_file, run, run_ok, server_path, set_aside, sha256_file, sql, unit_id, unit_state, walk,
-    walk_pruned, write_private,
+    Packager, RPM_KEY, SYSCTL_FOLDER, SYSTEM_MADE, UnitState, exists, local_mounts, outermost,
+    private_dir, quota_file, run, run_ok, server_path, set_aside, sha256_file, sql, unit_id,
+    unit_state, walk, walk_pruned, write_private,
 };
 use crate::error::{LifecycleError, Result};
+use crate::safe_path;
 
 pub const ARCHIVE: &str = "config.tar.zst";
 pub const UNITS: &str = "units.json";
+pub const WATCHDOGS: &str = "watchdogs.txt";
 pub const PACKAGES: &str = "packages";
 pub const INSTALLED: &str = "installed.tsv";
 const NEEDS: &str = "needs.tsv";
@@ -166,24 +169,43 @@ pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Res
     let held = unpack(host, &dir.join(ARCHIVE), run, |path| {
         paths.iter().any(|top| path.starts_with(top))
     })?;
-    for top in paths {
-        let real = host.path(top);
-        if fs::symlink_metadata(&real).is_err() {
-            continue;
+    paths
+        .iter()
+        .try_for_each(|top| set_added_aside(host, run, top, &held))
+}
+
+/// Sets aside what lies below `top` and is not among `held`, the paths of the archive.
+fn set_added_aside(host: &dyn Host, run: &str, top: &Path, held: &HashSet<PathBuf>) -> Result<()> {
+    let real = host.path(top);
+    if fs::symlink_metadata(&real).is_err() {
+        return Ok(());
+    }
+    let mut added = Vec::new();
+    walk(&real, |rel, meta| {
+        let path = real_of(top, rel);
+        if kept(meta) && !held.contains(&path) && !generated(&path) {
+            added.push(path);
         }
-        let mut added = Vec::new();
-        walk(&real, |rel, meta| {
-            let path = real_of(top, rel);
-            if kept(meta) && !held.contains(&path) && !generated(&path) {
-                added.push(path);
-            }
-            Ok(())
-        })?;
-        for path in outermost(added) {
-            set_aside(host, run, &path)?;
-        }
+        Ok(())
+    })?;
+    for path in outermost(added) {
+        set_aside(host, run, &path)?;
     }
     Ok(())
+}
+
+/// Sets aside each package source the install added, so that apt offers what it offered before.
+/// The settings themselves go back at a later step of the rollback.
+pub fn set_sources_aside(host: &dyn Host, dir: &Path, run: &str) -> Result<()> {
+    let folder = Path::new("/etc/apt/sources.list.d");
+    let held = RefCell::new(HashSet::new());
+    unpack(host, &dir.join(ARCHIVE), run, |path| {
+        if path.starts_with(folder) {
+            held.borrow_mut().insert(path.to_path_buf());
+        }
+        false
+    })?;
+    set_added_aside(host, run, folder, &held.into_inner())
 }
 
 /// Sets each entry of the archive `at` that is `wanted` back, as [`restore`] says, and returns
@@ -324,9 +346,18 @@ fn give(real: &Path, mode: Option<u32>, owner: (u32, u32)) -> std::io::Result<()
     if let Some(mode) = mode
         && (moved || meta.mode() & 0o7777 != mode)
     {
-        fs::set_permissions(real, fs::Permissions::from_mode(mode))?;
+        safe_path::set_mode(real, mode)?;
     }
     Ok(())
+}
+
+/// `watchdogs.txt`: CyberPanel's watchdogs that run, one a line.
+pub fn record_watchdogs(host: &dyn Host, dir: &Path) -> Result<()> {
+    let text: String = cyberpanel::watchdogs(host)?
+        .iter()
+        .map(|w| format!("{w}\n"))
+        .collect();
+    write_private(&host.path(&dir.join(WATCHDOGS)), text.as_bytes())
 }
 
 /// Records each unit's state. An alias of another unit of the list is left out: it follows its
@@ -437,23 +468,54 @@ pub fn return_packages(host: &dyn Host, dir: &Path, run: &str, packager: Package
     Ok(())
 }
 
-/// Brings each Debian package the install took to a newer version back to the one it had: the
-/// source the newer one came from leaves with the install, and the package would get no update
-/// again. One no source offers stays as it is, and so does a kernel, which the server may run on;
-/// those [`hold_packages`] holds come back with [`return_packages`].
-pub fn return_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Result<()> {
-    fn versions(needs: &str) -> BTreeMap<&str, &str> {
-        needs
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split('\t');
-                let (status, name) = (fields.next()?, fields.next()?);
-                (status.chars().nth(1) == Some('i')).then_some((name, fields.nth(1)?))
-            })
-            .collect()
+/// Each installed package of a list [`Packager::needs`] gave, with its version. RPM may hold one
+/// name more than once: for two architectures, or a kernel.
+fn versions<'a, T: FromIterator<(&'a str, &'a str)>>(needs: &'a str) -> T {
+    needs
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let (status, name) = (fields.next()?, fields.next()?);
+            (status.chars().nth(1) == Some('i')).then_some((name, fields.nth(1)?))
+        })
+        .collect()
+}
+
+/// Fetches a Debian package into `folder` at the version it had or, once no source offers that
+/// one, at the one apt would install now. Nothing is fetched without the network, where no source
+/// offers the package, or where the server has that version already.
+fn fetch(host: &dyn Host, folder: &Path, name: &str, had: &str, now: Option<&str>) {
+    let get = |version: &str| {
+        Packager::download(host, folder, &[(name.to_owned(), version.to_owned())]).is_ok()
+    };
+    if !get(had)
+        && let Ok(Some(offered)) = Packager::offered(host, name)
+        && now != Some(offered.as_str())
+    {
+        get(&offered);
     }
+}
+
+/// Brings each package the install took to a newer version back to the one it had. A Debian one
+/// whose version is gone gets the one its own sources offer now: the source the newer one came from
+/// leaves with the install ([`set_sources_aside`]), and the package would get no update again. On
+/// Enterprise Linux the added sources replace no package of the system. One no source offers stays
+/// as it is, and so does a kernel, which the server may run on; those [`hold_packages`] holds come
+/// back with [`return_packages`].
+pub fn return_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Result<()> {
     let (before, now) = (recorded_needs(host, dir)?, packager.needs(host)?);
-    let (before, now) = (versions(&before), versions(&now));
+    if packager == Packager::Dnf {
+        let (before, now): (BTreeSet<_>, BTreeSet<_>) = (versions(&before), versions(&now));
+        let there = |name: &str| now.iter().any(|(n, _)| *n == name);
+        let back: Vec<String> = before
+            .difference(&now)
+            .filter(|(name, _)| there(name) && !stack::kept(name))
+            .filter(|(name, _)| !name.starts_with("kernel") && *name != RPM_KEY)
+            .map(|(name, version)| format!("{name}-{version}"))
+            .collect();
+        return Packager::downgrade(host, &back);
+    }
+    let (before, now): (BTreeMap<_, _>, BTreeMap<_, _>) = (versions(&before), versions(&now));
     let held = package_files(host, dir)?;
     let returns = |name: &str| {
         let start = format!("{name}_");
@@ -465,13 +527,33 @@ pub fn return_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Resul
     let folder = older.join(PACKAGES);
     private_dir(host, &folder)?;
     for (name, version) in before {
-        let newer = now.get(name).is_some_and(|v| *v != version);
+        let has = now.get(name).copied();
+        let newer = has.is_some_and(|v| v != version);
         if newer && !stack::kept(name) && !name.starts_with("linux-") && !returns(name) {
-            // Without the network, or where no source offers it, the newer one stays.
-            let _ = Packager::download(host, &folder, &[(name.to_owned(), version.to_owned())]);
+            fetch(host, &folder, name, version, has);
         }
     }
     Packager::install_files(host, &package_files(host, &older)?)
+}
+
+/// Installs again those of `gone` a source still offers: Debian packages of before the run that
+/// left since without being among those [`hold_packages`] holds, as an old kernel the system's own
+/// update removed.
+pub fn return_lost(host: &dyn Host, dir: &Path, packager: Packager, gone: &[String]) -> Result<()> {
+    if packager != Packager::Apt || gone.is_empty() {
+        return Ok(());
+    }
+    let needs = recorded_needs(host, dir)?;
+    let before: BTreeMap<_, _> = versions(&needs);
+    let lost = dir.join("lost");
+    let folder = lost.join(PACKAGES);
+    private_dir(host, &folder)?;
+    for name in gone {
+        if let Some(version) = before.get(name.as_str()) {
+            fetch(host, &folder, name, version, None);
+        }
+    }
+    Packager::install_files(host, &package_files(host, &lost)?)
 }
 
 /// The Debian package files of the snapshot, as server paths in name order.
@@ -724,11 +806,21 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
             format!("the snapshot holds no owners of {}", recorded.display()),
         ));
     }
-    let give_back = |real: &Path, meta: &fs::Metadata, want: (u32, u32)| -> Result<()> {
-        // A change of owner clears the set-user-ID and set-group-ID bits: they stay as they are.
+    let give_back = |real: &Path, meta: &fs::Metadata, want: (u32, u32), own: (u32, u32)| {
+        // A change of owner clears the set-user-ID and set-group-ID bits. They stay as they are
+        // for the account itself; a file it may have put here gets them for nobody else.
         let mode = meta.mode() & 0o7777;
-        let mode = (!meta.is_symlink() && mode & 0o6000 != 0).then_some(mode);
-        give(real, mode, want).map_err(io(format!("give {} back to its owner", at.display())))
+        let its_own = want.0 == own.0 && (want.1 == own.1 || want.1 == meta.gid());
+        let mode = (!meta.is_symlink() && mode & 0o6000 != 0 && its_own).then_some(mode);
+        if (meta.uid(), meta.gid()) == want {
+            return Ok(());
+        }
+        let given = match safe_path::entry(real, false) {
+            // The account changed its folder since it was listed.
+            Err(_) if safe_path::in_account_folder(real) => return Ok(()),
+            opened => opened.and_then(|(_dir, entry)| give(&entry, mode, want)),
+        };
+        given.map_err(io(format!("give {} back to its owner", at.display())))
     };
     let real = host.path(at);
     if let Some(owners) = tree {
@@ -739,7 +831,7 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
             if meta.is_dir() {
                 folders.insert(rel.to_path_buf(), want);
             }
-            give_back(&real_of(&real, rel), meta, want)
+            give_back(&real_of(&real, rel), meta, want, owners.top)
         })?;
     }
     for (path, want) in files {
@@ -747,7 +839,7 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
         let file = real_of(&real, below);
         // A file gone since the snapshot (a session, a mail read and deleted) has no owner left.
         if let Ok(meta) = fs::symlink_metadata(&file) {
-            give_back(&file, &meta, *want)?;
+            give_back(&file, &meta, *want, *want)?;
         }
     }
     Ok(())
@@ -793,7 +885,11 @@ pub fn record_folders(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Resu
         }
         let made: BTreeSet<PathBuf> = (HOME_FOLDERS.iter().chain([&PROBE_FOLDER]))
             .map(|name| a.home.join(name))
-            .chain(a.domains.iter().filter_map(|d| d.doc_root.clone()))
+            .chain(
+                (a.domains.iter())
+                    .flat_map(|d| d.doc_root.iter().chain(&d.wildcard_doc_root))
+                    .cloned(),
+            )
             .chain(a.ftp_users.iter().map(|f| f.home.clone()))
             .filter(|p| p.starts_with(&a.home) && server_path(p).is_ok())
             .flat_map(|p| {
@@ -1128,7 +1224,9 @@ mod tests {
             "/snapshot/needs.tsv",
             "ii \tphp8.1-cli\tphp8.1-common\t8.1.2-1\n\
              ii \tphp-common\t, \t2:92\n\
+             ii \tlibgone\t, \t1.0\n\
              ii \tlibold\t, \t1.0\n\
+             ii \tlibupdated\t, \t1.0\n\
              ii \tlinux-image-virtual\t, \t6.8.0-155\n\
              ii \tmariadb-server\t, \t11.4\n\
              ii \tnginx\t, \t1.18\n\
@@ -1140,7 +1238,9 @@ mod tests {
             &["dpkg-query"],
             "ii \tphp8.1-cli\tphp8.1-common\t8.1.34+other\n\
              ii \tphp-common\t, \t2:101+other\n\
-             ii \tlibold\t, \t1.1\n\
+             ii \tlibgone\t, \t1.1+other\n\
+             ii \tlibold\t, \t1.1+other\n\
+             ii \tlibupdated\t, \t1.0.1\n\
              ii \tlinux-image-virtual\t, \t6.8.0-163\n\
              ii \tmariadb-server\t, \t11.8\n\
              ii \tnginx\t, \t1.28\n\
@@ -1148,8 +1248,9 @@ mod tests {
              ii \texim4\t, \t4.97\n",
         );
         host.answer_with(&["env", "-C"], |args, _| {
-            let (name, _) = args.last().unwrap().split_once('=').unwrap();
-            if name == "libold" {
+            let (name, version) = args.last().unwrap().split_once('=').unwrap();
+            // No source offers the version these three had.
+            if name.starts_with("lib") && version == "1.0" {
                 return Output {
                     status: 100,
                     ..Output::default()
@@ -1159,6 +1260,16 @@ mod tests {
             Output::default()
         });
         host.answer(&["env", "DEBIAN_FRONTEND=noninteractive"], "");
+        host.answer_with(&["env", "LC_ALL=C", "apt-cache"], |args, _| {
+            let offered = match args.last().unwrap().as_str() {
+                "libgone" => "(none)",
+                _ => "1.0.1",
+            };
+            Output {
+                stdout: format!("x:\n  Installed: (none)\n  Candidate: {offered}\n").into_bytes(),
+                ..Output::default()
+            }
+        });
         host.dir("/usr/sbin");
         return_versions(&host, dir, Packager::Apt).unwrap();
         let calls = host.calls();
@@ -1169,7 +1280,14 @@ mod tests {
             .collect();
         assert_eq!(
             asked,
-            ["libold=1.0", "php-common=2:92", "php8.1-cli=8.1.2-1"]
+            [
+                "libgone=1.0",
+                "libold=1.0",
+                "libold=1.0.1",
+                "libupdated=1.0",
+                "php-common=2:92",
+                "php8.1-cli=8.1.2-1"
+            ]
         );
         let installed: Vec<&str> = calls
             .last()
@@ -1180,8 +1298,60 @@ mod tests {
             .collect();
         assert_eq!(
             installed,
-            ["php-common_1_amd64.deb", "php8.1-cli_1_amd64.deb"]
+            [
+                "libold_1_amd64.deb",
+                "php-common_1_amd64.deb",
+                "php8.1-cli_1_amd64.deb"
+            ]
         );
+    }
+
+    #[test]
+    fn an_rpm_package_the_install_took_to_a_newer_version_gets_its_own_back() {
+        const BEFORE: &str = "ii \tcurl\t\t0:7.76.1-43.el9.x86_64\n\
+             ii \tglibc\t\t0:2.34-1.el9.i686\nii \tglibc\t\t0:2.34-1.el9.x86_64\n\
+             ii \tkernel-core\t\t0:5.14.0-1.el9.x86_64\n\
+             ii \tMariaDB-server\t\t0:10.11.9-1.el9.x86_64\n\
+             ii \tepel-release\t\t0:9-7.el9.noarch\nii \ttar\t\t2:1.34-6.el9.x86_64\n";
+        for reachable in [true, false] {
+            let mut host = Fixture::new();
+            host.file("/snapshot/needs.tsv", BEFORE);
+            host.answer(
+                &["rpm", "-qa"],
+                "ii \tcurl\t\t0:7.76.1-44.el9.x86_64\n\
+                 ii \tglibc\t\t0:2.34-2.el9.x86_64\nii \tglibc\t\t0:2.34-2.el9.i686\n\
+                 ii \tkernel-core\t\t0:5.14.0-2.el9.x86_64\n\
+                 ii \tMariaDB-server\t\t0:11.8.2-1.el9.x86_64\n\
+                 ii \ttar\t\t2:1.34-6.el9.x86_64\n",
+            );
+            host.answer_with(&["dnf"], move |_, _| Output {
+                status: i32::from(!reachable),
+                ..Output::default()
+            });
+            // Without the network the packages stay as they are, as on Debian.
+            return_versions(&host, Path::new("/snapshot"), Packager::Dnf).unwrap();
+            let calls = host.calls();
+            let dnf: Vec<_> = calls.iter().filter(|c| c[0] == "dnf").collect();
+            assert_eq!(dnf.len(), if reachable { 2 } else { 1 });
+            assert!(dnf[0].iter().any(|a| a == "--downloadonly"));
+            for call in dnf {
+                let at = call.iter().position(|a| a == "downgrade").unwrap();
+                assert_eq!(
+                    call[at + 1..],
+                    [
+                        "curl-0:7.76.1-43.el9.x86_64",
+                        "glibc-0:2.34-1.el9.i686",
+                        "glibc-0:2.34-1.el9.x86_64"
+                    ]
+                );
+            }
+        }
+        // dnf without a name would change every package.
+        let mut host = Fixture::new();
+        host.file("/snapshot/needs.tsv", BEFORE);
+        host.answer(&["rpm", "-qa"], BEFORE);
+        return_versions(&host, Path::new("/snapshot"), Packager::Dnf).unwrap();
+        assert!(host.calls().iter().all(|c| c[0] != "dnf"));
     }
 
     #[test]

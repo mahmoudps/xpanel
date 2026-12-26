@@ -79,6 +79,23 @@ pub fn remove_argv(family: OsFamily, names: &[String]) -> Vec<String> {
     }
 }
 
+/// Configures what a failed change left unpacked: the packages of the same change that are whole
+/// would otherwise stay installed and not usable.
+fn configure_unpacked(family: OsFamily) -> Vec<JobStep> {
+    if family != OsFamily::Debian {
+        return Vec::new();
+    }
+    let argv = owned(&[
+        "/usr/bin/dpkg",
+        "--force-confdef",
+        "--force-confold",
+        "--configure",
+        "-a",
+    ]);
+    let title = StoredMessage::new("Configure the unpacked packages", json!({}));
+    vec![JobStep::new("configure-packages", title, argv, 900).with_env(PACKAGE_ENV)]
+}
+
 /// Upgrades only the named, already installed packages.
 pub fn upgrade_argv(family: OsFamily, names: &[String]) -> Vec<String> {
     match family {
@@ -136,7 +153,13 @@ fn parse_installed(stdout: &str) -> BTreeMap<String, String> {
         .filter_map(|line| {
             let mut cols = line.split('\t');
             let (name, version, status) = (cols.next()?, cols.next()?, cols.next()?);
-            (status.trim() == "installed").then(|| (name.to_owned(), version.to_owned()))
+            // A package whose trigger has still to run is installed: adding an extension leaves the
+            // PHP-FPM package so until the change ends.
+            matches!(
+                status.trim(),
+                "installed" | "triggers-awaited" | "triggers-pending"
+            )
+            .then(|| (name.to_owned(), version.to_owned()))
         })
         .collect()
 }
@@ -175,6 +198,43 @@ fn parse_apt_simulation(stdout: &str) -> Simulation {
     sim
 }
 
+/// The packages apt installed for `names` alone, which nothing needs once these are gone. dnf
+/// removes them itself.
+async fn brought_by(
+    executor: &LinuxHostExecutor,
+    family: OsFamily,
+    names: &[String],
+) -> Result<BTreeSet<String>> {
+    if family != OsFamily::Debian {
+        return Ok(BTreeSet::new());
+    }
+    let simulated = async |prefix: &[&str], names: &[String]| {
+        let res = executor.run_command(&with_names(prefix, names)).await?;
+        Ok::<String, xpanel_core::XpanelError>(res.stdout)
+    };
+    let auto = [
+        "/usr/bin/apt-get",
+        "-s",
+        "-q",
+        "--auto-remove",
+        "remove",
+        "--",
+    ];
+    Ok(newly_unneeded(
+        &simulated(&["/usr/bin/apt-get", "-s", "-q", "autoremove"], &[]).await?,
+        &simulated(&["/usr/bin/apt-get", "-s", "-q", "remove", "--"], names).await?,
+        &simulated(&auto, names).await?,
+    ))
+}
+
+/// Of what apt would remove as unneeded with a removal, the packages that were needed `before`
+/// and that the removal `alone` does not take.
+fn newly_unneeded(before: &str, alone: &str, with_unneeded: &str) -> BTreeSet<String> {
+    let removed = |out: &str| BTreeSet::from_iter(parse_apt_simulation(out).remove);
+    let more = &removed(with_unneeded) - &removed(before);
+    &more - &removed(alone)
+}
+
 /// The package manager's own view of the change. Debian simulates the exact transaction;
 /// RHEL removal is checked with `rpm -e --test`, which refuses when another package needs it.
 pub(crate) async fn simulate(
@@ -206,10 +266,19 @@ pub(crate) async fn simulate(
             }
             Ok(parse_apt_simulation(&res.stdout))
         }
-        OsFamily::Rhel if install => Ok(Simulation {
-            install: names.iter().map(|n| (n.clone(), None)).collect(),
-            ..Simulation::default()
-        }),
+        OsFamily::Rhel if install => {
+            let missing = not_offered(executor, names).await;
+            if !missing.is_empty() {
+                return Err(format!(
+                    "no package source of this server offers {}",
+                    missing.join(", ")
+                ));
+            }
+            Ok(Simulation {
+                install: names.iter().map(|n| (n.clone(), None)).collect(),
+                ..Simulation::default()
+            })
+        }
         OsFamily::Rhel => {
             let res = executor
                 .run_command(&with_names(&["/usr/bin/rpm", "-e", "--test", "--"], names))
@@ -224,6 +293,41 @@ pub(crate) async fn simulate(
             })
         }
     }
+}
+
+/// The packages this server neither has nor finds in a package source. When dnf does not answer
+/// within the time a preview has, the installation itself gives the answer.
+async fn not_offered(executor: &LinuxHostExecutor, names: &[String]) -> Vec<String> {
+    let query = [
+        "/usr/bin/dnf",
+        "-q",
+        "repoquery",
+        "--queryformat",
+        "%{name} ",
+        "--",
+    ];
+    let quick = LinuxHostExecutor::with_limits(15_000, MAX_OFFERED_BYTES);
+    let (Ok(offered), Ok(installed)) = (
+        quick.run_command(&with_names(&query, names)).await,
+        installed_packages(executor, OsFamily::Rhel).await,
+    ) else {
+        return Vec::new();
+    };
+    if !offered.ok {
+        return Vec::new();
+    }
+    missing(names, &offered.stdout, &installed)
+}
+
+const MAX_OFFERED_BYTES: usize = 256 * 1024;
+
+fn missing(names: &[String], offered: &str, installed: &BTreeMap<String, String>) -> Vec<String> {
+    let offered: BTreeSet<&str> = offered.split_whitespace().collect();
+    names
+        .iter()
+        .filter(|n| !offered.contains(n.as_str()) && !installed.contains_key(*n))
+        .cloned()
+        .collect()
 }
 
 fn last_line(text: &str) -> String {
@@ -318,6 +422,8 @@ macro_rules! component {
 
 /// The catalog entry whose package the running nginx configuration loads.
 const MODSECURITY: &str = "modsecurity";
+const RABBITMQ: &str = "rabbitmq-server";
+const PODMAN: &str = "podman";
 const MODSECURITY_IN_USE: &str =
     "nginx uses ModSecurity now; turn it off on the firewall page, then remove it";
 
@@ -1099,6 +1205,18 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
     let os = profile(state)?;
     let change = read_change(body, &os, &php)?;
     let protected = protected(&os);
+    let mut names = change.names.clone();
+    if change.action == "remove" {
+        // A package another component of the centre offers stays: it may be in use on its own.
+        let offered: BTreeSet<String> = catalog_rows(&os, &php)
+            .into_iter()
+            .flat_map(|row| row.packages.unwrap_or_default())
+            .collect();
+        let brought = brought_by(&state.executor, family, &names).await?;
+        names.extend(brought.into_iter().filter(|n| {
+            valid_package_name(family, n) && !protected.contains(n) && !offered.contains(n)
+        }));
+    }
     let mut blockers = Vec::new();
     if change.action == "remove" {
         for n in &change.names {
@@ -1115,14 +1233,7 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
         }
     }
     let (sim, reason) = if blockers.is_empty() {
-        match simulate(
-            &state.executor,
-            family,
-            change.action == "install",
-            &change.names,
-        )
-        .await
-        {
+        match simulate(&state.executor, family, change.action == "install", &names).await {
             Ok(sim) => (sim, None),
             Err(why) => (Simulation::default(), Some(why)),
         }
@@ -1172,7 +1283,7 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
     });
     Ok(CenterPreview {
         view,
-        names: change.names,
+        names,
         action: change.action,
         extras_fingerprint,
     })
@@ -1197,6 +1308,63 @@ fn center_argv(family: OsFamily, install: bool, names: &[String]) -> Vec<String>
     argv
 }
 
+/// The package change, then for each PHP version whose modules it changes a test and a reload of
+/// the account pools: a pool reads its modules when it starts.
+fn center_steps(
+    profile: &XpanelOsProfile,
+    install: bool,
+    ids: &[String],
+    names: &[String],
+) -> Result<Vec<JobStep>> {
+    let (id, title) = if install {
+        (
+            "install-packages",
+            StoredMessage::new("Install the packages", json!({})),
+        )
+    } else {
+        (
+            "remove-packages",
+            StoredMessage::new("Remove the packages", json!({})),
+        )
+    };
+    let argv = center_argv(profile.family, install, names);
+    let mut steps = vec![JobStep::new(id, title, argv, 1800).with_env(PACKAGE_ENV)];
+    if !install && ids.iter().any(|id| id == PODMAN) {
+        let systemctl = |id, title, verb, units| {
+            JobStep::new(
+                id,
+                StoredMessage::new(title, json!({})),
+                owned(&["/usr/bin/systemctl", verb, "--", units]),
+                120,
+            )
+        };
+        // A finished image clean-up keeps its unit, and Podman's holder process with it.
+        steps.insert(
+            0,
+            systemctl(
+                "stop-image-cleanups",
+                "Stop the image clean-ups of the accounts",
+                "stop",
+                "xpanel-podclean-*.service",
+            ),
+        );
+        steps.push(systemctl(
+            "forget-failed-units",
+            "Clear the failed state of the removed services",
+            "reset-failed",
+            "podman*",
+        ));
+    }
+    for version in SUPPORTED_PHP_VERSIONS {
+        let module = format!("php{}-", version.replace('.', ""));
+        if ids.iter().any(|id| id.starts_with(&module)) {
+            steps.push(fpm_test_step("test-config", profile, version)?);
+            steps.push(pool_reload_step(version));
+        }
+    }
+    Ok(steps)
+}
+
 /// Queues the reviewed package change; extra removals the simulation found need their
 /// fingerprint acknowledged.
 pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
@@ -1219,7 +1387,18 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
     let family = state.os.family;
     let want_installed = preview.action == "install";
     let names = preview.names;
-    let argv = center_argv(family, want_installed, &names);
+    let ids: Vec<String> =
+        serde_json::from_value(preview.view["componentIds"].clone()).unwrap_or_default();
+    let steps = center_steps(&profile(state)?, want_installed, &ids, &names)?;
+    // One that runs already keeps its listeners: other servers may use them.
+    if want_installed
+        && names.iter().any(|n| n == RABBITMQ)
+        && !installed_packages(&state.executor, family)
+            .await?
+            .contains_key(RABBITMQ)
+    {
+        crate::host_php_software::keep_rabbitmq_local(&state.executor).await?;
+    }
     let executor = state.executor.clone();
     let edge = (want_installed
         && preview.view["componentIds"]
@@ -1234,24 +1413,8 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
         ),
         account_id: None,
         detail: json!({ "family": family_name(family), "packages": names, "componentIds": preview.view["componentIds"] }),
-        steps: vec![
-            JobStep::new(
-                if want_installed {
-                    "install-packages"
-                } else {
-                    "remove-packages"
-                },
-                if want_installed {
-                    StoredMessage::new("Install the packages", json!({}))
-                } else {
-                    StoredMessage::new("Remove the packages", json!({}))
-                },
-                argv,
-                1800,
-            )
-            .with_env(PACKAGE_ENV),
-        ],
-        on_failure: vec![],
+        steps,
+        on_failure: configure_unpacked(family),
         verify: Some(Box::new(move || {
             Box::pin(async move {
                 let seen = verify_packages(&executor, family, &names, want_installed).await?;
@@ -1548,6 +1711,35 @@ pub(crate) fn extension_toggle_argv(
     }
 }
 
+/// `php-fpm -t` on the system's own configuration of one version. php-fpm refuses a configuration
+/// without a pool, and the system's pool folder may be empty: account pools have files of their own
+/// (`web_backend::fpm_config_test`). So the test adds a pool, which nothing starts. It is read from
+/// descriptor 3, since php-fpm closes its standard input before it reads its configuration.
+fn fpm_test_step(id: &str, profile: &XpanelOsProfile, version: &str) -> Result<JobStep> {
+    let pools = profile.php_fpm_pool_dir(version)?;
+    let main = Path::new(&pools).with_file_name("php-fpm.conf");
+    let config = format!(
+        "include={}\n[xpanel-config-test]\nuser=nobody\nlisten=/run/xpanel-config-test.sock\n\
+         pm=static\npm.max_children=1\n",
+        main.display()
+    );
+    Ok(JobStep::new(
+        id,
+        StoredMessage::new(
+            "Check the PHP {version} configuration with php-fpm -t",
+            json!({ "version": version }),
+        ),
+        owned(&[
+            "/bin/sh",
+            "-c",
+            "exec \"$0\" -t --fpm-config /dev/fd/3 3<&0",
+            &profile.php_fpm_binary(version)?,
+        ]),
+        60,
+    )
+    .with_stdin(config.into_bytes()))
+}
+
 /// Every account pool on one PHP version, reloaded after a passing `php-fpm -t`.
 fn pool_reload_argv(version: &str) -> Vec<String> {
     owned(&[
@@ -1556,6 +1748,18 @@ fn pool_reload_argv(version: &str) -> Vec<String> {
         "--",
         &format!("xpanel-php-fpm-*-{version}.service"),
     ])
+}
+
+fn pool_reload_step(version: &str) -> JobStep {
+    JobStep::new(
+        "reload-pools",
+        StoredMessage::new(
+            "Reload the account pools on PHP {version}",
+            json!({ "version": version }),
+        ),
+        pool_reload_argv(version),
+        300,
+    )
 }
 
 /// `GET /host/php-installed`: the versions this host has a PHP-FPM binary for, oldest first.
@@ -1778,15 +1982,7 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
         .with_env(PACKAGE_ENV)
     }];
     if install {
-        steps.push(JobStep::new(
-            "test-config",
-            StoredMessage::new(
-                "Check the PHP {version} configuration with php-fpm -t",
-                json!({ "version": version }),
-            ),
-            vec![fpm_binary.clone(), "-t".to_owned()],
-            60,
-        ));
+        steps.push(fpm_test_step("test-config", &profile, &version)?);
     }
     let view = json!({
         "state": "ready", "reason": Value::Null, "operation": operation, "version": version,
@@ -1864,25 +2060,9 @@ async fn extension_change(
     if row.installed && row.enabled == enable {
         return Ok(blocked("nothing-to-do"));
     }
-    let fpm_binary = profile.php_fpm_binary(version)?;
-    let test = JobStep::new(
-        "test-config",
-        StoredMessage::new(
-            "Check the PHP {version} configuration with php-fpm -t",
-            json!({ "version": version }),
-        ),
-        vec![fpm_binary.clone(), "-t".to_owned()],
-        60,
-    );
-    let reload = JobStep::new(
-        "reload-pools",
-        StoredMessage::new(
-            "Reload the account pools on PHP {version}",
-            json!({ "version": version }),
-        ),
-        pool_reload_argv(version),
-        300,
-    );
+    let test = fpm_test_step("test-config", &profile, version)?;
+    let retest = fpm_test_step("retest-config", &profile, version)?;
+    let reload = pool_reload_step(version);
     let mut package_rows = Value::Null;
     let (first, undo) = if row.installed {
         let (Some(switch), Some(back)) = (
@@ -1950,15 +2130,7 @@ async fn extension_change(
                     argv,
                     60,
                 ),
-                JobStep::new(
-                    "retest-config",
-                    StoredMessage::new(
-                        "Check the PHP {version} configuration with php-fpm -t",
-                        json!({ "version": version }),
-                    ),
-                    vec![fpm_binary.clone(), "-t".to_owned()],
-                    60,
-                ),
+                retest,
             ]
         })
         .unwrap_or_default();
@@ -2199,12 +2371,80 @@ mod tests {
     }
 
     #[test]
+    fn a_php_module_reaches_the_sites_with_the_change_that_installs_it() {
+        let steps = |ids: &[&str]| -> Vec<String> {
+            let ids = names(ids);
+            let steps = center_steps(&noble(), true, &ids, &names(&["unzip"])).unwrap();
+            steps
+                .into_iter()
+                .map(|s| s.argv.last().cloned().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            steps(&["zip-tools", "php83-redis"]),
+            [
+                "unzip",
+                "/usr/sbin/php-fpm8.3",
+                "xpanel-php-fpm-*-8.3.service"
+            ]
+        );
+        assert_eq!(steps(&["zip-tools"]), ["unzip"]);
+    }
+
+    #[test]
+    fn removing_podman_ends_what_it_left_running() {
+        let steps = |install| -> Vec<String> {
+            center_steps(&noble(), install, &names(&["podman"]), &names(&["podman"]))
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(
+            steps(false),
+            [
+                "stop-image-cleanups",
+                "remove-packages",
+                "forget-failed-units"
+            ]
+        );
+        assert_eq!(steps(true), ["install-packages"]);
+    }
+
+    #[test]
+    fn a_failed_change_configures_what_it_unpacked() {
+        let steps = configure_unpacked(OsFamily::Debian);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].argv[0], "/usr/bin/dpkg");
+        assert_eq!(steps[0].argv[3..], ["--configure", "-a"]);
+        assert!(configure_unpacked(OsFamily::Rhel).is_empty());
+    }
+
+    #[test]
+    fn a_removal_takes_only_what_the_component_brought() {
+        let brought = newly_unneeded(
+            "Remv old-kernel [1]\n",
+            "Remv rabbitmq-server [3.12]\n",
+            "Remv rabbitmq-server [3.12]\nRemv erlang-base [25]\nRemv old-kernel [1]\n",
+        );
+        assert_eq!(brought.into_iter().collect::<Vec<_>>(), ["erlang-base"]);
+    }
+
+    #[test]
     fn package_names_follow_the_family_grammar() {
         assert!(valid_package_name(OsFamily::Debian, "php8.3-fpm"));
         assert!(!valid_package_name(OsFamily::Debian, "-o"));
         assert!(!valid_package_name(OsFamily::Debian, "ImageMagick"));
         assert!(valid_package_name(OsFamily::Rhel, "ImageMagick"));
         assert!(!valid_package_name(OsFamily::Rhel, "a b"));
+    }
+
+    #[test]
+    fn a_package_no_source_offers_is_named_unless_the_server_has_it() {
+        let names = owned(&["acl", "lsphp83", "openlitespeed"]);
+        let installed = BTreeMap::from([("lsphp83".to_owned(), "8.3.1-1".to_owned())]);
+        assert_eq!(missing(&names, "acl acl \n", &installed), ["openlitespeed"]);
+        assert!(missing(&names, "acl\nlsphp83\nopenlitespeed\n", &BTreeMap::new()).is_empty());
     }
 
     #[test]
@@ -2223,9 +2463,50 @@ mod tests {
 
     #[test]
     fn installed_packages_keep_only_installed_status() {
-        let map = parse_installed("git\t1:2.43\tinstalled\nold\t1.0\tconfig-files\n");
-        assert_eq!(map.len(), 1);
+        let map = parse_installed(
+            "git\t1:2.43\tinstalled\nold\t1.0\tconfig-files\nnew\t2.0\thalf-configured\n\
+             php8.5-fpm\t8.5.1\ttriggers-pending\nphp8.4-fpm\t8.4.1\ttriggers-awaited\n",
+        );
+        assert_eq!(map.len(), 3);
         assert_eq!(map["git"], "1:2.43");
+        assert_eq!(
+            installed_php_versions(&map, OsFamily::Debian),
+            ["8.4", "8.5"]
+        );
+    }
+
+    /// The program stands in for php-fpm: it prints its arguments and the configuration they name.
+    #[test]
+    fn the_php_test_reads_the_systems_configuration_and_a_pool_of_its_own() {
+        use std::io::Write as _;
+        let profile = noble();
+        let mut step = fpm_test_step("test-config", &profile, "8.5").unwrap();
+        assert_eq!(step.argv.pop().unwrap(), "/usr/sbin/php-fpm8.5");
+        let dir = crate::test_dir::TestDir::new("xpanel-php-test");
+        let program = dir.join("php-fpm");
+        std::fs::write(&program, "#!/bin/sh\necho \"$1 $2\"\nexec cat \"$3\"\n").unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let mut child = std::process::Command::new(&step.argv[0])
+            .args(&step.argv[1..])
+            .arg(&program)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = step.stdin.unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.starts_with(
+                "-t --fpm-config\ninclude=/etc/php/8.5/fpm/php-fpm.conf\n[xpanel-config-test]\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

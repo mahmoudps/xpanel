@@ -48,7 +48,8 @@ version a pool still runs, transfer and import conflicts.
 **Delete permanently** on a row, or **Empty trash** for all of them, asks
 once and names the accounts. Websites, files, mail, databases, DNS zones and
 the system user are removed, and the usernames, domains and plans become
-free. Backup archives stay on the server. It cannot be undone. An account
+free. Backup archives stay on the server, set aside for an administrator, so
+a new account of the same name does not see them. It cannot be undone. An account
 whose restoration is not confirmed is refused until that restoration ends.
 
 Each account goes through the account termination under its own checks, with

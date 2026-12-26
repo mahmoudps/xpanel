@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
-use xpanel_core::{AccountStatus, ErrorCode, Result};
+use xpanel_core::protocol::AccountFileRequest;
+use xpanel_core::{AccountStatus, ErrorCode, Limit, Result};
 
+use crate::account_files::AccountFileRunner;
 use crate::crypto_util::{base64_encode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
@@ -66,24 +68,15 @@ pub struct ResolvedMailbox {
     pub state_dir: PathBuf,
 }
 
-pub fn resolve_mailbox_context(
-    store: &FileDesiredStateStore,
-    payload: &serde_json::Value,
-    username_hint: Option<&str>,
-    mailbox_hint: Option<&str>,
-) -> Result<ResolvedMailbox> {
-    let mailbox_raw = mailbox_hint
-        .or_else(|| payload.get("mailbox").and_then(|v| v.as_str()))
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if mailbox_raw.is_empty() || !mailbox_raw.contains('@') {
+/// The name and the domain of a mailbox address in small letters, each safe as a folder name.
+fn mailbox_parts(mailbox: &str) -> Result<(&str, String)> {
+    if !mailbox.contains('@') {
         return Err(xpanel_err(
             ErrorCode::Validation,
             "A valid mailbox address is required",
         ));
     }
-    let (local_part, domain_raw) = mailbox_raw
+    let (local_part, domain_raw) = mailbox
         .split_once('@')
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Invalid mailbox address"))?;
     if local_part.is_empty()
@@ -99,7 +92,21 @@ pub fn resolve_mailbox_context(
             "Invalid mailbox local-part",
         ));
     }
-    let domain = is_valid_domain_name(domain_raw)?;
+    Ok((local_part, is_valid_domain_name(domain_raw)?))
+}
+
+pub fn resolve_mailbox_context(
+    store: &FileDesiredStateStore,
+    payload: &serde_json::Value,
+    username_hint: Option<&str>,
+    mailbox_hint: Option<&str>,
+) -> Result<ResolvedMailbox> {
+    let mailbox_raw = mailbox_hint
+        .or_else(|| payload.get("mailbox").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let (local_part, domain) = mailbox_parts(&mailbox_raw)?;
 
     let snapshot = store.read_snapshot()?;
     let account = if let Some(uname) = username_hint {
@@ -196,6 +203,82 @@ fn resolve_account_only(
         return Err(xpanel_err(ErrorCode::Forbidden, "Account is terminating"));
     }
     Ok(account)
+}
+
+/// What a deleted mailbox left: its messages, its calendars and contacts (paths in the account's
+/// home) and the folder of the agent's own settings of its address. Refused while a mailbox has
+/// the address.
+fn mailbox_leftovers(
+    snapshot: crate::ports::StateSnapshot,
+    store_root: &Path,
+    payload: &serde_json::Value,
+) -> Result<(AccountRecord, [String; 2], PathBuf)> {
+    let text = |key: &str| payload[key].as_str().unwrap_or_default();
+    let mailbox = text("mailbox").to_ascii_lowercase();
+    let (local_part, domain) = mailbox_parts(&mailbox)?;
+    let id = Uuid::parse_str(text("serviceUserId"))
+        .map_err(|_| xpanel_err(ErrorCode::Validation, "serviceUserId must be a UUID"))?;
+    if snapshot
+        .service_users
+        .iter()
+        .any(|u| u.login.eq_ignore_ascii_case(&mailbox) || u.id == id.to_string())
+    {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "the mailbox was not deleted; nothing of it was removed",
+        ));
+    }
+    let account = snapshot
+        .accounts
+        .into_iter()
+        .find(|a| a.account.id == text("accountId"))
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Account not found"))?;
+    let state_dir = mailbox_state_dir(store_root, &account.account.id, &mailbox);
+    let in_home = [
+        format!("mail/{domain}/{local_part}"),
+        format!(".caldav/collection-root/{id}"),
+    ];
+    Ok((account, in_home, state_dir))
+}
+
+/// Removes what a deleted mailbox left, so that a mailbox made at its address later starts empty.
+/// Everything leaves its place first, in one step. With `recoverable` it stays in the account's
+/// trash: the login that was deleted had no email any more, and its page says that files stay.
+pub async fn forget_mailbox(
+    runner: &AccountFileRunner,
+    store: &FileDesiredStateStore,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let (account, in_home, state_dir) =
+        mailbox_leftovers(store.read_snapshot()?, store.root_dir(), payload)?;
+    match fs::remove_dir_all(&state_dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!("the settings of the mailbox could not be removed: {e}"),
+            ));
+        }
+        _ => {}
+    }
+    let mut trashed = Vec::new();
+    for path in in_home {
+        let request = AccountFileRequest::Trash { path };
+        let home = &account.account.home;
+        match runner
+            .execute_request(&account, home, Limit::Unlimited, request)
+            .await
+        {
+            Ok(item) => trashed.push(item),
+            Err(e) if e.code == ErrorCode::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if payload["recoverable"] != true {
+        for item in &trashed {
+            runner.purge_trashed(&account, item).await?;
+        }
+    }
+    Ok(serde_json::json!({ "removed": trashed.len() }))
 }
 
 pub async fn dispatch_mailbox_op(
@@ -1265,6 +1348,21 @@ fn contact_entry(mailbox: &str, body: &serde_json::Value) -> Result<serde_json::
     }))
 }
 
+/// A contact says who it is: without one of these no list or search can show it.
+fn assert_contact_has_content(contact: &serde_json::Value) -> Result<()> {
+    let filled = |k: &&str| contact[*k].as_str().is_some_and(|v| !v.is_empty());
+    if ["fullName", "email", "phone", "organization"]
+        .iter()
+        .any(filled)
+    {
+        return Ok(());
+    }
+    Err(xpanel_err(
+        ErrorCode::Validation,
+        "a contact needs a name, an email address, a phone number or an organization",
+    ))
+}
+
 const CONTACTS_IMPORT_MAX_BYTES: usize = 1024 * 1024;
 
 /// Each `BEGIN:VCARD` ... `END:VCARD` block of an import text.
@@ -1363,6 +1461,7 @@ async fn handle_contacts(
                 ));
             }
             let entry = contact_entry(&ctx.email, body)?;
+            assert_contact_has_content(&entry)?;
             contacts.push(entry.clone());
             book.save(&contacts).await?;
             Ok(serde_json::json!({
@@ -1507,6 +1606,7 @@ async fn handle_contacts(
                 }
             }
             updated["displayName"] = updated["fullName"].clone();
+            assert_contact_has_content(&updated)?;
             book.save_shared(&updated).await?;
             let revision = contact_revision_hex(&updated);
             let saved = open_contacts(store, ctx, &peers).await?;
@@ -1545,6 +1645,7 @@ async fn handle_contacts(
                 }
             }
             updated["displayName"] = updated["fullName"].clone();
+            assert_contact_has_content(&updated)?;
             for c in &mut contacts {
                 if c["id"] == id.as_str() {
                     *c = updated.clone();
@@ -3259,7 +3360,12 @@ fn is_valid_boxtrapper_list_rule(line: &str) -> bool {
         return false;
     }
     for prefix in ["from ", "to ", "subject "] {
-        if line.len() > prefix.len() && line[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        // The line may have a longer letter where the prefix ends.
+        if line.len() > prefix.len()
+            && line
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        {
             let rest = line[prefix.len()..].trim_start();
             return !rest.is_empty() && rest.len() <= 300;
         }
@@ -3659,6 +3765,65 @@ mod tests {
     };
     use xpanel_core::ErrorCode;
 
+    #[test]
+    fn only_a_deleted_mailbox_leaves_something_to_remove() {
+        let (acc, gone) = (
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        );
+        let snapshot = |login: &str| -> crate::ports::StateSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "accounts": [{ "id": acc, "username": "alice", "uid": 20001, "gid": 20001,
+                    "home": "/home/alice", "primaryDomain": "shop.test", "status": "active",
+                    "planId": "p", "contactEmail": "a@shop.test", "ipv4": "192.0.2.10",
+                    "shell": "none", "createdAt": "2026-01-01T00:00:00.000Z" }],
+                "serviceUsers": [{ "id": "33333333-3333-4333-8333-333333333333",
+                    "accountId": acc, "domainId": "d", "login": login, "passwordHash": "x",
+                    "services": { "email": true, "ftp": false, "webdisk": false },
+                    "mailboxQuotaMb": 100, "ftpDir": "public_html" }],
+            }))
+            .unwrap()
+        };
+        let root = std::path::Path::new("/state");
+        let ask = |login: &str, mailbox: &str, id: &str| {
+            let body =
+                serde_json::json!({ "accountId": acc, "mailbox": mailbox, "serviceUserId": id });
+            super::mailbox_leftovers(snapshot(login), root, &body)
+        };
+        let (account, in_home, state) = ask("sales@shop.test", "Info@shop.test", gone).unwrap();
+        assert_eq!(account.account.username, "alice");
+        assert_eq!(
+            in_home,
+            [
+                "mail/shop.test/info".to_owned(),
+                format!(".caldav/collection-root/{gone}")
+            ]
+        );
+        assert_eq!(state, super::mailbox_state_dir(root, acc, "info@shop.test"));
+        // A mailbox that is there, was made again meanwhile, or is not an address keeps all of it.
+        let kept = ask("info@shop.test", "info@shop.test", gone).unwrap_err();
+        assert_eq!(kept.code, ErrorCode::Conflict);
+        for (mailbox, id) in [
+            ("../x@shop.test", gone),
+            ("info@..", gone),
+            ("info@shop.test", ".."),
+        ] {
+            assert_eq!(
+                ask("sales@shop.test", mailbox, id).unwrap_err().code,
+                ErrorCode::Validation,
+                "{mailbox} {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_boxtrapper_rule_takes_letters_of_any_length() {
+        for rule in ["abcdé", "from é*@a.test", "sübject"] {
+            assert!(super::is_valid_boxtrapper_list_rule(rule), "{rule}");
+        }
+        assert!(!super::is_valid_boxtrapper_list_rule("two wörds"));
+    }
+
     /// Mail of a stranger reached the inbox when the saved settings had no notice text of their own.
     #[test]
     fn default_boxtrapper_settings_hold_the_mail_of_a_stranger() {
@@ -3810,6 +3975,19 @@ mod tests {
         let row = super::project_contact_record("box@x.test", &stored);
         assert_eq!(row["revision"], super::contact_revision_hex(&stored));
         assert_eq!(row["owner"], "box@x.test");
+    }
+
+    #[test]
+    fn a_contact_that_says_nothing_is_refused() {
+        let check = |body: serde_json::Value| {
+            super::assert_contact_has_content(&super::contact_entry("box@x.test", &body).unwrap())
+        };
+        let empty = check(serde_json::json!({})).unwrap_err();
+        assert_eq!(empty.code, xpanel_core::ErrorCode::Validation);
+        assert!(check(serde_json::json!({ "fullName": "  ", "groups": ["Work"] })).is_err());
+        for key in ["fullName", "email", "phone", "organization"] {
+            assert!(check(serde_json::json!({ key: "x" })).is_ok(), "{key}");
+        }
     }
 
     #[test]

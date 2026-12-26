@@ -7,7 +7,6 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
-  CodeBlock,
   ConfirmDialog,
   DataTable,
   DateCell,
@@ -25,6 +24,7 @@ import {
   useToast,
   type DataTableColumn,
   type RowAction,
+  type ToastInput,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -34,8 +34,10 @@ import {
   extractErrorInfo,
   formatCount,
   formatTimestamp,
+  reconcileResult,
   usePageIdentity,
   type ParsedErrorInfo,
+  type ReconcileOutcome,
   type WorkspacePageProps,
 } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
@@ -108,6 +110,26 @@ function updaterResultText(locale: LocaleCode, result: UpdaterResult): string {
     case 'updated': return translate(locale, 'xwhmServer.upgrade.updatedVersion', { version })
     case 'failed': return translate(locale, 'xwhmServer.upgrade.updateVersionDidNotFinish', { version })
   }
+}
+
+interface UpgradePreflight {
+  readonly ok: boolean
+  readonly targetVersion: string
+  readonly start: { readonly enabled: boolean; readonly reasons: readonly { readonly message: string }[] }
+}
+
+/** What the check before an upgrade found: whether it can start now, and every reason it cannot. */
+export function preflightResult({ ok, targetVersion, start }: UpgradePreflight, locale: LocaleCode): ToastInput & { readonly tone: 'ok' | 'warn' } {
+  return ok
+    ? { tone: 'ok', title: translate(locale, 'xwhmServer.upgrade.upgradeCanStart', { version: targetVersion }) }
+    : { tone: 'warn', title: translate(locale, 'xwhmServer.upgrade.upgradeCannotStart'), description: start.reasons.map(({ message }) => message).join('. ') }
+}
+
+export function PreflightAnswer({ answer, locale }: { readonly answer: UpgradePreflight; readonly locale: LocaleCode }) {
+  const { tone, title, description } = preflightResult(answer, locale)
+  return tone === 'ok'
+    ? <StatusBadge tone="ok" label={title} />
+    : <ErrorState tone="warn" title={title} message={description} />
 }
 
 interface UpgradeStatusResponse {
@@ -208,7 +230,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const [tab, setTab] = useState('channel')
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [runningPreflight, setRunningPreflight] = useState(false)
-  const [preflightOutput, setPreflightOutput] = useState<string | ParsedErrorInfo | null>(null)
+  const [preflightOutput, setPreflightOutput] = useState<UpgradePreflight | ParsedErrorInfo | null>(null)
   const [confirmStartOpen, setConfirmStartOpen] = useState(false)
   const [rollbackTarget, setRollbackTarget] = useState<GenerationRow | null>(null)
   const [reconciling, setReconciling] = useState(false)
@@ -253,15 +275,12 @@ export default function UpgradePage(props: WorkspacePageProps) {
     if (!targetCheck.check()) return
     setRunningPreflight(true)
     try {
-      const res = await apiPost<Record<string, unknown>>('/api/server/upgrade/preflight', {
+      const answer = await apiPost<UpgradePreflight>('/api/server/upgrade/preflight', {
         targetVersion: targetVersion.trim(),
         expectedRevision: upgradePlan?.revision ?? prefs?.revision ?? '',
       })
-      setPreflightOutput(JSON.stringify(res, null, 2))
-      pushToast({
-        tone: 'ok',
-        title: translate(locale, 'xwhmServer.upgrade.upgradePreflightCompleted'),
-      })
+      setPreflightOutput(answer)
+      pushToast(preflightResult(answer, locale))
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       setPreflightOutput(parsed)
@@ -288,22 +307,16 @@ export default function UpgradePage(props: WorkspacePageProps) {
 
   const handleRollback = async () => {
     if (!rollbackTarget) return
-    await apiPost(`/api/generations/${encodeURIComponent(String(rollbackTarget.id))}/rollback`)
-    pushToast({
-      tone: 'ok',
-      title: translate(locale, 'xwhmServer.upgrade.generationRollbackStarted'),
-    })
+    const outcome = await apiPost<ReconcileOutcome>(`/api/generations/${encodeURIComponent(String(rollbackTarget.id))}/rollback`)
+    pushToast(reconcileResult(translate(locale, 'xwhmServer.upgrade.generationRollbackFinished'), outcome, locale))
     await loadAll()
   }
 
   const handleReconcile = async () => {
     setReconciling(true)
     try {
-      await apiPost('/api/reconcile', { force: false })
-      pushToast({
-        tone: 'ok',
-        title: translate(locale, 'xwhmServer.upgrade.hostReconciliationTriggered'),
-      })
+      const outcome = await apiPost<ReconcileOutcome>('/api/reconcile', { force: false })
+      pushToast(reconcileResult(translate(locale, 'xwhmServer.upgrade.hostReconciliationFinished'), outcome, locale))
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
@@ -635,8 +648,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         )}
                       </Field>
 
-                      {typeof preflightOutput === 'string' ? (
-                        <CodeBlock title={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} language="JSON" code={preflightOutput} />
+                      {preflightOutput && 'ok' in preflightOutput ? (
+                        <PreflightAnswer answer={preflightOutput} locale={locale} />
                       ) : preflightOutput ? (
                         <ErrorState failedAction={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
                       ) : null}

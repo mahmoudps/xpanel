@@ -248,9 +248,13 @@ pub async fn enforce(st: &AgentAppState, actor: &str) -> Result<String> {
             })
             .await;
     }
-    st.reconciler
+    let outcome = st
+        .reconciler
         .reconcile_async(false, actor, Default::default())
         .await?;
+    if let Some(why) = outcome.databases_waiting {
+        return Err(xpanel_err(ErrorCode::ServiceUnavailable, why));
+    }
     Ok(format!("{} locked", next.len()))
 }
 

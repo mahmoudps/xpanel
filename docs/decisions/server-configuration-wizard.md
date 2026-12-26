@@ -96,7 +96,8 @@ but not the MariaDB drop-in; a generation rollback restores `server.json` only.
      PHP / web / cache by workload (small 25/45/15/5, WordPress 30/45/10/10, app 35/35/10/10,
      mail 25/30/10/5). The rest stays for the page cache.
    - nginx: `worker_processes auto`; `worker_connections` 1024 under 2 GiB, 2048 under 8 GiB, 4096
-     above; `worker_rlimit_nofile` four times that, at least 8192.
+     above; `worker_rlimit_nofile` four times that, at least 8192. nginx gets more than the saved
+     value when its sites need it (`nginx_open_files`): each site has two log files, and a reload holds them twice.
    - Apache (when the engine is Apache): `MaxRequestWorkers = ServerLimit` = web budget / 15 MiB,
      between 25 and 50 per core; spare servers from the core count.
    - PHP-FPM pool defaults: `ondemand` (`dynamic` only for app hosting with no more sites than

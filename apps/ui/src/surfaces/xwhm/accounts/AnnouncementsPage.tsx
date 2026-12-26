@@ -26,6 +26,7 @@ import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { isEmail, isUsername } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { partialResult } from '../../../lib/partial-result.ts'
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -255,11 +256,11 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         includeResellerCustomers,
         confirm: emailReview.review,
       })
-      pushToast({
+      pushToast(partialResult(locale, {
         title: translate(locale, 'xwhmAccounts.announcements.emailsSent'),
-        description: translate(locale, 'xwhmAccounts.announcements.sentSentcountFailedFailedcount', { sentCount: formatNumber(res.sent?.length ?? 0, locale), failedCount: formatNumber(res.failed?.length ?? 0, locale) }),
-        tone: (res.failed?.length ?? 0) > 0 ? 'warn' : 'ok',
-      })
+        description: translate(locale, 'xwhmAccounts.resellers.sentSentcount', { sentCount: formatNumber(res.sent?.length ?? 0, locale) }),
+        failed: (res.failed ?? []).map(({ username }) => username),
+      }))
       setEmailOpen(false)
       setEmailReview(null)
     } catch (err) {

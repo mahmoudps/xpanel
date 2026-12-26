@@ -39,14 +39,18 @@ pub trait HostRun: Sync {
 
 impl HostRun for LinuxHostExecutor {
     async fn run(&self, argv: Vec<String>) -> CommandResult {
-        self.run_command(&argv)
-            .await
-            .unwrap_or_else(|e| CommandResult {
-                ok: false,
-                code: -1,
-                stdout: String::new(),
-                stderr: e.message,
-            })
+        let ran = match argv.as_slice() {
+            [program, .., dashes, unit] if program == "/usr/bin/systemctl" && dashes == "--" => {
+                self.for_unit(unit).run_command(&argv).await
+            }
+            _ => self.run_command(&argv).await,
+        };
+        ran.unwrap_or_else(|e| CommandResult {
+            ok: false,
+            code: -1,
+            stdout: String::new(),
+            stderr: e.message,
+        })
     }
 
     async fn read(&self, path: &str) -> Option<String> {
@@ -1564,6 +1568,44 @@ mod tests {
         assert!(
             !is_zone("-x.com") && !is_zone("com") && !is_zone("Ex.com") && is_zone("xn--b.example")
         );
+    }
+
+    /// Printed by pdnsutil 4.7.3, 4.9.20 and 5.0.2, which agree, for a split signed zone with a key
+    /// waiting for its rollover and one taken out of the zone.
+    #[test]
+    fn the_output_of_the_real_pdnsutil_is_read() {
+        let listed = "\
+Zone                          Type Act Pub Size    Algorithm       ID   Location    Keytag
+------------------------------------------------------------------------------------------
+example.com                   ZSK  Act Pub 256     ECDSAP256SHA256 2    cryptokeys  15447
+example.com                   ZSK      Pub 256     ECDSAP256SHA256 3    cryptokeys  58356
+example.com                   KSK  Act Pub 256     ECDSAP256SHA256 1    cryptokeys  49988
+example.com                   CSK          2048    RSASHA256       4    cryptokeys  45303
+";
+        let keys = parse_key_list(listed, "example.com").unwrap();
+        let seen: Vec<_> = keys
+            .iter()
+            .map(|k| (k.id, k.kind.as_str(), k.active, k.published, k.bits, k.tag))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1, "KSK", true, true, 256, 49988),
+                (2, "ZSK", true, true, 256, 15447),
+                (3, "ZSK", false, true, 256, 58356),
+                (4, "CSK", false, false, 2048, 45303),
+            ]
+        );
+        let shown = |line: &str| {
+            parse_nsec(&format!(
+                "This is a Master zone\nMetadata items: None\n{line}\nkeys: \n"
+            ))
+            .map(|n| (n.mode, n.opt_out))
+        };
+        assert_eq!(shown("Zone has NSEC semantics"), Some(("nsec", false)));
+        let nsec3 = "Zone has hashed NSEC3 semantics, configuration: 1 1 0 -";
+        assert_eq!(shown(nsec3), Some(("nsec3", true)));
+        assert_eq!(shown("Zone is not actively secured"), None);
     }
 
     #[test]

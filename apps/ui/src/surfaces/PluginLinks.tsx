@@ -1,5 +1,7 @@
 import { apiGet } from '../lib/api-client.ts'
+import { useAuth } from '../lib/auth-context.tsx'
 import { useLiveResource } from '../lib/live-resource.ts'
+import { isLimitedMember } from '../lib/member-role.ts'
 
 export interface PluginLink {
   readonly plugin: string
@@ -9,10 +11,11 @@ export interface PluginLink {
   readonly uri: string
 }
 
-/** The links an administrator's plugins add to this account, in the server's order; null until they are read. */
+/** The links an administrator's plugins add to this account, in the server's order; null until they are read. A team member reads them as administrator only. */
 export function usePluginLinks(): readonly PluginLink[] | null {
-  const { data } = useLiveResource(signal =>
-    apiGet<{ items: PluginLink[] }>('/api/account/plugins', { signal }).catch(() => ({ items: [] as PluginLink[] })))
+  const { principal } = useAuth()
+  const { data } = useLiveResource(async signal =>
+    isLimitedMember(principal) ? { items: [] } : apiGet<{ items: PluginLink[] }>('/api/account/plugins', { signal }).catch(() => ({ items: [] as PluginLink[] })))
   return data?.items ?? null
 }
 

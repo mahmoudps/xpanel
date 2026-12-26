@@ -1,0 +1,20 @@
+# Managed by xPanel.
+[Unit]
+Description=xPanel recovery of a release change that a restart cut
+After=xpanel-agent.service xpanel-api.service nginx.service
+ConditionPathExists=/var/lib/xpanel-lifecycle/writer-barrier.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/opt/xpanel/current/rust/bin/xpanel-ctl recover --apply --yes
+TimeoutStartSec=720
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

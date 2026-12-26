@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Archive,
   ArrowUp,
   CalendarClock,
@@ -38,6 +39,7 @@ import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { partialResult } from '../../../lib/partial-result.ts'
 import {
   FilesCardLoading,
   FilesLoadError,
@@ -46,7 +48,7 @@ import {
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
@@ -55,6 +57,8 @@ import './messages.ts'
 interface ArchiveChain {
   readonly kind?: 'standalone' | 'full' | 'differential'
   readonly base?: string | null
+  /** Why the archive cannot be restored, when that is known. */
+  readonly problem?: string | null
 }
 
 interface AccountBackupArchive extends ArchiveChain {
@@ -113,7 +117,7 @@ interface RestorationPreviewView {
   readonly revision: string
 }
 
-interface RestorationResultView {
+export interface RestorationResultView {
   readonly results: readonly {
     readonly path: string
     readonly destination: string
@@ -132,11 +136,82 @@ interface RestorationResultView {
   readonly verificationRequired: boolean
 }
 
+const NOT_RESTORED = {
+  reserved: 'xpanelFiles.backupWizard.trashNotRestored',
+  'mail-preserved': 'xpanelFiles.backupWizard.mailKept',
+  'readback-mismatch': 'xpanelFiles.backupWizard.differsFromArchive',
+} as const
+
+/** The chosen files that are not in the account now as the archive holds them. */
+function notRestored({ results }: RestorationResultView) {
+  return results.filter(({ result }) => result === 'failed' || result === 'not-attempted')
+}
+
+/** What a restore of chosen files did: amber, with each file it left out and why, unless all are there. */
+export function RestoreOutcome({ result, locale, onContinue }: {
+  readonly result: RestorationResultView
+  readonly locale: LocaleCode
+  readonly onContinue: () => void
+}) {
+  const { counts } = result
+  const missing = notRestored(result)
+  const Icon = missing.length > 0 ? AlertTriangle : CheckCircle2
+  const why = (reason: string | null) => reason && reason in NOT_RESTORED
+    ? translate(locale, NOT_RESTORED[reason as keyof typeof NOT_RESTORED])
+    : translate(locale, 'xpanelFiles.backupWizard.notAttempted')
+  return (
+    <div className="space-y-4">
+      <div className={`rounded-card border p-4 space-y-2 ${missing.length > 0 ? 'border-warn-line bg-warn-soft' : 'border-ok-line bg-ok-soft'}`}>
+        <div role="status" className={`flex items-center gap-2 font-semibold text-[14px] ${missing.length > 0 ? 'text-warn' : 'text-ok'}`}>
+          <Icon className="size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {translate(locale, 'xpanelFiles.backupWizard.restoredRestoredCountsSkippedFailed', { restored: formatNumber(counts.restored, locale), counts: formatNumber(counts['skipped-exists'], locale), failed: formatNumber(missing.length, locale) })}
+          </span>
+        </div>
+        {counts['not-attempted'] > 0 && (
+          <Button variant="primary" size="sm" onClick={onContinue}>
+            {translate(locale, 'xpanelFiles.backupWizard.continueRemainingFiles')}
+          </Button>
+        )}
+      </div>
+      {missing.length > 0 && (
+        <DataTable
+          rows={missing}
+          columns={[
+            {
+              id: 'path',
+              header: translate(locale, 'xpanelFiles.backupWizard.source'),
+              mobileRole: 'primary',
+              cell: row => <Bdi className="font-mono text-[12px]">{row.path}</Bdi>,
+            },
+            {
+              id: 'reason',
+              header: translate(locale, 'xpanelFiles.backupWizard.reason'),
+              mobileRole: 'metric',
+              cell: row => why(row.reason),
+            },
+          ]}
+          getRowId={row => row.path}
+          searchable={false}
+        />
+      )}
+    </div>
+  )
+}
+
 interface WebsiteBackupView {
   readonly domains: readonly { readonly id: string; readonly name: string }[]
   readonly databases: readonly string[]
   readonly contactEmail: string
   readonly job: { readonly kind: string } | null
+  /** What a restore replaced and could not put back, or was stopped before it could. */
+  readonly recoveries: readonly {
+    readonly id: string
+    readonly createdAt: string
+    readonly bytes: number
+    readonly folders: readonly string[]
+    readonly databases: readonly string[]
+  }[]
   readonly available: boolean
   readonly reason: string | null
   readonly selected: {
@@ -179,6 +254,7 @@ function ArchiveChainNote({ archive, locale }: { readonly archive: ArchiveChain;
           {translate(locale, 'xpanelFiles.backupWizard.restoresOver')} <Bdi className="font-mono">{archive.base}</Bdi>
         </>
       ) : null}
+      {archive.problem ? <span className="block text-bad">{stateLabel(locale, archive.problem)}</span> : null}
     </span>
   )
 }
@@ -253,6 +329,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const backupJob = useJobRun()
   const restoreJob = useJobRun()
   const [websiteDeleteId, setWebsiteDeleteId] = useState<string | null>(null)
+  const [recovery, setRecovery] = useState<{ readonly op: 'recover' | 'discard'; readonly id: string } | null>(null)
   const [diffDrawerArchive, setDiffDrawerArchive] = useState<string | null>(null)
   const [diffLoading, setDiffLoading] = useState(false)
   const [diffPreview, setDiffPreview] = useState<AccountBackupPreview | null>(null)
@@ -294,6 +371,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const cronError = scheduleData?.cronFailure ? formatApiError(scheduleData.cronFailure, locale) : null
   // The server keeps ten of a site, so the list shows them all.
   const snapshots = websiteView?.selected?.backups ?? []
+  // The copy of a restore that runs now is still in use.
+  const recoveries = websiteView && !websiteView.job ? websiteView.recoveries : []
   const websiteDomainFieldId = useId()
   const websiteDomainId = websiteDomainChoice || (websiteView?.domains[0]?.id ?? '')
   const backupCron = useMemo(() => {
@@ -325,10 +404,14 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       setSelectedPaths(new Set())
       setRestorePreview(null)
       setRestoreResult(null)
+      if (res.archive.integrity !== 'verified') {
+        setWizardError(reasonLabel(locale, res.archive.reason) ?? translate(locale, 'xpanelFiles.backupWizard.openVerifiedBackupArchiveBefore'))
+        return
+      }
       pushToast({
         title: translate(locale, 'xpanelFiles.backupWizard.archiveOpened'),
         description: file,
-        tone: res.archive.integrity === 'verified' ? 'ok' : 'bad',
+        tone: 'ok',
       })
     } catch (err) {
       setWizardError(formatApiError(err, locale).message)
@@ -368,11 +451,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         expectedRevision: restorePreview.revision,
       }))
       setRestoreResult(res)
-      pushToast({
+      pushToast(partialResult(locale, {
         title: translate(locale, 'xpanelFiles.backupWizard.partialRestoreCompleted'),
         description: translate(locale, 'xpanelFiles.backupWizard.restoredRestoredCountsSkipped', { restored: formatNumber(res.counts.restored, locale), counts: formatNumber(res.counts['skipped-exists'], locale) }),
-        tone: res.counts.failed > 0 || res.verificationRequired ? 'warn' : 'ok',
-      })
+        failed: notRestored(res).map(({ path }) => path),
+      }))
     } catch (err) {
       setWizardError(formatApiError(err, locale).message)
     } finally {
@@ -513,7 +596,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                       <Bdi className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
                         {formatDateTime(row.createdAt, locale)}
                       </Bdi>
-                      <ArchiveChainNote archive={row} locale={locale} />
+                      <ArchiveChainNote archive={{ ...row, problem: row.reason }} locale={locale} />
                     </div>
                   ),
                 },
@@ -762,19 +845,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           )}
 
           {restoreResult && (
-            <div className="rounded-card border border-ok-line bg-ok-soft p-4 space-y-2">
-              <div className="flex items-center gap-2 font-semibold text-ok text-[14px]">
-                <CheckCircle2 className="size-4" aria-hidden="true" />
-                <span>
-                  {translate(locale, 'xpanelFiles.backupWizard.restoredRestoredCountsSkippedFailed', { restored: formatNumber(restoreResult.counts.restored, locale), counts: formatNumber(restoreResult.counts['skipped-exists'], locale), failed: formatNumber(restoreResult.counts.failed, locale) })}
-                </span>
-              </div>
-              {restoreResult.counts['not-attempted'] > 0 && (
-                <Button variant="primary" size="sm" onClick={() => { void handleExecutePartialRestore() }}>
-                  {translate(locale, 'xpanelFiles.backupWizard.continueRemainingFiles')}
-                </Button>
-              )}
-            </div>
+            <RestoreOutcome result={restoreResult} locale={locale} onContinue={() => { void handleExecutePartialRestore() }} />
           )}
 
           {wizardError && <ErrorState message={wizardError} />}
@@ -1063,6 +1134,36 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                         {translate(locale, 'xpanelFiles.backupWizard.persiteSnapshotsNotAvailableServer')}
                       </p>
                     )}
+                    {recoveries.map(copy => (
+                      <div key={copy.id} role="status" className="rounded-control border border-warn-line bg-warn-soft p-3 space-y-2">
+                        <p className="text-[13px] font-medium text-text">
+                          {translate(locale, 'xpanelFiles.backupWizard.restoreDidNotFinish')}
+                        </p>
+                        <p className="flex flex-wrap items-baseline gap-x-3 text-[12px] text-muted">
+                          <Bdi className="tabular-nums" data-ds-ts="true">{formatDateTime(copy.createdAt, locale)}</Bdi>
+                          <Bdi className="tabular-nums">{formatBytes(copy.bytes, locale)}</Bdi>
+                          {[...copy.folders, ...copy.databases].map(name => <Bdi key={name}>{name}</Bdi>)}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            leadingIcon={<RotateCcw className="size-3.5" />}
+                            onClick={() => setRecovery({ op: 'recover', id: copy.id })}
+                          >
+                            {translate(locale, 'xpanelFiles.backupWizard.putBack')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            leadingIcon={<Trash2 className="size-3.5" />}
+                            onClick={() => setRecovery({ op: 'discard', id: copy.id })}
+                          >
+                            {translate(locale, 'common.delete')}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
                     {snapshots.length > 0 ? (
                       <div className="space-y-2">
                         {snapshots.map(snap => (
@@ -1148,14 +1249,37 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!websiteDeleteId) return
+          await apiPost('/api/account/website-backups', { op: 'delete', domainId: websiteDomainId, ids: [websiteDeleteId] })
+          pushToast({ title: translate(locale, 'xpanelFiles.backupWizard.snapshotDeleted'), tone: 'ok' })
+          setWebsiteDeleteId(null)
+          void loadWebsiteAndSchedule()
+        }}
+      />
+
+      <ConfirmDialog
+        reversible={false}
+        open={recovery !== null}
+        onOpenChange={(open) => {
+          if (!open) setRecovery(null)
+        }}
+        title={translate(locale, recovery?.op === 'discard' ? 'xpanelFiles.backupWizard.deleteRecoveryCopy' : 'xpanelFiles.backupWizard.putBackWhatRestoreReplaced')}
+        description={translate(locale, recovery?.op === 'discard' ? 'xpanelFiles.backupWizard.recoveryCopyDeleted' : 'xpanelFiles.backupWizard.currentContentReplaced')}
+        targetLabel={recovery?.id ?? ''}
+        confirmLabel={recovery?.op === 'discard' ? translate(locale, 'common.delete') : translate(locale, 'xpanelFiles.backupWizard.putBack')}
+        destructive
+        onConfirm={async () => {
+          if (!recovery) return
+          setRecovery(null)
           try {
-            await apiPost('/api/account/website-backups', { op: 'delete', domainId: websiteDomainId, ids: [websiteDeleteId] })
-            pushToast({ title: translate(locale, 'xpanelFiles.backupWizard.snapshotDeleted'), tone: 'ok' })
-            setWebsiteDeleteId(null)
-            void loadWebsiteAndSchedule()
+            if (recovery.op === 'discard') {
+              await apiPost('/api/account/website-backups', { op: 'discard', id: recovery.id })
+            } else {
+              await restoreJob.follow(apiPost<JobStarted>('/api/account/website-backups', { op: 'recover', id: recovery.id }))
+            }
           } catch (err) {
             pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
           }
+          void loadWebsiteAndSchedule()
         }}
       />
 
@@ -1250,7 +1374,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         }}
         title={translate(locale, 'xpanelFiles.backupWizard.restoreHomeFilesArchive')}
         description={translate(locale, 'xpanelFiles.backupWizard.filesArchiveReplaceCurrentHome')}
-        targetLabel={username}
+        targetLabel={fullRestoreTarget?.file ?? ''}
         confirmLabel={translate(locale, 'xpanelFiles.backupWizard.restoreHomeFilesConfirmlabel')}
         destructive
         onConfirm={handleConfirmFullRestore}

@@ -163,11 +163,6 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
   const monitor = report.data?.monitor ?? null;
   const relayers = report.data?.relayers ?? null;
   const sentSummary = report.data?.sentSummary ?? null;
-  const limits: SendLimitsResponse = report.data?.limits ?? {
-    domainHourlyLimit: 0,
-    deferFailPercent: 0,
-    deferFailMinimum: 0,
-  };
   const savedLimits = useMemo(
     () =>
       report.data
@@ -589,7 +584,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                 <Card form={limitsCheck}>
                   <CardHeader
                     title={translate(locale, 'xwhmMail.mailMonitor.mailReportThresholdAlerts')}
-                    subtitle={translate(locale, 'xwhmMail.mailMonitor.currentHourlyLimitDomainhourlylimit', { domainHourlyLimit: formatNumber(limits.domainHourlyLimit, locale) })}
+                    subtitle={translate(locale, 'xwhmMail.mailMonitor.thresholdsOnlyMark')}
                   />
                   <CardBody>
                     <LiveFormNotice form={limitsForm} className="mb-4" />

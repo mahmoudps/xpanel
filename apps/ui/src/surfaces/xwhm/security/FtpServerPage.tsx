@@ -22,6 +22,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -430,7 +431,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                     {
                       id: 'svc',
                       label: t('xwhmSecurity.ftpServer.daemonStatus'),
-                      value: detail.service?.state ?? t('common.unavailable'),
+                      value: stateLabel(locale, detail.service?.state ?? 'unavailable'),
                       badge: {
                         tone: detail.service?.state === 'active' ? 'ok' : detail.service?.state === 'failed' ? 'bad' : 'warn',
                         label: detail.service?.unit ?? 'pure-ftpd',

@@ -9,7 +9,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const RATCHET_LIMITS = {
   notReadMax: 0,
-  notObservedMax: 0,
   importantMax: 0,
   inlineStyleMax: 0,
 }
@@ -24,8 +23,10 @@ const CSS_IDENT_RE = /(?:--|\.)([a-zA-Z_-][a-zA-Z0-9_-]*)/g
 const DATA_ATTR_RE = /\bdata-([a-zA-Z0-9_-]+)/g
 const CLASSNAME_ATTR_RE = /\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 const HEX_COLOR_RE = /(?<!&)#[0-9a-fA-F]{3,8}\b/g
-const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot read\b/gi
-const NOT_OBSERVED_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot observed\b/gi
+const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot (?:read|observed)\b|غير مقروء/gi
+
+/** How many placeholders for an unread value a text shows; a sentence that says what could not be read is none. */
+export const countNotRead = text => (text.match(NOT_READ_PLACEHOLDER_RE) ?? []).length
 const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|classic|signature|v[0-9]+)(?:$|[_-])/i
 
 function checkTokenKeys(obj, prefix, findings) {
@@ -209,7 +210,6 @@ export function scanStaticDesignCompliance(options = {}) {
     gates: {},
     metrics: {
       notReadCount: 0,
-      notObservedCount: 0,
       importantCount: 0,
       inlineStyleCount: 0,
       rawHexCount: 0,
@@ -238,20 +238,18 @@ export function scanStaticDesignCompliance(options = {}) {
     }
 
     const cleanText = stripComments(text)
-    const notRead = (cleanText.match(NOT_READ_PLACEHOLDER_RE) ?? []).length
-    const notObs = (cleanText.match(NOT_OBSERVED_PLACEHOLDER_RE) ?? []).length
+    const notRead = countNotRead(cleanText)
     const imp = (text.match(/!important/g) ?? []).length
     const inStyle = (cleanText.match(INLINE_STYLE_RE) ?? []).length
     const rawSec = (text.match(/\$\{[^}]+\}\s+seconds\b/g) ?? []).length
     findings.metrics.notReadCount += notRead
-    findings.metrics.notObservedCount += notObs
     findings.metrics.importantCount += imp
     findings.metrics.inlineStyleCount += inStyle
     findings.metrics.rawSecondsConcatCount += rawSec
 
     if (inStrictZone) {
-      if (notRead > 0 || notObs > 0) {
-        findings.violations.push({ gate: 'G4', file: rel, detail: `Found Not read (${notRead}) / Not observed (${notObs})` })
+      if (notRead > 0) {
+        findings.violations.push({ gate: 'G4', file: rel, detail: `Found ${notRead} Not read / Not observed placeholder(s)` })
       }
       if (rawSec > 0) {
         findings.violations.push({ gate: 'G5', file: rel, detail: `Found ${rawSec} interpolated raw seconds string(s)` })
@@ -330,8 +328,8 @@ export function scanStaticDesignCompliance(options = {}) {
   }
 
   if (scope === 'strict') {
-    if (findings.metrics.notReadCount > 0 || findings.metrics.notObservedCount > 0) {
-      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Repo Not read/Not observed count non-zero (${findings.metrics.notReadCount}/${findings.metrics.notObservedCount})` })
+    if (findings.metrics.notReadCount > 0) {
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Repo Not read / Not observed count non-zero (${findings.metrics.notReadCount})` })
     }
     if (findings.metrics.importantCount > 0) {
       findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `Repo !important count non-zero (${findings.metrics.importantCount})` })
@@ -342,9 +340,6 @@ export function scanStaticDesignCompliance(options = {}) {
   } else if (scope === 'ratchet') {
     if (findings.metrics.notReadCount > RATCHET_LIMITS.notReadMax) {
       findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Not read exceeded ratchet (${findings.metrics.notReadCount} > ${RATCHET_LIMITS.notReadMax})` })
-    }
-    if (findings.metrics.notObservedCount > RATCHET_LIMITS.notObservedMax) {
-      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Not observed exceeded ratchet (${findings.metrics.notObservedCount} > ${RATCHET_LIMITS.notObservedMax})` })
     }
     if (findings.metrics.importantCount > RATCHET_LIMITS.importantMax) {
       findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `!important exceeded ratchet (${findings.metrics.importantCount} > ${RATCHET_LIMITS.importantMax})` })
@@ -676,9 +671,9 @@ export async function runBrowserGates({
             await cdp.detach()
           } catch {}
 
+          const hasNotRead = countNotRead(await page.evaluate(() => document.body.innerText ?? '')) > 0
           const domAudit = await page.evaluate(async ({ modeArg, cdpFontFamilies }) => {
             const bodyText = document.body.innerText ?? ''
-            const hasNotRead = /\bNot (?:read|observed)\b|غير مقروء/i.test(bodyText)
             const hasNonAsciiDigits = /[\u0660-\u0669\u06F0-\u06F9]/.test(bodyText)
             const hasRawSeconds = Array.from(document.querySelectorAll('td, dd, [data-ds-metric], [data-ds-duration]'))
               .some(el => /^\d+\s+seconds$/i.test(el.textContent?.trim() ?? ''))
@@ -867,7 +862,6 @@ export async function runBrowserGates({
 
             return {
               modeMatch,
-              hasNotRead,
               hasNonAsciiDigits,
               hasRawSeconds,
               hasRawIsoTimestamp,
@@ -905,7 +899,7 @@ export async function runBrowserGates({
               && (!domAudit.activeNav.length || domAudit.activeNav.includes(domAudit.h1s[0]))
               && (!domAudit.crumbs.length || domAudit.crumbs.includes(domAudit.h1s[0])),
             G3: domAudit.h1s.length === 1 && !domAudit.rawRouteHeader && !domAudit.yBudgetViolation && !domAudit.emptyBulkBarVisible,
-            G4: !domAudit.hasNotRead,
+            G4: !hasNotRead,
             G5: !domAudit.hasNonAsciiDigits && !domAudit.hasRawSeconds && !domAudit.hasRawIsoTimestamp,
             G6: domAudit.inlineStylesOutsideCharts === 0 && domAudit.spacingOffScaleCount === 0 && domAudit.touchingBoxes.length === 0,
             G7: !domAudit.oversizedTable && !domAudit.tooTall,

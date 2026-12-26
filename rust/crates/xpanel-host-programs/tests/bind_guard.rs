@@ -81,9 +81,9 @@ fn assert_probe_passed(out: &std::process::Output) {
 fn supported() -> bool {
     let abi = abi();
     if abi < 4 {
-        eprintln!(
-            "skipped: this kernel reports Landlock ABI {abi}; TCP bind control needs ABI 4 (Linux 6.7 or later with landlock in the LSM list)"
-        );
+        xpanel_core::testing::skip(&format!(
+            "this kernel reports Landlock ABI {abi}; TCP bind control needs ABI 4 (Linux 6.7 or later with landlock in the LSM list)"
+        ));
     }
     abi >= 4
 }

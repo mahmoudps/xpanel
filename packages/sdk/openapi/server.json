@@ -265,6 +265,12 @@
                       },
                       "type": "array"
                     },
+                    "diskLimitsEnforced": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
                     "revision": {
                       "type": "number"
                     }
@@ -344,6 +350,31 @@
                         "username"
                       ],
                       "type": "object"
+                    },
+                    "hostWarnings": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "skeleton": {
+                      "properties": {
+                        "copied": {
+                          "type": "number"
+                        },
+                        "error": {
+                          "type": "string"
+                        },
+                        "failed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "copied",
+                        "failed"
+                      ],
+                      "type": "object"
                     }
                   },
                   "type": "object"
@@ -420,99 +451,6 @@
           "root",
           "reseller"
         ],
-        "x-xpanel-scope": "accounts:read"
-      }
-    },
-    "/api/accounts/admin/password-change": {
-      "put": {
-        "operationId": "accounts_admin_password_change",
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "accounts:write"
-            ]
-          }
-        ],
-        "summary": "Accounts: admin password change",
-        "tags": [
-          "accounts"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-function": {
-          "fn": "admin_password_change",
-          "module": "accounts"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "root",
-          "reseller"
-        ],
-        "x-xpanel-scope": "accounts:write"
-      }
-    },
-    "/api/accounts/bandwidth/custom": {
-      "get": {
-        "operationId": "accounts_bandwidth_custom",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "accounts:read"
-            ]
-          }
-        ],
-        "summary": "Accounts: bandwidth custom",
-        "tags": [
-          "accounts"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-function": {
-          "fn": "bandwidth_custom",
-          "module": "accounts"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
         "x-xpanel-scope": "accounts:read"
       }
     },
@@ -7177,7 +7115,7 @@
             ]
           }
         ],
-        "summary": "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+        "summary": "Add a channel; give type=, name=, enabled:=true, minSeverity= (info, warning or critical), categories:=[\"security\",\"monitoring\"] and settings:=<json>, and the secret as an object on standard input, secret:=@-. Settings and secret by type: email {\"addresses\":[\"ops@example.com\"]} and none; telegram {\"chatId\":\"-1001234567890\"} and {\"botToken\":\"<token>\"}; sms {\"provider\":{\"name\":\"twilio\",\"accountSid\":\"<sid>\",\"from\":\"+15005550006\"},\"to\":[\"+15005550007\"]} and {\"authToken\":\"<token>\"}; sms {\"provider\":{\"name\":\"http\",\"url\":\"https://sms.example.com/send\"},\"to\":[\"+15005550007\"]} and {\"token\":\"<token>\"}; webhook {\"url\":\"https://hooks.example.com/alerts\"} and none; slack {} and {\"webhookUrl\":\"<url>\"}; discord {} and {\"webhookUrl\":\"<url>\"}",
         "tags": [
           "alerting"
         ],
@@ -7306,7 +7244,7 @@
             ]
           }
         ],
-        "summary": "Change a channel; give every field as on create, and secret=@- only to replace it",
+        "summary": "Change a channel; give every field as on create, and secret:=@- only to replace the saved one",
         "tags": [
           "alerting"
         ],
@@ -8601,6 +8539,12 @@
                   "properties": {
                     "archive": {
                       "properties": {
+                        "base": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "bytes": {
                           "type": "number"
                         },
@@ -8609,6 +8553,12 @@
                         },
                         "integrity": {
                           "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "sha256": {
                           "type": "string"
@@ -9612,6 +9562,12 @@
                     "archives": {
                       "items": {
                         "properties": {
+                          "base": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "bytes": {
                             "type": "number"
                           },
@@ -9837,7 +9793,7 @@
             ]
           }
         ],
-        "summary": "Backups: schedule get",
+        "summary": "Show the backup schedule",
         "tags": [
           "backups"
         ],
@@ -9890,7 +9846,7 @@
             ]
           }
         ],
-        "summary": "Backups: schedule update",
+        "summary": "Change the backup schedule, as enabled:=true frequency=daily kind=incremental selectedAccounts:=[\"alice\"]",
         "tags": [
           "backups"
         ],
@@ -10189,6 +10145,12 @@
                             ],
                             "type": "string"
                           },
+                          "problem": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "username": {
                             "type": "string"
                           }
@@ -10199,6 +10161,7 @@
                           "createdAt",
                           "file",
                           "kind",
+                          "problem",
                           "username"
                         ],
                         "type": "object"
@@ -10367,7 +10330,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "archive": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "archive"
+                ]
               }
             }
           },
@@ -10377,7 +10348,302 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message",
+                            "status"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "state"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "steps",
+                            "updatedAt"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "exitCode",
+                              "id",
+                              "state",
+                              "title"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "detail",
+                            "ok"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "actor",
+                        "cancelRequested",
+                        "cancellable",
+                        "createdAt",
+                        "error",
+                        "failure",
+                        "failureClass",
+                        "finishedAt",
+                        "id",
+                        "kind",
+                        "logBytes",
+                        "meter",
+                        "progress",
+                        "referenceCode",
+                        "result",
+                        "startedAt",
+                        "status",
+                        "steps",
+                        "summary",
+                        "summaryValues",
+                        "updatedAt",
+                        "verification"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -10615,6 +10881,175 @@
         "x-xpanel-scope": "backups:write"
       }
     },
+    "/api/backups/workspace/removed": {
+      "get": {
+        "operationId": "backups_workspace_removed_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "removed": {
+                      "items": {
+                        "properties": {
+                          "archives": {
+                            "type": "number"
+                          },
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "folder": {
+                            "type": "string"
+                          },
+                          "removedAt": {
+                            "type": "string"
+                          },
+                          "username": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "archives",
+                          "bytes",
+                          "folder",
+                          "removedAt",
+                          "username"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "removed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "backups:read"
+            ]
+          }
+        ],
+        "summary": "Backups: workspace removed list",
+        "tags": [
+          "backups"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "backup"
+        ],
+        "x-xpanel-function": {
+          "fn": "workspace_removed_list",
+          "module": "backups"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "transfer",
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "backups:read"
+      },
+      "post": {
+        "operationId": "backups_workspace_removed_give_back",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "folder"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "archives": {
+                      "type": "number"
+                    },
+                    "bytes": {
+                      "type": "number"
+                    },
+                    "folder": {
+                      "type": "string"
+                    },
+                    "removedAt": {
+                      "type": "string"
+                    },
+                    "username": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "archives",
+                    "bytes",
+                    "folder",
+                    "removedAt",
+                    "username"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "backups:write"
+            ]
+          }
+        ],
+        "summary": "Backups: workspace removed give back",
+        "tags": [
+          "backups"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "backup"
+        ],
+        "x-xpanel-function": {
+          "fn": "workspace_removed_give_back",
+          "module": "backups"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "transfer",
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "backups:write"
+      }
+    },
     "/api/backups/workspace/runs": {
       "get": {
         "operationId": "backups_workspace_runs_list",
@@ -10637,30 +11072,45 @@
                     "runs": {
                       "items": {
                         "properties": {
+                          "accountCount": {
+                            "type": "number"
+                          },
                           "accounts": {
-                            "items": {
-                              "properties": {
-                                "archive": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "outcome": {
-                                  "type": "string"
-                                },
-                                "username": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "archive",
-                                "outcome",
-                                "username"
-                              ],
-                              "type": "object"
-                            },
+                            "items": {},
                             "type": "array"
+                          },
+                          "control": {
+                            "properties": {
+                              "error": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "examples": [
+                                  "cancelled",
+                                  "created",
+                                  "failed",
+                                  "interrupted",
+                                  "upload_failed"
+                                ],
+                                "type": "string"
+                              },
+                              "uploads": {
+                                "items": {
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "outcome"
+                            ],
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "failedCount": {
+                            "type": "number"
                           },
                           "finishedAt": {
                             "type": [
@@ -10680,6 +11130,9 @@
                                 "destinationId": {
                                   "type": "string"
                                 },
+                                "error": {
+                                  "type": "string"
+                                },
                                 "outcome": {
                                   "type": "string"
                                 }
@@ -10697,11 +11150,11 @@
                           },
                           "state": {
                             "examples": [
-                              "completed",
+                              "cancelled",
                               "failed",
+                              "interrupted",
                               "partial",
-                              "running",
-                              "unknown"
+                              "succeeded"
                             ],
                             "type": "string"
                           },
@@ -10714,7 +11167,10 @@
                           }
                         },
                         "required": [
+                          "accountCount",
                           "accounts",
+                          "control",
+                          "failedCount",
                           "finishedAt",
                           "id",
                           "retention",
@@ -11108,7 +11564,7 @@
             ]
           }
         ],
-        "summary": "Backups: workspace runs create",
+        "summary": "Run the backup schedule now, with its accounts, contents and destinations",
         "tags": [
           "backups"
         ],
@@ -11126,6 +11582,201 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "backups:write"
+      }
+    },
+    "/api/backups/workspace/runs/{id}": {
+      "get": {
+        "operationId": "backups_workspace_runs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "run": {
+                      "properties": {
+                        "accountCount": {
+                          "type": "number"
+                        },
+                        "accounts": {
+                          "items": {},
+                          "type": "array"
+                        },
+                        "control": {
+                          "properties": {
+                            "error": {
+                              "type": "string"
+                            },
+                            "outcome": {
+                              "examples": [
+                                "cancelled",
+                                "created",
+                                "failed",
+                                "interrupted",
+                                "upload_failed"
+                              ],
+                              "type": "string"
+                            },
+                            "uploads": {
+                              "items": {
+                                "properties": {
+                                  "destinationId": {
+                                    "type": "string"
+                                  },
+                                  "error": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "outcome": {
+                                    "examples": [
+                                      "failed",
+                                      "sent"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "destinationId",
+                                  "error",
+                                  "outcome"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "outcome"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failedCount": {
+                          "type": "number"
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "retention": {
+                          "items": {
+                            "properties": {
+                              "deleted": {
+                                "type": "number"
+                              },
+                              "destinationId": {
+                                "type": "string"
+                              },
+                              "error": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "destinationId",
+                              "outcome"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "startedAt": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "interrupted",
+                            "partial",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "trigger": {
+                          "examples": [
+                            "manual",
+                            "scheduled"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "accountCount",
+                        "accounts",
+                        "control",
+                        "failedCount",
+                        "finishedAt",
+                        "id",
+                        "retention",
+                        "startedAt",
+                        "state",
+                        "trigger"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "run"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "backups:read"
+            ]
+          }
+        ],
+        "summary": "Backups: workspace runs get",
+        "tags": [
+          "backups"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "backup"
+        ],
+        "x-xpanel-function": {
+          "fn": "workspace_runs_get",
+          "module": "backups"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "transfer",
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "backups:read"
       }
     },
     "/api/backups/workspace/{rest}": {
@@ -14825,7 +15476,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -14892,6 +15543,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -15025,7 +15679,7 @@
             ]
           }
         ],
-        "summary": "Add a domain to an account; give account=, and kind=addon|subdomain|alias",
+        "summary": "Add a domain to an account; give account= and kind=addon, or kind=subdomain|alias with parent=<domain>",
         "tags": [
           "domains"
         ],
@@ -15400,7 +16054,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -15467,6 +16121,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -16224,7 +16881,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -16291,6 +16948,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -16533,6 +17193,83 @@
                       },
                       {}
                     ]
+                  },
+                  "site": {
+                    "properties": {
+                      "category": {
+                        "type": "string"
+                      },
+                      "denyRules": {
+                        "items": {
+                          "properties": {
+                            "directory": {
+                              "type": "string"
+                            },
+                            "extensions": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "expiryReminder": {
+                        "properties": {
+                          "address": {
+                            "type": "string"
+                          },
+                          "days": {
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "openBasedir": {
+                        "type": "boolean"
+                      },
+                      "runDirectory": {
+                        "type": "string"
+                      },
+                      "stoppedByOwner": {
+                        "type": "boolean"
+                      },
+                      "stoppedMessage": {
+                        "type": "string"
+                      },
+                      "traffic": {
+                        "properties": {
+                          "ipConnections": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "rateKbPerConnection": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "siteConnections": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "visitorLogOff": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
                   }
                 },
                 "type": "object",
@@ -16751,7 +17488,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -16818,6 +17555,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -17108,9 +17848,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "apacheInclude": {
-                    "type": "string"
-                  },
                   "cacheBypassPaths": {
                     "items": {
                       "type": "string"
@@ -17119,21 +17856,12 @@
                   },
                   "customHeaders": {
                     "type": "object"
-                  },
-                  "nginxInclude": {
-                    "type": "string"
-                  },
-                  "userIni": {
-                    "type": "object"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "apacheInclude",
                   "cacheBypassPaths",
-                  "customHeaders",
-                  "nginxInclude",
-                  "userIni"
+                  "customHeaders"
                 ]
               }
             }
@@ -17146,12 +17874,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "config": {
+                    "customConfig": {
                       "properties": {
                         "accountId": {
-                          "type": "string"
-                        },
-                        "apacheInclude": {
                           "type": "string"
                         },
                         "cacheBypassPaths": {
@@ -17169,36 +17894,27 @@
                         "domainName": {
                           "type": "string"
                         },
-                        "nginxInclude": {
-                          "type": "string"
-                        },
                         "updatedAt": {
                           "type": "string"
                         },
                         "updatedBy": {
                           "type": "string"
-                        },
-                        "userIni": {
-                          "type": "object"
                         }
                       },
                       "required": [
                         "accountId",
-                        "apacheInclude",
                         "cacheBypassPaths",
                         "customHeaders",
                         "domainId",
                         "domainName",
-                        "nginxInclude",
                         "updatedAt",
-                        "updatedBy",
-                        "userIni"
+                        "updatedBy"
                       ],
                       "type": "object"
                     }
                   },
                   "required": [
-                    "config"
+                    "customConfig"
                   ],
                   "type": "object"
                 }
@@ -20280,7 +20996,31 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "accountUnitFailures": {
+                      "items": {
+                        "properties": {
+                          "unit": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "unit"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -23871,9 +24611,6 @@
                           "address": {
                             "type": "string"
                           },
-                          "archiveEnabled": {
-                            "type": "boolean"
-                          },
                           "createdAt": {
                             "type": "string"
                           },
@@ -23911,7 +24648,6 @@
                         "required": [
                           "accountId",
                           "address",
-                          "archiveEnabled",
                           "createdAt",
                           "domain",
                           "id",
@@ -23969,9 +24705,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "archiveEnabled": {
-                    "type": "boolean"
-                  },
                   "domain": {
                     "type": "string"
                   },
@@ -24002,7 +24735,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "archiveEnabled",
                   "domain",
                   "members",
                   "moderation",
@@ -25446,6 +26178,20 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "accountUnitFailures": {
+                      "items": {
+                        "properties": {
+                          "unit": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "unit"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "generationId": {
                       "type": "number"
                     },
@@ -26114,10 +26860,24 @@
                 "schema": {
                   "properties": {
                     "failed": {
-                      "items": {},
+                      "items": {
+                        "properties": {
+                          "username": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "username"
+                        ],
+                        "type": "object"
+                      },
                       "type": "array"
                     },
                     "sent": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "withoutContact": {
                       "items": {
                         "type": "string"
                       },
@@ -26126,7 +26886,8 @@
                   },
                   "required": [
                     "failed",
-                    "sent"
+                    "sent",
+                    "withoutContact"
                   ],
                   "type": "object"
                 }
@@ -26584,7 +27345,27 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "changed": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "failed": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "changed",
+                    "failed"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -26647,7 +27428,27 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "changed": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "failed": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "changed",
+                    "failed"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -40557,7 +41358,80 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "members": {
+                      "items": {
+                        "properties": {
+                          "conflicts": {
+                            "items": {
+                              "properties": {
+                                "reason": {
+                                  "type": "string"
+                                },
+                                "zone": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "zone"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "failure": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "member": {
+                            "type": "string"
+                          },
+                          "removed": {
+                            "type": "number"
+                          },
+                          "skipped": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "unchanged": {
+                            "type": "number"
+                          },
+                          "withheld": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "written": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "conflicts",
+                          "failure",
+                          "member",
+                          "removed",
+                          "skipped",
+                          "unchanged",
+                          "withheld",
+                          "written"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "members"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -49319,13 +50193,19 @@
                           "id": {
                             "type": "string"
                           },
-                          "ok": {
-                            "type": "boolean"
+                          "state": {
+                            "type": "string"
                           },
                           "status": {
-                            "type": "number"
+                            "type": [
+                              "number",
+                              "null"
+                            ]
                           }
                         },
+                        "required": [
+                          "state"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -49523,13 +50403,19 @@
                           "id": {
                             "type": "string"
                           },
-                          "ok": {
-                            "type": "boolean"
+                          "state": {
+                            "type": "string"
                           },
                           "status": {
-                            "type": "number"
+                            "type": [
+                              "number",
+                              "null"
+                            ]
                           }
                         },
+                        "required": [
+                          "state"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -57489,6 +58375,12 @@
                           "label": {
                             "type": "string"
                           },
+                          "sent": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
                           "state": {
                             "type": "string"
                           },
@@ -57501,6 +58393,7 @@
                           "en",
                           "event",
                           "label",
+                          "sent",
                           "state",
                           "variables"
                         ],
@@ -57739,6 +58632,9 @@
                   },
                   "expectedRevision": {
                     "type": "string"
+                  },
+                  "sent": {
+                    "type": "boolean"
                   }
                 },
                 "type": "object",
@@ -57798,6 +58694,12 @@
                           "label": {
                             "type": "string"
                           },
+                          "sent": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
                           "state": {
                             "type": "string"
                           },
@@ -57810,6 +58712,7 @@
                           "en",
                           "event",
                           "label",
+                          "sent",
                           "state",
                           "variables"
                         ],
@@ -59392,6 +60295,45 @@
       }
     },
     "/api/server/panel-access/temporary-logins": {
+      "get": {
+        "operationId": "server_panel_access_temporary_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "List the sign-in links",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "panel_access_temporary_list",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      },
       "post": {
         "operationId": "server_panel_access_temporary_create",
         "parameters": [],
@@ -60244,9 +61186,6 @@
                   "properties": {
                     "branding": {
                       "properties": {
-                        "accentColor": {
-                          "type": "string"
-                        },
                         "companyName": {
                           "type": "string"
                         },
@@ -60338,9 +61277,6 @@
                             "null"
                           ]
                         },
-                        "primaryColor": {
-                          "type": "string"
-                        },
                         "productName": {
                           "type": "string"
                         },
@@ -60352,7 +61288,6 @@
                         }
                       },
                       "required": [
-                        "accentColor",
                         "companyName",
                         "defaultDensity",
                         "defaultTheme",
@@ -60360,7 +61295,6 @@
                         "footerText",
                         "hidePoweredBy",
                         "logo",
-                        "primaryColor",
                         "productName",
                         "supportEmail",
                         "supportUrl"
@@ -60430,9 +61364,6 @@
                   "properties": {
                     "branding": {
                       "properties": {
-                        "accentColor": {
-                          "type": "string"
-                        },
                         "companyName": {
                           "type": "string"
                         },
@@ -60524,9 +61455,6 @@
                             "null"
                           ]
                         },
-                        "primaryColor": {
-                          "type": "string"
-                        },
                         "productName": {
                           "type": "string"
                         },
@@ -60538,7 +61466,6 @@
                         }
                       },
                       "required": [
-                        "accentColor",
                         "companyName",
                         "defaultDensity",
                         "defaultTheme",
@@ -60546,7 +61473,6 @@
                         "footerText",
                         "hidePoweredBy",
                         "logo",
-                        "primaryColor",
                         "productName",
                         "supportEmail",
                         "supportUrl"
@@ -60613,9 +61539,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "accentColor": {
-                    "type": "string"
-                  },
                   "companyName": {
                     "type": "string"
                   },
@@ -60642,9 +61565,6 @@
                   "hidePoweredBy": {
                     "type": "boolean"
                   },
-                  "primaryColor": {
-                    "type": "string"
-                  },
                   "productName": {
                     "type": "string"
                   },
@@ -60657,14 +61577,12 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "accentColor",
                   "companyName",
                   "defaultDensity",
                   "defaultTheme",
                   "expectedRevision",
                   "footerText",
                   "hidePoweredBy",
-                  "primaryColor",
                   "productName",
                   "supportEmail",
                   "supportUrl"
@@ -60682,9 +61600,6 @@
                   "properties": {
                     "branding": {
                       "properties": {
-                        "accentColor": {
-                          "type": "string"
-                        },
                         "companyName": {
                           "type": "string"
                         },
@@ -60776,9 +61691,6 @@
                             "null"
                           ]
                         },
-                        "primaryColor": {
-                          "type": "string"
-                        },
                         "productName": {
                           "type": "string"
                         },
@@ -60790,7 +61702,6 @@
                         }
                       },
                       "required": [
-                        "accentColor",
                         "companyName",
                         "defaultDensity",
                         "defaultTheme",
@@ -60798,7 +61709,6 @@
                         "footerText",
                         "hidePoweredBy",
                         "logo",
-                        "primaryColor",
                         "productName",
                         "supportEmail",
                         "supportUrl"
@@ -61267,96 +62177,6 @@
           "module": "server"
         },
         "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:read"
-      }
-    },
-    "/api/server/panel/integrations": {
-      "get": {
-        "operationId": "server_panel_integrations_list",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:read"
-            ]
-          }
-        ],
-        "summary": "Server: panel integrations list",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-function": {
-          "fn": "panel_integrations_list",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:read"
-      },
-      "post": {
-        "operationId": "server_panel_integrations_create",
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:read"
-            ]
-          }
-        ],
-        "summary": "Server: panel integrations create",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-function": {
-          "fn": "panel_integrations_create",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": false,
         "x-xpanel-roles": [
           "root"
         ],
@@ -62727,22 +63547,11 @@
                           },
                           "type": "array"
                         },
-                        "autoCreate": {
-                          "type": "boolean"
-                        },
                         "enabled": {
                           "type": "boolean"
                         },
                         "planMap": {
                           "type": "object"
-                        },
-                        "ssoTarget": {
-                          "examples": [
-                            "xmail",
-                            "xpanel",
-                            "xwhm"
-                          ],
-                          "type": "string"
                         },
                         "whmcsUrl": {
                           "type": "string"
@@ -62750,10 +63559,8 @@
                       },
                       "required": [
                         "allowedAddresses",
-                        "autoCreate",
                         "enabled",
                         "planMap",
-                        "ssoTarget",
                         "whmcsUrl"
                       ],
                       "type": "object"
@@ -62842,9 +63649,6 @@
                     },
                     "type": "array"
                   },
-                  "autoCreate": {
-                    "type": "boolean"
-                  },
                   "enabled": {
                     "type": "boolean"
                   },
@@ -62854,14 +63658,6 @@
                   "planMap": {
                     "type": "object"
                   },
-                  "ssoTarget": {
-                    "examples": [
-                      "xmail",
-                      "xpanel",
-                      "xwhm"
-                    ],
-                    "type": "string"
-                  },
                   "whmcsUrl": {
                     "type": "string"
                   }
@@ -62869,11 +63665,9 @@
                 "type": "object",
                 "x-xpanel-always-sent": [
                   "allowedAddresses",
-                  "autoCreate",
                   "enabled",
                   "expectedRevision",
                   "planMap",
-                  "ssoTarget",
                   "whmcsUrl"
                 ]
               }
@@ -62925,22 +63719,11 @@
                           },
                           "type": "array"
                         },
-                        "autoCreate": {
-                          "type": "boolean"
-                        },
                         "enabled": {
                           "type": "boolean"
                         },
                         "planMap": {
                           "type": "object"
-                        },
-                        "ssoTarget": {
-                          "examples": [
-                            "xmail",
-                            "xpanel",
-                            "xwhm"
-                          ],
-                          "type": "string"
                         },
                         "whmcsUrl": {
                           "type": "string"
@@ -62948,10 +63731,8 @@
                       },
                       "required": [
                         "allowedAddresses",
-                        "autoCreate",
                         "enabled",
                         "planMap",
-                        "ssoTarget",
                         "whmcsUrl"
                       ],
                       "type": "object"
@@ -63222,22 +64003,11 @@
                           },
                           "type": "array"
                         },
-                        "autoCreate": {
-                          "type": "boolean"
-                        },
                         "enabled": {
                           "type": "boolean"
                         },
                         "planMap": {
                           "type": "object"
-                        },
-                        "ssoTarget": {
-                          "examples": [
-                            "xmail",
-                            "xpanel",
-                            "xwhm"
-                          ],
-                          "type": "string"
                         },
                         "whmcsUrl": {
                           "type": "string"
@@ -63245,10 +64015,8 @@
                       },
                       "required": [
                         "allowedAddresses",
-                        "autoCreate",
                         "enabled",
                         "planMap",
-                        "ssoTarget",
                         "whmcsUrl"
                       ],
                       "type": "object"
@@ -64079,7 +64847,44 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "diskLimitGaps": {
+                      "items": {
+                        "properties": {
+                          "username": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "username"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "filesystem": {
+                      "type": "string"
+                    },
+                    "quota": {
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "diskLimitGaps",
+                    "filesystem",
+                    "quota"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -65932,44 +66737,7 @@
                 "schema": {
                   "properties": {
                     "log": {
-                      "items": {
-                        "properties": {
-                          "at": {
-                            "type": "string"
-                          },
-                          "code": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "domain": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          },
-                          "result": {
-                            "type": "string"
-                          },
-                          "trigger": {
-                            "type": "string"
-                          },
-                          "username": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "at",
-                          "code",
-                          "domain",
-                          "message",
-                          "result",
-                          "trigger",
-                          "username"
-                        ],
-                        "type": "object"
-                      },
+                      "items": {},
                       "type": "array"
                     },
                     "policy": {
@@ -66069,50 +66837,7 @@
                     "revision": {
                       "type": "string"
                     },
-                    "scheduler": {
-                      "properties": {
-                        "lastRunAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "nextRunAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "reason": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "renewDays": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
-                        "state": {
-                          "examples": [
-                            "active",
-                            "disabled",
-                            "unavailable"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "lastRunAt",
-                        "nextRunAt",
-                        "reason",
-                        "renewDays",
-                        "state"
-                      ],
-                      "type": "object"
-                    }
+                    "scheduler": {}
                   },
                   "required": [
                     "log",
@@ -73618,6 +74343,7 @@
                               "load",
                               "memory",
                               "reboot",
+                              "separation",
                               "services",
                               "swap"
                             ],
@@ -85153,7 +85879,48 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "start": {
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "reasons": {
+                          "items": {
+                            "properties": {
+                              "message": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "message"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "reasons"
+                      ],
+                      "type": "object"
+                    },
+                    "targetVersion": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "start",
+                    "targetVersion"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -86048,6 +86815,12 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "ftpFolderFollowsLinks": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
                     "serviceUsers": {
                       "items": {
                         "properties": {
@@ -86101,6 +86874,7 @@
                     }
                   },
                   "required": [
+                    "ftpFolderFollowsLinks",
                     "serviceUsers"
                   ],
                   "type": "object"

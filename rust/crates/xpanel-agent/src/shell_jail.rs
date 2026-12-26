@@ -22,8 +22,38 @@ pub const STATE_KEY: &str = "isolation-policy";
 pub const JAIL_SHELL: &str = "/opt/xpanel/bin/jailshell";
 const ENTER: &str = "/usr/local/sbin/xpanel-jail-enter";
 const SUDOERS: &str = "/etc/sudoers.d/xpanel-shell-jail";
-const SUDO: &str = "/usr/bin/sudo";
-const VISUDO: &str = "/usr/sbin/visudo";
+
+/// A sudo and the checker of its rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sudo {
+    run: &'static str,
+    check: &'static str,
+}
+
+const SUDO: Sudo = Sudo {
+    run: "/usr/bin/sudo",
+    check: "/usr/sbin/visudo",
+};
+/// Ubuntu 26.04 makes `sudo` a rewrite that lacks `closefrom` and most settings of this rule, and
+/// keeps the original under these names.
+const SUDO_WS: Sudo = Sudo {
+    run: "/usr/bin/sudo.ws",
+    check: "/usr/sbin/visudo.ws",
+};
+
+/// The sudo this rule is written for: the original where a server names it apart.
+pub fn sudo(exists: impl Fn(&str) -> bool) -> Sudo {
+    if exists(SUDO_WS.run) && exists(SUDO_WS.check) {
+        SUDO_WS
+    } else {
+        SUDO
+    }
+}
+/// The SFTP server of OpenSSH on Debian and Ubuntu, and on Enterprise Linux.
+const SFTP_SERVERS: [&str; 2] = [
+    "/usr/lib/openssh/sftp-server",
+    "/usr/libexec/openssh/sftp-server",
+];
 /// World-readable paths that describe the host or other accounts. `/opt/xpanel/bin` stays: it
 /// holds the shell.
 const HIDDEN_PATHS: [&str; 5] = [
@@ -182,7 +212,17 @@ fn enter_script(policy: &Policy, bases: &[String]) -> String {
         l.push(format!("  exec {DROP} {JAIL_SHELL} ;;"));
         l.push("esac".into());
     }
-    l.push("exec unshare --mount --propagation private -- /bin/sh -c '".into());
+    let own = if policy.system_view {
+        // Linux before 5.8 has one proc for each PID namespace and refuses it twice on /proc.
+        // There the login gets a namespace of its own, whose programs end with it.
+        l.push("own=; unshare --mount --propagation private -- mount -t proc proc /proc 2>/dev/null || own='--pid --kill-child'".into());
+        "$own "
+    } else {
+        ""
+    };
+    l.push(format!(
+        "exec unshare --mount {own}--propagation private -- /bin/sh -c '"
+    ));
     l.extend(inside_namespace(policy, bases));
     l.push("' xpanel-jail \"$uid\" \"$gid\" \"$user\" \"$home\"".into());
     l.join("\n") + "\n"
@@ -200,7 +240,9 @@ fn sudoers() -> String {
 
 /// The login shell of every account. It enters the jail only while a switch is on; a caller that
 /// already has a sandbox (the browser terminal, or the jail on its way back) cannot use sudo.
-fn jailshell(jailed: bool) -> String {
+fn jailshell(jailed: bool, sudo: Sudo) -> String {
+    let sudo = sudo.run;
+    let [debian, rhel] = SFTP_SERVERS;
     let enter = if jailed {
         format!(
             "if [ \"${{XPANEL_JAIL_ARGV:-}}\" = 3 ] && [ -e /proc/self/fd/3 ]; then\n  \
@@ -208,9 +250,9 @@ fn jailshell(jailed: bool) -> String {
              fi\n\
              unset XPANEL_JAIL_ARGV\n\
              if ! grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status; then\n  \
-               [ \"$#\" -gt 0 ] || exec {SUDO} -n {ENTER}\n  \
+               [ \"$#\" -gt 0 ] || exec {sudo} -n {ENTER}\n  \
                exec 4<&0\n  \
-               printf '%s\\0' \"$@\" | {{ exec 3<&0 0<&4 4<&-; exec {SUDO} -n {ENTER}; }}\n  \
+               printf '%s\\0' \"$@\" | {{ exec 3<&0 0<&4 4<&-; exec {sudo} -n {ENTER}; }}\n  \
                exit 0\n\
              fi\n"
         )
@@ -240,6 +282,12 @@ fn jailshell(jailed: bool) -> String {
          export TEMP=\"$HOME/tmp\"\n\
          export PATH=\"/usr/local/bin:/usr/bin:/bin\"\n\
          cd \"$HOME\"\n\
+         # sshd starts SFTP by its path, which the restricted shell refuses.\n\
+         if [ \"$#\" -eq 2 ] && [ \"$1\" = -c ]; then\n  \
+           case \"$2\" in\n    \
+             {debian}|\"{debian} \"*|{rhel}|\"{rhel} \"*) set -f; exec $2 ;;\n  \
+           esac\n\
+         fi\n\
          exec /bin/bash --norc --noprofile --restricted \"$@\"\n"
     )
 }
@@ -258,6 +306,7 @@ pub fn home_bases<'a>(accounts: impl Iterator<Item = &'a Account>) -> BTreeSet<S
 pub fn render(
     policy: &Policy,
     home_bases: &BTreeSet<String>,
+    sudo: Sudo,
 ) -> Result<(Vec<RenderedConfigFile>, Vec<ConfigTestSpec>)> {
     let file = |path: &str, content: String, mode: u32| RenderedConfigFile {
         path: path.into(),
@@ -266,7 +315,7 @@ pub fn render(
         owner: "root".into(),
         group: "root".into(),
     };
-    let mut files = vec![file(JAIL_SHELL, jailshell(policy.active()), 0o755)];
+    let mut files = vec![file(JAIL_SHELL, jailshell(policy.active(), sudo), 0o755)];
     if !policy.active() {
         return Ok((files, Vec::new()));
     }
@@ -286,7 +335,7 @@ pub fn render(
         files,
         vec![ConfigTestSpec {
             name: "sudoers".into(),
-            argv: vec![VISUDO.into(), "-cf".into(), SUDOERS.into()],
+            argv: vec![sudo.check.into(), "-cf".into(), SUDOERS.into()],
             inputs: Vec::new(),
         }],
     ))
@@ -294,7 +343,8 @@ pub fn render(
 
 /// The jail needs sudo: without it every account login would fail.
 pub fn require_host(policy: &Policy, exists: impl Fn(&str) -> bool) -> Result<()> {
-    if policy.active() && !(exists(SUDO) && exists(VISUDO)) {
+    let sudo = sudo(&exists);
+    if policy.active() && !(exists(sudo.run) && exists(sudo.check)) {
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
             "login shells enter their own view through sudo, and this server has no sudo",
@@ -311,9 +361,10 @@ pub fn require_host(policy: &Policy, exists: impl Fn(&str) -> bool) -> Result<()
 pub fn application(
     policy: &Policy,
     home_bases: &BTreeSet<String>,
+    sudo: Sudo,
     read: impl Fn(&str) -> Option<String>,
 ) -> &'static str {
-    let Ok((files, _)) = render(policy, home_bases) else {
+    let Ok((files, _)) = render(policy, home_bases, sudo) else {
         return "drift";
     };
     let current = files
@@ -486,7 +537,7 @@ mod tests {
 
     #[test]
     fn no_switch_means_no_rule_and_an_unchanged_login_shell() {
-        let (files, tests) = render(&Policy::default(), &bases()).unwrap();
+        let (files, tests) = render(&Policy::default(), &bases(), SUDO).unwrap();
         assert_eq!(files.len(), 1);
         assert!(tests.is_empty());
         assert!(!files[0].content.contains("sudo"));
@@ -495,8 +546,8 @@ mod tests {
 
     #[test]
     fn the_jail_is_one_argument_free_rule_and_drops_every_privilege() {
-        let (files, tests) = render(&policy(true, true, true), &bases()).unwrap();
-        assert_eq!(tests[0].argv, [VISUDO, "-cf", SUDOERS]);
+        let (files, tests) = render(&policy(true, true, true), &bases(), SUDO).unwrap();
+        assert_eq!(tests[0].argv, [SUDO.check, "-cf", SUDOERS]);
         let rule = content(&files, SUDOERS);
         assert!(rule.ends_with("NOPASSWD: /usr/local/sbin/xpanel-jail-enter \"\"\n"));
         let script = content(&files, ENTER);
@@ -526,19 +577,118 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_names_the_original_sudo_apart_uses_it_with_its_own_checker() {
+        let on = policy(true, true, true);
+        let host = |paths: &'static [&'static str]| move |p: &str| paths.contains(&p);
+        let both = host(&[SUDO.run, SUDO.check, SUDO_WS.run, SUDO_WS.check]);
+        let picked = sudo(both);
+        assert_eq!(picked, SUDO_WS);
+        assert!(require_host(&on, both).is_ok());
+        let (files, tests) = render(&on, &bases(), picked).unwrap();
+        assert_eq!(tests[0].argv, [SUDO_WS.check, "-cf", SUDOERS]);
+        let shell = content(&files, JAIL_SHELL);
+        assert_eq!(shell.matches("exec /usr/bin/sudo.ws -n ").count(), 2);
+        assert!(!shell.contains("/usr/bin/sudo "));
+        // Half a pair is not one: a rule is never checked by another program than the one that runs.
+        for part in [SUDO_WS.run, SUDO_WS.check] {
+            let half = |p: &str| [SUDO.run, SUDO.check, part].contains(&p);
+            assert_eq!(sudo(half), SUDO);
+            assert!(require_host(&on, half).is_ok());
+        }
+    }
+
+    /// sshd runs the subsystem as `<login shell> -c <path and options>`; the shell itself runs here,
+    /// with the test's own user, home and server in place of an account's.
+    #[test]
+    fn sftp_starts_from_the_login_shell_and_nothing_else_gets_a_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dir::TestDir::new("xpanel-jail");
+        let program = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let server = program(
+            "sftp-server",
+            "#!/bin/sh\necho \"sftp $# $PWD $(umask)\"; cat\n",
+        );
+        let home = dir.to_string_lossy().into_owned();
+        for jailed in [false, true] {
+            for path in SFTP_SERVERS {
+                let text = jailshell(jailed, SUDO)
+                    .replace("-lt 20000", "-lt 0")
+                    .replace("-gt 60000", "-lt 0")
+                    // A login on its way back from the entry script, or a caller with a sandbox.
+                    .replace("if ! grep -q", "if false && grep -q")
+                    .replace("/home/*", &format!("{home}*"))
+                    .replace(path, &server);
+                let shell = program("jailshell", &text);
+                let run = |command: &str| {
+                    let out = Command::new("/bin/sh")
+                        .args([&shell, "-c", command])
+                        .env_clear()
+                        .env("HOME", &home)
+                        .stdin(std::fs::File::open(dir.join("in")).unwrap())
+                        .output()
+                        .unwrap();
+                    String::from_utf8_lossy(&out.stdout).into_owned()
+                };
+                std::fs::write(dir.join("in"), "bytes").unwrap();
+                assert_eq!(run(&server), format!("sftp 0 {home} 0027\nbytes"));
+                let logged = run(&format!("{server} -l INFO"));
+                assert_eq!(logged, format!("sftp 2 {home} 0027\nbytes"));
+                assert_eq!(run("echo $((40 + 2))"), "42\n");
+                for refused in [
+                    "/bin/echo out",
+                    &format!("{server}x"),
+                    &format!("true; {server}"),
+                ] {
+                    assert_eq!(run(refused), "", "{refused}");
+                }
+            }
+        }
+    }
+
+    /// Linux before 5.8 has one proc for each PID namespace and refuses it twice on `/proc`.
+    #[test]
+    fn a_kernel_that_refuses_a_second_proc_gives_the_login_a_pid_namespace() {
+        let script = content(
+            &render(&policy(false, false, true), &bases(), SUDO)
+                .unwrap()
+                .0,
+            ENTER,
+        );
+        assert!(parses(&script), "{script}");
+        let line = |start: &str| script.lines().position(|l| l.starts_with(start));
+        let probe = line("own=; unshare --mount --propagation private -- mount -t proc proc /proc");
+        let enter = line("exec unshare --mount $own --propagation private -- /bin/sh -c '");
+        assert!(probe.is_some() && probe < enter, "{script}");
+        assert!(script.contains(" || own='--pid --kill-child'\n"));
+        let script = content(
+            &render(&policy(true, true, false), &bases(), SUDO)
+                .unwrap()
+                .0,
+            ENTER,
+        );
+        assert!(script.contains("exec unshare --mount --propagation private -- "));
+        assert!(!script.contains("$own") && !script.contains("--pid"));
+    }
+
+    #[test]
     fn each_switch_mounts_only_its_own_part_and_an_exception_keeps_the_host_view() {
         let mut only_tmp = policy(true, false, false);
-        let script = content(&render(&only_tmp, &bases()).unwrap().0, ENTER);
+        let script = content(&render(&only_tmp, &bases(), SUDO).unwrap().0, ENTER);
         assert!(script.contains("tmpfs /tmp") && !script.contains("mount --move"));
         assert!(!script.contains("hidepid"));
         only_tmp.exceptions.push(Exception {
             username: "alice".into(),
             reason: "deploy".into(),
         });
-        let script = content(&render(&only_tmp, &bases()).unwrap().0, ENTER);
+        let script = content(&render(&only_tmp, &bases(), SUDO).unwrap().0, ENTER);
         assert!(script.contains("case \"$user\" in alice)"));
         assert!(
-            render(&only_tmp, &BTreeSet::from(["/srv".to_owned()])).is_err(),
+            render(&only_tmp, &BTreeSet::from(["/srv".to_owned()]), SUDO).is_err(),
             "only /home folders are hidden"
         );
     }
@@ -556,7 +706,7 @@ mod tests {
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         let argv = dir.join("argv");
         std::fs::write(&argv, b"-c\0a b; c\n\0\0").unwrap();
-        let text = jailshell(true);
+        let text = jailshell(true, SUDO);
         let line = text.lines().find(|l| l.contains("mapfile")).unwrap();
         let body = line
             .split_once("-c '")
@@ -609,20 +759,21 @@ mod tests {
     #[test]
     fn the_applied_state_is_the_files_on_the_host() {
         let on = policy(true, true, false);
-        let (files, _) = render(&on, &bases()).unwrap();
+        let (files, _) = render(&on, &bases(), SUDO).unwrap();
         let disk = |path: &str| {
             files
                 .iter()
                 .find(|f| f.path == path)
                 .map(|f| f.content.clone())
         };
-        assert_eq!(application(&on, &bases(), disk), "applied");
-        assert_eq!(application(&on, &bases(), |_| None), "drift");
+        assert_eq!(application(&on, &bases(), SUDO, disk), "applied");
+        assert_eq!(application(&on, &bases(), SUDO, |_| None), "drift");
         let off = Policy::default();
-        assert_eq!(application(&off, &bases(), disk), "drift");
-        let plain = jailshell(false);
+        assert_eq!(application(&off, &bases(), SUDO, disk), "drift");
+        let plain = jailshell(false, SUDO);
         assert_eq!(
-            application(&off, &bases(), |p| (p == JAIL_SHELL).then(|| plain.clone())),
+            application(&off, &bases(), SUDO, |p| (p == JAIL_SHELL)
+                .then(|| plain.clone())),
             "off"
         );
         assert!(require_host(&on, |_| false).is_err());

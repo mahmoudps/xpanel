@@ -1030,7 +1030,7 @@ pub fn untranslated_marked_messages(source: &str) -> Vec<String> {
 const ERROR_CONSTRUCTORS: &str = "xpanel_err|xpanel_err_detail|unchanged|unavailable|invalid|\
     validation|validation_err|refused|refuse|fail|fail_validation|fail_precondition|fail_conflict|\
     precondition|precondition_failed|not_found|conflict|bad|err|host_gated|with_reason|field_error|\
-    unverified|rejected|in_use|bootstrap_refused|with_detail";
+    unverified|rejected|in_use|bootstrap_refused|with_detail|forbidden|already_exists";
 
 /// The start of an import review warning up to its message: `.warn(code, ` or
 /// `.warn_once(key, code, `, the code a lowercase literal such as `"grant-dropped"`.
@@ -1075,7 +1075,7 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
     static WARNINGS: OnceLock<Regex> = OnceLock::new();
     let re = ERRORS.get_or_init(|| {
         Regex::new(&format!(
-            r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?|\b(?:e|err)\.message\s*=\s*)"((?:[^"\\]|\\.)*)""#,
+            r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?|\b(?:e|err)\.message\s*=\s*|\bsummary:\s*)"((?:[^"\\]|\\.)*)""#,
             ERROR_CONSTRUCTORS
         ))
         .expect("valid error message regex")
@@ -1112,7 +1112,7 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
     static WARNINGS: OnceLock<Regex> = OnceLock::new();
     let re = FORMATS.get_or_init(|| {
         Regex::new(&format!(
-            r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?&?|\b(?:e|err)\.message\s*=\s*)format!\(\s*"((?:[^"\\]|\\.)*)""#,
+            r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?&?|\b(?:e|err)\.message\s*=\s*|\bsummary:\s*)format!\(\s*"((?:[^"\\]|\\.)*)""#,
             ERROR_CONSTRUCTORS
         ))
         .expect("valid format message regex")
@@ -1123,17 +1123,54 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
         ))
         .expect("valid warning format regex")
     });
+    // A constructor whose argument is an `if` or a `match` builds its message in each branch.
+    static CONSTRUCTORS: OnceLock<Regex> = OnceLock::new();
+    static BRANCH: OnceLock<Regex> = OnceLock::new();
+    let constructors = CONSTRUCTORS.get_or_init(|| {
+        Regex::new(&format!(
+            r"\b(?:(?:{ERROR_CONSTRUCTORS})|XpanelError::new|ApiError::[a-z_]+)\("
+        ))
+        .expect("valid constructor regex")
+    });
+    let branch = BRANCH.get_or_init(|| {
+        Regex::new(r#"(?s)(?:\{|=>)\s*format!\(\s*"((?:[^"\\]|\\.)*)""#)
+            .expect("valid branch regex")
+    });
     let code = source
         .find("#[cfg(test)]")
         .map_or(source, |at| &source[..at]);
+    let chosen = constructors
+        .find_iter(code)
+        .flat_map(|call| branch.captures_iter(call_arguments(&code[call.end()..])));
     re.captures_iter(code)
         .chain(warnings.captures_iter(code))
-        .map(|c| c[1].to_owned())
-        // Escaped braces and escapes are not read as patterns.
-        .filter(|raw| !raw.contains("{{") && !raw.contains("}}") && !raw.contains('\\'))
+        .chain(chosen)
+        .map(|c| rust_literal_text(&c[1]))
+        // Escaped braces are not read as patterns.
+        .filter(|raw| !raw.contains("{{") && !raw.contains("}}"))
         .map(|raw| pattern_key(&raw))
         .filter(|key| lacks_arabic(key))
         .collect()
+}
+
+/// The arguments of a call: `code` after its opening parenthesis up to the closing one.
+fn call_arguments(code: &str) -> &str {
+    static TOKEN: OnceLock<Regex> = OnceLock::new();
+    let token = TOKEN.get_or_init(|| {
+        Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)'|[()]"#).expect("valid token regex")
+    });
+    let mut open = 1;
+    for found in token.find_iter(code) {
+        match found.as_str() {
+            "(" => open += 1,
+            ")" => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return &code[..found.start()];
+        }
+    }
+    code
 }
 
 /// The transfer report's notes in `source` (outside its tests) that have no shipped Arabic: the
@@ -1190,9 +1227,8 @@ fn lacks_arabic(key: &str) -> bool {
             .map(|(_, p)| shape(&p.english))
             .collect()
     });
-    word.find_iter(&placeholder_re().replace_all(key, ""))
-        .count()
-        >= 2
+    key.contains(' ')
+        && word.is_match(&placeholder_re().replace_all(key, ""))
         && !embedded_ar_catalog().contains_key(key)
         && !shapes.contains(&shape(key))
 }
@@ -1617,6 +1653,30 @@ mod error_message_tests {
         );
         assert!(untranslated_error_messages("unchanged(C, \"READ_ONLY\")").is_empty());
         assert!(untranslated_error_messages("unchanged(C, \"bad {name} given\")").is_empty());
+    }
+
+    #[test]
+    fn a_built_message_is_read_with_its_quotes_and_one_word() {
+        let source = "fn f() { already_exists(format!(\"the \\\"{}\\\" thing is taken\", x)); validation(format!(\"odd {what}\")); forbidden(format!(\"no entry for {who}\")); }";
+        assert_eq!(
+            untranslated_error_patterns(source),
+            [
+                "the \"{v1}\" thing is taken",
+                "odd {what}",
+                "no entry for {who}"
+            ]
+        );
+        let arabic = translator(Locale::Ar).translation("invalid resources.diskMb");
+        assert_eq!(arabic.as_deref(), Some("قيمة غير صالحة: مساحة القرص"));
+    }
+
+    #[test]
+    fn a_message_built_in_a_branch_is_read_too() {
+        let source = "fn f() { already_exists(if a(\")\") { format!(\"odd {name} is away\") } else { format!(\"odd {name} is here\") }); conflict(match k { K::A => format!(\"odd {} arm\", x), _ => other() }); } fn g() { let note = if b { format!(\"odd {name} aside\") } else { x }; }";
+        assert_eq!(
+            untranslated_error_patterns(source),
+            ["odd {name} is away", "odd {name} is here", "odd {v1} arm"]
+        );
     }
 
     #[test]

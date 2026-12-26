@@ -141,22 +141,32 @@ fn staging(to: &str, username: &str) -> String {
     format!("{root}/.xpanel-move-{username}")
 }
 
+/// Compares two trees file by file, `$1` with `$2`, and prints the names that differ, never a text:
+/// the account reads the job's log. A pipe or a socket holds nothing to compare, and `diff` counts
+/// even an equal one as a difference.
+const COMPARE: &str = r#"found=$(LC_ALL=C /usr/bin/diff -rq --no-dereference -- "$1" "$2"); code=$?
+[ "$code" -le 1 ] || exit "$code"
+printf '%s\n' "$found" | /usr/bin/grep -vE '^$|^File .* is a (fifo while file .* is a fifo|socket while file .* is a socket)$'
+[ $? -eq 1 ]"#;
+
 /// One filesystem is a rename; another is a copy that must compare equal before it takes the name.
-fn steps(target: &Target, username: &str, uid: u32, selinux: bool) -> Vec<JobStep> {
+fn steps(target: &Target, username: &str, selinux: bool) -> Vec<JobStep> {
     let step = |id: &str, title: &'static str, argv: &[&str]| {
         let argv = argv.iter().map(|a| (*a).to_owned()).collect();
         let title = StoredMessage::new(title, json!({}));
         JobStep::new(id, title, argv, STEP_TIMEOUT_SECS)
     };
     let (from, to, copy) = (&*target.from, &*target.to, &*target.staging);
-    let uid = uid.to_string();
     let mut steps = vec![
-        // Nothing may write behind the copy, and usermod refuses a user with running processes.
+        // Nothing may change names under the copy, and usermod refuses a user with running
+        // processes. `kill -1` as the account reaches all of them at once, so none can start
+        // another in between; one at a time would leave the children.
         step(
             "stop",
             "Stop the account's processes",
-            &["/usr/bin/pkill", "-KILL", "-U", &uid],
+            &["/usr/bin/kill", "-KILL", "--", "-1"],
         )
+        .as_user(username)
         .with_ok_codes(&[0, 1]),
     ];
     let root = to.strip_suffix(&format!("/{username}")).unwrap_or(to);
@@ -171,7 +181,7 @@ fn steps(target: &Target, username: &str, uid: u32, selinux: bool) -> Vec<JobSte
     } else {
         let argv = ["/usr/bin/cp", "-a", "--", from, copy];
         steps.push(step("copy", "Copy the home directory", &argv));
-        let argv = ["/usr/bin/diff", "-r", "--no-dereference", "--", from, copy];
+        let argv = ["/bin/sh", "-c", COMPARE, "compare", from, copy];
         steps.push(step("compare", "Compare every file", &argv));
         let argv = ["/usr/bin/mv", "-T", "--", copy, to];
         steps.push(step("publish", "Give the copy its name", &argv));
@@ -371,7 +381,7 @@ async fn submit(
             "to": target.to,
             "sameFilesystem": target.same_filesystem,
         }),
-        steps: steps(target, &account.username, account.uid, selinux),
+        steps: steps(target, &account.username, selinux),
         on_failure: Vec::new(),
         verify: Some(Box::new(move || {
             Box::pin(async move {
@@ -465,10 +475,56 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_with_pipes_and_sockets_compares_equal_and_a_changed_one_does_not() {
+        let dir = crate::test_dir::TestDir::new("xpanel-move-compare");
+        let (from, copy) = (dir.join("alice"), dir.join(".xpanel-move-alice"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("a"), "secret text").unwrap();
+        nix::unistd::mkfifo(&from.join("p"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(from.join("s")).unwrap();
+        let copied = std::process::Command::new("/usr/bin/cp")
+            .args(["-a", "--"])
+            .args([&from, &copy])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        let target = Target {
+            from: from.to_string_lossy().into_owned(),
+            to: dir.join("moved").to_string_lossy().into_owned(),
+            staging: copy.to_string_lossy().into_owned(),
+            same_filesystem: false,
+        };
+        let step = steps(&target, "alice", false).remove(2);
+        let compare = || {
+            std::process::Command::new(&step.argv[0])
+                .args(&step.argv[1..])
+                .output()
+                .unwrap()
+        };
+        let equal = compare();
+        assert!(equal.status.success() && equal.stdout.is_empty());
+        std::fs::write(copy.join("a"), "secret taxt").unwrap();
+        std::fs::remove_file(copy.join("p")).unwrap();
+        let differs = compare();
+        assert!(!differs.status.success());
+        let named = String::from_utf8(differs.stdout).unwrap();
+        assert_eq!(named.lines().count(), 2, "{named}");
+        assert!(!named.contains("secret"), "no text of a file in the log");
+    }
+
+    #[test]
+    fn a_move_first_ends_every_process_of_the_account_at_once() {
+        let target = target("alice", "/home/alice", "/home2", &facts()).unwrap();
+        let steps = steps(&target, "alice", false);
+        assert_eq!(steps[0].argv, ["/usr/bin/kill", "-KILL", "--", "-1"]);
+        assert_eq!(steps[0].run_as.as_deref(), Some("alice"));
+    }
+
+    #[test]
     fn a_copy_takes_the_name_only_after_it_compared_equal() {
         let moved = |facts: Facts| target("alice", "/home/alice", "/home2", &facts).unwrap();
         let ids = |target: &Target, selinux| -> Vec<String> {
-            steps(target, "alice", 1001, selinux)
+            steps(target, "alice", selinux)
                 .into_iter()
                 .map(|s| s.id)
                 .collect()
@@ -485,7 +541,7 @@ mod tests {
             ids(&rename, true),
             ["stop", "context-rule", "move", "context"]
         );
-        let relabel = steps(&copy, "alice", 1001, true).pop().unwrap();
+        let relabel = steps(&copy, "alice", true).pop().unwrap();
         assert_eq!(
             relabel.argv,
             [
@@ -497,7 +553,7 @@ mod tests {
                 "/home2/alice"
             ]
         );
-        for step in steps(&copy, "alice", 1001, true) {
+        for step in steps(&copy, "alice", true) {
             crate::executor::LinuxHostExecutor::validate_argv(&step.argv).unwrap();
         }
     }

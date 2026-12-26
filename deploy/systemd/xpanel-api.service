@@ -1,7 +1,7 @@
 [Unit]
 Description=xPanel Control Plane API (xPanel / xWHM / xMail private backends)
 After=network-online.target xpanel-agent.service
-Requires=xpanel-agent.service
+Wants=xpanel-agent.service
 
 [Service]
 Type=simple
@@ -16,6 +16,7 @@ EnvironmentFile=/etc/xpanel/api.env
 ExecStart=/opt/xpanel/current/rust/bin/xpanel-api
 RuntimeDirectory=xpanel-api
 RuntimeDirectoryMode=0755
+LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
 UMask=0007

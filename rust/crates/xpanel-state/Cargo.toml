@@ -18,6 +18,7 @@ thiserror.workspace = true
 time.workspace = true
 uuid.workspace = true
 xpanel-core.workspace = true
+xpanel-os.workspace = true
 
 [dev-dependencies]
 regex.workspace = true

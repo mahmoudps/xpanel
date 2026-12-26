@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hostWarningToast } from '../lib/host-warnings.ts'
 import {
   ApiError,
   apiDelete,
@@ -7,6 +8,7 @@ import {
   apiPost,
   apiPut,
   apiRequest,
+  onHostWarnings,
   onListenerMismatch,
   onUnauthorizedSession,
   setCsrfToken,
@@ -45,6 +47,20 @@ describe('api-client', () => {
     setReaderLocale('ar')
     await apiGet('/api/jobs')
     expect((fetchSpy.mock.calls[1]?.[1]?.headers as Record<string, string>)['Accept-Language']).toBe('ar')
+  })
+
+  it('hands on what the server left out of a change', async () => {
+    const hostWarnings = [{ code: 'account_part_failed', unit: 'xpanel-app-alice-shop.service', message: 'exit code 1' }] as const
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ ok: true, hostWarnings }))
+    const heard = vi.fn()
+    cleanups.push(onHostWarnings(heard))
+    await apiGet('/api/domains')
+    expect(heard).not.toHaveBeenCalled()
+    await apiPost('/api/domains', {})
+    expect(heard).toHaveBeenCalledWith(hostWarnings)
+    expect(hostWarningToast(hostWarnings, 'en')).toMatchObject({
+      tone: 'warn', title: 'Saved, but a part of the account does not work', description: 'xpanel-app-alice-shop.service: exit code 1',
+    })
   })
 
   it('injects X-XPanel-CSRF only on mutating requests when token is present and updates from response', async () => {
@@ -173,6 +189,34 @@ describe('api-client', () => {
       jsonResponse({ code: 'SERVICE_UNAVAILABLE', message: 'The store is down.' }, 503, 'Service Unavailable'),
     )
     await expect(apiGet('/api/webmail/calendars')).rejects.toMatchObject({ status: 503, unknownOutcome: false })
+  })
+
+  it.each([502, 504])('reports a change the web server gave up on (%i) as an unknown outcome, in the reader\'s language', async (status) => {
+    const page = new Response('<html><body>Gateway</body></html>', { status, statusText: 'Gateway', headers: { 'content-type': 'text/html' } })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => page.clone())
+    cleanups.push(() => setReaderLocale(null))
+    setReaderLocale('ar')
+    await expect(apiPost('/api/domains', {})).rejects.toMatchObject({
+      status, unknownOutcome: true, message: 'لم تُعد العملية تأكيدًا نهائيًا. راجع حالة الخادم الحالية قبل إعادة المحاولة.',
+    })
+    await expect(apiGet('/api/domains')).rejects.toMatchObject({
+      status, unknownOutcome: false, message: 'لم يصل رد من الخادم. تحقق من اتصالك ثم أعد المحاولة.',
+    })
+  })
+
+  it('takes a 502 the API itself answered as the failure it states', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({ code: 'UPSTREAM_ERROR', message: 'The provider refused.' }, 502, 'Bad Gateway'))
+    await expect(apiPost('/api/domains', {})).rejects.toMatchObject({ status: 502, unknownOutcome: false, message: 'The provider refused.' })
+  })
+
+  it('says in the reader\'s language that a connection was lost, and what a refusal without words means', async () => {
+    cleanups.push(() => setReaderLocale(null))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    await expect(apiPost('/api/domains', {})).rejects.toMatchObject({ message: 'The operation did not return a final confirmation. Review the current server state before retrying.' })
+    await expect(apiGet('/api/domains')).rejects.toMatchObject({ message: 'The server did not answer. Check your connection, then try again.' })
+    fetchSpy.mockResolvedValue(new Response('', { status: 413, statusText: 'Request Entity Too Large' }))
+    setReaderLocale('ar')
+    await expect(apiPost('/api/files/upload', 'x')).rejects.toMatchObject({ unknownOutcome: false, message: 'تعذّر إكمال الطلب (HTTP 413).' })
   })
 
   it('enforces unknownOutcome truthfulness on 503 responses, explicit unknownOutcome payloads, and network errors', async () => {

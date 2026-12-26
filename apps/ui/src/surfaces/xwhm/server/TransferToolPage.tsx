@@ -246,6 +246,9 @@ interface TransferWorkspaceResponse {
 
 const SOURCE_PLAN = 'from-archive'
 
+/** An import that failed after its review kept its archive and can start again from it. */
+export const canImport = (item: Pick<CpanelImportRecord, 'state' | 'plan'>) => item.state === 'review' || (item.state === 'failed' && Boolean(item.plan))
+
 function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
   if (state === 'imported') return 'ok'
   if (state === 'review') return 'info'
@@ -625,7 +628,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   const importJob = useJobRun()
   const handleExecuteImport = async () => {
-    if (submitting || activeImport?.state !== 'review' || !selectedPlanId || !mailReviewed(activeImport)) return
+    if (submitting || !activeImport || !canImport(activeImport) || !selectedPlanId || !mailReviewed(activeImport)) return
     setSubmitting(true)
     let started: ImportStarted | null = null
     try {
@@ -1202,6 +1205,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   <ArchiveState locale={locale} state={activeImport.state} />
                 </div>
               </div>
+              {activeImport.error && <p className="wrap-anywhere text-[13px] text-bad">{activeImport.error}</p>}
               {activeImport.conflicts.length > 0 && (
                 <div className="space-y-1">
                   <p className="text-[13px] font-semibold text-bad">{translate(locale, 'xwhmServer.transferTool.conflictsDetected')}</p>
@@ -1229,7 +1233,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   )}
                 </div>
               )}
-              {activeImport.state === 'review' && hasImportChoices(activeImport) && (
+              {canImport(activeImport) && hasImportChoices(activeImport) && (
                 <div className="grid min-w-0 gap-4">
                   {Boolean(activeImport.plan?.mail?.length) && <TransferMailRouting
                     rows={activeImport.plan?.mail ?? []}
@@ -1278,7 +1282,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'import',
       title: translate(locale, 'xwhmServer.transferTool.executeImport'),
-      blockedReason: activeImport?.state === 'review' ? undefined : translate(locale, 'xwhmServer.transferTool.onlyArchiveUnderReviewImports'),
+      blockedReason: activeImport && canImport(activeImport) ? undefined : translate(locale, 'xwhmServer.transferTool.onlyArchiveUnderReviewImports'),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>

@@ -83,11 +83,7 @@ pub fn derive(
             "the current serving domain could not be resolved",
         )
     })?;
-    let served = match serving.site.as_ref().and_then(|s| s.run_directory.as_ref()) {
-        Some(rd) => format!("{}/{rd}", serving.doc_root),
-        None => serving.doc_root.clone(),
-    };
-    let served = served.trim_end_matches('/').to_owned();
+    let served = serving.served_folder().trim_end_matches('/').to_owned();
     let rel = served
         .strip_prefix(&format!("{}/", account.home))
         .filter(|r| {

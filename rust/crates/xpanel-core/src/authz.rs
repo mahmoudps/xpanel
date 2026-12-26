@@ -796,8 +796,10 @@ pub fn cli_api_allows_route(pathname: &str, method: &str) -> bool {
         return false;
     }
     if pathname.starts_with("/api/auth/") {
-        // Root's shell may issue and manage tokens; the API still requires a person in front.
+        // Root's shell may set root's password, and issue and manage tokens; the API still requires a
+        // person in front.
         return (pathname == "/api/auth/me" && method == "GET")
+            || (pathname == "/api/auth/change-password" && method == "POST")
             || pathname == "/api/auth/api-tokens"
             || pathname.starts_with("/api/auth/api-tokens/");
     }
@@ -846,6 +848,20 @@ pub fn team_roles_allow_tool(
         TeamRole::Email => group_id == "email",
         TeamRole::Web => matches!(group_id, "files" | "domains" | "software"),
     })
+}
+
+/// Whether a member with these roles opens this xPanel page. What the page reads is decided by
+/// [`team_route_allowed`]; a page whose main reads the roles do not include is not offered.
+pub fn team_page_allowed(roles: &[TeamRole], section: &str, page: &str) -> bool {
+    match page {
+        // The account at a glance, and what a member sets for itself.
+        "home" | "language" | "account-security" => true,
+        // The account's owner alone.
+        "calendars-contacts" | "htaccess" | "terminal" => false,
+        // A backup holds the mail and the databases too.
+        "backup" => roles.contains(&TeamRole::Administrator),
+        _ => team_roles_allow_tool(roles, page, "xpanel", section, false),
+    }
 }
 
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
@@ -1525,7 +1541,6 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         return Ok(p("metrics", Some(ScopeAccess::Read), None, true, &[]));
     }
     if pathname == "/api/server/panel/developer"
-        || pathname == "/api/server/panel/integrations"
         || pathname == "/api/server/panel/developer/functions"
         || pathname == "/api/server/panel/developer/call"
         || pathname == "/api/server/panel/developer/openapi"
@@ -2115,10 +2130,7 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     if pathname == "/api/resellers" || pathname.starts_with("/api/resellers/") {
         return Ok(p("resellers", None, None, !read, &[]));
     }
-    if pathname == "/api/accounts/bandwidth/custom"
-        || pathname == "/api/accounts/bandwidth/reset"
-        || pathname == "/api/accounts/bandwidth/relief"
-    {
+    if pathname == "/api/accounts/bandwidth/reset" || pathname == "/api/accounts/bandwidth/relief" {
         return Ok(p("accounts", None, None, true, &[]));
     }
     static ACCTS_FILES_POL: OnceLock<Regex> = OnceLock::new();
@@ -2736,6 +2748,8 @@ fn webmail_policy(pathname: &str, method: &str) -> RoutePolicy {
 
 const TEAM_ROUTES_WITHOUT_TOOL: &[&str] = &[
     "GET /api/auth/me",
+    "GET /api/ws",
+    "GET /api/account/home",
     "GET /api/access",
     "GET /api/account/developer/openapi",
     "POST /api/auth/logout",
@@ -2760,6 +2774,19 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
     }
     if roles.is_empty() {
         return false;
+    }
+    // The progress and the log of one job, by its id; the list of jobs is the administrator's.
+    if method == "GET"
+        && pathname
+            .strip_prefix("/api/account/jobs/")
+            .is_some_and(|rest| is_uuid(rest.strip_suffix("/log").unwrap_or(rest)))
+    {
+        return true;
+    }
+    if pathname == "/api/server/file-sharing/links"
+        || pathname.starts_with("/api/server/file-sharing/links/")
+    {
+        return team_roles_allow_tool(roles, "file-manager", "xpanel", "files", false);
     }
     if pathname.starts_with("/api/server/")
         || pathname.starts_with("/api/setup")
@@ -2796,6 +2823,16 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
         return roles.contains(&TeamRole::Email) || roles.contains(&TeamRole::Web);
     }
 
+    // Mail is set up on the account's domains, and its DNS records are part of deliverability.
+    if roles.contains(&TeamRole::Email)
+        && matches!(
+            (method, pathname),
+            ("GET", "/api/domains" | "/api/dns/zones") | ("POST", "/api/dns/email-auth/batch")
+        )
+    {
+        return true;
+    }
+
     let route_group = if pathname.starts_with("/api/databases")
         || pathname.starts_with("/api/account/database")
     {
@@ -2818,6 +2855,13 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
         || pathname.starts_with("/api/account/staging")
         || pathname.starts_with("/api/account/ftp")
         || pathname.starts_with("/api/account/web-disk")
+        || pathname.starts_with("/api/account/images")
+        || pathname.starts_with("/api/account/dynamic-dns")
+        || pathname.starts_with("/api/account/sec/cloudflare")
+        || pathname.starts_with("/api/account/edge-cache")
+        || pathname.starts_with("/api/account/optimize")
+        || pathname.starts_with("/api/account/packages")
+        || pathname.starts_with("/api/account/perl-modules")
         || pathname.starts_with("/api/web-features")
         || pathname.starts_with("/api/dns")
     {
@@ -2869,3 +2913,186 @@ pub struct MfaRuntimePolicy {
 pub const DEFAULT_MFA_RUNTIME_POLICY: MfaRuntimePolicy = MfaRuntimePolicy {
     mode: MfaRuntimeMode::Optional,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reads each page cannot do without.
+    const READS: &[(&str, &[&str])] = &[
+        ("home", &["/api/account/home"]),
+        (
+            "email-accounts",
+            &[
+                "/api/service-users",
+                "/api/domains",
+                "/api/account/email/connect-devices",
+            ],
+        ),
+        ("forwarders", &["/api/mail/forwarders", "/api/domains"]),
+        (
+            "mailing-lists",
+            &["/api/mail/mailing-lists", "/api/domains"],
+        ),
+        (
+            "email-filters",
+            &["/api/mail/filters", "/api/service-users"],
+        ),
+        (
+            "deliverability",
+            &["/api/dns/zones", "/api/account/mailx/deliverability"],
+        ),
+        (
+            "spam-filters",
+            &["/api/mail/spam-settings", "/api/account/mailx/greylisting"],
+        ),
+        ("spam-quarantine", &["/api/mail/quarantine"]),
+        ("email-archive", &["/api/account/mailx/archive"]),
+        ("encryption", &["/api/account/pgp"]),
+        (
+            "file-manager",
+            &["/api/accounts/alice/files", "/api/account/images"],
+        ),
+        ("trash", &["/api/accounts/alice/files"]),
+        (
+            "directory-privacy",
+            &["/api/web-features/alice/directory-privacy"],
+        ),
+        ("web-disk", &["/api/account/web-disk"]),
+        (
+            "ftp",
+            &[
+                "/api/service-users",
+                "/api/domains",
+                "/api/account/ftp/sessions",
+            ],
+        ),
+        (
+            "backup",
+            &["/api/account/backups", "/api/account/file-restoration"],
+        ),
+        ("git", &["/api/account/git"]),
+        ("phpmyadmin", &["/api/account/database-engines/phpmyadmin"]),
+        ("mariadb", &["/api/databases", "/api/databases/users"]),
+        ("database-insights", &["/api/account/database-insights"]),
+        (
+            "remote-database-access",
+            &["/api/account/database-remote-access"],
+        ),
+        ("postgresql", &["/api/account/database-engines/postgresql"]),
+        ("phppgadmin", &["/api/account/database-engines/phppgadmin"]),
+        (
+            "domains",
+            &["/api/domains", "/api/account/domains/d/certificate"],
+        ),
+        ("site-settings", &["/api/domains/d/site-settings"]),
+        ("staging", &["/api/account/staging"]),
+        ("redirects", &["/api/domains/d/web-directives/redirects"]),
+        (
+            "reverse-proxy",
+            &[
+                "/api/account/domains/proxy-rules",
+                "/api/account/proxy-projects",
+            ],
+        ),
+        ("zone-editor", &["/api/dns/zones"]),
+        ("dynamic-dns", &["/api/account/dynamic-dns"]),
+        ("cloudflare", &["/api/account/sec/cloudflare"]),
+        ("site-publisher", &["/api/domains/d/site-publisher"]),
+        ("php", &["/api/account/php/ini", "/api/domains"]),
+        ("app-installer", &["/api/account/applications"]),
+        ("applications", &["/api/account/runtime"]),
+        ("containers", &["/api/account/runtime"]),
+        (
+            "cache",
+            &["/api/account/edge-cache", "/api/account/runtime"],
+        ),
+        (
+            "optimize-website",
+            &["/api/account/optimize", "/api/account/runtime"],
+        ),
+        (
+            "packages",
+            &["/api/account/packages", "/api/account/perl-modules"],
+        ),
+        ("language", &["/api/auth/personal-preferences"]),
+    ];
+
+    #[test]
+    fn a_page_a_member_opens_reads_only_what_its_roles_include() {
+        let pages: Vec<_> = crate::catalog::Catalog::embedded().xpanel_pages().collect();
+        for role in TEAM_ROLES {
+            for (section, page) in &pages {
+                if !team_page_allowed(&[role], section, page) {
+                    continue;
+                }
+                let reads = READS.iter().find(|(id, _)| id == page);
+                assert!(
+                    reads.is_some()
+                        || role == TeamRole::Administrator
+                        || *page == "account-security",
+                    "the reads of {page} are not listed"
+                );
+                for path in reads.map_or(&[][..], |(_, reads)| reads) {
+                    assert!(
+                        team_route_allowed(&[role], path, "GET"),
+                        "{role:?} {page} {path}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_role_opens_the_pages_of_its_work() {
+        let opens = |role, section, page| team_page_allowed(&[role], section, page);
+        for (role, section, page) in [
+            (TeamRole::Email, "email", "deliverability"),
+            (TeamRole::Database, "databases", "phpmyadmin"),
+            (TeamRole::Web, "files", "file-manager"),
+            (TeamRole::Web, "domains", "zone-editor"),
+            (TeamRole::Administrator, "metrics", "logs"),
+            (TeamRole::Administrator, "files", "backup"),
+        ] {
+            assert!(opens(role, section, page), "{role:?} {page}");
+        }
+        for role in TEAM_ROLES {
+            assert!(opens(role, "general", "home"));
+            for page in ["manage-team", "user-manager", "account-preferences"] {
+                assert!(!opens(role, "preferences", page), "{role:?} {page}");
+            }
+            assert!(!opens(role, "advanced", "terminal"));
+        }
+        assert!(!opens(TeamRole::Web, "files", "backup"));
+        assert!(!opens(TeamRole::Email, "domains", "domains"));
+        assert!(!opens(TeamRole::Database, "security", "ssl"));
+        // Mail reads the domains' names and changes none.
+        assert!(!team_route_allowed(
+            &[TeamRole::Email],
+            "/api/domains",
+            "POST"
+        ));
+        assert!(!team_route_allowed(
+            &[TeamRole::Email],
+            "/api/dns/zones/a.test",
+            "PUT"
+        ));
+        // The list of the account's jobs stays the administrator's.
+        assert!(!team_route_allowed(
+            &[TeamRole::Web],
+            "/api/account/jobs",
+            "GET"
+        ));
+        let job = "/api/account/jobs/11111111-1111-4111-8111-111111111111";
+        assert!(team_route_allowed(
+            &[TeamRole::Web],
+            &format!("{job}/log"),
+            "GET"
+        ));
+        assert!(!team_route_allowed(
+            &[TeamRole::Web],
+            &format!("{job}/cancel"),
+            "POST"
+        ));
+    }
+}

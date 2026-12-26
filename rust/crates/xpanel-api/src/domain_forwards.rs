@@ -167,7 +167,7 @@ pub(crate) async fn create(
         Ok((forward, save(&store, &next)?))
     })
     .await?;
-    apply_or_restore(state, caller, pre).await?;
+    apply_or_restore(state, caller, None, pre).await?;
     audit(
         state,
         caller,
@@ -207,7 +207,7 @@ pub(crate) async fn delete(
         save(&store, &next)
     })
     .await?;
-    apply_or_restore(state, caller, pre).await?;
+    apply_or_restore(state, caller, None, pre).await?;
     audit(
         state,
         caller,

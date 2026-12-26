@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAuth } from '../lib/auth-context.tsx'
 import { formatBytes, formatDuration, formatPercent, formatRate } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
-import { isFinished, stopJob, useJobLog, useRunningJobs, type JobStatus, type JobView, type Meter, type MeterStep } from '../lib/jobs.ts'
+import { isFinished, isUnverified, stopJob, useJobLog, useRunningJobs, type JobStatus, type JobView, type Meter, type MeterStep } from '../lib/jobs.ts'
+import { isLimitedMember } from '../lib/member-role.ts'
 import { stateLabel } from '../lib/state-labels.ts'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
@@ -56,6 +57,8 @@ export interface ProgressMeterProps {
   readonly meter: Meter | null
   /** The reason a failed or stopped run gives. */
   readonly error?: string | null
+  /** The run was cut off and nobody saw how it ended: said instead of failed. */
+  readonly unverified?: boolean
   /** A share the work reports without a meter (host jobs). */
   readonly percent?: number
   readonly onCancel?: () => void
@@ -80,7 +83,7 @@ function useNow(active: boolean): number {
  * The live progress of one backup, restore or transfer: its bar, steps, current item, counts,
  * bytes, speed, elapsed time and, only when the server measured it, the time left.
  */
-export function ProgressMeter({ title, status, meter, error, percent, onCancel, cancelRequested = false, stepTitles, children }: ProgressMeterProps) {
+export function ProgressMeter({ title, status, meter, error, unverified = false, percent, onCancel, cancelRequested = false, stepTitles, children }: ProgressMeterProps) {
   const { t, locale } = useI18n()
   const running = status === 'running' || status === 'queued'
   const now = useNow(running)
@@ -89,7 +92,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
     const label = t(key)
     return label !== key ? label : stepTitles?.[id] ?? stateLabel(locale, id)
   }
-  const statusLabel = t(`progress.status.${status}`)
+  const statusLabel = unverified ? t('states.unknownOutcomeTitle') : t(`progress.status.${status}`)
   const phase = meter?.phase ? phaseLabel(meter.phase) : statusLabel
   const share = meter?.percent ?? (running && percent && percent > 0 ? percent : undefined)
   const finishedShare = status === 'succeeded' ? 100 : share
@@ -103,7 +106,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
 
   // Announce a new step or the end, never each byte count.
   const announcement = !running
-    ? status === 'failed' && error ? t('progress.announceFailed', { reason: error }) : statusLabel
+    ? status === 'failed' && error && !unverified ? t('progress.announceFailed', { reason: error }) : statusLabel
     : phase
   const [spoken, setSpoken] = useState('')
   const first = useRef(true)
@@ -148,7 +151,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
     <section aria-label={title} className="grid gap-4 rounded-control border border-line bg-subtle p-4">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="min-w-0 flex-1 text-[13px] leading-(--ds-lh-13) font-semibold text-text wrap-anywhere">{title}</h3>
-        <StatusBadge tone={TONES[status]} label={running ? phase : statusLabel} />
+        <StatusBadge tone={unverified ? 'warn' : TONES[status]} label={running ? phase : statusLabel} />
         {onCancel && running && (
           <Button size="sm" variant="secondary" onClick={onCancel} disabled={cancelRequested} loading={cancelRequested}>
             {cancelRequested ? t('progress.stopping') : t('progress.stop')}
@@ -185,7 +188,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
         </ol>
       )}
       {status === 'failed' && error && (
-        <p className="text-[13px] leading-(--ds-lh-13) text-bad wrap-anywhere">{error}</p>
+        <p className={`text-[13px] leading-(--ds-lh-13) wrap-anywhere ${unverified ? 'text-warn' : 'text-bad'}`}>{error}</p>
       )}
       {children}
       <p className="sr-only" aria-live="polite">{spoken}</p>
@@ -246,8 +249,8 @@ export interface JobProgressProps {
 export function JobProgress({ job, title }: JobProgressProps) {
   const { t } = useI18n()
   const { surface, principal } = useAuth()
-  // On the server's panel only root stops a job; a reseller follows the jobs of its accounts.
-  const mayStop = surface !== 'xwhm' || principal?.kind === 'root'
+  // Only root stops a job on the server's panel, and only the owner or an administrator one of an account.
+  const mayStop = surface === 'xwhm' ? principal?.kind === 'root' : !isLimitedMember(principal)
   const { pushToast } = useToast()
   const [asked, setAsked] = useState(false)
   const jobTitle = (view: JobView) => {
@@ -270,6 +273,7 @@ export function JobProgress({ job, title }: JobProgressProps) {
       status={job.status}
       meter={job.meter}
       error={job.error}
+      unverified={isUnverified(job)}
       percent={job.progress}
       onCancel={job.cancellable && mayStop ? () => void stop() : undefined}
       cancelRequested={job.cancelRequested || (asked && !isFinished(job.status))}

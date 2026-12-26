@@ -515,7 +515,7 @@ fn spawn_reader(user: &str, path: &str) -> Option<tokio::process::Child> {
         &["/usr/bin/cat".to_owned(), "--".to_owned(), path.to_owned()],
     )
     .ok()?;
-    tokio::process::Command::new(&argv[0])
+    tokio::process::Command::from(crate::executor::host_program(&argv[0]))
         .args(&argv[1..])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -1247,10 +1247,9 @@ pub async fn tick(state: std::sync::Arc<crate::routes::AgentAppState>) -> Result
         ));
     };
     let now = OffsetDateTime::now_utc();
-    let last = load_state(&StatsPaths::host())
-        .last_run_at
-        .as_deref()
-        .and_then(parse_iso);
+    let last =
+        xpanel_state::saved_time(load_state(&StatsPaths::host()).last_run_at.as_deref(), now)
+            .map(OffsetDateTime::unix_timestamp);
     if !ws::run_due(
         &config.policy,
         last,

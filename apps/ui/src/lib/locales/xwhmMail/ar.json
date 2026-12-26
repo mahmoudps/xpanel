@@ -322,7 +322,10 @@
     "itemDeleted": "تم الحذف",
     "campaignDeletedCannotUndone": "تُحذف الحملة.",
     "templateDeletedCannotUndone": "يُحذف القالب.",
-    "flowStopsDeletedCannotUndone": "يتوقف المسار ويُحذف."
+    "flowStopsDeletedCannotUndone": "يتوقف المسار ويُحذف.",
+    "deleteCampaign": "حذف الحملة",
+    "deleteTemplate": "حذف القالب",
+    "deleteFlow": "حذف المسار"
   },
   "deliveryReports": {
     "traceFailed": "فشل تتبع المسار",
@@ -461,7 +464,15 @@
     "memberRemoved": "تمت إزالة العضو",
     "revokeInboundToken": "إلغاء رمز الوارد",
     "serverStopsAcceptingDnsChanges": "يتوقف هذا الخادم عن قبول تغييرات DNS من هذا النظير. لا يمكن إعادة الرمز، لكن يمكنك إصدار رمز جديد.",
-    "inboundTokenRevoked": "تم إلغاء رمز الوارد"
+    "inboundTokenRevoked": "تم إلغاء رمز الوارد",
+    "syncResult": "النتيجة",
+    "syncDetails": "التفاصيل",
+    "memberSynced": "تمت المزامنة",
+    "memberSkipped": "غير مشمول",
+    "memberFailed": "فشل",
+    "memberIncomplete": "بقيت مناطق دون مزامنة",
+    "zonesWrittenRemovedUnchanged": "المكتوبة: {written} · المحذوفة: {removed} · دون تغيير: {unchanged}",
+    "signedZonesNotSent": "لا تُرسل المناطق الموقّعة: {zones}"
   },
   "bulk": {
     "chosenOfAll": "المختار {chosen} من {all}",
@@ -811,12 +822,12 @@
     "coveredNamesSans": "الأسماء المغطاة",
     "assignedDomains": "النطاقات المرتبطة",
     "removeStoredCertificate": "حذف الشهادة المحفوظة",
-    "certificateKeyDeletedBrowsersStop": "تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها.",
     "mailServiceCertificateInstalled": "تم تثبيت شهادة خدمة البريد",
     "installFailed": "فشل التثبيت",
     "useMail": "تعيين للبريد",
     "serverSslStorage": "مخزن شهادات الخادم",
-    "keysSigningRequestsCertificatesServer": "مفاتيح الخادم نفسه وطلبات التوقيع والشهادات."
+    "keysSigningRequestsCertificatesServer": "مفاتيح الخادم نفسه وطلبات التوقيع والشهادات.",
+    "certificateRemovedFilesStay": "تفقد مواقع HTTPS التي تستخدم هذه الشهادة شهادتها، وتحذّر المتصفحات زوارها. تبقى ملفاتها على الخادم ولا تُبطَل: إذا تسرّب مفتاحها فأبطلها لدى الجهة المُصدرة."
   },
   "dnsZones": {
     "dnsToolsUnavailable": "تعذر تحميل أدوات DNS",
@@ -975,7 +986,7 @@
     "noSentMessagesGroupedDomain": "لم تُجمع رسائل مرسلة حسب النطاق في هذا النطاق الزمني.",
     "reportAlerts": "تنبيهات التقارير",
     "mailReportThresholdAlerts": "حدود تنبيه تقارير البريد",
-    "currentHourlyLimitDomainhourlylimit": "الحد الساعي الحالي: {domainHourlyLimit}",
+    "thresholdsOnlyMark": "يميّز التقرير النطاق الذي يتجاوز هذه القيم، ويستمر إرسال بريده.",
     "domainHourlySendThreshold": "حد الإرسال الساعي للنطاق",
     "deferFailAlertPercentage": "نسبة تنبيه التأجيل/الفشل",
     "minimumMessagesBeforeAlert": "الحد الأدنى للرسائل قبل التنبيه"

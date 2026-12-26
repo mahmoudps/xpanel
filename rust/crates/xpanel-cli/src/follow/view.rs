@@ -16,6 +16,8 @@ const LABELS: &[(&str, &str)] = &[
     ("control", "Panel settings snapshot"),
     ("retention", "Removing expired remote archives"),
     ("upload", "Sending to destinations"),
+    ("fetch", "Fetching from the destination"),
+    ("checksum", "Proving the archive"),
     ("databases", "Databases"),
     ("archive", "Writing the archive"),
     ("store", "Saving the archive"),
@@ -38,6 +40,7 @@ const LABELS: &[(&str, &str)] = &[
     ("certificates", "Installing the archive certificates"),
     ("dkim", "Mail signing keys"),
     ("mail", "Reading and counting the mail"),
+    ("finishing", "Finishing and checking the sites"),
     ("cleanup", "Moving the cleared items to the trash"),
     ("names", "Checking the names point here"),
     (

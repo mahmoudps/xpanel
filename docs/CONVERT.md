@@ -3,8 +3,8 @@
 `scripts/convert-server.sh` turns a server that runs cPanel & WHM, Plesk, HestiaCP or CyberPanel into an xPanel server
 on the same machine. It ships in every release beside `scripts/install.sh` and uses that installer, the export a
 transfer runs on a source server, the panel backup readers and the import record of xWHM → Transfers; it is an order
-of work around them, not a second way to move accounts. DirectAdmin is recognised, and every step refuses it until its
-layout is read on a licensed server.
+of work around them, not a second way to move accounts. DirectAdmin is recognised, and every step refuses it: its
+accounts move to another xPanel server from xWHM → Transfers.
 
 Converting in place stops every site, mailbox and database on the server until its account is imported again, upgrades
 every package of the system, and needs free disk space of about twice what the accounts hold, plus the dumps of the
@@ -84,9 +84,18 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
   before the run, so a setting you changed there after the conversion is in that folder too. Mail and files that
   arrived meanwhile stay in the homes. Disk quotas xPanel turned on and kernel
   settings it changed are set back at once, without a restart.
+- A rollback on Ubuntu or Debian gives each package the version it had, or the one the server's own sources offer now
+  when that one is gone. It also installs again the packages a system update removed after the conversion. An old kernel
+  no source offers any more, which the server does not run, stays away; any other missing package ends the run as
+  `rollback-failed`, which names it.
+- CyberPanel's watchdogs, which start its web server and MariaDB again each minute, stop with its services. A rollback
+  starts those that ran. The cleanup takes their two lines out of `/etc/rc.local` and leaves every other line there.
 - What the accounts used at the old panel and xPanel does not give them by itself is named in the plan. After HestiaCP
   that is SFTP into the account's folder (xPanel gives FTP over TLS, Web Disk and the file manager) and HestiaCP's own
   phpMyAdmin (install phpMyAdmin from xWHM).
+- A cPanel or Plesk wildcard (`*.<domain>`) that had a folder of its own keeps it. The plan names the two exceptions: a
+  folder outside the account's home, where the wildcard serves its domain's folder (`wildcard-docroot`), and a wildcard
+  that ran another PHP version than its domain, whose version it gets (`wildcard-php-version`).
 - A site whose PHP version the old panel names nowhere runs on this server's default version; the plan names each one.
 
 One step runs at a time: a `capture`, `convert` or `forget` started while another runs refuses at once.
@@ -305,7 +314,7 @@ server of each panel. A panel version or system that lays its files out differen
 | HestiaCP | 1.10.11 on Ubuntu 22.04 | `/usr/local/hestia/data/users` | the transfer's export; settings from the account's records |
 | CyberPanel | 3.0 build 22 on Ubuntu 22.04 | the `cyberpanel` database | the transfer's export; settings by CyberPanel's own backup description |
 
-DirectAdmin has no row: no licensed server was there to read. The script recognises it and refuses.
+DirectAdmin has no row: the conversion does not read it. The script recognises it and refuses.
 
 Panel-specific steps:
 

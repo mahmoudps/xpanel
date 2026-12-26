@@ -143,8 +143,8 @@ fn key_of(root: &str) -> String {
     sha256_hex(root.as_bytes())[..32].to_owned()
 }
 
-/// The target of `path` under `domain`'s document root; a document root outside the home has
-/// no confined target.
+/// The target of `path` under the folder `domain` serves; one outside the home has no confined
+/// target.
 pub fn target(acc: &AccountRecord, domain: &DomainRecord, path: &str) -> Result<Target> {
     if domain.account_id != acc.account.id || domain.suspended {
         return Err(refused(
@@ -153,8 +153,8 @@ pub fn target(acc: &AccountRecord, domain: &DomainRecord, path: &str) -> Result<
             "application_domain_not_found",
         ));
     }
-    let relative = domain
-        .doc_root
+    let served = domain.served_folder();
+    let relative = served
         .strip_prefix(&format!("{}/", acc.account.home))
         .map(|r| r.trim_end_matches('/'))
         .filter(|r| is_artifact_path(r))
@@ -2141,7 +2141,7 @@ pub async fn account_view(
         "catalog": catalog,
         "domains": owned
             .iter()
-            .map(|d| json!({ "id": d.id, "name": d.name, "docRoot": d.doc_root }))
+            .map(|d| json!({ "id": d.id, "name": d.name, "docRoot": d.served_folder() }))
             .collect::<Vec<_>>(),
         "instances": instances,
         "selected": selected,
@@ -2394,6 +2394,16 @@ mod tests {
         let acc = crate::account_software::tests::account();
         let t = target(&acc, &domain(&acc, "/home/alice/public_html/"), "blog").unwrap();
         assert_eq!((t.root.as_str(), t.key.len()), ("public_html/blog", 32));
+        // Visitors reach only the run directory of a site that has one.
+        let mut run = domain(&acc, "/home/alice/public_html/");
+        run.site = Some(xpanel_os::SiteOptions {
+            run_directory: Some("public".to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(
+            target(&acc, &run, "blog").unwrap().root,
+            "public_html/public/blog"
+        );
         assert_eq!(
             target(&acc, &domain(&acc, "/var/www/html"), "")
                 .unwrap_err()
@@ -2486,6 +2496,15 @@ mod tests {
         }
     }
 
+    /// The worker is a Python script.
+    fn no_python() -> bool {
+        let python = std::process::Command::new("python3").arg("-V").output();
+        if python.is_err() {
+            xpanel_core::testing::skip("python3 is not installed");
+        }
+        python.is_err()
+    }
+
     fn sandbox_home() -> (crate::test_dir::TestDir, AccountRecord, DomainRecord) {
         let home = crate::test_dir::TestDir::new("xpanel-apps");
         std::fs::create_dir_all(home.join("public_html/.well-known")).unwrap();
@@ -2499,11 +2518,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "slow"]
     async fn the_worker_installs_updates_and_removes_a_verified_release() {
-        if std::process::Command::new("python3")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        if no_python() {
             return;
         }
         let (_keys, paths) = sandbox();
@@ -2670,11 +2685,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_tampered_release_or_a_planted_link_changes_nothing() {
-        if std::process::Command::new("python3")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        if no_python() {
             return;
         }
         let (_keys, paths) = sandbox();
@@ -2732,11 +2743,7 @@ mod tests {
     /// a commit that fails is recovered to the preimage, and the next change installs.
     #[tokio::test]
     async fn a_change_runs_as_a_job_and_ends_with_its_true_state() {
-        if std::process::Command::new("python3")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        if no_python() {
             return;
         }
         let (_keys, paths) = sandbox();
@@ -2853,11 +2860,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_interrupted_change_is_recovered_to_its_preimage() {
-        if std::process::Command::new("python3")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        if no_python() {
             return;
         }
         let (home, acc, d) = sandbox_home();
@@ -2912,11 +2915,7 @@ mod tests {
     #[tokio::test]
     async fn a_snapshot_without_syncfs_refuses_and_leaves_no_journal() {
         use std::io::Write as _;
-        if std::process::Command::new("python3")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        if no_python() {
             return;
         }
         let script = WORKER_SCRIPT.replacen(".syncfs\n", ".absent_syncfs\n", 1);

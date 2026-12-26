@@ -48,6 +48,15 @@ const DNF_PHP_MODULES: &[&str] = &[
     "opcache", "process", "pecl-zip", "sodium", "pear",
 ];
 
+/// The packages of LiteSpeed's PHP beside its first one. On Debian `common` holds the others.
+const DEBIAN_LSPHP_MODULES: &[&str] = &[
+    "common", "mysql", "curl", "intl", "opcache", "sqlite3", "json",
+];
+const RHEL_LSPHP_MODULES: &[&str] = &[
+    "common", "mysqlnd", "pdo", "gd", "mbstring", "xml", "intl", "bcmath", "soap", "opcache",
+    "process", "zip", "sodium", "json",
+];
+
 const DEBIAN_APACHE_MODULES: &[&str] = &[
     "alias",
     "dir",
@@ -89,11 +98,9 @@ const BASE_ROLES: &[PackageRole] = &[
     PackageRole::Caldav,
 ];
 
-const DATA_SERVICES: &[ServiceRole] = &[
-    ServiceRole::Mariadb,
-    ServiceRole::Postgresql,
-    ServiceRole::Redis,
-];
+/// The database services every server starts. Redis is not one: each account runs its own from
+/// the same program, and the administrator starts the server-wide one where something needs it.
+const DATA_SERVICES: &[ServiceRole] = &[ServiceRole::Mariadb, ServiceRole::Postgresql];
 
 fn str_vec(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
@@ -143,7 +150,10 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     let mut packages = BTreeMap::new();
     packages.insert(PackageRole::Nginx, str_vec(&["nginx"]));
     packages.insert(PackageRole::Apache, str_vec(&["apache2"]));
-    packages.insert(PackageRole::Openlitespeed, str_vec(&["openlitespeed"]));
+    packages.insert(
+        PackageRole::Openlitespeed,
+        str_vec(&["openlitespeed", "acl"]),
+    );
     packages.insert(PackageRole::Mariadb, str_vec(&["mariadb-server"]));
     packages.insert(PackageRole::Postgresql, str_vec(&["postgresql"]));
     packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
@@ -317,13 +327,13 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
         ));
     }
     let redis_pkg = if os.major >= 10 { "valkey" } else { "redis" };
-    let mut web_stats = vec![
-        "perl-GeoIP2",
-        "gd-devel",
-        "libpng-devel",
-        "zlib-devel",
-        "make",
-    ];
+    // The installed package's own name: 10 has zlib-ng in the place of zlib.
+    let zlib = if os.major >= 10 {
+        "zlib-ng-compat-devel"
+    } else {
+        "zlib-devel"
+    };
+    let mut web_stats = vec!["perl-GeoIP2", "gd-devel", "libpng-devel", zlib, "make"];
     if os.major <= 9 {
         web_stats.push("awstats");
     } else {
@@ -342,7 +352,10 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     let mut packages = BTreeMap::new();
     packages.insert(PackageRole::Nginx, str_vec(&["nginx"]));
     packages.insert(PackageRole::Apache, str_vec(&["httpd", "mod_ssl"]));
-    packages.insert(PackageRole::Openlitespeed, str_vec(&["openlitespeed"]));
+    packages.insert(
+        PackageRole::Openlitespeed,
+        str_vec(&["openlitespeed", "acl"]),
+    );
     packages.insert(PackageRole::Mariadb, str_vec(&["mariadb-server"]));
     packages.insert(PackageRole::Postgresql, str_vec(&["postgresql-server"]));
     packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
@@ -530,6 +543,12 @@ impl XpanelOsProfile {
         !(self.family == OsFamily::Rhel && self.major == 8)
     }
 
+    /// Whether a mount can refuse links (`nosymfollow`, Linux 5.10): on Enterprise Linux 8 the
+    /// `mount` program drops the option without an error.
+    pub fn mounts_follow_no_links(&self) -> bool {
+        !(self.family == OsFamily::Rhel && self.major == 8)
+    }
+
     /// The Python that has Radicale and the folder of its libraries outside the interpreter's own.
     pub fn caldav_python(&self) -> (&'static str, Option<&'static str>) {
         if self.family == OsFamily::Rhel && self.major == 8 {
@@ -687,19 +706,22 @@ impl XpanelOsProfile {
                 ),
             ));
         }
+        let name = format!("lsphp{}", php_compact(version)?);
+        let modules = match self.family {
+            OsFamily::Debian => DEBIAN_LSPHP_MODULES,
+            OsFamily::Rhel => RHEL_LSPHP_MODULES,
+        };
+        let modules = modules.iter().filter(|m| !php_module_built_in(version, m));
+        Ok(std::iter::once(name.clone())
+            .chain(modules.map(|m| format!("{name}-{m}")))
+            .collect())
+    }
+
+    /// The command line PHP beside [`Self::lsphp_binary`], which tells the modules both load:
+    /// `lsphp -m` prints its usage.
+    pub fn lsphp_cli(&self, version: &str) -> Result<String> {
         let c = php_compact(version)?;
-        Ok(match self.family {
-            OsFamily::Debian => vec![
-                format!("lsphp{c}"),
-                format!("lsphp{c}-common"),
-                format!("lsphp{c}-mysql"),
-            ],
-            OsFamily::Rhel => vec![
-                format!("lsphp{c}"),
-                format!("lsphp{c}-common"),
-                format!("lsphp{c}-mysqlnd"),
-            ],
-        })
+        Ok(format!("/usr/local/lsws/lsphp{c}/bin/php"))
     }
 
     pub fn lsphp_binary(&self, version: &str) -> Result<String> {
@@ -1057,7 +1079,8 @@ fn distro_daemons_off() -> Result<Vec<HostAction>> {
 }
 
 fn service_actions(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> Result<Vec<HostAction>> {
-    let mut enabled = vec![ServiceRole::Nginx, ServiceRole::Apache];
+    // The first generation enables the web server of the engine in use: both take one port.
+    let mut enabled = vec![ServiceRole::Nginx];
     enabled.extend(data_services(o));
     enabled.push(ServiceRole::Nftables);
     enabled.extend(optional_roles(o));
@@ -1845,5 +1868,56 @@ pub fn acme_dir_action() -> HostAction {
         mode: 0o755,
         owner: "root".to_string(),
         group: "root".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_install_enables_nginx_and_leaves_apache_to_the_first_generation() {
+        for system in [
+            "ID=debian\nVERSION_ID=\"13\"\n",
+            "ID=almalinux\nVERSION_ID=\"9.6\"\n",
+        ] {
+            let profile = profile_for_raw(system).unwrap();
+            let options = InstallOptions {
+                engine: Engine::Apache,
+                php_versions: vec!["8.3".to_owned()],
+                with_mail: true,
+                with_dns: true,
+                with_ftp: true,
+                apache_mpm: None,
+                with_mod_security: None,
+            };
+            let plan = format!(
+                "{:?}",
+                install_plan(&profile, &options, Some(true)).unwrap()
+            );
+            let enabled = |role| {
+                let unit = profile.service_unit(role);
+                plan.contains(&format!(
+                    "{:?}",
+                    systemd_action(SystemdVerb::Enable, unit).unwrap()
+                ))
+            };
+            assert!(enabled(ServiceRole::Nginx), "{system}");
+            assert!(!enabled(ServiceRole::Apache), "{system}");
+        }
+    }
+
+    #[test]
+    fn packages_carry_the_name_they_have_once_installed() {
+        for (version, zlib, other) in [
+            ("9.6", "zlib-devel", "zlib-ng-compat-devel"),
+            ("10.1", "zlib-ng-compat-devel", "zlib-devel"),
+        ] {
+            let system = format!("ID=almalinux\nVERSION_ID=\"{version}\"\n");
+            let profile = profile_for_raw(&system).unwrap();
+            let names = &profile.packages[&PackageRole::WebStats];
+            assert!(names.iter().any(|n| n == zlib), "{version}: {names:?}");
+            assert!(!names.iter().any(|n| n == other), "{version}: {names:?}");
+        }
     }
 }

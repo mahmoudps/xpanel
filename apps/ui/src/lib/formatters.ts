@@ -38,7 +38,7 @@ export function formatPercent(value: number, locale: LocaleCode, fractionDigits 
  * is isolated there with U+2066 and U+2069. Text in a left-to-right language stays as it is. An Arabic duration has its
  * units in Arabic: U+2067 keeps `16 ي 23 س` in its order after a Latin name too.
  */
-function isolate(value: string, locale: LocaleCode, mark = '\u2066'): string {
+export function isolate(value: string, locale: LocaleCode, mark = '\u2066'): string {
   return locale === 'ar' ? `${mark}${value}\u2069` : value
 }
 

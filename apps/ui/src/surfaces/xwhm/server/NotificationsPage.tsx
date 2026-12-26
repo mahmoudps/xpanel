@@ -1,5 +1,6 @@
 import { RefreshCw, Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
   Button,
@@ -15,6 +16,7 @@ import {
   PageHeader,
   Select,
   Skeleton,
+  Switch,
   Tabs,
   useToast,
 } from '../../../components/index.ts'
@@ -34,6 +36,8 @@ interface TemplateEventRow {
   readonly event: string
   readonly label: string
   readonly state: string
+  /** Whether it is mailed; null where another setting decides that. */
+  readonly sent: boolean | null
   readonly variables: string
   readonly en: { readonly subject: string; readonly body: string }
   readonly ar: { readonly subject: string; readonly body: string }
@@ -51,25 +55,17 @@ function templateFields(row: TemplateEventRow, revision: string) {
     tplEnBody: row.en.body,
     tplArSubject: row.ar.subject,
     tplArBody: row.ar.body,
+    sent: row.sent ?? false,
     revision,
   }
 }
 
 // The server names events by their audit action; people read these words instead.
 const EVENT_LABELS: Record<string, string> = {
-  'monitoring.alert': 'xwhmServer.notifications.eventLabels.monitoringAlert',
-  'auth.lockout': 'xwhmServer.notifications.eventLabels.authLockout',
-  'auth.login_failed': 'xwhmServer.notifications.eventLabels.authLoginFailed',
-  'auth.2fa_disabled': 'xwhmServer.notifications.eventLabels.auth2faDisabled',
-  'reconcile.failed': 'xwhmServer.notifications.eventLabels.reconcileFailed',
-  'reconcile.rolled_back': 'xwhmServer.notifications.eventLabels.reconcileRolledBack',
-  'upgrade.handoff_failed': 'xwhmServer.notifications.eventLabels.upgradeHandoffFailed',
-  'agent.internal_error': 'xwhmServer.notifications.eventLabels.agentInternalError',
-  'api.internal_error': 'xwhmServer.notifications.eventLabels.apiInternalError',
   'account.provisioned': 'xwhmServer.notifications.eventLabels.accountProvisioned',
   'account.suspended': 'xwhmServer.notifications.eventLabels.accountSuspended',
   'account.unsuspended': 'xwhmServer.notifications.eventLabels.accountUnsuspended',
-  'quota.warning': 'xwhmServer.notifications.eventLabels.quotaWarning',
+  'account.deleted': 'xwhmServer.notifications.eventLabels.accountDeleted',
   'ssl.renewal': 'xwhmServer.notifications.eventLabels.sslRenewal',
   'mail.outbound_hold': 'xwhmServer.notifications.eventLabels.mailOutboundHold',
 }
@@ -100,9 +96,10 @@ export default function NotificationsPage(props: WorkspacePageProps) {
     tplEnBody: '',
     tplArSubject: '',
     tplArBody: '',
+    sent: false,
     revision: '',
   })
-  const { tplEnSubject, tplEnBody, tplArSubject, tplArBody } = templateForm.values
+  const { tplEnSubject, tplEnBody, tplArSubject, tplArBody, sent } = templateForm.values
   const setTplEnSubject = (value: string) => templateForm.set('tplEnSubject', value)
   const setTplEnBody = (value: string) => templateForm.set('tplEnBody', value)
   const setTplArSubject = (value: string) => templateForm.set('tplArSubject', value)
@@ -124,6 +121,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
         event: selectedTemplateEvent,
         en: { subject: tplEnSubject, body: tplEnBody },
         ar: { subject: tplArSubject, body: tplArBody },
+        ...(selectedTemplateRow?.sent == null ? {} : { sent }),
         expectedRevision: templateForm.values.revision,
       })
       templateForm.markSaved()
@@ -200,6 +198,20 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                       )}
                     </Field>
 
+                    {selectedTemplateRow?.sent === null ? (
+                      <p className="text-[13px] leading-[20px] text-text-2">
+                        {translate(locale, 'xwhmServer.notifications.sentByAutoSsl')}{' '}
+                        <Link to="/whm/ssl" className="text-accent underline underline-offset-2">{translate(locale, 'xwhmServer.notifications.openAutoSsl')}</Link>
+                      </p>
+                    ) : (
+                      <Switch
+                        checked={sent}
+                        onCheckedChange={value => templateForm.set('sent', value)}
+                        label={translate(locale, 'xwhmServer.notifications.mailNotice')}
+                        description={translate(locale, 'xwhmServer.notifications.mailNoticeTo')}
+                      />
+                    )}
+
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <Field label={translate(locale, 'xwhmServer.notifications.englishSubject')}>
                         {({ id }) => (
@@ -243,6 +255,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                   <CardFooter>
                     <TemplateActions
                       event={selectedTemplateEvent}
+                      label={eventLabel(locale, selectedTemplateEvent)}
                       revision={templateForm.values.revision}
                       dirty={templateForm.dirty}
                       onReset={async () => {

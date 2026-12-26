@@ -184,7 +184,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
       />
 
       {loading ? (
-        <Skeleton heightClass="h-56" />
+        <Skeleton heightClass="h-[48rem] @min-[50rem]/page:h-72" />
       ) : error ? (
         <ErrorState
           message={error.message}

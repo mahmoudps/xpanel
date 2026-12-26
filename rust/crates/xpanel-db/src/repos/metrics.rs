@@ -2,7 +2,7 @@ use crate::client::Db;
 use crate::errors::{SqliteResultExt, fail_validation};
 use crate::repos::util::clamp_limit;
 use crate::validation::{assert_id, assert_id_or_null, assert_int_range, assert_iso_date, now_iso};
-use rusqlite::{params, params_from_iter, types::Value};
+use rusqlite::{Transaction, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use xpanel_core::{Id, Result};
@@ -271,6 +271,23 @@ fn assert_non_neg_num(v: f64, what: &str) -> Result<f64> {
 }
 
 pub fn record_metrics_sample(db: &Db, input: &NewMetricsSample) -> Result<MetricsSample> {
+    db.transaction(|tx| insert_sample(tx, input))
+}
+
+/// Records the samples of one pass in one transaction, so a pass costs one write to the disk
+/// however many accounts it covers.
+pub fn record_metrics_samples(db: &Db, inputs: &[NewMetricsSample]) -> Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    db.transaction(|tx| {
+        inputs
+            .iter()
+            .try_for_each(|input| insert_sample(tx, input).map(drop))
+    })
+}
+
+fn insert_sample(tx: &Transaction<'_>, input: &NewMetricsSample) -> Result<MetricsSample> {
     let account_id = assert_id_or_null(input.account_id.as_deref(), "accountId")?;
     if input.scope == MetricsScope::Host && account_id.is_some() {
         return Err(fail_validation(
@@ -293,32 +310,30 @@ pub fn record_metrics_sample(db: &Db, input: &NewMetricsSample) -> Result<Metric
     let processes = assert_int_range(input.processes, 0, 1_000_000, "processes")?;
     let load1 = assert_non_neg_num(input.load1, "load1")?;
 
-    db.transaction(|tx| {
-        tx.query_row(
-            &format!(
-                "INSERT INTO metrics_history (
-                   at, scope, account_id, cpu_percent, memory_mb, disk_mb,
-                   bandwidth_bytes, io_read_bps, io_write_bps, processes, load1
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 RETURNING {METRICS_COLS}"
-            ),
-            params![
-                at,
-                input.scope.as_str(),
-                account_id,
-                cpu_percent,
-                memory_mb,
-                disk_mb,
-                bandwidth_bytes,
-                io_read_bps,
-                io_write_bps,
-                processes,
-                load1,
-            ],
-            from_row,
-        )
-        .map_db()
-    })
+    tx.query_row(
+        &format!(
+            "INSERT INTO metrics_history (
+               at, scope, account_id, cpu_percent, memory_mb, disk_mb,
+               bandwidth_bytes, io_read_bps, io_write_bps, processes, load1
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             RETURNING {METRICS_COLS}"
+        ),
+        params![
+            at,
+            input.scope.as_str(),
+            account_id,
+            cpu_percent,
+            memory_mb,
+            disk_mb,
+            bandwidth_bytes,
+            io_read_bps,
+            io_write_bps,
+            processes,
+            load1,
+        ],
+        from_row,
+    )
+    .map_db()
 }
 
 pub fn list_metrics_history(
@@ -391,6 +406,37 @@ pub fn prune_metrics_history(
     })
 }
 
+/// Keeps, of the samples of each account from before `before_iso`, the newest of every quarter of
+/// an hour. One transaction an account, so nothing waits long for the database.
+pub fn thin_account_samples(db: &Db, before_iso: &str) -> Result<usize> {
+    let before = assert_iso_date(before_iso, "beforeIso")?;
+    let accounts: Vec<String> = db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT account_id FROM metrics_history
+                 WHERE scope = 'account' AND at < ?1",
+            )
+            .map_db()?;
+        let ids = stmt.query_map([&before], |r| r.get(0)).map_db()?;
+        ids.collect::<rusqlite::Result<_>>().map_db()
+    })?;
+    let mut removed = 0;
+    for account in accounts {
+        removed += db.transaction(|tx| {
+            tx.execute(
+                "DELETE FROM metrics_history
+                 WHERE scope = 'account' AND account_id = ?1 AND at < ?2 AND id NOT IN (
+                   SELECT max(id) FROM metrics_history
+                   WHERE scope = 'account' AND account_id = ?1 AND at < ?2
+                   GROUP BY strftime('%s', at) / 900)",
+                params![account, before],
+            )
+            .map_db()
+        })?;
+    }
+    Ok(removed)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CgroupMonotonicCounters {
     pub monotonic_ms: u64,
@@ -435,5 +481,54 @@ impl MonotonicMetricsTracker {
             }
             None => self.baselines.clear(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_account_samples_keep_one_a_quarter_of_an_hour_and_recent_ones_all() {
+        let db = Db::open_test().unwrap();
+        let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+        let sample = |scope, account_id, at: String| NewMetricsSample {
+            at: Some(at),
+            scope,
+            account_id,
+            cpu_percent: 0.0,
+            memory_mb: 1.0,
+            disk_mb: 0.0,
+            bandwidth_bytes: 0,
+            io_read_bps: 0,
+            io_write_bps: 0,
+            processes: 1,
+            load1: 0.0,
+        };
+        for day in ["20", "21"] {
+            for minute in 0..60 {
+                let at = format!("2026-12-{day}T10:{minute:02}:00.000Z");
+                let of = |n| sample(MetricsScope::Account, Some(id(n)), at.clone());
+                record_metrics_samples(&db, &[of(1), of(2)]).unwrap();
+                record_metrics_sample(&db, &sample(MetricsScope::Host, None, at)).unwrap();
+            }
+        }
+        assert_eq!(
+            thin_account_samples(&db, "2026-12-21T00:00:00Z").unwrap(),
+            112
+        );
+        assert_eq!(
+            thin_account_samples(&db, "2026-12-21T00:00:00Z").unwrap(),
+            0
+        );
+        let count = |scope, account: Option<&str>| {
+            list_metrics_history(&db, scope, account, None, Some(2000), None)
+                .unwrap()
+                .len()
+        };
+        for n in [1, 2] {
+            assert_eq!(count(MetricsScope::Account, Some(&id(n))), 4 + 60);
+        }
+        assert_eq!(count(MetricsScope::Host, None), 120);
     }
 }

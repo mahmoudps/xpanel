@@ -15,6 +15,7 @@ use xpanel_core::{DomainKind, Result, SiteType};
 use xpanel_os::web::{SiteMode, cert_for_name, site_mode};
 
 use crate::account_health::php_runtime;
+use crate::account_units::{UnitFailure, account_unit};
 use crate::compiler::{to_os_certificates, to_os_domain};
 use crate::ports::{AccountRecord, DomainRecord, IpPoolEntry, StateSnapshot, now_iso_millis_utc};
 use crate::routes::AgentAppState;
@@ -294,6 +295,57 @@ async fn domain_row(
 
 /// The account's Site health page: at most 20 domains, the primary one first.
 pub async fn view(state: &AgentAppState, acc: &AccountRecord, recheck: bool) -> Result<Value> {
+    let mut view = domains_view(state, acc, recheck).await?;
+    let failing = crate::account_units::read(&state.executor, state.store.root_dir()).await;
+    view["services"] = services(&acc.account.username, failing.as_deref());
+    Ok(view)
+}
+
+/// The account's own services that do not run, with the page that manages each. A scheduled task
+/// has no name of its own.
+fn services(username: &str, failing: Option<&[UnitFailure]>) -> Value {
+    let Some(failing) = failing else {
+        return json!({ "state": "unavailable", "failing": [] });
+    };
+    let rows: Vec<Value> = failing
+        .iter()
+        .filter(|f| f.username == username)
+        .filter_map(|f| {
+            if f.settings {
+                return Some(json!({
+                    "unit": f.unit, "kind": "settings", "name": f.unit, "fix": "/domains",
+                    "message": f.message,
+                }));
+            }
+            if f.is_path() {
+                return Some(json!({
+                    "unit": f.unit, "kind": "folder", "name": f.unit, "fix": "/files/manager",
+                    "message": f.message,
+                }));
+            }
+            let unit = account_unit(&f.unit)?;
+            let (kind, fix) = match unit.family {
+                "app" | "appproxy" => ("app", "/software/apps"),
+                "ctr" | "ctrns" | "ctrproxy" => ("container", "/software/containers"),
+                "cron" => ("cron", "/advanced/cron"),
+                "caldav" => ("calendar", "/email/calendars-contacts"),
+                "webdisk" | "webdiskd" => ("webDisk", "/files/web-disk"),
+                "php-fpm" => ("php", "/software/php"),
+                _ => ("cache", "/software/cache"),
+            };
+            let name = match unit.family {
+                "cron" | "webdisk" | "webdiskd" => None,
+                _ => Some(unit.name).filter(|n| *n != username),
+            };
+            Some(json!({
+                "unit": f.unit, "kind": kind, "name": name, "fix": fix, "message": f.message,
+            }))
+        })
+        .collect();
+    json!({ "state": "read", "failing": rows })
+}
+
+async fn domains_view(state: &AgentAppState, acc: &AccountRecord, recheck: bool) -> Result<Value> {
     let revision = state.store.get_revision()?;
     let max_age = if recheck { RECHECK_AFTER } else { CACHE_TTL };
     if let Some(c) = CACHE.lock().await.get(&acc.account.id)
@@ -355,6 +407,40 @@ pub async fn view(state: &AgentAppState, acc: &AccountRecord, recheck: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_sees_its_own_services_that_do_not_run() {
+        let failing = [
+            ("alice", "xpanel-cron-alice-3ae0.timer"),
+            ("alice", "xpanel-ctr-alice-web.service"),
+            ("bob", "xpanel-ctr-bob-web.service"),
+            ("alice", "/home/alice/logs"),
+        ]
+        .map(|(username, unit)| UnitFailure {
+            username: username.to_owned(),
+            unit: unit.to_owned(),
+            message: "bad unit setting".to_owned(),
+            file: false,
+            settings: false,
+        });
+        let seen = services("alice", Some(&failing));
+        let rows = seen["failing"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r["kind"].as_str(), r["name"].as_str(), r["fix"].as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Some("cron"), None, Some("/advanced/cron")),
+                (Some("container"), Some("web"), Some("/software/containers")),
+                (
+                    Some("folder"),
+                    Some("/home/alice/logs"),
+                    Some("/files/manager")
+                ),
+            ]
+        );
+        assert_eq!(services("alice", None)["state"], "unavailable");
+    }
 
     fn answer(status: &str, records: &[&str]) -> Value {
         json!({ "status": status, "records": records })

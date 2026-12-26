@@ -19,6 +19,8 @@ interface Rendered {
 
 interface TemplateActionsProps {
   readonly event: string
+  /** The event in the reader's words. */
+  readonly label: string
   readonly revision: string
   /** Unsaved text is not what the preview, the test message or the reset works on. */
   readonly dirty: boolean
@@ -26,7 +28,7 @@ interface TemplateActionsProps {
 }
 
 /** Preview with sample values, a test message to the administrator, and the original text. */
-export function TemplateActions({ event, revision, dirty, onReset }: TemplateActionsProps) {
+export function TemplateActions({ event, label, revision, dirty, onReset }: TemplateActionsProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
   const [preview, setPreview] = useState<readonly Rendered[] | null>(null)
@@ -99,7 +101,7 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
         onOpenChange={setResetting}
         title={translate(locale, 'xwhmServer.templateActions.restoreOriginalText')}
         description={translate(locale, 'xwhmServer.templateActions.englishArabicTextEventGo')}
-        targetLabel={event}
+        targetLabel={label}
         destructive
         confirmLabel={translate(locale, 'xwhmServer.common.restore')}
         onConfirm={async () => {

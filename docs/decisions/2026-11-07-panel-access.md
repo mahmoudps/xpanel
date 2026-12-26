@@ -36,7 +36,7 @@ The next-file is consumed once. A refused change cannot retry on the renewal tim
 
 **The saved firewall list is not edited.** A moved port gets a rule generated at render, so no later edit of the saved list can drop it. `settings.panelPort` stays the firewall seed, and the page reads the listener's real origin from `api.env`.
 
-**A temporary session is read-only.** It is a session of the issuer marked `temporary:<id>` through the handoff impersonator columns, which already refuse terminals, tokens, handoffs and identity changes and already check liveness per request. Writes, these settings, downloads and exports are refused, and each API call is written to the audit log under that actor, which is the separate activity log. Sessions that change things would need an allowlist of safe operations nobody has reviewed.
+**A temporary session is read-only.** It is a session of the issuer marked `temporary:<id>` through the handoff impersonator columns, which already refuse terminals, tokens, handoffs and identity changes and already check liveness per request. It opens only the reads named in `xpanel-api/src/temporary_sessions.rs`: a new route is refused until it is added there, and a test asks for every read of the contract whether it is opened or refused. Writes, these settings, keys, passwords, backups, files, raw logs and the administrator's own scripts are refused, and each API call is written to the audit log under that actor, which is the separate activity log. Sessions that change things would need an allowlist of safe operations nobody has reviewed.
 
 **The link spends on POST.** A preview bot fetches GET only.
 

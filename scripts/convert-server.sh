@@ -42,7 +42,7 @@ die() { printf 'convert-server: %s\n' "$*" >&2; exit 1; }
 # says which); nothing here is guessed from another panel.
 
 PANELS=(cpanel plesk hestia cyberpanel)
-# Recognised and refused: no licensed server was there to read its layout from.
+# Recognised and refused: the conversion does not read its layout.
 DIRECTADMIN=/usr/local/directadmin/directadmin
 
 # What every panel brings and xPanel installs again from the system's own packages. A server
@@ -644,7 +644,7 @@ refusals() {
   local virt
   virt="$(systemd-detect-virt --container 2>/dev/null || true)"
   [[ -z "$virt" || "$virt" == none ]] || say "this is a container ($virt): xPanel needs a machine or a virtual machine with its own kernel"
-  [[ "$PANEL" != directadmin ]] || say "DirectAdmin is recognised and not converted: its layout was not read on a licensed server. Move its accounts to an xPanel server from xWHM (Transfers) instead"
+  [[ "$PANEL" != directadmin ]] || say "DirectAdmin is recognised and not converted in place. Move its accounts to an xPanel server from xWHM (Transfers) instead"
 }
 
 ACCOUNTS=() # account <TAB> system user <TAB> home
@@ -842,7 +842,7 @@ stream_account() ( # the account, the folder for its archive; prints the archive
   trap 'cat -- "$dir/log" >&2 2>/dev/null; rm -rf -- "$dir" "$file.part"' EXIT
   trap 'exit 130' INT TERM HUP
   # Called where a failure is tested, so errexit is off here: each failure ends it in so many words.
-  "$READER" panel-stream-script | nice -n 19 ionice -c 3 bash -s -- "$PANEL" "$1" "$dir" 0 > "$file.part" || exit 1
+  "$READER" panel-stream-script | nice -n 19 ionice -c 3 bash -s -- "$PANEL" "$1" "$dir" whole > "$file.part" || exit 1
   mv -- "$file.part" "$file" || exit 1
   printf '%s\n' "$file"
 )

@@ -234,7 +234,7 @@ impl Selection {
         self.files.is_empty() && self.blocks.is_empty() && self.dns.is_empty()
     }
 
-    fn includes(&self, path: &str) -> bool {
+    pub(super) fn includes(&self, path: &str) -> bool {
         let mut current = path;
         loop {
             if self.files.contains(current) {

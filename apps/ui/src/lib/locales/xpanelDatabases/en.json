@@ -60,7 +60,7 @@
     "dbCreated": "Database {name} created.",
     "userCreated": "Database user {name} created.",
     "renameTitle": "Rename database",
-    "renameDesc": "Copies {name} to the new name and removes the old database. Update application configs afterwards.",
+    "renameDesc": "Moves {name} to the new name with everything in it. A site that uses it fails until its settings carry the new name.",
     "renameLabel": "New database name suffix",
     "renamed": "Database renamed to {name}.",
     "importTitle": "Import SQL dump",

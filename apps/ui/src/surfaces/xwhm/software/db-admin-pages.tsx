@@ -22,6 +22,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { partialResult } from '../../../lib/partial-result.ts'
 import { DbServicePanel } from './db-service-panel.tsx'
 import {
   ApiErrorBanner,
@@ -1470,10 +1471,10 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                                   '/api/server/databases/postgresql/roles',
                                   {},
                                 )
-                                pushToast({
+                                pushToast(partialResult(locale, {
                                   title: translate(locale, 'xwhmSoftware.dbAdmin.createdNRoles', { n: res.created.length }),
-                                  tone: res.failed.length ? 'warn' : 'ok',
-                                })
+                                  failed: res.failed,
+                                }))
                                 await load()
                               } catch (err) {
                                 setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.createMissingRoles')))

@@ -634,21 +634,23 @@ pub fn read_outcome(reply: &Value) -> Api<Value> {
     }
     let status = reply["status"].as_u64().unwrap_or(0);
     let body = &reply["body"];
+    let words = body["message"].as_str().map(|message| {
+        let plain = message.chars().filter(|c| !c.is_control());
+        plain.take(200).collect::<String>()
+    });
     if matches!(status, 401 | 403) {
+        let message = words.map_or_else(
+            || "the node refused this server".to_owned(),
+            |why| format!("the node refused this server: {why}"),
+        );
         return Err(api(
             ErrorCode::PreconditionFailed,
-            "the node refused this server",
+            &message,
             Some(&peer_reason(body, "auth_refused")),
         ));
     }
     if !(200..300).contains(&status) {
-        let message: String = body["message"]
-            .as_str()
-            .unwrap_or("the node refused the request")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(200)
-            .collect();
+        let message = words.unwrap_or_else(|| "the node refused the request".to_owned());
         let reason = peer_reason(body, "peer_refused");
         let code = if status == 409 {
             ErrorCode::Conflict
@@ -786,7 +788,7 @@ pub(crate) async fn mint(
         {
             return Err(refuse(
                 ErrorCode::PreconditionFailed,
-                "sign in to xWHM as root and set a new password first; until then another server cannot use a code of this one",
+                "set a new password for root first, in xWHM or with xwhmapi root set-password; until then another server cannot use a code of this one",
                 Some("password_change_required"),
             ));
         }
@@ -1604,6 +1606,12 @@ mod tests {
         assert_eq!(gone.detail["reason"], "node_unreachable");
         let refused = read_outcome(&json!({ "outcome": "answered", "status": 403, "body": { "details": { "reason": "invitation_required" } } })).unwrap_err();
         assert_eq!(refused.detail["reason"], "invitation_required");
+        assert_eq!(refused.message, "the node refused this server");
+        let why = read_outcome(&json!({ "outcome": "answered", "status": 401, "body": { "message": "a login is required" } })).unwrap_err();
+        assert_eq!(
+            why.message,
+            "the node refused this server: a login is required"
+        );
         let conflict = read_outcome(&json!({ "outcome": "answered", "status": 409, "body": { "message": "changed\u{1b}[2J", "details": { "reason": "local_changes" } } })).unwrap_err();
         assert_eq!(conflict.status.as_u16(), 409);
         assert!(!conflict.message.contains('\u{1b}'));

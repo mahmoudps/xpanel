@@ -47,7 +47,14 @@ fn main() -> ExitCode {
     {
         return check_inplace_imports(folder.as_ref());
     }
-    tracing_subscriber::fmt::init();
+    // Without RUST_LOG the journal has the warnings too.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
+                .from_env_lossy(),
+        )
+        .init();
     let mut builder = tokio::runtime::Builder::new_current_thread();
     // Unoptimized state writes need the standard worker stack. Keep the smaller
     // stack for optimized binaries without overriding the debug test environment.
@@ -66,7 +73,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         let config = match xpanel_api::ApiConfig::from_env() {
             Ok(cfg) => cfg,
             Err(err) => {
@@ -81,5 +88,8 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-    })
+    });
+    // A name lookup or a wait for a lock on another thread does not hold the stop.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    code
 }

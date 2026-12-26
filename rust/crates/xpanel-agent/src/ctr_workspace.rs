@@ -14,13 +14,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use xpanel_core::{AccountStatus, ErrorCode, Result, StoredMessage, XpanelError};
+use xpanel_core::{AccountStatus, ErrorCode, Limit, Result, StoredMessage, XpanelError};
 
 use crate::account_runtime::{
-    CONTAINERS_FEATURE, PODMAN, RegistryLogin, RuntimeRegistry, WRITES, container_image_host,
-    container_runtime_dir, container_unit, feature_disabled, is_login_name, is_name,
-    is_registry_host, parse_unit_states, read_podman_facts, read_registry, read_unit_states,
-    state_name, used_ports, write_registry,
+    CONTAINER_START_SECS, CONTAINERS_FEATURE, PODMAN, RegistryLogin, RuntimeRegistry, WRITES,
+    clear_unit, container_image_host, container_runtime_dir, container_unit, feature_disabled,
+    is_login_name, is_name, is_registry_host, parse_unit_states, read_podman_facts, read_registry,
+    read_unit_states, reset_failed, state_name, systemctl, used_ports, write_registry,
 };
 use crate::crypto_util::sha256_hex;
 use crate::ctr_compose::{
@@ -34,7 +34,7 @@ use crate::ctr_policy::{
 };
 use crate::dns_host::HostRun;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::executor::CommandResult;
+use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::host_jobs::{JobPlan, JobStep, Verify};
 use crate::ports::{AccountRecord, LiveEventScope, StateSnapshot, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
@@ -280,11 +280,13 @@ fn podman_ports(raw: Option<&Value>) -> Option<Vec<String>> {
     };
     list.iter()
         .map(|p| {
-            let host = match p.get("host_ip").and_then(Value::as_str) {
+            // Podman 3 names the keys of a port in another way.
+            let get = |key: &str, podman3: &str| p.get(key).or_else(|| p.get(podman3));
+            let host = match get("host_ip", "hostIP").and_then(Value::as_str) {
                 None | Some("") => "0.0.0.0",
                 Some(h) => h,
             };
-            let int = |k: &str| p.get(k).and_then(Value::as_u64).filter(|n| *n <= 65535);
+            let port = |v: Option<&Value>| v.and_then(Value::as_u64).filter(|n| *n <= 65535);
             let range = match p.get("range") {
                 None => 1,
                 Some(r) => r.as_u64().filter(|r| (1..=65535).contains(r))?,
@@ -305,8 +307,8 @@ fn podman_ports(raw: Option<&Value>) -> Option<Vec<String>> {
                     format!("{start}-{}", start + range - 1)
                 }
             };
-            let host_port = int("host_port")?;
-            let container_port = int("container_port")?;
+            let host_port = port(get("host_port", "hostPort"))?;
+            let container_port = port(get("container_port", "containerPort"))?;
             let host_text = if host.contains(':') {
                 format!("[{host}]")
             } else {
@@ -410,7 +412,12 @@ pub fn parse_images(engine: Engine, stdout: &str) -> Option<Vec<Value>> {
                 if out.iter().any(|x| x.0 == id) {
                     return None;
                 }
-                let tags = match r.get("RepoTags") {
+                // Podman 3 has the names of an image in `Names` alone.
+                let tags = match r
+                    .get("RepoTags")
+                    .filter(|t| !t.is_null())
+                    .or(r.get("Names"))
+                {
                     None | Some(Value::Null) => Vec::new(),
                     Some(Value::Array(a)) => {
                         a.iter().map(|t| word(t, 255)).collect::<Option<Vec<_>>>()?
@@ -831,6 +838,28 @@ pub fn subnets_overlap(a: &str, b: &str) -> bool {
 /// One reviewed Podman command as the account: its uid, gid and slice, the runtime directory of
 /// its container units and its home as the only visible home. Output returns through `--pipe`.
 pub fn podman_argv(acc: &AccountRecord, tail: &[String]) -> Result<Vec<String>> {
+    let slice = format!("Slice=xpanel-{}.slice", acc.account.uid);
+    podman_unit(acc, 3600, slice, tail)
+}
+
+/// `argv` in the user namespace of the account, for at most `limit`. It is work of the server, as
+/// a backup is, so the limits of the account's slice do not hold it.
+pub(crate) fn in_namespace(
+    acc: &AccountRecord,
+    argv: &[String],
+    limit: std::time::Duration,
+) -> Result<Vec<String>> {
+    let mut tail = strings(&["unshare", "/usr/bin/env", "LC_ALL=C"]);
+    tail.extend_from_slice(argv);
+    podman_unit(acc, limit.as_secs(), "UMask=0027".to_owned(), &tail)
+}
+
+fn podman_unit(
+    acc: &AccountRecord,
+    seconds: u64,
+    property: String,
+    tail: &[String],
+) -> Result<Vec<String>> {
     let a = &acc.account;
     let user = xpanel_core::validation::validate_username(&a.username)?;
     let home = xpanel_core::validation::validate_home(&a.home, Some(&user))?;
@@ -845,10 +874,10 @@ pub fn podman_argv(acc: &AccountRecord, tail: &[String]) -> Result<Vec<String>> 
     let mut argv = strings(&[SYSTEMD_RUN, "--pipe", "--wait", "--collect", "--quiet"]);
     argv.push(format!("--working-directory={home}"));
     for p in [
-        "RuntimeMaxSec=3600s".to_owned(),
+        format!("RuntimeMaxSec={seconds}s"),
         format!("User={}", a.uid),
         format!("Group={}", a.gid),
-        format!("Slice=xpanel-{}.slice", a.uid),
+        property,
         format!("RuntimeDirectory={runtime}"),
         "RuntimeDirectoryMode=0700".to_owned(),
         "RuntimeDirectoryPreserve=yes".to_owned(),
@@ -872,6 +901,67 @@ pub fn podman_argv(acc: &AccountRecord, tail: &[String]) -> Result<Vec<String>> 
 
 fn podman(acc: &AccountRecord, tail: &[&str]) -> Result<Vec<String>> {
     podman_argv(acc, &strings(tail))
+}
+
+/// Downloads the images the account's store lacks, before the change that needs them: applying it
+/// holds every other change of the server, and a download can take minutes.
+pub(crate) async fn pull_missing(
+    state: &AgentAppState,
+    acc: &AccountRecord,
+    images: &[String],
+) -> Result<()> {
+    let patient = LinuxHostExecutor::with_limits(CONTAINER_START_SECS * 1000, MAX_OUTPUT);
+    for image in images {
+        if run_ok(state, &podman(acc, &["image", "exists", image])?)
+            .await
+            .is_some()
+        {
+            continue;
+        }
+        let failed = match patient
+            .run_command(&podman(acc, &["image", "pull", "--quiet", image])?)
+            .await
+        {
+            Ok(r) if r.ok => continue,
+            Ok(r) => r.stderr,
+            Err(e) => e.message,
+        };
+        let reason = pull_refusal(&failed);
+        return Err(unchanged(
+            ErrorCode::ServiceUnavailable,
+            format!("the image {image} could not be downloaded: {reason}"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// Why Podman did not download an image: its last `Error:`, as warnings can follow it. The answers
+/// of a registry that gives several stand on the lines after `errors:`.
+fn pull_refusal(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.trim().lines().collect();
+    let reason = match lines.iter().rposition(|line| line.starts_with("Error: ")) {
+        Some(at) => {
+            let first = lines[at].trim_start_matches("Error: ").trim_end();
+            let answers: Vec<&str> = lines[at + 1..]
+                .iter()
+                .map(|line| line.trim())
+                .take_while(|line| {
+                    first.ends_with(':') && !line.is_empty() && !line.starts_with("time=")
+                })
+                .collect();
+            format!("{first} {}", answers.join("; "))
+        }
+        None => lines.last().copied().unwrap_or_default().to_owned(),
+    };
+    reason.trim_end().chars().take(300).collect()
+}
+
+/// Removes the folder of a stack as the account, in its own user namespace: a database container
+/// leaves files there that belong to one of the account's sub-ids.
+fn remove_folder_argv(acc: &AccountRecord, stack: &str) -> Result<Vec<String>> {
+    let folder = stack_folder(&acc.account.home, stack);
+    podman(acc, &["unshare", "/usr/bin/rm", "-rf", "--", &folder])
 }
 
 fn read_tail(read: &str) -> Vec<String> {
@@ -1002,13 +1092,16 @@ pub async fn engine_view(state: &AgentAppState) -> Value {
             rows.push(empty("absent", "engine-absent"));
             continue;
         }
-        let mut outputs = Vec::new();
-        for read in ["version", "info", "images", "networks", "volumes"] {
-            outputs.push(run_ok(state, &engine_read_argv(engine, read)).await);
-        }
-        let [Some(v), Some(i), Some(im), Some(n), Some(vo)] =
-            <[Option<String>; 5]>::try_from(outputs).unwrap_or([None, None, None, None, None])
-        else {
+        let read = |what: &'static str| async move {
+            run_ok(state, &engine_read_argv(engine, what)).await
+        };
+        let (Some(v), Some(i), Some(im), Some(n), Some(vo)) = tokio::join!(
+            read("version"),
+            read("info"),
+            read("images"),
+            read("networks"),
+            read("volumes"),
+        ) else {
             states.push(("unavailable", Some("engine-unreachable")));
             rows.push(empty("unavailable", "engine-unreachable"));
             continue;
@@ -1753,16 +1846,51 @@ async fn reconcile_ok(state: &AgentAppState, actor: &str, account_id: Option<&st
         .is_ok()
 }
 
-fn undone(clean: bool) -> XpanelError {
+/// A change that was put back, with Podman's `reason` when a container could not start.
+pub(crate) fn undone(clean: bool, reason: Option<String>) -> XpanelError {
     let mut pairs = vec![("stateChanged", json!(!clean))];
     if !clean {
         pairs.push(("verificationRequired", json!(true)));
     }
+    let message = "the change did not pass the server configuration tests and was undone";
     xpanel_err_detail(
         ErrorCode::ConfigTestFailed,
-        "the change did not pass the server configuration tests and was undone",
+        match reason {
+            Some(reason) => format!("{message}: {reason}"),
+            None => message.to_owned(),
+        },
         &pairs,
     )
+}
+
+/// Podman's own last error in the containers of `user` since the Unix time `since`. The log page
+/// cannot show it: the container goes when the change is put back.
+pub(crate) async fn podman_error(state: &AgentAppState, user: &str, since: i64) -> Option<String> {
+    let log = state
+        .executor
+        .run_command(&[
+            JOURNALCTL.to_owned(),
+            format!(
+                "--unit={}",
+                crate::account_runtime::container_unit(user, "*")
+            ),
+            format!("--since=@{since}"),
+            "--reverse".to_owned(),
+            "--lines=50".to_owned(),
+            "--output=cat".to_owned(),
+            "--no-pager".to_owned(),
+            "--quiet".to_owned(),
+        ])
+        .await
+        .ok()?;
+    latest_error(&log.stdout)
+}
+
+/// The first `Error:` of a log that starts with its newest line.
+fn latest_error(log: &str) -> Option<String> {
+    log.lines()
+        .find_map(|line| line.strip_prefix("Error: "))
+        .map(|error| error.chars().take(300).collect())
 }
 
 /// `POST /host/software/containers/policy` `{expectedRevision, policy}`: save, apply, and put
@@ -1793,10 +1921,16 @@ pub async fn policy_save(state: &AgentAppState, actor: &str, body: &Value) -> Re
     }
     let next = parse_policy(&o["policy"], current.public_ports)?;
     if next != current {
+        let held = state.reconciler.hold_applies().await;
         write_policy(&root, &next)?;
-        if !reconcile_ok(state, actor, None).await {
+        let applied = state
+            .reconciler
+            .reconcile_held(&held, actor, LiveEventScope::default())
+            .await;
+        if applied.is_err() {
             write_policy(&root, &current)?;
-            return Err(undone(reconcile_ok(state, actor, None).await));
+            drop(held);
+            return Err(undone(reconcile_ok(state, actor, None).await, None));
         }
     }
     policy_view(state)
@@ -2024,30 +2158,21 @@ async fn save_runtime(
     if next == before {
         return Ok(next);
     }
+    let held = state.reconciler.hold_applies().await;
+    let since = time::OffsetDateTime::now_utc().unix_timestamp();
     write_registry(root, username, &next)?;
-    if !reconcile_ok(state, actor, Some(id)).await {
+    let scope = LiveEventScope {
+        account_id: Some(id.clone()),
+        reseller_id: None,
+    };
+    let applied = state.reconciler.reconcile_held(&held, actor, scope).await;
+    if applied.is_err() {
+        let reason = podman_error(state, username, since).await;
         write_registry(root, username, &before)?;
-        return Err(undone(reconcile_ok(state, actor, Some(id)).await));
+        drop(held);
+        return Err(undone(reconcile_ok(state, actor, Some(id)).await, reason));
     }
     Ok(next)
-}
-
-async fn systemctl_restart(state: &AgentAppState, unit: &str) -> Result<()> {
-    let r = state
-        .executor
-        .run_command(&strings(&[SYSTEMCTL, "restart", "--", unit]))
-        .await?;
-    if r.ok {
-        return Ok(());
-    }
-    Err(xpanel_err_detail(
-        ErrorCode::ServiceUnavailable,
-        format!("the saved change is applied but systemctl restart {unit} failed; read its log"),
-        &[
-            ("stateChanged", json!(true)),
-            ("verificationRequired", json!(true)),
-        ],
-    ))
 }
 
 /// Refuses a host port another stack, runtime or live socket holds; a port this stack already
@@ -2205,7 +2330,15 @@ async fn save_stack(
             .or_else(|| current.as_ref().map(|c| c.limits))
             .unwrap_or_default(),
     };
-    save_runtime(state, actor, acc, |r| {
+    if record.enabled {
+        let images: Vec<String> = services.iter().map(|s| s.image.clone()).collect();
+        pull_missing(state, acc, &images).await?;
+    }
+    let units = stack_units(&acc.account.username, &record);
+    let folder = stack_folder(&acc.account.home, &record.name);
+    let no_folder =
+        std::fs::symlink_metadata(&folder).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let saved = save_runtime(state, actor, acc, |r| {
         let mut next = r.clone();
         match next.stacks.iter_mut().find(|s| s.name == record.name) {
             Some(s) => *s = record,
@@ -2213,8 +2346,43 @@ async fn save_stack(
         }
         Ok(next)
     })
-    .await?;
+    .await;
+    // A new stack that was undone leaves nothing: a half-made database folder fails the next try.
+    if saved.is_err() && current.is_none() {
+        for unit in &units {
+            clear_unit(state, unit).await;
+        }
+        if no_folder {
+            let removed = match remove_folder_argv(acc, &input.name) {
+                Ok(argv) => run_ok(state, &argv).await.is_some(),
+                Err(_) => false,
+            };
+            if !removed {
+                tracing::warn!(folder, "the folder of an undone stack was not removed");
+            }
+        }
+    }
+    saved?;
     Ok(current.is_some())
+}
+
+/// What one container needs of the plan's processes: a web server under load, Podman's own threads
+/// while it starts, and the account's sites beside them.
+const PROCESSES_PER_CONTAINER: u64 = 64;
+
+/// Refuses an app whose containers the plan cannot hold: the kernel would end them in a loop.
+fn assert_process_room(containers: usize, plan: Limit) -> Result<()> {
+    let need = PROCESSES_PER_CONTAINER * containers as u64;
+    match plan {
+        Limit::Bounded(max) if max < need => Err(unchanged(
+            ErrorCode::LimitExceeded,
+            format!(
+                "this app runs {containers} containers and needs a plan of at least {need} processes; this plan allows {max}"
+            ),
+            Some("process_limit"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn random_hex(bytes: usize) -> Result<String> {
@@ -2904,6 +3072,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 assert_trusted_image(&policy, i)?;
             }
             let units = stack_units(&user, st);
+            reset_failed(state, &units).await;
             let mut steps = Vec::new();
             for (i, image) in images.iter().enumerate() {
                 steps.push(step(
@@ -3123,7 +3292,7 @@ async fn direct_op(
             let saved = read_registry(state.store.root_dir(), &acc.account.username)?;
             let st = stack_of(&saved, &name)?;
             if existed && st.enabled {
-                systemctl_restart(state, &stack_units(&user, st)[0]).await?;
+                systemctl(state, "restart", &stack_units(&user, st)[0]).await?;
             }
             Ok(done)
         }
@@ -3183,13 +3352,25 @@ async fn direct_op(
                     cpu_percent: a["cpuPercent"].as_u64(),
                 }),
             };
+            if let Some(plan) = snapshot.plans.iter().find(|p| p.id == acc.account.plan_id) {
+                let services = parse_compose_services(
+                    &input.name,
+                    &input.yaml,
+                    input.env.as_deref().unwrap_or_default(),
+                )?;
+                assert_process_room(services.len(), acc.effective_resources(plan).max_processes)?;
+            }
             save_stack(state, actor, snapshot, acc, policy, input).await?;
             Ok(done)
         }
         "stack.start" | "stack.stop" => {
             let name = s("name");
-            stack_of(reg, &name)?;
+            let st = stack_of(reg, &name)?;
             let enabled = op == "stack.start";
+            let units = stack_units(&user, st);
+            if enabled {
+                reset_failed(state, &units).await;
+            }
             save_runtime(state, actor, acc, |r| {
                 let mut next = r.clone();
                 if let Some(st) = next.stacks.iter_mut().find(|x| x.name == name)
@@ -3201,6 +3382,11 @@ async fn direct_op(
                 Ok(next)
             })
             .await?;
+            if enabled && st.enabled {
+                for unit in &units {
+                    systemctl(state, "start", unit).await?;
+                }
+            }
             Ok(done)
         }
         "stack.remove" => {
@@ -3223,8 +3409,13 @@ async fn direct_op(
                     None,
                 ));
             }
-            // A service joined to the first one restarts with it through BindsTo=.
-            systemctl_restart(state, &stack_units(&user, st)[0]).await?;
+            // A service joined to the first one restarts with it through BindsTo=, unless it had
+            // stopped for good.
+            let units = stack_units(&user, st);
+            systemctl(state, "restart", &units[0]).await?;
+            for unit in &units[1..] {
+                systemctl(state, "start", unit).await?;
+            }
             Ok(done)
         }
         "stack.restart-policy" => {
@@ -3286,7 +3477,7 @@ async fn direct_op(
             .await?;
             let st = stack_of(&next, &name)?;
             if st.enabled {
-                systemctl_restart(state, &stack_units(&user, st)[0]).await?;
+                systemctl(state, "restart", &stack_units(&user, st)[0]).await?;
             }
             Ok(done)
         }
@@ -3301,6 +3492,35 @@ async fn direct_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_container_says_what_podman_said() {
+        // Newest line first, as the journal is read.
+        let log = "exit code: 127\nError: unable to start container \"web\": no such image\nError: older\n";
+        let reason = latest_error(log);
+        assert_eq!(
+            undone(true, reason).message,
+            "the change did not pass the server configuration tests and was undone: unable to start container \"web\": no such image"
+        );
+        let plain = undone(true, latest_error("web: ready\n"));
+        assert!(plain.message.ends_with("was undone"), "{}", plain.message);
+    }
+
+    #[test]
+    fn a_refused_download_says_what_the_registry_said() {
+        let refused = "Error: initializing source: manifest unknown\ntime=\"x\" level=warning msg=\"no dbus-launch\"\n";
+        assert_eq!(
+            pull_refusal(refused),
+            "initializing source: manifest unknown"
+        );
+        let several = "Error: reading manifest 1: errors:\ndenied: access is denied\nunauthorized: authentication required\n\ntime=\"x\" level=warning\n";
+        assert_eq!(
+            pull_refusal(several),
+            "reading manifest 1: errors: denied: access is denied; unauthorized: authentication required"
+        );
+        assert_eq!(pull_refusal("a\nno route\n"), "no route");
+        assert_eq!(pull_refusal(""), "");
+    }
 
     #[test]
     fn a_read_refused_a_thread_names_the_account_task_limit() {
@@ -3318,6 +3538,55 @@ mod tests {
             stdout: if ok { output.to_owned() } else { String::new() },
             stderr: if ok { String::new() } else { output.to_owned() },
         }
+    }
+
+    #[test]
+    fn an_undone_stack_is_removed_as_the_account_in_its_user_namespace() {
+        let argv = remove_folder_argv(&account(), "shop").unwrap();
+        let at = argv.iter().position(|a| a == PODMAN).unwrap();
+        assert_eq!(
+            argv[at..],
+            [
+                PODMAN,
+                "--cgroup-manager=cgroupfs",
+                "unshare",
+                "/usr/bin/rm",
+                "-rf",
+                "--",
+                "/home/alice/containers/shop"
+            ]
+        );
+        assert!(argv[..at].iter().any(|a| a.starts_with("User=")));
+    }
+
+    #[test]
+    fn an_app_is_refused_in_a_plan_that_cannot_hold_its_containers() {
+        let containers = |id: &str| {
+            let app = crate::ctr_policy::bundled_apps()
+                .into_iter()
+                .find(|a| a.id == id)
+                .unwrap();
+            let secrets: Vec<_> = app
+                .secrets
+                .iter()
+                .map(|k| (k.clone(), "x".into()))
+                .collect();
+            let env = crate::ctr_policy::install_env("1", "127.0.0.1", 20080, &secrets);
+            parse_compose_services("shop", &app.yaml, &env)
+                .unwrap()
+                .len()
+        };
+        let wordpress = containers("wordpress");
+        let refused = assert_process_room(wordpress, Limit::Bounded(64)).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::LimitExceeded);
+        assert!(
+            refused
+                .message
+                .contains("at least 128 processes; this plan allows 64")
+        );
+        assert!(assert_process_room(wordpress, Limit::Bounded(128)).is_ok());
+        assert!(assert_process_room(wordpress, Limit::Unlimited).is_ok());
+        assert!(assert_process_room(containers("adminer"), Limit::Bounded(64)).is_ok());
     }
 
     #[test]
@@ -3542,6 +3811,13 @@ mod tests {
         .to_string();
         let rows = parse_containers(Engine::Podman, &ps).unwrap();
         assert_eq!(rows[0].ports, ["127.0.0.1:8080->80/tcp"]);
+        // As Podman 3.4 on Ubuntu 22.04 answers.
+        let podman3 = json!([{ "Id": id, "Names": ["web"], "Image": "docker.io/library/nginx:1", "State": "running",
+            "Status": "Up 2 minutes ago (starting)", "Networks": null,
+            "Ports": [{ "hostPort": 20000, "containerPort": 80, "protocol": "tcp", "hostIP": "127.0.0.1" }] }])
+        .to_string();
+        let rows3 = parse_containers(Engine::Podman, &podman3).unwrap();
+        assert_eq!(rows3[0].ports, ["127.0.0.1:20000->80/tcp"]);
         let docker = format!(
             "{{\"ID\":\"{id}\",\"Names\":\"db,alias\",\"Image\":\"mariadb:11\",\"State\":\"exited\",\"Status\":\"Exited (0) 3 minutes ago\",\"Ports\":\"\"}}\n"
         );
@@ -3559,6 +3835,11 @@ mod tests {
         assert_eq!(
             parse_images(Engine::Podman, &images).unwrap()[0]["size"],
             "2.5 MB"
+        );
+        let podman3 = json!([{ "Id": "c".repeat(64), "RepoTags": null, "Names": ["docker.io/library/nginx:1"] }]);
+        assert_eq!(
+            parse_images(Engine::Podman, &podman3.to_string()).unwrap()[0]["tags"],
+            json!(["docker.io/library/nginx:1"])
         );
         let search = json!([{ "Name": "docker.io/library/nginx", "Description": "web  server", "Stars": 5, "Official": "[OK]" },
             { "Name": "evil.example.com/x", "Description": "", "Stars": 1, "Official": "" }]).to_string();

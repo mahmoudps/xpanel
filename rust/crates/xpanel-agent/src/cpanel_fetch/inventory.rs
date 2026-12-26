@@ -3,6 +3,7 @@
 //! /home/<user>/public_html are eligible when no control panel is detected.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
 
 use super::export::{is_panel, is_panel_account, named_by_domain};
 use super::*;
@@ -21,7 +22,11 @@ elif [ -d /usr/local/CyberCP ]; then panel=cyberpanel
 fi
 printf 'panel\t%s\n' "$panel"
 awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print "os\t"$2;exit}' /etc/os-release || :
-df -PB1 /root | awk 'NR==2 {print "free\t"$4}'
+exports=/root
+if [ "$panel" = directadmin ]; then exports=/home; fi
+# HestiaCP makes its backup in /backup, and it moves to /root from there: the smaller room counts.
+if [ "$panel" = hestia ] && [ -d /backup ]; then exports="/root /backup"; fi
+df -PB1 $exports | awk 'NR>1 && (free=="" || $4+0<free+0) {free=$4} END {print "free\t"free}'
 printf 'cpu\t%s\n' "$(nproc)"
 awk '/^MemTotal:/ {print "memory\t"$2}' /proc/meminfo
 for tool in /usr/local/cpanel/scripts/pkgacct /usr/local/cpanel/bin/whmapi1 /usr/bin/tar /usr/bin/gzip /usr/bin/sha256sum /usr/bin/nice /usr/bin/ionice /usr/sbin/runuser /usr/bin/mariadb-dump /usr/bin/mysqldump; do
@@ -59,6 +64,9 @@ measure() {
         timeout 10 du -scxB1 --apparent-size -- "$@" 2>/dev/null | awk 'END {if (NR) print $1}' || :
     fi
 }
+# The disk an account takes by the panel's own count in megabytes, which its nightly job makes: 0
+# until that has run, and for less than one.
+disk() { case "${1%%.*}" in ''|*[!0-9]*|0) measure "/home/$2" ;; *) echo "$((${1%%.*} * 1048576))" ;; esac; }
 value() { sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\).*/\1/p" "$2" 2>/dev/null | head -n 1 || :; }
 account() { printf 'account\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; }
 case "$panel" in
@@ -67,11 +75,8 @@ directadmin)
     for dir in /usr/local/directadmin/data/users/*/; do
         conf="$dir/user.conf"
         [ -f "$conf" ] || continue
-        megabytes=$(value quota "$dir/user.usage")
-        megabytes=${megabytes%%.*}
-        size=
-        case "$megabytes" in ''|*[!0-9]*) ;; *) size=$((megabytes * 1048576)) ;; esac
-        account "$(basename "$dir")" "$(value domain "$conf")" "$(value package "$conf")" "$size" "$(value suspended "$conf")" yes
+        user=$(basename "$dir")
+        account "$user" "$(value domain "$conf")" "$(value package "$conf")" "$(disk "$(value quota "$dir/user.usage")" "$user")" "$(value suspended "$conf")" yes
     done
     ;;
 plesk)
@@ -100,10 +105,7 @@ hestia)
             if [ "$system" = local ] && [ "$(value SUSPENDED "$conf")" = no ] &&
                 [ "${records:-0}" -lt "$limit" ] && [ "$files" -lt "$limit" ]; then ready=yes; fi ;;
         esac
-        megabytes=$(value U_DISK "$conf")
-        # The panel counts an account's disk in its nightly job: 0 until that has run.
-        case "$megabytes" in ''|*[!0-9]*|0) size=$(measure "/home/$user") ;; *) size=$((megabytes * 1048576)) ;; esac
-        account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$size" "$(value SUSPENDED "$conf")" "$ready"
+        account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" "$ready"
     done
     ;;
 cyberpanel)
@@ -370,7 +372,7 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         )
         .await?;
     if !out.ok || out.stdout.len() > 4 * 1024 * 1024 {
-        return Err(malformed());
+        return Err(unreached(&out.stderr).unwrap_or_else(malformed));
     }
     let mut inventory = parse_probe(&out.stdout)?;
     if inventory["source"]["panel"] == "cpanel"
@@ -414,14 +416,37 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         .unwrap_or(1)
         .min(capacity(cpus, memory));
     inventory["source"]["workers"] = json!(workers);
-    inventory["source"]["stagingFreeBytes"] = json!(free_bytes(state_root));
+    add_room(&mut inventory["source"], state_root, Path::new("/home"));
     inventory["source"]["importLimit"] = json!(MAX_TOTAL_BYTES);
     Ok(inventory)
+}
+
+/// The free space here for the archives, and for the homes where they lie on another disk.
+fn add_room(source: &mut Value, state_root: &Path, homes: &Path) {
+    let disk = |path: &Path| {
+        let found = path.ancestors().find_map(|p| p.metadata().ok());
+        found.map(|m| m.dev())
+    };
+    source["stagingFreeBytes"] = json!(free_bytes(state_root));
+    if disk(homes) != disk(state_root) {
+        source["homeFreeBytes"] = json!(free_bytes(homes));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homes_on_a_disk_of_their_own_are_measured_there() {
+        let state = std::env::temp_dir();
+        let mut source = json!({});
+        add_room(&mut source, &state, &state.join("not/made/yet"));
+        assert!(source["stagingFreeBytes"].is_u64());
+        assert!(source.get("homeFreeBytes").is_none());
+        add_room(&mut source, &state, Path::new("/proc"));
+        assert!(source["homeFreeBytes"].is_u64());
+    }
 
     #[test]
     fn other_panels_list_their_accounts_under_a_name_this_server_takes() {
@@ -447,6 +472,72 @@ mod tests {
         assert_eq!(v["accounts"][0]["user"], "averylongshopnam");
         assert_eq!(v["accounts"][0]["diskBytes"], 42);
         assert_eq!(v["accounts"][0]["suspended"], true);
+    }
+
+    /// The probe itself, on a DirectAdmin whose nightly count has not run for `bob`, has found
+    /// less than a megabyte for `carol` and has counted `dave`.
+    #[test]
+    fn a_directadmin_account_its_panel_has_not_counted_is_measured_and_so_is_the_export_disk() {
+        let dir = crate::test_dir::TestDir::new("xpanel-probe-directadmin");
+        for (user, usage) in [("bob", "0.0"), ("carol", "0.75"), ("dave", "12.5")] {
+            let records = dir.join(format!("directadmin/data/users/{user}"));
+            std::fs::create_dir_all(&records).unwrap();
+            std::fs::write(
+                records.join("user.conf"),
+                format!("domain={user}.example.test\npackage=basic\nsuspended=no\n"),
+            )
+            .unwrap();
+            std::fs::write(records.join("user.usage"), format!("quota={usage}\n")).unwrap();
+            let home = dir.join(format!("home/{user}"));
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("index.html"), vec![b'x'; 300_000]).unwrap();
+        }
+        let homes = dir.join("home").display().to_string();
+        let probe = PROBE
+            .replace(
+                "/usr/local/directadmin",
+                &dir.join("directadmin").display().to_string(),
+            )
+            .replace("/home", &homes);
+        // Only the disk of the homes has room: the export is written there.
+        let script = format!(
+            "df() {{ [ \"$2\" = '{homes}' ] && n=7 || n=1; printf 'head\\ndisk 0 0 %s\\n' $n; }}\n{probe}"
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let found = parse_probe(&String::from_utf8(ran.stdout).unwrap()).unwrap();
+        assert_eq!(found["source"]["panel"], "directadmin");
+        assert_eq!(found["source"]["freeBytes"], 7);
+        let size = |n: usize| found["accounts"][n]["diskBytes"].as_u64().unwrap_or(0);
+        assert!((300_000..400_000).contains(&size(0)), "{found}");
+        assert!((300_000..400_000).contains(&size(1)), "{found}");
+        assert_eq!(size(2), 12 * 1_048_576);
+    }
+
+    #[test]
+    fn hestiacp_has_the_smaller_room_of_its_backup_folder_and_of_roots() {
+        let dir = crate::test_dir::TestDir::new("xpanel-probe-hestia");
+        let backup = dir.join("backup").display().to_string();
+        let panel = dir.join("hestia").display().to_string();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::create_dir_all(&panel).unwrap();
+        let probe = PROBE
+            .replace("/usr/local/hestia", &panel)
+            .replace("/backup", &backup);
+        let script = format!(
+            "df() {{ [ \"$2 $3\" = '/root {backup}' ] && printf 'head\\nd 0 0 90\\nd 0 0 7\\n'; }}\n{probe}"
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let found = parse_probe(&String::from_utf8(ran.stdout).unwrap()).unwrap();
+        assert_eq!(found["source"]["panel"], "hestia");
+        assert_eq!(found["source"]["freeBytes"], 7);
     }
 
     #[test]

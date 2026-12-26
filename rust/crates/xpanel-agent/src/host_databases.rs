@@ -43,6 +43,12 @@ pub(crate) async fn systemd_unit_state(
                 .await
                 .map(|r| r.stdout.trim().to_owned())
                 .unwrap_or_else(|_| "unknown".to_owned());
+            let active = match active.as_str() {
+                "active" => crate::host_info::read_down_instance(&state.executor, u)
+                    .await
+                    .map_or(active, |(_, instance)| instance),
+                _ => active,
+            };
             let enabled = state
                 .executor
                 .run_command(&[ctl.clone(), "is-enabled".to_owned(), (*u).to_owned()])

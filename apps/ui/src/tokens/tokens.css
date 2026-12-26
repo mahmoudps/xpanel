@@ -550,6 +550,11 @@ body {
   }
 }
 
+/* The footer stands under finished content: while a page still shows placeholders its place is not known yet. */
+main:has(.ds-skeleton) + .ds-footer {
+  visibility: hidden;
+}
+
 .ds-main {
   container: page / inline-size;
   flex: 1;

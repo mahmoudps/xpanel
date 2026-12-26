@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../components/Bdi.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
@@ -8,6 +8,7 @@ import { PluginAnchor, usePluginLinks, type PluginLink } from '../../surfaces/Pl
 import { formatBytes, formatDateTime, formatNumber } from '../../lib/formatters.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
+import { useLiveResource } from '../../lib/live-resource.ts'
 import type { AccountHomePayload, LimitValue } from '../../surfaces/xpanel/general/shared.tsx'
 import { OVERVIEW_VIEW } from './catalog.ts'
 import { ToolsHome } from './ToolsHome.tsx'
@@ -34,9 +35,18 @@ function limitCount(value: LimitValue | undefined): number | 'unlimited' | undef
   return value === undefined ? undefined : value
 }
 
+// The pages a count belongs to. It is left out when they are all closed to the reader.
+const COUNT_PAGES: Readonly<Record<string, readonly string[]>> = {
+  'addon-domains': ['domains'], subdomains: ['domains'], aliases: ['domains'],
+  mailboxes: ['email-accounts'], ftp: ['ftp'], databases: ['mariadb', 'postgresql'],
+}
+
+export const isStatShown = (id: string, disabledPages: readonly string[] | undefined) =>
+  !COUNT_PAGES[id]?.every(page => disabledPages?.includes(page))
+
 function buildStats(data: AccountHomePayload | null, t: (key: string) => string, bytes: (n: number) => string, count: (n: number) => string): StatRow[] {
   const domainsOf = (kind: string) => data?.domains.filter(domain => domain.kind === kind).length ?? null
-  const usersOf = (service: 'email' | 'ftp') => data?.serviceUsers.filter(user => user.services[service]).length ?? null
+  const usersOf = (service: 'email' | 'ftp') => data?.serviceUsers?.filter(user => user.services[service]).length ?? null
   const usage = data?.usage
   const caps = data?.plan.caps
   const resources = data?.plan.resources
@@ -50,7 +60,7 @@ function buildStats(data: AccountHomePayload | null, t: (key: string) => string,
     { id: 'aliases', label: t('toolsGrid.info.aliases'), used: domainsOf('alias'), limit: limitCount(caps?.aliases), format: count },
     { id: 'mailboxes', label: t('toolsGrid.info.emailAccounts'), used: usersOf('email'), limit: limitCount(caps?.mailboxes), format: count },
     { id: 'ftp', label: t('toolsGrid.info.ftpAccounts'), used: usersOf('ftp'), limit: limitCount(caps?.ftpAccounts), format: count },
-    { id: 'databases', label: t('toolsGrid.info.databases'), used: data?.databases.filter(db => db.trashedAt === null).length ?? null, limit: limitCount(caps?.databases), format: count },
+    { id: 'databases', label: t('toolsGrid.info.databases'), used: data?.databases?.filter(db => db.trashedAt === null).length ?? null, limit: limitCount(caps?.databases), format: count },
   ]
 }
 
@@ -61,12 +71,14 @@ const PLUGINS_IN_ROW = 2
 const PANEL = 70
 const rows = (count: number, height: number, gap: number) => count * height + Math.max(0, count - 1) * gap
 
+const STATS_IN_ROW = 2
 export interface PanelContent {
   readonly notices: readonly { readonly title: string; readonly body: string }[]
+  readonly stats: number
   readonly plugins: number
 }
 
-export function panelsHeight({ notices, plugins }: PanelContent, locale: string): number {
+export function panelsHeight({ notices, stats, plugins }: PanelContent, locale: string): number {
   const line = (height: number) => height + (locale === 'ar' ? 2 : 0)
   const lines = (text: string) => Math.max(1, Math.ceil(text.length / NOTICE_LETTERS))
   const notice = notices.reduce((sum, item) => sum + line(22) * lines(item.title) + 4 + line(20) * lines(item.body), 0)
@@ -74,7 +86,7 @@ export function panelsHeight({ notices, plugins }: PanelContent, locale: string)
     ...(notices.length ? [PANEL + notice + (notices.length - 1) * 12] : []),
     PANEL + rows(3, line(18) + 8 + line(22), 16) + 56,
     ...(plugins ? [PANEL + rows(Math.ceil(plugins / PLUGINS_IN_ROW), 44, 4)] : []),
-    PANEL + rows(5, line(20) + 8 + line(20) + 8 + 8, 16),
+    PANEL + rows(Math.ceil(stats / STATS_IN_ROW), line(20) + 8 + line(20) + 8 + 8, 16),
   ]
   return panels.reduce((sum, height) => sum + height, 0) + (panels.length - 1) * 16
 }
@@ -108,32 +120,17 @@ const NOTICES_WAIT_MS = 3000
  */
 export function AccountHome() {
   const { locale, t } = useI18n()
+  const { me } = useAuth()
   const plugins = usePluginLinks()
-  const [data, setData] = useState<AccountHomePayload | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  const load = useCallback(async (signal?: AbortSignal) => {
-    setError(null)
-    try {
-      const payload = await apiGet<AccountHomePayload>('/api/account/home', { signal })
-      if (!signal?.aborted) setData(payload)
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(err instanceof ApiError && err.message ? err.message : t('states.errorDefaultBody'))
-    }
-  }, [t])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void load(controller.signal)
-    return () => controller.abort()
-  }, [load])
+  const { data, error: failure, reload } = useLiveResource(signal => apiGet<AccountHomePayload>('/api/account/home', { signal }))
+  const error = failure && (failure instanceof ApiError && failure.message ? failure.message : t('states.errorDefaultBody'))
+  const stats = buildStats(null, t, String, String).filter(row => isStatShown(row.id, me?.disabledPages)).length
 
   const state = error ? 'error' : data && plugins ? 'read' : 'reserved'
-  const [reserved, setReserved] = useState(() => ({ state: 'reserved', height: readReserved() ?? panelsHeight({ notices: [], plugins: 0 }, locale) }))
+  const [reserved, setReserved] = useState(() => ({ state: 'reserved', height: readReserved() ?? panelsHeight({ notices: [], stats, plugins: 0 }, locale) }))
   if (state !== 'reserved' && reserved.state !== state) {
     const notices = (data?.announcements ?? []).map(item => ({ title: item.title[locale] || item.title.en, body: item.body[locale] || item.body.en }))
-    setReserved({ state, height: state === 'error' ? ERROR_HEIGHT : panelsHeight({ notices, plugins: plugins?.length ?? 0 }, locale) })
+    setReserved({ state, height: state === 'error' ? ERROR_HEIGHT : panelsHeight({ notices, stats, plugins: plugins?.length ?? 0 }, locale) })
   }
 
   useEffect(() => {
@@ -157,7 +154,7 @@ export function AccountHome() {
       title={t('toolsGrid.homeTitle')}
       lead={above ? notices : null}
       waiting={oneColumn && noticesAt === 'open'}
-      aside={<>{above ? null : notices}<AccountInfo data={read} plugins={plugins ?? []} error={error} onRetry={() => load()} /></>}
+      aside={<>{above ? null : notices}<AccountInfo data={read} plugins={plugins ?? []} error={error} onRetry={reload} /></>}
       asideHeight={reserved.height}
     />
   )
@@ -203,7 +200,7 @@ function AccountInfo({ data, plugins, error, onRetry }: {
   // the sections under them when the data comes.
   const bytes = (value: number) => formatBytes(value, locale)
   const count = (value: number) => formatNumber(value, locale)
-  const stats = buildStats(data, t, bytes, count)
+  const stats = buildStats(data, t, bytes, count).filter(row => isStatShown(row.id, me?.disabledPages))
   const pending = <Skeleton heightClass="h-lh" />
   const facts: readonly { readonly id: string, readonly label: ReactNode, readonly value: string | undefined }[] = [
     { id: 'user', label: t('toolsGrid.info.currentUser'), value: data?.account.username },

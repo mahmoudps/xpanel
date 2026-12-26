@@ -22,12 +22,15 @@ import {
   useToast,
   type DataTableColumn,
   type RowAction,
+  type ToastInput,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { isEmail, isUsername, parseLimit, PASSWORD_MIN } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { nameList, partialResult } from '../../../lib/partial-result.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -41,6 +44,31 @@ import {
 } from './shared.tsx'
 import { ALL_RESELLER_ACLS } from './reseller-acls.ts'
 import './messages.ts'
+
+/** The accounts of the reseller the change reached, and those it could not. */
+interface ResellerSuspensionReply {
+  readonly changed: readonly string[]
+  readonly failed: readonly string[]
+}
+
+interface ResellerEmailReply {
+  readonly sent: readonly unknown[]
+  readonly failed: readonly { readonly username: string }[]
+  /** Resellers with no address to write to. */
+  readonly withoutContact: readonly string[]
+}
+
+/** What became of a message to all resellers: a reseller without an address got nothing either. */
+export function resellerEmailResult({ sent, failed, withoutContact }: ResellerEmailReply, locale: LocaleCode): ToastInput {
+  const result = partialResult(locale, {
+    title: translate(locale, 'xwhmAccounts.resellers.messageSentResellers'),
+    description: translate(locale, 'xwhmAccounts.resellers.sentSentcount', { sentCount: formatNumber(sent.length, locale) }),
+    failed: failed.map(({ username }) => username),
+  })
+  if (withoutContact.length === 0) return result
+  const missed = `${translate(locale, 'xwhmAccounts.resellers.noContactEmail')}: ${nameList(withoutContact, locale)}`
+  return { ...result, description: `${result.description}. ${missed}`, tone: 'warn' }
+}
 
 interface ResellersUsageResponse {
   readonly resellers: Readonly<Record<string, ResellerUsageEntry>>
@@ -197,18 +225,14 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     if (sendingEmail) return
     setSendingEmail(true)
     try {
-      const res = await apiPost<{ sent: string[]; failed: unknown[] }>('/api/resellers/email', {
+      const res = await apiPost<ResellerEmailReply>('/api/resellers/email', {
         subject: emailSubject.trim(),
         body: emailBody,
       })
       setEmailOpen(false)
       setEmailSubject('')
       setEmailBody('')
-      pushToast({
-        title: translate(locale, 'xwhmAccounts.resellers.messageSentResellers'),
-        description: translate(locale, 'xwhmAccounts.resellers.sentSentcount', { sentCount: formatNumber(res.sent.length, locale) }),
-        tone: res.failed.length > 0 ? 'warn' : 'ok',
-      })
+      pushToast(resellerEmailResult(res, locale))
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({ title: translate(locale, 'xwhmAccounts.resellers.emailFailed'), description: info.message, tone: 'bad' })
@@ -219,8 +243,8 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
 
   const handleUnsuspend = useCallback(async (reseller: ResellerRecord) => {
     try {
-      await apiPost(`/api/resellers/${reseller.id}/unsuspend`, {})
-      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerUnsuspended'), description: reseller.username, tone: 'ok' })
+      const { failed } = await apiPost<ResellerSuspensionReply>(`/api/resellers/${reseller.id}/unsuspend`, {})
+      pushToast(partialResult(locale, { title: translate(locale, 'xwhmAccounts.resellers.resellerUnsuspended'), description: reseller.username, failed }))
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -600,9 +624,9 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
                 if (!suspendTarget || suspending) return
                 setSuspending(true)
                 try {
-                  await apiPost(`/api/resellers/${suspendTarget.id}/suspend`, suspendReason.trim() ? { reason: suspendReason.trim() } : {})
+                  const { failed } = await apiPost<ResellerSuspensionReply>(`/api/resellers/${suspendTarget.id}/suspend`, suspendReason.trim() ? { reason: suspendReason.trim() } : {})
                   setSuspendTarget(null)
-                  pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerSuspended'), tone: 'ok' })
+                  pushToast(partialResult(locale, { title: translate(locale, 'xwhmAccounts.resellers.resellerSuspended'), description: suspendTarget.username, failed }))
                   await load()
                 } catch (err) {
                   const info = extractErrorMessage(err, locale)

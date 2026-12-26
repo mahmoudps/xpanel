@@ -55,7 +55,9 @@
     "reviewIpv4": "عنوان IPv4: {address}",
     "recordOn": "مفعّل",
     "recordOff": "معطّل",
-    "reviewMailRecords": "سجلات البريد في DNS: SPF {spf}، DKIM {dkim}، DMARC {dmarc}"
+    "reviewMailRecords": "سجلات البريد في DNS: SPF {spf}، DKIM {dkim}، DMARC {dmarc}",
+    "skeletonFilesNotCopied": "ملفات القالب الأولي التي لم تُنسخ: {count} ({names})",
+    "skeletonNotRead": "تعذرت قراءة ملفات القالب الأولي، فلم يُنسخ أي منها"
   },
   "common": {
     "primaryDomain": "النطاق الرئيسي",
@@ -133,7 +135,8 @@
       "mailboxes": "صناديق البريد",
       "certificates": "الشهادات",
       "dns": "مناطق DNS",
-      "php": "إصدار ومعالج PHP"
+      "php": "إصدار ومعالج PHP",
+      "services": "الخدمات"
     },
     "fixLinks": {
       "suspended": "مراجعة في الحسابات",
@@ -142,7 +145,8 @@
       "overQuota": "مراجعة الحصة",
       "certificates": "إدارة الشهادات",
       "dns": "إدارة مناطق DNS",
-      "php": "مراجعة إصدارات PHP"
+      "php": "مراجعة إصدارات PHP",
+      "diskQuotas": "تفعيل حصص القرص"
     },
     "reasons": {
       "active": "الحساب نشط",
@@ -199,7 +203,14 @@
       "php_unread": "تعذّر فحص إصدار PHP",
       "php_installed": "مثبّت",
       "php_version_missing": "غير مثبّت",
-      "php_version_unsupported": "غير مدعوم"
+      "php_version_unsupported": "غير مدعوم",
+      "services_ok": "لا توجد خدمة متعطلة في الحساب",
+      "services_problem": "إحدى خدمات الحساب لا تعمل",
+      "services_unread": "تعذر فحص الخدمات",
+      "service_failed": "لا تعمل",
+      "folder_blocked": "مجلد لا يمكن استخدامه",
+      "settings_refused": "إعدادات محفوظة مرفوضة",
+      "limit_not_in_force": "حد المساحة غير مطبَّق: حصص القرص متوقفة على هذا الخادم"
     }
   },
   "plans": {
@@ -355,9 +366,10 @@
     "websitesMailPanelAccessStop": "تتوقف مواقعه وبريده ودخوله إلى اللوحة. تبقى البيانات في مكانها ويمكنك استعادة الحساب من السلة.",
     "accountMovedTrash": "نُقل الحساب إلى السلة",
     "terminateAccount": "إنهاء الحساب نهائيًا",
-    "accountWebsitesMailboxesDatabasesDeleted": "يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته.",
+    "accountWebsitesMailboxesDatabasesDeleted": "يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته ومناطق DNS الخاصة به. تبقى نسخه الاحتياطية على الخادم.",
     "accountTerminated": "تم إنهاء الحساب",
-    "unlimitedOverrideNeedsPrivilege": "القيمة «unlimited» تتطلب صلاحية «السماح بخطط غير محدودة»."
+    "unlimitedOverrideNeedsPrivilege": "القيمة «unlimited» تتطلب صلاحية «السماح بخطط غير محدودة».",
+    "diskLimitNotInForce": "الحد غير مطبَّق"
   },
   "bulkChangeDialog": {
     "changePlanSelectedAccounts": "تغيير خطة الحسابات المحددة",
@@ -514,7 +526,6 @@
     "couldNotSaveAnnouncement": "تعذر حفظ الإعلان",
     "reviewFailed": "تعذرت المراجعة",
     "emailsSent": "تم إرسال الرسائل",
-    "sentSentcountFailedFailedcount": "تم الإرسال: {sentCount}، فشل: {failedCount}",
     "emailDeliveryFailed": "تعذر إرسال البريد",
     "announcement": "الإعلان",
     "severity": "الأهمية",
@@ -707,7 +718,7 @@
       "cloudflare-account": "حساب Cloudflare",
       "site-publisher": "ناشر المواقع",
       "site-staging": "المواقع التجريبية",
-      "domain-htaccess": "تعديل ملف .htaccess",
+      "domain-htaccess": "تعديل ملف ⁦.htaccess⁩",
       "aapanel-url-rewrite": "توجيهات خادم الويب",
       "email-accounts": "حسابات البريد وبريد الويب",
       "webmail-read": "قراءة الرسائل عبر بريد الويب",
@@ -781,7 +792,7 @@
     "deleteAccountPermanently": "حذف الحساب نهائيًا",
     "emptyTrash": "إفراغ السلة",
     "emptyAccountTrash": "إفراغ سلة الحسابات",
-    "whatIsDeletedAndKept": "تُحذف المواقع والملفات والبريد وقواعد البيانات ومناطق DNS، وتصبح أسماء المستخدمين والنطاقات والخطط متاحة من جديد. تبقى أرشيفات النسخ الاحتياطي على الخادم.",
+    "whatIsDeletedAndKept": "تُحذف المواقع والملفات والبريد وقواعد البيانات ومناطق DNS، وتصبح أسماء المستخدمين والنطاقات والخطط متاحة من جديد. تبقى أرشيفات النسخ الاحتياطي على الخادم، ويمكن من «استعادة الحسابات» إعطاؤها لحساب جديد بالاسم نفسه.",
     "deleted": "تم الحذف النهائي",
     "notDeleted": "لم يُحذف",
     "deletionFailed": "لم يكتمل الحذف"

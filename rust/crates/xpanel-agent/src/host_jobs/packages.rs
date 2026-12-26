@@ -1,5 +1,6 @@
 //! Package-manager observations for the active software center rows. The log contains
-//! structured package events only: repository URLs and installer script output may be private.
+//! structured package events and the reason of a failed package only: repository URLs and
+//! installer script output may be private.
 
 use std::collections::HashMap;
 use std::os::unix::process::ExitStatusExt;
@@ -20,6 +21,8 @@ pub(super) struct Transaction {
     action: &'static str,
     pub(super) phase: &'static str,
     pub(super) percent: Option<u8>,
+    /// Why the first package that failed did.
+    failure: Option<String>,
     interrupt: Arc<Notify>,
 }
 
@@ -36,6 +39,7 @@ impl Transaction {
             action,
             phase: "queued",
             percent: None,
+            failure: None,
             interrupt: Arc::new(Notify::new()),
         })
     }
@@ -110,6 +114,12 @@ impl PackageStep<'_> {
         }
     }
 
+    /// The first reason the manager gave for a package that failed.
+    pub(super) fn failure(&self) -> Option<String> {
+        let jobs = self.runner.live.lock().expect("job map");
+        jobs.get(self.id)?.transaction.as_ref()?.failure.clone()
+    }
+
     /// Keep a bounded partial record per pipe and drain even after the log tail fills.
     pub(super) async fn read(&self, mut pipe: impl AsyncRead + Unpin) {
         let mut buffer = [0; 4096];
@@ -152,6 +162,9 @@ impl PackageStep<'_> {
                 tx.percent = Some(percent);
             }
             super::append_tail(log, &event.text);
+            if tx.failure.is_none() {
+                tx.failure = event.failure;
+            }
         }
     }
 }
@@ -161,13 +174,15 @@ struct Event {
     phase: &'static str,
     percent: Option<u8>,
     text: String,
+    failure: Option<String>,
 }
 
 fn parse(line: &str) -> Option<Event> {
-    // APT::Status-Fd: operation:package[:architecture]:percentage:free text.
+    // APT::Status-Fd: operation:package[:architecture]:percentage:free text. An unpack that
+    // fails names the archive in place of the package, and its text is dpkg's own reason.
     static APT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"^(dlstatus|pmstatus|pmerror):([a-zA-Z0-9+_.-]*(?::[a-z][a-z0-9-]*)?):([0-9]+(?:\.[0-9]+)?):"
+        r"^(dlstatus|pmstatus|pmerror):([a-zA-Z0-9+_.%~/-]*(?::[a-z][a-z0-9-]*)?):([0-9]+(?:\.[0-9]+)?):(.*)$"
     ).unwrap()
     });
     // DNF 4 puts n/m at the end of a transaction line. Downloads and DNF 5
@@ -187,10 +202,17 @@ fn parse(line: &str) -> Option<Event> {
         } else {
             "transaction"
         };
+        let package = parts[2].rsplit('/').next().unwrap_or_default();
+        let failed = &parts[1] == "pmerror";
+        let failure = failed.then(|| format!("{package}: {}", parts[4].trim()));
         return Some(Event {
             phase,
-            percent: (&parts[1] != "pmerror").then_some(value as u8),
-            text: format!("{} {} {}%\n", &parts[1], &parts[2], &parts[3]),
+            percent: (!failed).then_some(value as u8),
+            text: match &failure {
+                Some(why) => format!("{why}\n"),
+                None => format!("{} {package} {}%\n", &parts[1], &parts[3]),
+            },
+            failure,
         });
     }
     if let Some(parts) = DNF.captures(line) {
@@ -211,6 +233,7 @@ fn parse(line: &str) -> Option<Event> {
             phase,
             percent: Some((u64::from(n) * 100 / u64::from(total)) as u8),
             text: format!("{label} {n}/{total}\n"),
+            failure: None,
         });
     }
     for action in [
@@ -229,6 +252,7 @@ fn parse(line: &str) -> Option<Event> {
                     phase: "transaction",
                     percent: None,
                     text: format!("{action}{package}\n"),
+                    failure: None,
                 });
             }
         }
@@ -256,6 +280,17 @@ mod tests {
         );
         assert!(parse("pmstatus:zip:100.1:bad").is_none());
         assert!(parse("unstructured script output").is_none());
+    }
+
+    #[test]
+    fn a_package_that_fails_keeps_its_reason() {
+        let event = parse(
+            "pmerror:/var/cache/apt/archives/ncdu_1.19-0.1_amd64.deb:42.8571:trying to overwrite '/usr/bin/ncdu', which is also in package other 1.0",
+        )
+        .unwrap();
+        let why = "ncdu_1.19-0.1_amd64.deb: trying to overwrite '/usr/bin/ncdu', which is also in package other 1.0";
+        assert_eq!(event.failure.as_deref(), Some(why));
+        assert_eq!((event.text, event.percent), (format!("{why}\n"), None));
     }
 
     #[test]

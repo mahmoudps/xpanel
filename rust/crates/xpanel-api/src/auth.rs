@@ -27,7 +27,7 @@ use xpanel_db::repos::{
         PasswordChangeForSessionInput, PrincipalRecord, change_password_for_session,
         complete_totp_enrollment, consume_recovery_hash, consume_totp_step,
         disable_totp_for_session, find_principal_by_username, get_pending_totp_enrollment,
-        get_principal, record_login, start_totp_enrollment,
+        get_principal, mailbox_principal, record_login, set_password_hash, start_totp_enrollment,
     },
     sessions::{
         AuthenticatedSessionInput, NewSession, create_authenticated_session,
@@ -858,19 +858,7 @@ async fn load_caller_personal_preferences(
         .await
         .ok()?;
     let val = state.read_state_json(&key).await.ok().flatten();
-    Some(val.unwrap_or_else(|| {
-        json!({
-            "locale": null,
-            "noticePosition": "top-end",
-            "notifications": {
-                "disk": true,
-                "bandwidth": true,
-                "announcements": true
-            },
-            "onboardingDismissed": false,
-            "timeZone": null
-        })
-    }))
+    Some(crate::personal_preferences(val.as_ref()))
 }
 
 async fn load_caller_admin_preferences(state: &AppState, caller: &CallerContext) -> Option<Value> {
@@ -986,7 +974,10 @@ async fn caller_to_me_json(
         })
     });
     let principal_val = if let Some(ref team) = caller.team {
-        serde_json::to_value(team).unwrap_or(Value::Null)
+        // The pages name the hosting account by `username`; `login` says who the member is.
+        let mut val = serde_json::to_value(team).unwrap_or(Value::Null);
+        val["username"] = json!(caller.username());
+        val
     } else if caller.is_reseller() {
         let mut val = serde_json::to_value(&caller.principal).unwrap_or(Value::Null);
         if let Some(obj) = val.as_object_mut() {
@@ -1057,6 +1048,16 @@ async fn caller_to_me_json(
                 .is_some_and(crate::web_stats::reports_available)
             {
                 pages.insert("web-statistics");
+            }
+            if let Some(team) = &caller.team {
+                pages.extend(
+                    xpanel_core::catalog::Catalog::embedded()
+                        .xpanel_pages()
+                        .filter_map(|(section, page)| {
+                            (!xpanel_core::authz::team_page_allowed(&team.roles, section, page))
+                                .then_some(page)
+                        }),
+                );
             }
             obj.insert("disabledPages".to_owned(), json!(pages));
             state.hub.record_feature_read(aid, disabled.as_deref());
@@ -1295,8 +1296,6 @@ async fn load_public_branding(state: &AppState) -> Value {
             "productName": "",
             "footerText": "",
             "hidePoweredBy": false,
-            "primaryColor": "",
-            "accentColor": "",
             "supportUrl": "",
             "supportEmail": "",
             "defaultTheme": "light",
@@ -1319,8 +1318,6 @@ async fn load_public_branding(state: &AppState) -> Value {
         "productName": obj.and_then(|o| o.get("productName")).and_then(Value::as_str).unwrap_or(""),
         "footerText": obj.and_then(|o| o.get("footerText")).and_then(Value::as_str).unwrap_or(""),
         "hidePoweredBy": obj.and_then(|o| o.get("hidePoweredBy")).and_then(Value::as_bool).unwrap_or(false),
-        "primaryColor": obj.and_then(|o| o.get("primaryColor")).and_then(Value::as_str).unwrap_or(""),
-        "accentColor": obj.and_then(|o| o.get("accentColor")).and_then(Value::as_str).unwrap_or(""),
         "supportUrl": obj.and_then(|o| o.get("supportUrl")).and_then(Value::as_str).unwrap_or(""),
         "supportEmail": obj.and_then(|o| o.get("supportEmail")).and_then(Value::as_str).unwrap_or(""),
         "defaultTheme": obj.and_then(|o| o.get("defaultTheme")).and_then(Value::as_str).unwrap_or("light"),
@@ -1343,7 +1340,6 @@ pub async fn handle_auth_op(
         "team-password" => handle_team_password_set(state, headers, &body).await,
         "logout" => handle_auth_logout(state, headers).await,
         "me" => handle_auth_me(state, headers).await,
-        "change-password" | "password" => handle_change_password(state, headers, &body).await,
         "2fa-setup" | "mfa-setup" => handle_2fa_setup(state, headers, &body).await,
         "2fa-enable" | "mfa-enable" => handle_2fa_enable(state, headers, &body).await,
         "2fa-verify" | "mfa-verify" => handle_2fa_verify(state, headers, &body, false).await,
@@ -1532,9 +1528,19 @@ async fn handle_auth_login(
         }
 
         let db = state.require_db()?;
-        let mailbox_username = crate::session::mailbox_principal_username(&mailbox);
-        let principal =
-            find_or_provision_mailbox_principal(&db, &mailbox_username, &acct.id).await?;
+        let principal = tokio::task::spawn_blocking({
+            let (db, account_id) = (db.clone(), acct.id.clone());
+            let username = crate::session::mailbox_principal_username(&mailbox);
+            move || mailbox_principal(&db, &username, DUMMY_PASSWORD_HASH, &account_id)
+        })
+        .await
+        .map_err(|_| {
+            ApiError::unchanged(
+                ErrorCode::ServiceUnavailable,
+                "mailbox principal provision failed",
+            )
+        })?
+        .map_err(ApiError::from_xpanel)?;
         let mfa_verified = verify_mailbox_second_factor(
             state,
             &db,
@@ -1960,44 +1966,6 @@ async fn verify_mailbox_second_factor(
     ))
 }
 
-async fn find_or_provision_mailbox_principal(
-    db: &xpanel_db::client::Db,
-    mailbox_username: &str,
-    account_id: &str,
-) -> Result<PrincipalRecord, ApiError> {
-    let db_c = db.clone();
-    let uname = mailbox_username.to_owned();
-    let aid = account_id.to_owned();
-    let existing = tokio::task::spawn_blocking(move || find_principal_by_username(&db_c, &uname))
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
-        .map_err(ApiError::from_xpanel)?;
-    if let Some(p) = existing {
-        return Ok(p);
-    }
-    let db_c2 = db.clone();
-    let uname2 = mailbox_username.to_owned();
-    tokio::task::spawn_blocking(move || {
-        xpanel_db::repos::principals::create_user_principal(
-            &db_c2,
-            None,
-            &uname2,
-            DUMMY_PASSWORD_HASH,
-            &aid,
-            Some(false),
-            false,
-        )
-    })
-    .await
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "mailbox principal provision failed",
-        )
-    })?
-    .map_err(ApiError::from_xpanel)
-}
-
 async fn handle_team_login(
     state: &AppState,
     headers: &HeaderMap,
@@ -2347,16 +2315,20 @@ async fn handle_auth_me(state: &AppState, headers: &HeaderMap) -> Result<Respons
     Ok(resp)
 }
 
-async fn handle_change_password(
+/// Changes the caller's own password and ends its sessions and API tokens. A page proves itself with its
+/// session and the current password; root on this server's own command line is proved by the kernel.
+pub(crate) async fn handle_change_password(
     state: &AppState,
     headers: &HeaderMap,
-    body: &Option<Value>,
+    meta: Option<&crate::session::RequestMeta>,
+    body: Map<String, Value>,
 ) -> Result<Response, ApiError> {
     let caller = state
-        .authenticate_allow_unverified(
+        .authenticate_allow_unverified_with_meta(
             headers,
             &axum::http::Method::POST,
             "/api/auth/change-password",
+            meta,
         )
         .await?;
     if caller.impersonator.is_some() || caller.team.is_some() || caller.api_token_id.is_some() {
@@ -2365,15 +2337,18 @@ async fn handle_change_password(
             "interactive principal session required",
         ));
     }
-    let sid = caller
-        .session_id
-        .clone()
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "interactive session required"))?;
-    let obj = require_obj(body)?;
-    let current = req_str(obj, "currentPassword")?;
-    let next = req_str(obj, "newPassword")?;
+    let next = req_str(&body, "newPassword")?;
+    // The session and the current password, or neither for root's own shell.
+    let proof = if caller.cli_peer && caller.in_person() && caller.is_root() {
+        None
+    } else {
+        let sid = caller.session_id.clone().ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Forbidden, "interactive session required")
+        })?;
+        Some((sid, req_str(&body, "currentPassword")?))
+    };
     is_password_allowed(next)?;
-    if current == next {
+    if proof.as_ref().is_some_and(|(_, current)| *current == next) {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
             "newPassword must differ from currentPassword",
@@ -2391,25 +2366,40 @@ async fn handle_change_password(
     .map_err(ApiError::from_xpanel)?
     .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "principal not found"))?;
 
-    if !verify_password_argon2id(current, &rec.password_hash).await? {
+    if let Some((_, current)) = &proof {
+        if !verify_password_argon2id(current, &rec.password_hash).await? {
+            return Err(ApiError::unchanged(
+                ErrorCode::Unauthenticated,
+                "currentPassword is incorrect",
+            ));
+        }
+    } else if verify_password_argon2id(next, &rec.password_hash).await? {
+        // The password the installer wrote to a file is not root's own.
         return Err(ApiError::unchanged(
-            ErrorCode::Unauthenticated,
-            "currentPassword is incorrect",
+            ErrorCode::Validation,
+            "newPassword must differ from currentPassword",
         ));
     }
     let replacement = hash_password_argon2id(next).await?;
     let ok = tokio::task::spawn_blocking({
         let db = db.clone();
-        let input = PasswordChangeForSessionInput {
-            principal_id: rec.id.clone(),
-            session_id: sid,
-            expected_password_hash: rec.password_hash,
-            new_password_hash: replacement,
-            expected_totp_enabled: rec.totp_enabled,
-            expected_sealed_secret: rec.totp_secret_enc,
-            expected_force_password_change: rec.force_password_change,
-        };
-        move || change_password_for_session(&db, &input)
+        let sid = proof.map(|(sid, _)| sid);
+        move || {
+            let Some(session_id) = sid else {
+                return set_password_hash(&db, &rec.id, &replacement, false, false, None)
+                    .map(|()| true);
+            };
+            let input = PasswordChangeForSessionInput {
+                principal_id: rec.id,
+                session_id,
+                expected_password_hash: rec.password_hash,
+                new_password_hash: replacement,
+                expected_totp_enabled: rec.totp_enabled,
+                expected_sealed_secret: rec.totp_secret_enc,
+                expected_force_password_change: rec.force_password_change,
+            };
+            change_password_for_session(&db, &input)
+        }
     })
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password change failed"))?

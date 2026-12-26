@@ -12,12 +12,12 @@ Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
+It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing; this release refuses the conversion itself ([CONVERT.md](CONVERT.md)).
 
 `xpanel-install.sh` stops at the first problem. It:
 
 1. refuses unless it runs as root on x86_64 with a supported system;
-2. resolves the release once (the newest, or `--version=X.Y.Z`) and downloads it over HTTPS from that release's own address into `/root/xpanel-release/X.Y.Z`;
+2. resolves the release once (the newest, or `--version=X.Y.Z`) and downloads it over HTTPS from that release's own address into `/root/xpanel-release/X.Y.Z`. The script of an older release does the same: it installs the newest release, not its own, unless you give `--version=X.Y.Z`;
 3. checks the archive's SHA-256 against the signed publisher manifest and the manifest's Ed25519 signature against the publisher keys pinned in the script, before it extracts or runs anything;
 4. without options, starts that release's setup page; with options, runs its `scripts/install.sh` with `--new-install`, the verified release inputs of [step 3](#3-prepare-the-release-inputs) and your options. The installer verifies the release again before it changes the host.
 
@@ -60,7 +60,7 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel keeps its panel: install xPanel on another one and transfer the accounts from xWHM → Transfers. Converting a server in place is planned only in this release ([CONVERT.md](CONVERT.md)). |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. AlmaLinux 8 and Rocky Linux 8 start with cgroup v1: see [Enterprise Linux 8](#enterprise-linux-8). |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
-| `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. Account creation refuses until user quota is enforced. Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
+| `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. An account is created on a filesystem without user quota too, but its disk limit is then not in force: the answer of the change, the account list and **Site health** in xWHM say so until quotas are on (step 4 of [First start](#6-first-start)). Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
 | Kernel | The installer makes sure every bootable kernel carries the quota format modules. On Ubuntu 22.04 and 24.04 it adds `linux-modules-extra` when needed. Ubuntu 26.04 and Debian ship these modules with every kernel. |
 | SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. Version 8 with `--with-dns` gets a fourth, for the zones and DNSSEC keys of PowerDNS. |
 | Package updates | Many new servers run their own package update right after their first start. The installer waits up to 10 minutes for it and says what it waits for, then ends with the reason; run it again once the update ended. |
@@ -97,16 +97,34 @@ AlmaLinux 8 and Rocky Linux 8 get security fixes until 2029-05-31. Prefer versio
 - With mail, `gcc-toolset-14` is installed beside the system compiler (225 MB): the mail search index needs a newer one.
 - The installer adds `Include /etc/ssh/sshd_config.d/*.conf` to the top of `/etc/ssh/sshd_config`, which does not read that
   folder by itself, and keeps the earlier file beside it.
+- An FTP login limited to a folder follows links: if the folder is a link, the login opens what it points to. On the other
+  systems it follows none ([OPERATIONS.md](OPERATIONS.md)).
 - **Isolation is weaker than on 9 and 10.** The kernel has no Landlock and systemd 239 no `SocketBindDeny=`, so a program
   of an account can listen on a free TCP port above 1023. The firewall still decides what the outside reaches. systemd
   239 also ignores `ProtectProc=`, so a program of an account can see the process list of the server. A terminal, a build
   or an import, which runs in a short-lived unit, also goes without `LockPersonality=` and `RestrictSUIDSGID=`;
   `NoNewPrivileges=` holds there. Separate users,
   private homes, resource limits and disk quotas hold as on the other systems.
+- **A background program ends with its SSH login while login isolation hides other users and their processes** (*Account
+  isolation* in xWHM, off on a new server). The kernel needs a separate process space for each login there, so a program
+  left running with `nohup` or in `screen` stops at logout. Scheduled tasks, running applications and the panel's
+  terminal go on. With the switch off, such a program goes on as on the other systems.
 - The proxy in front of Web Disk and of an account's application stays running after its first use: the one of systemd 239
   has no limit on idle time.
 - `/proc/pressure` does not exist, so the pressure figures say they are unavailable, and so does the list of systemd timers.
 - The system's Python is 3.6. An account's Python application can use 3.9, 3.11 or 3.12 from the software center.
+
+### Ubuntu 26.04: `sudo` while login isolation is on
+
+`sudo` on Ubuntu 26.04 is `sudo-rs`. While at least one login isolation switch is on (*Account isolation* in xWHM, all off on a
+new server), it does not know some settings of the rule file `/etc/sudoers.d/xpanel-shell-jail`. For an administrator:
+
+- Every `sudo` prints a three-line warning on standard error. The command, its output and its exit status are right. A
+  script that reads both outputs as one value (`$(sudo … 2>&1)`) reads the warning too.
+- `visudo -c` says `invalid sudoers file` and ends with status 1, although the rules work. `visudo.ws -c`, which belongs to the
+  original `sudo.ws` that the rule is written for, ends with status 0.
+
+An account's login shows no warning. Both effects end when the login isolation switches are off: the rule file is removed then.
 
 ### PHP versions
 
@@ -124,6 +142,9 @@ The versions a server can install are the ones its PHP package source builds, re
   range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
 - An account chooses among the versions with PHP-FPM installed on its server
   (`GET /api/domains`, `phpVersions`); a request that puts a site on another version is refused.
+- `php` in a scheduled task or a shell is the server's default version. On Enterprise Linux, whose packages install only
+  `php83` and the like, xPanel writes it as `/usr/local/bin/php`; a program already there stays as it is. Name a version
+  (`php8.3` on Debian and Ubuntu, `php83` on Enterprise Linux) where a task needs one.
 - Each version is listed with its upstream state from php.net: active support, security fixes only, or end of life,
   with the date security fixes end. A version past its end of life stays listed and installable, because a moved
   site may need it; the mark is the warning.
@@ -136,7 +157,7 @@ The versions a server can install are the ones its PHP package source builds, re
 - On Ubuntu 26.04 the default `--php` is 8.5, its only version. The installer refuses any other version there
   ("PHP 8.3 is not built for this system: it has only its own PHP 8.5").
 
-The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
+The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. Redis is installed as the program each account runs its own cache from; the server-wide Redis service of a new installation is off until the administrator starts it under Databases, and one the server had before stays as it was. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
 
 ## 2. Plan DNS and the firewall
 
@@ -268,8 +289,13 @@ If the run stops, correct the cause it names and run the same command again. The
      --acme-email=hostmaster@example.com --accept-acme-terms
    ```
 
-2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request.
-3. Complete the first-run setup (host name, nameservers and contact address) in xWHM under **Server > Setup & settings**, or with `xwhmapi server setup` (`hostname=`, `nameservers:=[...]`, `adminEmail=` and the web server fields that `xwhmapi server settings` shows). Saving them also makes the server's default-route IPv4 its primary shared address when the IP pool has none; accounts take that address. Creating, importing or moving in an account is refused until these settings are saved, and an account without an address of its own until a shared IPv4 exists. Behind NAT the default-route address is the private one: set the public address under **IP Addresses** before hosting sites.
+2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request. Without a browser, set the new password as root in the server's shell, which needs neither a session nor the saved password:
+
+   ```sh
+   read -rs -p "New root password: " p; printf %s "$p" | xwhmapi root set-password password=@-; unset p
+   ```
+
+3. Complete the first-run setup (host name, nameservers and contact address) in xWHM under **Server configuration > Set up this server**, or with `xwhmapi server setup` (`hostname=`, `nameservers:=[...]`, `adminEmail=` and the web server fields that `xwhmapi server settings` shows). Saving them also makes the server's default-route IPv4 its primary shared address when the IP pool has none; accounts take that address. Creating, importing or moving in an account is refused until these settings are saved, and an account without an address of its own until a shared IPv4 exists. Behind NAT the default-route address is the private one: set the public address under **IP Addresses** before hosting sites.
 4. If quota was reported as pending, enable it (on XFS, add the `uquota` mount option first and reboot), then run:
 
    ```sh

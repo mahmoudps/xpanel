@@ -71,7 +71,7 @@ pub async fn summary(state: &AgentAppState) -> Value {
         exec.read_file("/proc/uptime"),
         read_host_services(exec),
         state.db.latest_active_generation(),
-        state.reconciler.check_drift(),
+        state.reconciler.settled_drift(),
         state
             .db
             .list_durable_jobs(None, Some("failed"), FAILED_JOBS),
@@ -157,6 +157,7 @@ mod tests {
             generation_id: Some(7),
             managed_files: 3,
             items: vec![item("missing"), item("content_mismatch"), item("missing")],
+            not_applied: None,
         };
         assert_eq!(
             drift_summary(&drift),

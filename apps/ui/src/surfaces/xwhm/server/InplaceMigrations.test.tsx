@@ -136,12 +136,12 @@ describe('In-place migrations', () => {
     expect(running).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Verify again/)
   })
 
-  it('asks once before the cleanup: the run, what is deleted and that no rollback follows', () => {
+  it('asks once before the cleanup: the old panel, what is deleted and that no rollback follows', () => {
     const html = render(<InplaceConfirm locale="en" kind="cleanup" run={run} onOpenChange={noop} onConfirm={async () => {}} />)
     expect(html).toContain('role="dialog"')
     expect(html).toContain('Clean up the old panel')
     expect(html).toContain('ds-btn--danger')
-    expect(html).toContain(run.id)
+    expect(html).toContain('cPanel &amp; WHM 11.124.0.31</bdi>')
     expect(html).toContain('cPanel &amp; WHM and its quarantine are deleted for good')
     expect(html).toContain('can no longer be rolled back')
     const arabic = render(<InplaceConfirm locale="ar" kind="cleanup" run={run} onOpenChange={noop} onConfirm={async () => {}} />)

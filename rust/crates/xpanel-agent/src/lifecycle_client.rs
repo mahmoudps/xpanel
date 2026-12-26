@@ -14,18 +14,16 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 use uuid::Uuid;
-use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage};
+use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage, msgid};
 use xpanel_db::NewAuditEntry;
 use xpanel_state::update_policy::version;
 
-use crate::backups::BackupRunController;
 use crate::crypto_util::{base64_decode, constant_time_eq, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::peer_auth::assert_root_owned_agent_file;
 use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_millis_utc, now_iso_utc};
-use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
-use crate::{DEFAULT_LIFECYCLE_OPERATOR_SOCK, DEFAULT_LIFECYCLE_UPGRADE_SOCK};
+use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 pub const DEFAULT_LIFECYCLE_PUB_PATH: &str = "/etc/xpanel/lifecycle-launcher.pub";
 /// Where `xpanel-lifecycle` takes an upgrade target from, and the only place it looks.
@@ -104,10 +102,8 @@ pub struct LifecycleClient {
     pub operator_sock: PathBuf,
     pub launcher_pub_path: PathBuf,
     pub releases_dir: PathBuf,
-    pub state_store: Arc<FileDesiredStateStore>,
     pub db: Arc<dyn AgentDbPort>,
     pub executor: Arc<LinuxHostExecutor>,
-    pub backups: Arc<BackupRunController>,
     pub current_version: String,
     pub runtime_dir: PathBuf,
 }
@@ -123,16 +119,13 @@ impl std::fmt::Debug for LifecycleClient {
 }
 
 impl LifecycleClient {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         upgrade_sock: PathBuf,
         operator_sock: PathBuf,
         launcher_pub_path: PathBuf,
         releases_dir: PathBuf,
-        state_store: Arc<FileDesiredStateStore>,
         db: Arc<dyn AgentDbPort>,
         executor: Arc<LinuxHostExecutor>,
-        backups: Arc<BackupRunController>,
     ) -> Self {
         let current_version = xpanel_os::panel_release::version();
         Self {
@@ -140,51 +133,11 @@ impl LifecycleClient {
             operator_sock,
             launcher_pub_path,
             releases_dir,
-            state_store,
             db,
             executor,
-            backups,
             current_version,
             runtime_dir: PathBuf::from("/run/xpanel"),
         }
-    }
-
-    pub fn from_env(
-        state_store: Arc<FileDesiredStateStore>,
-        db: Arc<dyn AgentDbPort>,
-        executor: Arc<LinuxHostExecutor>,
-        backups: Arc<BackupRunController>,
-    ) -> Self {
-        let upgrade_sock = std::env::var("XPANEL_LIFECYCLE_UPGRADE_SOCK")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_LIFECYCLE_UPGRADE_SOCK));
-        let operator_sock = std::env::var("XPANEL_LIFECYCLE_OPERATOR_SOCK")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_LIFECYCLE_OPERATOR_SOCK));
-        let launcher_pub_path = std::env::var("XPANEL_LIFECYCLE_PUB_PATH")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_LIFECYCLE_PUB_PATH));
-        let releases_dir = std::env::var("XPANEL_RELEASES_DIR")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_RELEASES_DIR));
-        Self::new(
-            upgrade_sock,
-            operator_sock,
-            launcher_pub_path,
-            releases_dir,
-            state_store,
-            db,
-            executor,
-            backups,
-        )
     }
 
     /// True only when an active lifecycle cutover fence marker exists.
@@ -211,7 +164,8 @@ impl LifecycleClient {
 
     pub async fn observe_upgrade(&self) -> Result<serde_json::Value> {
         let observed_at = now_iso_millis_utc();
-        let revision = self.current_revision_tag()?;
+        // A change of the accounts' settings leaves an opened page right: the release decides.
+        let revision = &self.current_version;
         let schema_version = self
             .db
             .current_schema_version()
@@ -220,7 +174,7 @@ impl LifecycleClient {
         let free_path = Path::new("/var/lib/xpanel");
         let free_bytes =
             read_fs_free_bytes(free_path).or_else(|| read_fs_free_bytes(Path::new("/")));
-        let active_transfers = self.count_active_transfers().await;
+        let active_transfers = self.active_transfers().await?.len();
         let lock = read_lock_state();
         let maintenance =
             read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
@@ -272,7 +226,7 @@ impl LifecycleClient {
 
     pub async fn upgrade_status(&self) -> Result<serde_json::Value> {
         let observed_at = now_iso_millis_utc();
-        let revision = self.current_revision_tag()?;
+        let revision = &self.current_version;
         let lock = read_lock_state();
         let maintenance =
             read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
@@ -330,13 +284,13 @@ impl LifecycleClient {
         validate_semver(target_version)?;
 
         let observed_at = now_iso_millis_utc();
-        let revision = self.current_revision_tag()?;
+        let revision = &self.current_version;
         let mut reasons: Vec<serde_json::Value> = Vec::new();
         let mut checks: Vec<serde_json::Value> = Vec::new();
 
         // 1. Expected revision match
         let rev_ok = match expected_revision {
-            Some(exp) if !exp.trim().is_empty() => exp.trim() == revision,
+            Some(exp) if !exp.trim().is_empty() => exp.trim() == revision.as_str(),
             _ => true,
         };
         checks.push(serde_json::json!({
@@ -348,7 +302,29 @@ impl LifecycleClient {
         if !rev_ok {
             reasons.push(serde_json::json!({
                 "code": "CONFLICT",
-                "message": "Panel revision changed since preflight was requested",
+                "message": msgid("the panel changed since this page was opened; reload it and check again"),
+            }));
+        }
+
+        let newer = version(target_version) > version(&self.current_version);
+        checks.push(serde_json::json!({
+            "id": "newer_release",
+            "ok": newer,
+            "current": self.current_version,
+        }));
+        if !newer {
+            reasons.push(serde_json::json!({
+                "code": "PRECONDITION_FAILED",
+                "message": "An update leads only to a newer release; xpanel-ctl rollback-release goes back to an older one",
+            }));
+        }
+
+        let staged = self.staged_releases().iter().any(|v| v == target_version);
+        checks.push(serde_json::json!({ "id": "release_staged", "ok": staged }));
+        if newer && !staged {
+            reasons.push(serde_json::json!({
+                "code": "PRECONDITION_FAILED",
+                "message": msgid("this release is not on the server; extract its signed archive with xpanel-ctl release extract first"),
             }));
         }
 
@@ -368,7 +344,7 @@ impl LifecycleClient {
         if !lock_ok {
             reasons.push(serde_json::json!({
                 "code": "CONFLICT",
-                "message": "Another lifecycle operation or worker retirement is in progress",
+                "message": msgid("another upgrade or package task is running; check again when it has ended"),
             }));
         }
 
@@ -376,32 +352,38 @@ impl LifecycleClient {
         let free_bytes = read_fs_free_bytes(Path::new("/var/lib/xpanel"))
             .or_else(|| read_fs_free_bytes(Path::new("/")))
             .unwrap_or(0);
-        let disk_ok = free_bytes >= MIN_UPGRADE_FREE_BYTES;
+        // The update keeps a copy of the control database until the next one.
+        let required_bytes = ["", "-wal"]
+            .iter()
+            .filter_map(|end| {
+                std::fs::metadata(format!("{}{end}", crate::DEFAULT_CONTROL_DB_PATH)).ok()
+            })
+            .fold(MIN_UPGRADE_FREE_BYTES, |sum, meta| sum + meta.len());
+        let disk_ok = free_bytes >= required_bytes;
         checks.push(serde_json::json!({
             "id": "disk_space",
             "ok": disk_ok,
             "freeBytes": free_bytes,
-            "requiredBytes": MIN_UPGRADE_FREE_BYTES,
+            "requiredBytes": required_bytes,
         }));
         if !disk_ok {
             reasons.push(serde_json::json!({
                 "code": "PRECONDITION_FAILED",
-                "message": "Insufficient free disk space for staged upgrade",
+                "message": msgid("there is not enough free disk space for the upgrade"),
             }));
         }
 
-        // 4. Active backup/restore transfers
-        let active_transfers = self.count_active_transfers().await;
-        let transfers_ok = active_transfers == 0;
+        // 4. Backups, restores and other jobs a restart cuts
+        let active_transfers = self.active_transfers().await?;
         checks.push(serde_json::json!({
             "id": "active_transfers",
-            "ok": transfers_ok,
-            "activeTransfers": active_transfers,
+            "ok": active_transfers.is_empty(),
+            "activeTransfers": active_transfers.len(),
         }));
-        if !transfers_ok {
+        if let Some(job) = active_transfers.first() {
             reasons.push(serde_json::json!({
                 "code": "CONFLICT",
-                "message": "Active backup or restore transfers must finish before upgrading",
+                "message": format!("wait for this job to end, or stop it, before you upgrade: {job}"),
             }));
         }
 
@@ -419,7 +401,7 @@ impl LifecycleClient {
         if !trust_ok {
             reasons.push(serde_json::json!({
                 "code": "PRECONDITION_FAILED",
-                "message": "Lifecycle launcher verification key is not provisioned",
+                "message": msgid("the key that checks a release is missing on this server"),
             }));
         }
 
@@ -431,7 +413,7 @@ impl LifecycleClient {
                 if resp.binding.is_some() {
                     reasons.push(serde_json::json!({
                         "code": "CONFLICT",
-                        "message": "Lifecycle worker already holds an active upgrade binding",
+                        "message": msgid("the service that installs a release already works on another upgrade"),
                     }));
                     false
                 } else {
@@ -917,22 +899,14 @@ impl LifecycleClient {
         }
     }
 
-    async fn count_active_transfers(&self) -> usize {
-        self.backups
-            .view()
-            .await
-            .ok()
-            .and_then(|v| {
-                v.get("activeRuns")
-                    .and_then(|a| a.as_array())
-                    .map(|a| a.len())
-            })
-            .unwrap_or(0)
-    }
-
-    fn current_revision_tag(&self) -> Result<String> {
-        let rev = self.state_store.get_revision()?;
-        Ok(format!("{}:{rev}", self.current_version))
+    /// What the running jobs that an upgrade would cut are called.
+    async fn active_transfers(&self) -> Result<Vec<String>> {
+        Ok(crate::job_progress::running(self.db.as_ref())
+            .await?
+            .into_iter()
+            .filter(|job| xpanel_db::repos::jobs::is_cut_by_a_restart(&job.kind))
+            .map(|job| job.summary.unwrap_or(job.kind))
+            .collect())
     }
 
     /// The publisher key an upgrade is checked against, and where it lies.
@@ -1231,7 +1205,7 @@ async fn read_bounded_ipc_line<R: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_IPC_LINE_BYTES, read_bounded_ipc_line, staged_releases};
+    use super::*;
 
     #[test]
     fn staged_releases_are_the_newer_extracted_ones_newest_first() {
@@ -1245,6 +1219,71 @@ mod tests {
         std::fs::create_dir(dir.join("0.4.0")).unwrap();
         assert_eq!(staged_releases(&dir, "0.1.9"), ["0.2.0", "0.1.10"]);
         assert!(staged_releases(&dir, "unknown").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_waits_for_a_running_backup_and_names_it() {
+        use crate::job_progress::{JobSpec, TrackedJobs};
+        let root = crate::test_dir::TestDir::new("xpanel-upgrade-check");
+        let db: Arc<dyn AgentDbPort> = Arc::new(crate::db_adapter::SqliteAgentDb::from_db(
+            xpanel_db::Db::open_test().unwrap(),
+            None,
+        ));
+        let client = LifecycleClient::new(
+            root.join("upgrade.sock"),
+            root.join("operator.sock"),
+            root.join("pub"),
+            root.join("releases"),
+            db.clone(),
+            Arc::new(LinuxHostExecutor::default()),
+        );
+        let transfers = async || {
+            let view = client.preflight("9.9.9", None).await.unwrap();
+            let check = view["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == "active_transfers")
+                .unwrap()
+                .clone();
+            (check, view["start"]["reasons"].to_string())
+        };
+        assert_eq!(transfers().await.0["ok"], true);
+        let absent = "this release is not on the server";
+        assert!(transfers().await.1.contains(absent));
+        let release = root.join("releases/9.9.9");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::write(release.join("release-manifest.json"), "{}").unwrap();
+        assert!(!transfers().await.1.contains(absent));
+        // The release decides whether an opened page is old, not a change of an account.
+        let shown = client.observe_upgrade().await.unwrap()["revision"].clone();
+        for (page, fits) in [(shown.as_str().unwrap(), true), ("0.0.1", false)] {
+            let view = client.preflight("9.9.9", Some(page)).await.unwrap();
+            let of = |c: &&serde_json::Value| c["id"] == "expected_revision";
+            let check = view["checks"].as_array().unwrap().iter().find(of);
+            assert_eq!(check.unwrap()["ok"], fits, "{page}");
+        }
+        for kind in ["system.packages.release", "backup.run"] {
+            let spec = JobSpec {
+                kind,
+                account_id: None,
+                actor: "root".to_owned(),
+                summary: "Back up 360 accounts".to_owned(),
+                steps: &["archive"],
+                cancellable: true,
+            };
+            TrackedJobs::new(db.clone())
+                .start(spec, std::future::pending())
+                .await
+                .unwrap();
+            let (check, reasons) = transfers().await;
+            let cut = kind == "backup.run";
+            assert_eq!(
+                (&check["ok"], &check["activeTransfers"]),
+                (&(!cut).into(), &u8::from(cut).into())
+            );
+            assert_eq!(reasons.contains("Back up 360 accounts"), cut, "{reasons}");
+        }
     }
 
     #[tokio::test]

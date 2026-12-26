@@ -1112,6 +1112,7 @@ mod tests {
             generation_id: Some(4),
             managed_files: 0,
             items: vec![],
+            not_applied: None,
         };
         let d = diagnose_drift(Some(&report));
         assert_eq!(

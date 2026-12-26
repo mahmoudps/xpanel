@@ -322,7 +322,10 @@
     "itemDeleted": "Item deleted",
     "campaignDeletedCannotUndone": "The campaign is deleted.",
     "templateDeletedCannotUndone": "The template is deleted.",
-    "flowStopsDeletedCannotUndone": "The flow stops and is deleted."
+    "flowStopsDeletedCannotUndone": "The flow stops and is deleted.",
+    "deleteCampaign": "Delete campaign",
+    "deleteTemplate": "Delete template",
+    "deleteFlow": "Delete flow"
   },
   "deliveryReports": {
     "traceFailed": "Trace failed",
@@ -461,7 +464,15 @@
     "memberRemoved": "Member removed",
     "revokeInboundToken": "Revoke inbound token",
     "serverStopsAcceptingDnsChanges": "This server stops accepting DNS changes from this peer. The token cannot be brought back, but you can issue a new one.",
-    "inboundTokenRevoked": "Inbound token revoked"
+    "inboundTokenRevoked": "Inbound token revoked",
+    "syncResult": "Result",
+    "syncDetails": "Details",
+    "memberSynced": "Synchronized",
+    "memberSkipped": "Not included",
+    "memberFailed": "Failed",
+    "memberIncomplete": "Some zones left out",
+    "zonesWrittenRemovedUnchanged": "Written: {written} · Removed: {removed} · Unchanged: {unchanged}",
+    "signedZonesNotSent": "Signed zones are not sent: {zones}"
   },
   "bulk": {
     "chosenOfAll": "{chosen} of {all} chosen",
@@ -811,12 +822,12 @@
     "coveredNamesSans": "Covered names (SANs)",
     "assignedDomains": "Assigned domains",
     "removeStoredCertificate": "Remove stored certificate",
-    "certificateKeyDeletedBrowsersStop": "The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.",
     "mailServiceCertificateInstalled": "Mail service certificate installed",
     "installFailed": "Install failed",
     "useMail": "Use for mail",
     "serverSslStorage": "Server SSL storage",
-    "keysSigningRequestsCertificatesServer": "Keys, signing requests and certificates of the server itself."
+    "keysSigningRequestsCertificatesServer": "Keys, signing requests and certificates of the server itself.",
+    "certificateRemovedFilesStay": "The HTTPS sites that use this certificate lose it, and browsers warn their visitors. Its files stay on the server and it is not revoked: if its key leaked, revoke it at the issuer."
   },
   "dnsZones": {
     "dnsToolsUnavailable": "DNS tools unavailable",
@@ -975,7 +986,7 @@
     "noSentMessagesGroupedDomain": "No sent messages were grouped by domain in this window.",
     "reportAlerts": "Report alerts",
     "mailReportThresholdAlerts": "Mail report threshold alerts",
-    "currentHourlyLimitDomainhourlylimit": "Current hourly limit: {domainHourlyLimit}",
+    "thresholdsOnlyMark": "The report marks a domain that passes these values. Its mail is still sent.",
     "domainHourlySendThreshold": "Domain hourly send threshold",
     "deferFailAlertPercentage": "Defer/fail alert percentage",
     "minimumMessagesBeforeAlert": "Minimum messages before alert"

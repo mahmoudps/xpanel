@@ -42,11 +42,11 @@ export interface AccountReport {
  * is in no list is shown under `other` with its own words: nothing is left out for being unknown.
  */
 const WORK: readonly { readonly id: string; readonly page?: string; readonly codes: readonly string[] }[] = [
-  { id: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-events-off'] },
+  { id: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-characters', 'database-events-off'] },
   { id: 'databaseUsers', page: 'mariadb', codes: ['grant-dropped', 'grant-unparsed', 'grant-not-carried', 'grants-not-in-backup'] },
-  { id: 'files', page: 'file-manager', codes: ['duplicate-entry', 'symlink-escape', 'special-file', 'link-ignored'] },
+  { id: 'files', page: 'file-manager', codes: ['duplicate-entry', 'symlink-escape', 'special-file', 'link-ignored', 'files-not-in-backup'] },
   { id: 'mailboxes', page: 'email-accounts', codes: ['maildir-orphan', 'mail-quota-unknown', 'mailbox-suspended'] },
-  { id: 'domains', page: 'domains', codes: ['domain-skipped', 'domain-without-site', 'pointer-not-imported', 'docroot-outside-home', 'wildcard-docroot', 'userdata-missing', 'userdata-unreadable', 'subscription-skipped', 'primary-domain-chosen', 'web-config-not-carried', 'application-not-carried'] },
+  { id: 'domains', page: 'domains', codes: ['domain-overlap', 'domain-skipped', 'domain-without-site', 'pointer-not-imported', 'docroot-outside-home', 'wildcard-docroot', 'wildcard-php-version', 'userdata-missing', 'userdata-unreadable', 'subscription-skipped', 'primary-domain-chosen', 'web-config-not-carried', 'application-not-carried'] },
   { id: 'passwords', codes: ['password-not-kept', 'protected-directory-users'] },
   { id: 'cron', page: 'cron', codes: ['cron-paused', 'cron-off-at-source', 'cron-source-program', 'cron-line-skipped', 'cron-variable-skipped', 'cron-mailto-not-carried', 'cron-notify-not-imported', 'scheduled-task-not-imported'] },
   { id: 'php', page: 'php', codes: ['php-version-unknown', 'php-version-installable', 'php-version-not-built', 'php-versions-unread', 'php-selector-unsure', 'php-selector-options', 'php-settings-not-carried', 'php-settings-above-site', 'php-setting-not-carried', 'php-setting-limited', 'php-uploads-limited', 'htaccess-php-unread', 'php-short-tags', 'php-encoded'] },
@@ -54,8 +54,8 @@ const WORK: readonly { readonly id: string; readonly page?: string; readonly cod
   { id: 'defaultAddress', page: 'forwarders', codes: ['default-address-skipped'] },
   { id: 'forwarders', page: 'forwarders', codes: ['forwarder-skipped', 'forwarder-unsafe', 'forwarder-truncated', 'forwarder-keeps-copy', 'mail-routing-not-imported'] },
   { id: 'filters', page: 'email-filters', codes: ['filters-not-imported', 'filter-not-imported', 'spam-not-carried'] },
-  { id: 'lists', page: 'mailing-lists', codes: ['mailing-list-not-imported'] },
-  { id: 'autoresponders', page: 'email-accounts', codes: ['autoresponder-not-imported', 'autoresponder-end-not-kept'] },
+  { id: 'lists', page: 'mailing-lists', codes: ['mailing-list-not-imported', 'mailing-list-skipped'] },
+  { id: 'autoresponders', page: 'email-accounts', codes: ['autoresponder-not-imported', 'autoresponder-end-not-kept', 'autoresponder-copy-not-kept'] },
   { id: 'webmail', codes: ['webmail-contacts-not-imported', 'webmail-identity-not-imported', 'webmail-identity-other-address', 'webmail-settings-not-carried'] },
   { id: 'ftp', page: 'ftp', codes: ['ftp-account-skipped'] },
   { id: 'certificates', page: 'ssl', codes: ['ssl-cert-expired', 'ssl-cert-foreign', 'ssl-cert-unbound', 'ssl-cert-unreadable', 'ssl-cert-unusable', 'ssl-key-missing', 'ssl-key-unreadable', 'certificate-key-missing', 'certificate-not-installed'] },
@@ -73,7 +73,7 @@ const SETTLED: ReadonlySet<string> = new Set([
   'bandwidth-not-seeded', 'cagefs-internal', 'certificate-renews', 'cpanel-internal', 'credentials-file-skipped', 'cron-mailto',
   'database-collations', 'database-definers', 'database-renamed', 'database-user-renamed', 'feature-not-carried', 'feature-plan',
   'filter-translated', 'ftp-account-renamed', 'grant-converted', 'htaccess-home-path', 'htaccess-php-settings', 'limit-converted',
-  'limit-not-carried', 'mail-auth-file', 'main-inbox', 'php-setting-converted', 'quota-converted', 'shell-converted', 'shell-jailed',
+  'limit-not-carried', 'mail-auth-file', 'mailing-list-changed', 'main-inbox', 'php-setting-converted', 'quota-converted', 'shell-converted', 'shell-jailed',
   'shell-none', 'error-pages-set', 'spam-carried', 'special-mode-bits', 'ssl-key-unused', 'webmail-contacts',
 ])
 

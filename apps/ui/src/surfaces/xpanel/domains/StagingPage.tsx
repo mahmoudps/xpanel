@@ -432,7 +432,7 @@ export function StagingPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
-        reversible={false}
+        reversible
         open={Boolean(discardTarget)}
         onOpenChange={(open) => {
           if (!open) setDiscardTarget(null)

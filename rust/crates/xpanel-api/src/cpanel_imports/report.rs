@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use axum::http::Method;
+use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, XpanelError};
 use xpanel_state::StateStore;
@@ -26,6 +27,9 @@ const MISSING: &[&str] = &[
 
 /// How long the sites of one account may take together.
 const SITES_BUDGET: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How many sites are open at one time, each here and at the source together.
+const SITES_AT_ONCE: usize = 4;
 
 /// The address the source answers this account's sites at: the account's own when it is public,
 /// else the host the archive came from. An uploaded archive has none to ask.
@@ -57,42 +61,50 @@ pub(super) async fn sites(state: &AppState, caller: &CallerContext, rec: &Value)
         )
     };
     let started = tokio::time::Instant::now();
-    let mut rows = Vec::new();
-    for domain in rec["plan"]["domains"]
+    let names: Vec<String> = rec["plan"]["domains"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|d| d["suspended"] != true)
         .filter_map(|d| d["name"].as_str())
         .filter(|name| !name.starts_with('*'))
-    {
-        let (state, detail) = if started.elapsed() > SITES_BUDGET {
-            (
-                "unverified".to_owned(),
-                "not opened: the account has too many sites to open in one import".to_owned(),
-            )
-        } else {
-            let there = match &source {
-                Some(host) => probe(domain, host).await.unwrap_or(Value::Null),
-                None => Value::Null,
-            };
-            match probe(domain, "here").await {
-                Ok(here) => {
-                    let row = crate::transfer_verify::judge_web(domain, &here, &there);
-                    (
-                        row["state"].as_str().unwrap_or("unverified").to_owned(),
-                        row["detail"].as_str().unwrap_or_default().to_owned(),
-                    )
-                }
-                Err(_) => (
+        .map(str::to_owned)
+        .collect();
+    let (probe, source) = (&probe, source.as_deref());
+    stream::iter(names)
+        .map(|domain| async move {
+            let (state, detail) = if started.elapsed() > SITES_BUDGET {
+                (
                     "unverified".to_owned(),
-                    format!("{domain} could not be probed from this server"),
-                ),
-            }
-        };
-        rows.push(json!({ "kind": "site", "subject": domain, "state": state, "detail": detail }));
-    }
-    rows
+                    "not opened: the account has too many sites to open in one import".to_owned(),
+                )
+            } else {
+                let there = async {
+                    match source {
+                        Some(host) => probe(&domain, host).await.unwrap_or(Value::Null),
+                        None => Value::Null,
+                    }
+                };
+                let (there, here) = tokio::join!(there, probe(&domain, "here"));
+                match here {
+                    Ok(here) => {
+                        let row = crate::transfer_verify::judge_web(&domain, &here, &there);
+                        (
+                            row["state"].as_str().unwrap_or("unverified").to_owned(),
+                            row["detail"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    }
+                    Err(_) => (
+                        "unverified".to_owned(),
+                        format!("{domain} could not be probed from this server"),
+                    ),
+                }
+            };
+            json!({ "kind": "site", "subject": domain, "state": state, "detail": detail })
+        })
+        .buffered(SITES_AT_ONCE)
+        .collect()
+        .await
 }
 
 /// A mapping note is `<code>: <text>`.
@@ -152,6 +164,20 @@ pub(super) fn failed(rec: &Value) -> usize {
             .iter()
             .filter(|row| row["state"] == "failed")
             .count()
+}
+
+/// Whether all of an archive is here: nothing of it was left out, and the last run read its files,
+/// databases and mail back whole. How a site answers says nothing of the archive.
+pub(super) fn arrived(rec: &Value) -> bool {
+    let left_out = rec["unmapped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(missing);
+    let mut read = checks(rec).iter().filter(|row| row["kind"] != "site");
+    !left_out
+        && checks(rec).iter().any(|row| row["kind"] == "files")
+        && read.all(|row| matches!(row["state"].as_str(), Some("passed" | "differs")))
 }
 
 /// One record, or every one that ran: newest first.

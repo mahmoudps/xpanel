@@ -6,11 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use nix::unistd::{Uid, User};
+use nix::unistd::{Group, Uid, User};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
-use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
+use xpanel_core::cron::cron_to_on_calendar;
+use xpanel_core::domain_names::{NameClash, NameOwners, name_clash};
+use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES, assert_db_privileges};
 use xpanel_core::{Account, AccountStatus, DomainKind, ErrorCode, Id, Limit, Result, XpanelError};
 
 use crate::atomic::{
@@ -18,6 +20,7 @@ use crate::atomic::{
     list_subdirs, now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
     sha256_hex,
 };
+use crate::domain_forwards::{DOMAIN_FORWARDS_FILE, parse_forwards};
 use crate::generation::{
     detect_config_drift, list_generation_ids, parse_generation_id, read_applied_generation,
     read_drift_report, read_generation_manifest, read_validated_generation_snapshot,
@@ -25,7 +28,7 @@ use crate::generation::{
     save_generation_manifest, save_generation_snapshot,
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
-use crate::paths::{self, Scope};
+use crate::paths::{self, AccountSetting, Scope};
 use crate::server_settings::ServerSettingsStore;
 use crate::types::{
     AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, BrandingAsset,
@@ -47,24 +50,24 @@ use crate::types::{
 };
 use crate::validate::{
     MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_cap_available,
-    assert_db_auth, assert_db_name_owned, assert_db_privileges, assert_email, assert_id,
+    assert_db_auth, assert_db_name_owned, assert_domain_change, assert_email, assert_id,
     assert_line, assert_mariadb_name, assert_mariadb_user_name, assert_name,
     assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
-    assert_sha256_hex, checksum_state_tree, db_user_name, effective_plan, format_short_reference,
-    mariadb_name_keeps, panel_config_revision, parse_service_login, refuse_server_upload_sizes,
-    reseller_policy, sum_limits, validate_account_file, validate_certificate_file,
-    validate_cron_job, validate_database_file, validate_database_user_file, validate_dns_zone_file,
-    validate_domain_custom_config, validate_domain_file, validate_domain_name,
-    validate_feature_keys, validate_feature_list, validate_ip_pool, validate_ipv6_ranges,
-    validate_mail_ip_config, validate_new_plan, validate_panel_branding_fields,
-    validate_panel_branding_record, validate_panel_gate_policy, validate_panel_settings_fields,
-    validate_panel_settings_record, validate_panel_temporary_logins, validate_plan,
-    validate_postgresql_database_file, validate_postgresql_user_file, validate_reseller_acl_list,
-    validate_sec_compiler_access_policy, validate_sec_panel_access_policy, validate_sec_record,
-    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
-    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
-    validate_stored_flood_policy, validate_stored_reseller, validate_stored_server,
-    validate_uid_allocator, validate_username,
+    assert_service_user_in_plan, assert_sha256_hex, checksum_state_tree, db_user_name,
+    effective_plan, format_short_reference, mariadb_name_keeps, panel_config_revision,
+    parse_service_login, refuse_server_upload_sizes, reseller_policy, sum_limits,
+    validate_account_file, validate_certificate_file, validate_cron_job, validate_database_file,
+    validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
+    validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
+    validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config, validate_new_plan,
+    validate_panel_branding_fields, validate_panel_branding_record, validate_panel_gate_policy,
+    validate_panel_settings_fields, validate_panel_settings_record,
+    validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
+    validate_postgresql_user_file, validate_reseller_acl_list, validate_sec_compiler_access_policy,
+    validate_sec_panel_access_policy, validate_sec_record, validate_sec_waf_policy,
+    validate_sec_waf_sites, validate_server_settings, validate_service_user_file,
+    validate_sign_in_policy, validate_stored_firewall_state, validate_stored_flood_policy,
+    validate_stored_reseller, validate_stored_server, validate_uid_allocator, validate_username,
 };
 use crate::{
     DesiredStateStore, MutationOptions, StateAuthorityMetadata, StateStoreConfig, WriterLease,
@@ -82,6 +85,10 @@ fn conflict(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Conflict, msg)
 }
 
+fn forbidden(msg: impl Into<String>) -> XpanelError {
+    XpanelError::new(ErrorCode::Forbidden, msg)
+}
+
 /// The names a refusal lists, the first of them when there are many; `None` when there is none.
 fn named<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
     const NAMED: usize = 10;
@@ -93,6 +100,19 @@ fn named<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
         format!(" +{}", more.len())
     };
     (!shown.is_empty()).then(|| format!("{}{more}", shown.join(", ")))
+}
+
+/// Refuses the name of a system user or group the server has already: with an account of that name
+/// and another uid the host refuses every later change.
+fn assert_no_system_user(username: &str) -> Result<()> {
+    if matches!(User::from_name(username), Ok(Some(_)))
+        || matches!(Group::from_name(username), Ok(Some(_)))
+    {
+        return Err(already_exists(format!(
+            "this server already has a system user or group named \"{username}\"; choose another username"
+        )));
+    }
+    Ok(())
 }
 
 fn already_exists(msg: impl Into<String>) -> XpanelError {
@@ -198,7 +218,13 @@ fn safe_rel_segment(raw: &str, field: &str) -> Result<String> {
     Ok(raw.to_owned())
 }
 
-fn collect_rel_files_in_dir(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+/// The state files under `dir`, by their path under `root`. What lies in the folders beside the
+/// transfer records is no state and is not looked at.
+pub(crate) fn collect_rel_files_in_dir(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -229,6 +255,9 @@ fn collect_rel_files_in_dir(root: &Path, dir: &Path, out: &mut Vec<String>) -> R
                 format!("failed to stat entry in {}: {e}", dir.display()),
             )
         })?;
+        if !ft.is_file() && dir == root.join(paths::TRANSFERS_DIR) {
+            continue;
+        }
         if ft.is_symlink() {
             return Err(validation(format!(
                 "state directory contains symbolic link {}",
@@ -253,6 +282,16 @@ pub struct StateStore {
     lock: WriterLock,
     server_settings: ServerSettingsStore,
     live: bool,
+}
+
+/// While the administrator holds a suspension locked, only the administrator changes or lifts it.
+fn assert_suspension_open(account: &StoredAccount, opts: &MutationOptions) -> Result<()> {
+    if account.suspend_locked == Some(true) && !opts.by_administrator {
+        return Err(forbidden(
+            "the administrator locked this suspension; only the server administrator can change it",
+        ));
+    }
+    Ok(())
 }
 
 impl StateStore {
@@ -503,17 +542,13 @@ impl StateStore {
         Ok(auth)
     }
 
-    pub(crate) fn reserved_loopback_ports_from_server(
-        srv: Option<&StoredServerSettings>,
-    ) -> BTreeSet<u16> {
-        let mut set = BTreeSet::from([80u16, 443u16, 2083u16, 2087u16, 2096u16]);
-        if let Some(s) = srv {
-            set.insert(s.settings.panel_port);
-            set.insert(s.settings.ssh_port);
-            set.insert(s.settings.backend_port);
-            set.insert(s.settings.backend_tls_port);
-        }
-        set
+    /// Loopback ports no site may proxy to on this server.
+    fn reserved_loopback_ports(&self) -> Result<BTreeSet<u16>> {
+        let of_settings = self.get_server_settings()?.map_or([0; 4], |s| {
+            let s = s.settings;
+            [s.backend_port, s.backend_tls_port, s.panel_port, s.ssh_port]
+        });
+        Ok(xpanel_os::validate::reserved_loopback_ports(of_settings))
     }
 
     pub(crate) fn path_for(&self, rel: &str) -> Result<PathBuf> {
@@ -996,6 +1031,49 @@ impl StateStore {
             lease.write_state_json(&self.path_for(&archive)?, &originals, 0o600)?;
             for (rel, next) in &updates {
                 lease.write_state_json(&self.path_for(rel)?, next, 0o600)?;
+            }
+            Ok(())
+        })?;
+        Ok(updates.len())
+    }
+
+    /// A site's saved option `isolated` is `openBasedir`, PHP's name for the limit it sets. Returns
+    /// how many sites had one.
+    pub fn migrate_site_isolation(&self) -> Result<usize> {
+        let revision = self.authority()?.revision;
+        let mut updates = Vec::new();
+        for username in self.account_folders()? {
+            let dir = self.path_for(&paths::account_domains_dir(&username))?;
+            for path in list_json_files(&dir)? {
+                let Some(mut domain) = read_json_if_exists::<serde_json::Value>(&path)? else {
+                    continue;
+                };
+                let site = domain.get_mut("site").and_then(|s| s.as_object_mut());
+                if let Some((site, limited)) = site.and_then(|s| {
+                    let limited = s.remove("isolated")?;
+                    Some((s, limited))
+                }) {
+                    site.insert("openBasedir".to_owned(), limited);
+                    updates.push((path, domain));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let opts = MutationOptions {
+            expected_revision: Some(revision),
+            ..Default::default()
+        };
+        self.run_locked_mutation_value("migrate-site-isolation", &opts, |lease| {
+            let root = &self.config.root;
+            let prior: Vec<&str> = updates
+                .iter()
+                .filter_map(|(path, _)| path.strip_prefix(root).ok()?.to_str())
+                .collect();
+            lease.record_intent("migrate-site-isolation", Vec::new(), &prior)?;
+            for (path, domain) in &updates {
+                lease.write_state_json(path, domain, 0o600)?;
             }
             Ok(())
         })?;
@@ -2013,7 +2091,7 @@ impl StateStore {
         given_uid: Option<u32>,
         opts: &MutationOptions,
     ) -> Result<(StoredAccount, Domain)> {
-        let server = self.settings_for_accounts()?;
+        self.settings_for_accounts()?;
         let username = validate_username(&input.username)?;
         let primary_domain = validate_domain_name(&input.primary_domain)?;
         let contact_email = assert_email(&input.contact_email, "contactEmail")?;
@@ -2031,27 +2109,17 @@ impl StateStore {
                 format!("account \"{username}\" already exists")
             }));
         }
+        if given_uid.is_none() {
+            assert_no_system_user(&username)?;
+        }
         let domains = self.list_domains(None)?;
         if let Some(taken) = domains.iter().find(|d| d.name == primary_domain) {
             return Err(domain_taken(&taken.name, &taken.account_id, &accounts));
         }
+        self.assert_names_free(&domains, None, &[&primary_domain], opts)?;
         // `<username>` and `<username>_...` become this account's names, so no saved MariaDB
         // name of another account may be one of them already.
-        let held = self
-            .list_databases(None)?
-            .into_iter()
-            .map(|d| d.name)
-            .chain(
-                self.list_stored_database_users(None)?
-                    .into_iter()
-                    .map(|u| u.name),
-            )
-            .find(|n| {
-                n.split('_')
-                    .next()
-                    .is_some_and(|head| head.eq_ignore_ascii_case(&username))
-            });
-        if let Some(name) = held {
+        if let Some((_, name)) = self.mariadb_name_under(&username)? {
             return Err(already_exists(format!(
                 "{name}, a MariaDB name another account holds, starts with \"{username}\"; choose another username"
             )));
@@ -2061,7 +2129,6 @@ impl StateStore {
             self.reseller_room(owner_id, &plan)?;
         }
 
-        let reserved = Self::reserved_loopback_ports_from_server(Some(&server));
         let ip_pool = self.get_ip_pool()?;
         let default_ipv4 = match &input.ipv4 {
             Some(ip) => ip.clone(),
@@ -2134,6 +2201,7 @@ impl StateStore {
                 redirect: None,
                 php: input.php.clone(),
                 wildcard: false,
+                wildcard_doc_root: None,
                 certificate_id: None,
                 suspended: false,
                 expires_at: None,
@@ -2146,9 +2214,8 @@ impl StateStore {
                 site: None,
             },
             &account,
-            &plan,
-            &reserved,
         )?;
+        assert_domain_change(None, &domain, &plan, &self.reserved_loopback_ports()?)?;
 
         let uid_existed = self.path_for(crate::paths::UID_ALLOCATOR_FILE)?.exists();
         let acc_dir_rel = crate::paths::account_dir(&account.username);
@@ -2416,9 +2483,7 @@ impl StateStore {
         let mut current = self
             .get_account_by_id(id)?
             .ok_or_else(|| not_found("account not found"))?;
-        if current.suspend_locked == Some(true) {
-            return Err(conflict("account suspension state is locked"));
-        }
+        assert_suspension_open(&current, opts)?;
         current.status = AccountStatus::Suspended;
         current.suspend_reason = Some(assert_line(reason, 512, "suspendReason", false)?);
         current.suspended_at = Some(now_iso_utc());
@@ -2444,9 +2509,11 @@ impl StateStore {
         if current.home_move.is_some() {
             return Err(conflict("another account operation is in progress"));
         }
+        assert_suspension_open(&current, opts)?;
         current.status = AccountStatus::Active;
         current.suspend_reason = None;
         current.suspended_at = None;
+        current.suspend_locked = None;
         let valid = validate_account_file(&current)?;
         let rel = crate::paths::account_file(&valid.username);
         self.run_locked_mutation_value("unsuspend-account", opts, |lease| {
@@ -2525,14 +2592,6 @@ impl StateStore {
 
     pub fn list_domains(&self, account_id: Option<&str>) -> Result<Vec<Domain>> {
         let accounts = self.list_stored_accounts(None)?;
-        let plans_by_id: BTreeMap<Id, Plan> = self
-            .list_plans(None)?
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
-        let server = self.get_server_settings()?;
-        let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
-
         let mut out = Vec::new();
         for acc in &accounts {
             if let Some(aid) = account_id
@@ -2540,14 +2599,10 @@ impl StateStore {
             {
                 continue;
             }
-            let plan = plans_by_id
-                .get(&acc.plan_id)
-                .ok_or_else(|| conflict(format!("account {} references missing plan", acc.id)))?;
-            let eff = effective_plan(plan, acc);
             let raw: Vec<Domain> =
                 self.read_collection(&crate::paths::account_domains_dir(&acc.username))?;
             for d in raw {
-                out.push(validate_domain_file(&d, acc, &eff, &reserved)?);
+                out.push(validate_domain_file(&d, acc)?);
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2570,6 +2625,89 @@ impl StateStore {
             .find(|d| d.id == valid_id))
     }
 
+    /// Who holds each name of this server: the sites of each account, the server itself (its host
+    /// name, the panel's addresses and the domain forwards), and the DNS zones and proxy projects
+    /// of each account.
+    pub fn name_owners(&self, sites: &[Domain]) -> Result<NameOwners> {
+        let mut owners = NameOwners::default();
+        for d in sites {
+            owners.add(&d.name, Some(&d.account_id));
+        }
+        if let Some(s) = self.get_server_settings()? {
+            owners.add(&s.settings.hostname, None);
+        }
+        for key in [
+            "XPANEL_PANEL_PUBLIC_ORIGIN",
+            "XPANEL_WHM_PUBLIC_ORIGIN",
+            "XPANEL_MAIL_PUBLIC_ORIGIN",
+        ] {
+            let origin = std::env::var(key).unwrap_or_default();
+            if let Some(host) = origin
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split(['/', ':']).next())
+            {
+                owners.add(host, None);
+            }
+        }
+        let forwards = self.read_json_value(&format!("server/{DOMAIN_FORWARDS_FILE}"))?;
+        for f in parse_forwards(forwards.as_ref())? {
+            owners.add(&f.domain, None);
+        }
+        for z in self.list_zones(None)? {
+            owners.add(&z.name, z.account_id.as_deref());
+        }
+        for (account, saved) in self.account_settings(AccountSetting::EdgeProxyProjects)? {
+            let projects = saved["projects"].as_array().into_iter().flatten();
+            for name in projects.flat_map(|p| p["domains"].as_array().into_iter().flatten()) {
+                owners.add(name.as_str().unwrap_or_default(), Some(&account));
+            }
+        }
+        Ok(owners)
+    }
+
+    /// Refuses a name that another account's site answers for, and, unless the administrator asks
+    /// for it, one on, above or below a name of another account or of the server. `account_id` is
+    /// `None` for an account that is still to be made.
+    pub fn assert_names_free(
+        &self,
+        sites: &[Domain],
+        account_id: Option<&str>,
+        names: &[&str],
+        opts: &MutationOptions,
+    ) -> Result<()> {
+        let shares_www = |name: &str| {
+            sites.iter().any(|d| {
+                Some(d.account_id.as_str()) != account_id
+                    && name_clash(name, &d.name) == Some(NameClash::Www)
+            })
+        };
+        if let Some(name) = names.iter().find(|n| shares_www(n)) {
+            return Err(already_exists(format!(
+                "domain \"{name}\" shares its www name with a domain of another account"
+            )));
+        }
+        if opts.by_administrator {
+            return Ok(());
+        }
+        let owners = self.name_owners(sites)?;
+        for name in names {
+            match owners.clashes(name, account_id).next() {
+                None => {}
+                Some((_, Some(_))) => {
+                    return Err(already_exists(format!(
+                        "domain \"{name}\" is on, above or below a name of another account; only the server administrator can add it"
+                    )));
+                }
+                Some((_, None)) => {
+                    return Err(already_exists(format!(
+                        "domain \"{name}\" is on, above or below a name of this server; only the server administrator can add it"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn create_domain(&self, input: &NewDomain, opts: &MutationOptions) -> Result<Domain> {
         let acc = self
             .get_account_by_id(&input.account_id)?
@@ -2578,8 +2716,6 @@ impl StateStore {
             .get_plan(&acc.plan_id)?
             .ok_or_else(|| not_found("account plan not found"))?;
         let eff = effective_plan(&plan, &acc);
-        let server = self.get_server_settings()?;
-        let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
 
         let all_domains = self.list_domains(None)?;
         let candidate_name = validate_domain_name(&input.name)?;
@@ -2587,6 +2723,7 @@ impl StateStore {
             let accounts = self.list_stored_accounts(None)?;
             return Err(domain_taken(&taken.name, &taken.account_id, &accounts));
         }
+        self.assert_names_free(&all_domains, Some(&acc.id), &[&candidate_name], opts)?;
 
         let acc_domains: Vec<&Domain> = all_domains
             .iter()
@@ -2640,6 +2777,7 @@ impl StateStore {
                 redirect: input.redirect.clone(),
                 php: input.php.clone(),
                 wildcard: input.wildcard,
+                wildcard_doc_root: input.wildcard_doc_root.clone(),
                 certificate_id: input.certificate_id.clone(),
                 suspended: input.suspended,
                 expires_at: input.expires_at.clone(),
@@ -2652,9 +2790,8 @@ impl StateStore {
                 site: input.site.clone(),
             },
             &acc,
-            &eff,
-            &reserved,
         )?;
+        assert_domain_change(None, &valid, &eff, &self.reserved_loopback_ports()?)?;
         let rel = crate::paths::account_domain(&acc.username, &valid.name);
         self.run_locked_mutation_value("create-domain", opts, |lease| {
             Self::write_entity_locked(
@@ -2685,8 +2822,7 @@ impl StateStore {
             .get_plan(&acc.plan_id)?
             .ok_or_else(|| not_found("plan not found"))?;
         let eff = effective_plan(&plan, &acc);
-        let server = self.get_server_settings()?;
-        let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
+        let before = current.clone();
 
         if let Some(v) = &patch.doc_root {
             current.doc_root = v.clone();
@@ -2704,7 +2840,26 @@ impl StateStore {
             current.php = v.clone();
         }
         if let Some(v) = patch.wildcard {
+            if v && !current.wildcard && !opts.by_administrator {
+                let owners = self.name_owners(&self.list_domains(None)?)?;
+                if owners
+                    .clashes(&current.name, Some(&acc.id))
+                    .next()
+                    .is_some()
+                {
+                    return Err(conflict(format!(
+                        "\"*.{}\" also answers for a name of another account or of this server; only the server administrator can turn the wildcard on",
+                        current.name
+                    )));
+                }
+            }
             current.wildcard = v;
+            if !v {
+                current.wildcard_doc_root = None;
+            }
+        }
+        if let Some(v) = &patch.wildcard_doc_root {
+            current.wildcard_doc_root = v.clone();
         }
         if let Some(v) = &patch.certificate_id {
             current.certificate_id = v.clone();
@@ -2737,7 +2892,9 @@ impl StateStore {
             current.ipv6 = v.clone();
         }
 
-        let valid = validate_domain_file(&current, &acc, &eff, &reserved)?;
+        let valid = validate_domain_file(&current, &acc)?;
+        let reserved = self.reserved_loopback_ports()?;
+        assert_domain_change(Some(&before), &valid, &eff, &reserved)?;
         let rel = crate::paths::account_domain(&acc.username, &valid.name);
         self.run_locked_mutation_value("update-domain", opts, |lease| {
             Self::write_entity_locked(
@@ -2885,17 +3042,16 @@ impl StateStore {
                 "the account's domains changed; review the rename again",
             ));
         }
+        let names: Vec<&str> = plan.moves.iter().map(|m| m.to.as_str()).collect();
+        self.assert_names_free(
+            &self.list_domains(None)?,
+            Some(&plan.account_id),
+            &names,
+            opts,
+        )?;
         let mut acc = self
             .get_account_by_id(&plan.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let eff = effective_plan(
-            &self
-                .get_plan(&acc.plan_id)?
-                .ok_or_else(|| not_found("account plan not found"))?,
-            &acc,
-        );
-        let server = self.get_server_settings()?;
-        let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
         let certs = self.list_certificates(Some(&acc.id))?;
         let covers = |cert_id: &str, host: &str| {
             certs.iter().any(|c| {
@@ -2921,7 +3077,7 @@ impl StateStore {
             {
                 d.certificate_id = None;
             }
-            let d = validate_domain_file(&d, &acc, &eff, &reserved)?;
+            let d = validate_domain_file(&d, &acc)?;
             writes.push((
                 crate::paths::account_domain(&acc.username, &d.name),
                 serde_json::to_value(&d).map_err(|e| conflict(e.to_string()))?,
@@ -3058,16 +3214,14 @@ impl StateStore {
         let mut domains_by_id = BTreeMap::new();
         domains_by_id.insert(dom.id.clone(), dom.clone());
 
+        // Checked where it is saved only: a value saved before a rule stays readable.
+        xpanel_os::validate::assert_site_responses(&input.responses)?;
         let valid = validate_domain_custom_config(
             &DomainCustomConfig {
                 domain_id: dom.id.clone(),
                 account_id: acc.id.clone(),
                 domain_name: dom.name.clone(),
-                nginx_include: input.nginx_include.clone(),
-                apache_include: input.apache_include.clone(),
-                user_ini: input.user_ini.clone(),
-                custom_headers: input.custom_headers.clone(),
-                cache_bypass_paths: input.cache_bypass_paths.clone(),
+                responses: input.responses.clone(),
                 updated_at: input.updated_at.clone().unwrap_or_else(now_iso_utc),
                 updated_by: input
                     .updated_by
@@ -3124,11 +3278,6 @@ impl StateStore {
         account_id: Option<&str>,
     ) -> Result<Vec<StoredServiceUser>> {
         let accounts = self.list_stored_accounts(None)?;
-        let plans_by_id: BTreeMap<Id, Plan> = self
-            .list_plans(None)?
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
         let all_domains = self.list_domains(account_id)?;
 
         let mut out = Vec::new();
@@ -3138,10 +3287,6 @@ impl StateStore {
             {
                 continue;
             }
-            let plan = plans_by_id
-                .get(&acc.plan_id)
-                .ok_or_else(|| conflict("missing plan"))?;
-            let eff = effective_plan(plan, acc);
             let domains_by_id: BTreeMap<Id, Domain> = all_domains
                 .iter()
                 .filter(|d| d.account_id == acc.id)
@@ -3150,7 +3295,7 @@ impl StateStore {
             let raw: Vec<StoredServiceUser> =
                 self.read_collection(&crate::paths::account_users_dir(&acc.username))?;
             for u in raw {
-                out.push(validate_service_user_file(&u, acc, &eff, &domains_by_id)?);
+                out.push(validate_service_user_file(&u, acc, &domains_by_id)?);
             }
         }
         out.sort_by(|a, b| a.login.cmp(&b.login));
@@ -3244,9 +3389,9 @@ impl StateStore {
                 webdisk_read_only: input.webdisk_read_only,
             },
             &acc,
-            &eff,
             &domains_by_id,
         )?;
+        assert_service_user_in_plan(&valid, &eff)?;
         let rel = crate::paths::account_user(&acc.username, &valid.id);
         self.run_locked_mutation_value("create-service-user", opts, |lease| {
             Self::write_entity_locked(
@@ -3283,6 +3428,7 @@ impl StateStore {
         let mut domains_by_id = BTreeMap::new();
         domains_by_id.insert(dom.id.clone(), dom);
 
+        let saved_quota = current.mailbox_quota_mb;
         if let Some(services) = patch.services {
             current.services = services;
         }
@@ -3299,7 +3445,10 @@ impl StateStore {
             current.password_hash = assert_service_hash(pw)?;
         }
 
-        let valid = validate_service_user_file(&current, &acc, &eff, &domains_by_id)?;
+        let valid = validate_service_user_file(&current, &acc, &domains_by_id)?;
+        if patch.mailbox_quota_mb.is_some_and(|q| q != saved_quota) {
+            assert_service_user_in_plan(&valid, &eff)?;
+        }
         let rel = crate::paths::account_user(&acc.username, &valid.id);
         self.run_locked_mutation_value("update-service-user", opts, |lease| {
             Self::write_entity_locked(
@@ -3377,6 +3526,21 @@ impl StateStore {
             .list_databases(None)?
             .into_iter()
             .find(|d| d.id == valid_id))
+    }
+
+    /// The first saved MariaDB name that is `username` or `<username>_...`, whatever its capitals,
+    /// with its kind: a new account of that name would take it for its own.
+    pub fn mariadb_name_under(&self, username: &str) -> Result<Option<(&'static str, String)>> {
+        let databases = self.list_databases(None)?.into_iter().map(|d| d.name);
+        let users = self.list_stored_database_users(None)?;
+        Ok(databases
+            .map(|n| ("database", n))
+            .chain(users.into_iter().map(|u| ("database-user", u.name)))
+            .find(|(_, n)| {
+                n.split('_')
+                    .next()
+                    .is_some_and(|head| head.eq_ignore_ascii_case(username))
+            }))
     }
 
     /// A name that came with an import, a transfer or a map of the server stays as it was
@@ -4399,6 +4563,7 @@ impl StateStore {
             },
             &acc.id,
         )?;
+        cron_to_on_calendar(&valid.schedule)?;
         let rel = crate::paths::account_cron(&acc.username);
         let (res, _) = self.run_locked_mutation("create-cron-job", opts, |lease| {
             let mut jobs: Vec<CronJobState> = self
@@ -4418,7 +4583,20 @@ impl StateStore {
             )?;
             Ok(valid.clone())
         })?;
+        self.release_tasks(&acc.username)?;
         Ok(res)
+    }
+
+    /// Lets the scheduled tasks of an account run that waited for its files: they are back, or its
+    /// owner set a task. Answers whether they waited.
+    pub fn release_tasks(&self, username: &str) -> Result<bool> {
+        let rel =
+            crate::paths::account_setting(username, crate::paths::AccountSetting::AwaitsFiles);
+        let waited = self.path_for(&rel)?.exists();
+        if waited {
+            self.remove_setting(&rel)?;
+        }
+        Ok(waited)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4453,6 +4631,7 @@ impl StateStore {
                 .ok_or_else(|| not_found("cron job not found"))?;
             let mut updated = jobs[idx].clone();
             if let Some(s) = schedule {
+                cron_to_on_calendar(&s)?;
                 updated.schedule = s;
             }
             if let Some(c) = command {
@@ -4479,6 +4658,7 @@ impl StateStore {
             )?;
             Ok(valid)
         })?;
+        self.release_tasks(&acc.username)?;
         Ok(res)
     }
 
@@ -4836,8 +5016,6 @@ impl StateStore {
                 product_name: valid.product_name,
                 footer_text: valid.footer_text,
                 hide_powered_by: valid.hide_powered_by,
-                primary_color: valid.primary_color,
-                accent_color: valid.accent_color,
                 support_url: valid.support_url,
                 support_email: valid.support_email,
                 default_theme: valid.default_theme,
@@ -4863,8 +5041,6 @@ impl StateStore {
             product_name: valid.product_name,
             footer_text: valid.footer_text,
             hide_powered_by: valid.hide_powered_by,
-            primary_color: valid.primary_color,
-            accent_color: valid.accent_color,
             support_url: valid.support_url,
             support_email: valid.support_email,
             default_theme: valid.default_theme,
@@ -5053,14 +5229,23 @@ impl StateStore {
         validate_panel_temporary_logins(&raw)
     }
 
-    pub fn save_panel_temporary_logins(
+    /// Reads, changes and writes the temporary links as one step under the writer lease. `None`
+    /// from the change leaves them as they are.
+    pub fn change_panel_temporary_logins<T>(
         &self,
-        logins: &PanelTemporaryLogins,
-    ) -> Result<PanelTemporaryLogins> {
-        let valid = validate_panel_temporary_logins(logins)?;
-        self.server_settings
-            .write_json("sec-panel-temporary-logins.json", &valid)?;
-        Ok(valid)
+        change: impl FnOnce(&mut PanelTemporaryLogins) -> Option<T>,
+    ) -> Result<Option<T>> {
+        let mut lease = self.acquire_writer_lease()?;
+        let mut logins = self.get_panel_temporary_logins()?;
+        let Some(out) = change(&mut logins) else {
+            return Ok(None);
+        };
+        self.server_settings.write_json_under(
+            &mut lease,
+            "sec-panel-temporary-logins.json",
+            &validate_panel_temporary_logins(&logins)?,
+        )?;
+        Ok(Some(out))
     }
 
     pub fn get_sign_in_policy(&self) -> Result<SignInPolicyView> {
@@ -5318,6 +5503,49 @@ impl DesiredStateStore for StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_refuses_a_write_holds_up_no_other_change() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root writes into any folder.
+        if Uid::current().is_root() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("xpanel-locked-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(StateStoreConfig {
+            root: root.clone(),
+            state_gid: None,
+        });
+        let opts = MutationOptions::default();
+        let write =
+            |rel: &str, n: u64| store.write_json(rel, &serde_json::json!({ "n": n }), 0o640, &opts);
+        write("server/one/a.json", 1).unwrap();
+        write("server/two/a.json", 1).unwrap();
+        let locked = root.join("server/one");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o550)).unwrap();
+        let refused = write("server/one/a.json", 2);
+        let other = write("server/two/a.json", 2);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(refused.is_err());
+        other.unwrap();
+        let n = |rel: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(root.join(rel)).unwrap()).unwrap()
+        };
+        assert_eq!(n("server/one/a.json")["n"], 1);
+        assert_eq!(n("server/two/a.json")["n"], 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_new_account_takes_no_name_the_system_has() {
+        let own = User::from_uid(Uid::current()).unwrap().unwrap().name;
+        assert_eq!(
+            assert_no_system_user(&own).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert!(assert_no_system_user("nobodyhasthis").is_ok());
+    }
 
     #[test]
     fn a_given_uid_is_recorded_once_and_moves_the_next_number_past_it() {

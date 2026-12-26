@@ -1914,12 +1914,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     f("accounts", "admin_get", GET, "/api/accounts/admin"),
     f(
         "accounts",
-        "admin_password_change",
-        PUT,
-        "/api/accounts/admin/password-change",
-    ),
-    f(
-        "accounts",
         "bulk_shell",
         POST,
         "/api/accounts/bulk-actions/shell",
@@ -2109,12 +2103,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "languages_copy_delete",
         DELETE,
         "/api/server/panel/languages/copies/{tag}",
-    ),
-    f(
-        "accounts",
-        "bandwidth_custom",
-        GET,
-        "/api/accounts/bandwidth/custom",
     ),
     f(
         "accounts",
@@ -2434,6 +2422,18 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "backups",
+        "workspace_removed_list",
+        GET,
+        "/api/backups/workspace/removed",
+    ),
+    f(
+        "backups",
+        "workspace_removed_give_back",
+        POST,
+        "/api/backups/workspace/removed",
+    ),
+    f(
+        "backups",
         "workspace_runs_create",
         POST,
         "/api/backups/workspace/runs",
@@ -2443,6 +2443,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "workspace_runs_list",
         GET,
         "/api/backups/workspace/runs",
+    ),
+    f(
+        "backups",
+        "workspace_runs_get",
+        GET,
+        "/api/backups/workspace/runs/{id}",
     ),
     f("cache", "get", GET, "/api/cache/{account}"),
     f("catalog", "get", GET, "/api/catalog"),
@@ -4766,6 +4772,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
+        "panel_access_temporary_list",
+        GET,
+        "/api/server/panel-access/temporary-logins",
+    ),
+    f(
+        "server",
         "panel_access_temporary_create",
         POST,
         "/api/server/panel-access/temporary-logins",
@@ -5646,18 +5658,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "panel_developer_call_create",
         POST,
         "/api/server/panel/developer/call",
-    ),
-    f(
-        "server",
-        "panel_integrations_list",
-        GET,
-        "/api/server/panel/integrations",
-    ),
-    f(
-        "server",
-        "panel_integrations_create",
-        POST,
-        "/api/server/panel/integrations",
     ),
     f(
         "server",

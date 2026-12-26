@@ -124,6 +124,9 @@ pub fn health_readings(report: &HealthReport, book: &RuleBook<'_>) -> Vec<Readin
         let threshold = book.threshold(id);
         match probe(check, threshold) {
             (Some(true), value, mut matches) => {
+                // One service can have two reasons, each on its own line of the health page.
+                let mut named = BTreeSet::new();
+                matches.retain(|name| named.insert(name.clone()));
                 matches.truncate(MAX_MATCHES);
                 let severity = if check.state == HealthState::Problem {
                     Severity::Critical
@@ -247,15 +250,15 @@ pub fn audit_readings(rows: &[AuditSignal]) -> Vec<Reading> {
         .collect()
 }
 
-/// Bans that started after `after` (unix seconds), and the newest start read.
-pub fn ban_readings(ledger: &Value, after: i64) -> (Vec<Reading>, i64) {
+/// Bans that started after `after` and up to `now` (unix seconds), and the newest start read.
+pub fn ban_readings(ledger: &Value, after: i64, now: i64) -> (Vec<Reading>, i64) {
     let mut newest = after;
     let mut out = Vec::new();
     for ban in ledger["bans"].as_array().into_iter().flatten() {
         let (Some(address), Some(since)) = (ban["address"].as_str(), ban["since"].as_i64()) else {
             continue;
         };
-        if since <= after {
+        if since <= after || since > now {
             continue;
         }
         newest = newest.max(since);
@@ -269,8 +272,9 @@ pub fn ban_readings(ledger: &Value, after: i64) -> (Vec<Reading>, i64) {
     (out, newest)
 }
 
-/// Failed and partial backup runs that finished after `after`, and the newest finish read.
-pub fn backup_readings(ledger: &Value, after: &str) -> (Vec<Reading>, String) {
+/// Failed, partial and cut backup runs that finished after `after` and up to `now`, and the newest
+/// finish read.
+pub fn backup_readings(ledger: &Value, after: &str, now: &str) -> (Vec<Reading>, String) {
     let mut newest = after.to_owned();
     let mut out = Vec::new();
     for run in ledger["runs"].as_array().into_iter().flatten() {
@@ -278,14 +282,14 @@ pub fn backup_readings(ledger: &Value, after: &str) -> (Vec<Reading>, String) {
         else {
             continue;
         };
-        if finished <= after {
+        if finished <= after || finished > now {
             continue;
         }
         if finished > newest.as_str() {
             newest = finished.to_owned();
         }
         let severity = match state {
-            "failed" => Severity::Critical,
+            "failed" | "interrupted" => Severity::Critical,
             "partial" => Severity::Warning,
             _ => continue,
         };
@@ -310,17 +314,62 @@ pub fn backup_readings(ledger: &Value, after: &str) -> (Vec<Reading>, String) {
     (out, newest)
 }
 
-/// Jobs that failed, and malware scans that found infected files, finished after `after`.
+/// What the archives on this server say: accounts whose newest good one is older than `since`,
+/// and archives dated after the clock. `accounts` holds the username, when the account was made and
+/// when its newest good archive was; `ahead` names those.
+pub fn archive_readings(
+    accounts: &[(String, OffsetDateTime, Option<OffsetDateTime>)],
+    since: OffsetDateTime,
+    mut ahead: Vec<String>,
+) -> Vec<Reading> {
+    let mut out = Vec::new();
+    let mut overdue: Vec<String> = accounts
+        .iter()
+        .filter(|(_, made, newest)| newest.unwrap_or(*made) < since)
+        .map(|(username, ..)| username.clone())
+        .collect();
+    if !overdue.is_empty() {
+        let evidence = format!(
+            "{} of {} accounts have no good backup since {}",
+            overdue.len(),
+            accounts.len(),
+            crate::server_health::iso_millis(since)
+        );
+        overdue.truncate(MAX_MATCHES);
+        out.push(Reading::Event(Finding {
+            matches: overdue,
+            evidence,
+            ..Finding::new("backup-failed", Severity::Critical, "overdue")
+        }));
+    }
+    if !ahead.is_empty() {
+        let evidence = format!(
+            "{} backup archives are dated later than the server's clock; it ran ahead, or it is behind now",
+            ahead.len()
+        );
+        ahead.truncate(MAX_MATCHES);
+        out.push(Reading::Event(Finding {
+            matches: ahead,
+            evidence,
+            ..Finding::new("backup-failed", Severity::Warning, "clock")
+        }));
+    }
+    out
+}
+
+/// Jobs that failed, and malware scans that found infected files, finished after `after` and up to
+/// `now`.
 pub fn job_readings(
     jobs: &[DurableJobRecord],
     after: &str,
+    now: &str,
     accounts: &BTreeMap<String, AlertAccount>,
 ) -> (Vec<Reading>, String) {
     let mut newest = after.to_owned();
     let mut out = Vec::new();
     for job in jobs {
         let finished = job.updated_at.as_str();
-        if finished <= after {
+        if finished <= after || finished > now {
             continue;
         }
         if finished > newest.as_str() {
@@ -422,6 +471,34 @@ pub fn disk_reading(
     })]
 }
 
+/// Mail that waits to go out. Held messages wait for a person, so they do not count; an unread
+/// queue gives no reading.
+pub fn mail_queue_reading(queue: &Value, threshold: Option<f64>) -> Option<Reading> {
+    let threshold = threshold?;
+    if queue["state"] != "read" {
+        return None;
+    }
+    let waiting: u64 = queue["counts"]
+        .as_object()?
+        .iter()
+        .filter(|(name, _)| *name != "hold")
+        .filter_map(|(_, count)| count.as_u64())
+        .sum();
+    Some(if waiting as f64 >= threshold {
+        Reading::Firing(Finding {
+            value: Some(waiting as f64),
+            threshold: Some(threshold),
+            evidence: format!("{waiting} messages wait in the mail queue"),
+            ..Finding::new("mail-queue", Severity::Warning, "")
+        })
+    } else {
+        Reading::Clear {
+            rule: "mail-queue",
+            account: None,
+        }
+    })
+}
+
 pub fn bandwidth_reading(acc: &AccountRecord) -> Reading {
     let account = account_of(acc);
     match &acc.extra.bandwidth_limited_month {
@@ -514,6 +591,7 @@ pub fn account_ids(snapshot: &StateSnapshot) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server_health::HealthItem;
     use serde_json::json;
     use xpanel_state::monitoring_alerts::default_rules;
 
@@ -535,6 +613,33 @@ mod tests {
     }
 
     #[test]
+    fn a_growing_mail_queue_fires_without_the_held_messages() {
+        let line = |queue: &str, id: &str| {
+            json!({ "queue_name": queue, "queue_id": id, "arrival_time": 1_765_000_000,
+                "message_size": 900, "forced_expire": false, "sender": "shop@example.test",
+                "recipients": [{ "address": "a@example.net", "delay_reason": "timed out" }] })
+            .to_string()
+        };
+        let queue = |rows: &[String]| crate::mail_queue::parse_queue(&rows.join("\n"), 1 << 20);
+        let full = queue(&[
+            line("active", "A1A1A1"),
+            line("deferred", "B2B2B2"),
+            line("deferred", "C3C3C3"),
+            line("hold", "D4D4D4"),
+        ])
+        .expect("a queue");
+        let grown = mail_queue_reading(&full, Some(3.0));
+        assert_eq!(firing(grown.as_slice())[0].value, Some(3.0));
+        assert!(matches!(
+            mail_queue_reading(&full, Some(4.0)),
+            Some(Reading::Clear { .. })
+        ));
+        let unread = json!({ "state": "unavailable", "counts": { "active": 0 } });
+        assert!(mail_queue_reading(&unread, Some(1.0)).is_none());
+        assert!(mail_queue_reading(&full, None).is_none());
+    }
+
+    #[test]
     fn health_checks_fire_on_their_threshold_and_unread_checks_give_nothing() {
         let rules = default_rules();
         let book = RuleBook {
@@ -551,6 +656,19 @@ mod tests {
             omitted: None,
             value,
         };
+        let mut services = check("services", HealthState::Warning, None);
+        services.items = Some(
+            ["MariaDB", "nginx", "MariaDB"]
+                .map(|name| HealthItem {
+                    name: name.into(),
+                    state: HealthState::Problem,
+                    reason: String::new(),
+                    facts: json!({}),
+                    evidence: String::new(),
+                    value: None,
+                })
+                .to_vec(),
+        );
         let report = HealthReport {
             observed_at: String::new(),
             host: "x",
@@ -560,7 +678,7 @@ mod tests {
                 check("load", HealthState::Problem, Some(3.5)),
                 check("memory", HealthState::Ok, Some(60.0)),
                 check("swap", HealthState::Unavailable, None),
-                check("services", HealthState::Warning, None),
+                services,
             ],
         };
         let readings = health_readings(&report, &book);
@@ -572,6 +690,7 @@ mod tests {
         );
         assert_eq!(fired[0].value, Some(3.5));
         assert_eq!(fired[1].rule, "services");
+        assert_eq!(fired[1].matches, ["MariaDB", "nginx"]);
         assert!(readings.contains(&Reading::Clear {
             rule: "memory",
             account: None
@@ -631,9 +750,10 @@ mod tests {
             { "address": "198.51.100.1", "since": 100, "until": 200, "failures": 9 },
             { "address": "198.51.100.2", "since": 50, "until": 200, "failures": 9 },
         ] });
-        let (r, newest) = ban_readings(&ledger, 60);
+        let (r, newest) = ban_readings(&ledger, 60, 100);
         assert_eq!(firing(&r)[0].subject, "198.51.100.1");
         assert_eq!(newest, 100);
+        assert_eq!(ban_readings(&ledger, 60, 99).1, 60);
     }
 
     #[test]
@@ -643,7 +763,11 @@ mod tests {
               "accounts": [ { "username": "a", "outcome": "created" }, { "username": "b", "outcome": "failed" } ] },
             { "id": "r1", "state": "failed", "finishedAt": "2026-12-20T02:00:00.000Z", "accounts": [] },
         ] });
-        let (r, newest) = backup_readings(&ledger, "2026-12-20T02:00:00.000Z");
+        let (after, now) = ("2026-12-20T02:00:00.000Z", "2026-12-21T02:00:00.000Z");
+        // A run dated after the clock is read when that time comes, and moves no cursor.
+        let ahead = backup_readings(&ledger, after, "2026-12-21T01:59:59.999Z");
+        assert_eq!((ahead.0.len(), ahead.1.as_str()), (0, after));
+        let (r, newest) = backup_readings(&ledger, after, now);
         let f = firing(&r);
         assert_eq!(f.len(), 1);
         assert_eq!(
@@ -662,6 +786,47 @@ mod tests {
             [Reading::Clear { .. }]
         ));
         assert!(update_readings(None).is_empty());
+    }
+
+    #[test]
+    fn a_cut_run_a_missing_backup_and_a_clock_that_ran_ahead_are_told() {
+        let ledger = json!({ "runs": [
+            { "id": "r1", "trigger": "scheduled", "state": "interrupted", "finishedAt": "2026-12-21T02:00:00.000Z",
+              "accounts": [ { "username": "a", "outcome": "created" }, { "username": "b", "outcome": "interrupted" } ] },
+        ] });
+        let (r, _) = backup_readings(&ledger, "", "2026-12-21T02:00:00.000Z");
+        assert_eq!(
+            (firing(&r)[0].severity, firing(&r)[0].matches.clone()),
+            (Severity::Critical, vec!["b".to_owned()])
+        );
+
+        let day = |d: u8| {
+            time::macros::datetime!(2026-12-01 0:00 UTC)
+                .replace_day(d)
+                .unwrap()
+        };
+        let accounts = [
+            ("backed-up".to_owned(), day(1), Some(day(14))),
+            ("stale".to_owned(), day(1), Some(day(3))),
+            ("never".to_owned(), day(2), None),
+            ("new".to_owned(), day(15), None),
+        ];
+        let r = archive_readings(&accounts, day(13), vec![]);
+        let f = firing(&r);
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].rule, f[0].matches.len()), ("backup-failed", 2));
+        assert!(
+            f[0].evidence
+                .starts_with("2 of 4 accounts have no good backup since 2026-12-13")
+        );
+        assert!(archive_readings(&accounts[..1], day(13), vec![]).is_empty());
+
+        let r = archive_readings(
+            &accounts[..1],
+            day(13),
+            vec!["the last scheduled run".into()],
+        );
+        assert_eq!(firing(&r)[0].subject, "clock");
     }
 
     #[test]

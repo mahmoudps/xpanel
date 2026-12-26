@@ -214,7 +214,8 @@ pub struct Context<'a> {
     pub domains: &'a [Domain],
 }
 
-/// Account-relative document roots of the active file-backed sites, longest first.
+/// Account-relative document roots of the active file-backed sites, longest first. A wildcard's own
+/// folder is one of them, under the wildcard's name.
 pub fn document_roots(ctx: &Context<'_>) -> Vec<(String, String)> {
     let prefix = format!("{}/", ctx.home);
     let mut roots: Vec<(String, String)> = ctx
@@ -222,18 +223,19 @@ pub fn document_roots(ctx: &Context<'_>) -> Vec<(String, String)> {
         .iter()
         .filter(|d| {
             d.account_id == ctx.account_id
-                && d.kind != DomainKind::Alias
                 && !d.suspended
                 && matches!(d.site_type, SiteType::Php | SiteType::Static)
         })
-        .filter_map(|d| {
-            let served = match d.site.as_ref().and_then(|s| s.run_directory.as_ref()) {
-                Some(rd) => format!("{}/{rd}", d.doc_root),
-                None => d.doc_root.clone(),
-            };
+        .flat_map(|d| {
+            let own = (d.kind != DomainKind::Alias).then(|| (d.name.clone(), d.served_folder()));
+            let wildcard = d.wildcard_doc_root.clone();
+            own.into_iter()
+                .chain(wildcard.map(|root| (format!("*.{}", d.name), root)))
+        })
+        .filter_map(|(name, served)| {
             let rel = served.strip_prefix(&prefix)?.trim_end_matches('/');
             (!rel.is_empty() && !rel.split('/').any(|s| s == ".." || s.is_empty()))
-                .then(|| (d.name.clone(), rel.to_owned()))
+                .then(|| (name, rel.to_owned()))
         })
         .collect();
     roots.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
@@ -798,6 +800,39 @@ mod tests {
         dirs: RefCell<Vec<String>>,
         /// The files, with their content, when each relabel ran.
         relabels: RefCell<Vec<BTreeMap<String, String>>>,
+    }
+
+    #[test]
+    fn a_wildcards_folder_is_a_document_root_of_its_own() {
+        let domain = |name: &str, kind: &str, wildcard: Option<&str>| -> Domain {
+            let mut d = crate::staging::tests::domain(name, name, kind, "/home/alice/public_html");
+            d.wildcard = true;
+            d.wildcard_doc_root = wildcard.map(str::to_owned);
+            d
+        };
+        let domains = [
+            domain("a.example", "primary", Some("/home/alice/wild")),
+            domain("b.example", "alias", Some("/home/alice/wild/b")),
+            domain("c.example", "alias", None),
+        ];
+        let ctx = Context {
+            account_id: &domains[0].account_id,
+            username: "alice",
+            home: "/home/alice",
+            status: AccountStatus::Active,
+            engine: None,
+            domains: &domains,
+        };
+        let roots = document_roots(&ctx);
+        let seen: Vec<(&str, &str)> = roots.iter().map(|(n, r)| (&**n, &**r)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("a.example", "public_html"),
+                ("*.b.example", "wild/b"),
+                ("*.a.example", "wild"),
+            ]
+        );
     }
 
     #[tokio::test]

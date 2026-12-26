@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use xpanel_db::Db;
-use xpanel_db::repos::jobs::{JobFailureClass, JobStatus, get_job};
+use xpanel_db::repos::jobs::{JobStatus, get_job};
 use xpanel_lifecycle::error::{LifecycleError, Result};
 use xpanel_lifecycle::transition::{
     self, ArtifactInput, LifecyclePaths, ensure_dir_mode, now_iso_utc, recover, rollback,
@@ -301,99 +301,91 @@ fn write_json_line(stream: &mut UnixStream, value: &serde_json::Value) -> Result
 }
 
 fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
-    let res = (|| -> Result<()> {
-        let db = Db::open_pre_migration(&paths.control_db)?;
-        let job = get_job(&db, &binding.job_id)?.ok_or_else(|| {
-            LifecycleError::prerequisite("UPGRADE_JOB_MISSING", "upgrade job not found in DB")
-        })?;
-        let target_version = job
-            .detail
-            .get("targetVersion")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let artifact = job.detail.get("artifact").and_then(|a| {
-            Some(ArtifactInput {
-                path: PathBuf::from(a.get("path")?.as_str()?),
-                expected_archive_sha256: a.get("expectedArchiveSha256")?.as_str()?.to_string(),
-                signing_key_path: PathBuf::from(a.get("signingKeyPath")?.as_str()?),
-                key_id: a.get("keyId")?.as_str()?.to_string(),
-            })
-        });
-
-        // The job shows as running from here, so a reader never takes the upgrade for unstarted.
-        let _ = db.transaction(|tx| {
-            tx.execute(
-                "UPDATE jobs SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status = ?4",
-                rusqlite::params![
-                    JobStatus::Running.as_str(),
-                    now_iso_utc(),
-                    binding.job_id,
-                    JobStatus::Queued.as_str()
-                ],
-            )
-            .map_err(|e| {
-                xpanel_core::XpanelError::new(
-                    xpanel_core::ErrorCode::PreconditionFailed,
-                    format!("update job failed: {e}"),
-                )
-            })?;
-            Ok(())
-        });
-        // A failed migration can atomically replace control.db during recovery.
-        drop(db);
-        let outcome = upgrade(
-            paths,
-            artifact.as_ref(),
-            target_version.as_deref(),
-            Some(&binding.job_id),
-            true,
-        )?;
-
-        let db = Db::open_pre_migration(&paths.control_db)?;
-        let _ = db.transaction(|tx| {
-            tx.execute(
-                "UPDATE jobs SET status = ?1, summary = ?2, updated_at = ?3 WHERE id = ?4",
-                rusqlite::params![
-                    JobStatus::Succeeded.as_str(),
-                    outcome.message,
-                    now_iso_utc(),
-                    binding.job_id
-                ],
-            )
-            .map_err(|e| {
-                xpanel_core::XpanelError::new(
-                    xpanel_core::ErrorCode::PreconditionFailed,
-                    format!("update job failed: {e}"),
-                )
-            })?;
-            Ok(())
-        });
-        Ok(())
-    })();
-
-    if let Err(err) = res
-        && let Ok(db) = Db::open_pre_migration(&paths.control_db)
-    {
-        let _ = db.transaction(|tx| {
-                tx.execute(
-                    "UPDATE jobs SET status = ?1, error = ?2, failure_class = ?3, needs_attention = 1, updated_at = ?4 WHERE id = ?5",
-                    rusqlite::params![
-                        JobStatus::Failed.as_str(),
-                        err.to_string(),
-                        JobFailureClass::UnknownOutcome.as_str(),
-                        now_iso_utc(),
-                        binding.job_id
-                    ],
-                )
-                .map_err(|e| {
-                    xpanel_core::XpanelError::new(
-                        xpanel_core::ErrorCode::PreconditionFailed,
-                        format!("update failed job: {e}"),
-                    )
-                })?;
-                Ok(())
-            });
+    let id = &binding.job_id;
+    match run_upgrade_job(paths, id) {
+        Ok(message) => save_job(paths, id, JobStatus::Succeeded, Some(&message), None),
+        Err(err) => {
+            eprintln!("xpanel-lifecycle: the upgrade job {id} failed: {err}");
+            let text = err.to_string();
+            // The code is for the log; the job shows the reason in the reader's language.
+            let reason = text.strip_prefix(&format!("{}: ", err.code()));
+            save_job(
+                paths,
+                id,
+                JobStatus::Failed,
+                None,
+                Some(reason.unwrap_or(&text)),
+            );
+        }
     }
+}
+
+/// Saves the state of an open upgrade job. It writes the row itself: the job repository refuses a
+/// schema newer than its own, which is what a finished upgrade leaves to this older coordinator.
+fn save_job(
+    paths: &LifecyclePaths,
+    id: &str,
+    status: JobStatus,
+    summary: Option<&str>,
+    error: Option<&str>,
+) {
+    let ended = status != JobStatus::Running;
+    // Opened each time: a failed migration can replace control.db during recovery.
+    let saved = Db::open_pre_migration(&paths.control_db).and_then(|db| {
+        db.transaction(|tx| {
+            tx.execute(
+                "UPDATE jobs SET status = ?1, summary = COALESCE(?2, summary), error = ?3,
+                        progress = CASE WHEN ?1 = 'succeeded' THEN 100 ELSE progress END,
+                        started_at = COALESCE(started_at, ?4), updated_at = ?4,
+                        finished_at = CASE WHEN ?5 THEN ?4 END
+                 WHERE id = ?6 AND status IN ('queued', 'running')",
+                rusqlite::params![status.as_str(), summary, error, now_iso_utc(), ended, id],
+            )
+            .map_err(|e| {
+                xpanel_core::XpanelError::new(
+                    xpanel_core::ErrorCode::PreconditionFailed,
+                    e.to_string(),
+                )
+            })
+        })
+    });
+    match saved {
+        Ok(1) => {}
+        Ok(_) => eprintln!("xpanel-lifecycle: the upgrade job {id} is not open any more"),
+        Err(err) => eprintln!("xpanel-lifecycle: the upgrade job {id} was not saved: {err}"),
+    }
+}
+
+/// Runs the upgrade a job asks for and answers its message.
+fn run_upgrade_job(paths: &LifecyclePaths, job_id: &str) -> Result<String> {
+    let db = Db::open_pre_migration(&paths.control_db)?;
+    let job = get_job(&db, job_id)?.ok_or_else(|| {
+        LifecycleError::prerequisite("UPGRADE_JOB_MISSING", "upgrade job not found in DB")
+    })?;
+    let target_version = job
+        .detail
+        .get("targetVersion")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let artifact = job.detail.get("artifact").and_then(|a| {
+        Some(ArtifactInput {
+            path: PathBuf::from(a.get("path")?.as_str()?),
+            expected_archive_sha256: a.get("expectedArchiveSha256")?.as_str()?.to_string(),
+            signing_key_path: PathBuf::from(a.get("signingKeyPath")?.as_str()?),
+            key_id: a.get("keyId")?.as_str()?.to_string(),
+        })
+    });
+    // The job shows as running from here, so a reader never takes the upgrade for unstarted.
+    drop(db);
+    save_job(paths, job_id, JobStatus::Running, None, None);
+    let outcome = upgrade(
+        paths,
+        artifact.as_ref(),
+        target_version.as_deref(),
+        Some(job_id),
+        true,
+    )?;
+    Ok(outcome.message)
 }
 
 fn handle_upgrade_connection(mut stream: UnixStream, state: Arc<DaemonState>) {
@@ -913,6 +905,8 @@ mod tests {
     use ed25519_dalek::{Signature, Verifier};
     use nix::unistd::geteuid;
     use pkcs8::DecodePublicKey;
+    use xpanel_db::repos::jobs::{EnqueueDurableJobInput, enqueue_durable_job};
+    use xpanel_db::repos::official_references::initialize_operational_metadata_tx;
 
     #[test]
     fn upgrade_ipc_hello_and_operator_status_and_idle_exit() {
@@ -989,5 +983,56 @@ mod tests {
 
         // 3. Verify idle grace exits cleanly with Ok(())
         server_thread.join().unwrap().unwrap();
+    }
+
+    /// A refused upgrade ends its job with the reason; it used to stay `running` for ever.
+    #[test]
+    fn an_upgrade_that_is_refused_ends_its_job_as_failed_with_the_reason() {
+        let root = test_dir::TestDir::new("xpanel-lc-job");
+        let paths = LifecyclePaths {
+            opt_root: root.join("opt/xpanel"),
+            lifecycle_root: root.join("var/lib/xpanel-lifecycle"),
+            control_db: root.join("var/lib/xpanel/control.db"),
+            etc_dir: root.join("etc/xpanel"),
+            execute_host_commands: false,
+            ..LifecyclePaths::default()
+        };
+        fs::create_dir_all(paths.control_db.parent().unwrap()).unwrap();
+        let db = Db::open_pre_migration(&paths.control_db).unwrap();
+        db.migrate().unwrap();
+        db.transaction(|tx| initialize_operational_metadata_tx(tx).map(|_| ()))
+            .unwrap();
+        let job = enqueue_durable_job(
+            &db,
+            &EnqueueDurableJobInput {
+                kind: "panel.upgrade".into(),
+                actor: "root".into(),
+                detail: BTreeMap::from([("targetVersion".into(), "9.9.9".into())]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .job;
+        drop(db);
+
+        execute_upgrade_binding(
+            &paths,
+            &UpgradeBinding {
+                job_id: job.id.clone(),
+                request_fingerprint: String::new(),
+                reference_code: String::new(),
+                worker_id: String::new(),
+                fencing_token: String::new(),
+            },
+        );
+
+        let db = Db::open_pre_migration(&paths.control_db).unwrap();
+        let job = get_job(&db, &job.id).unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Failed);
+        assert!(
+            job.error
+                .is_some_and(|e| !e.is_empty() && !e.starts_with("LIFECYCLE_"))
+        );
+        assert!(job.finished_at.is_some());
     }
 }

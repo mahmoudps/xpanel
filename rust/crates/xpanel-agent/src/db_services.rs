@@ -66,7 +66,8 @@ pub trait ServiceHost: Sync {
 
 impl ServiceHost for LinuxHostExecutor {
     async fn run(&self, argv: Vec<String>) -> CommandResult {
-        self.run_command(&argv)
+        self.for_unit_job()
+            .run_command(&argv)
             .await
             .unwrap_or_else(|e| CommandResult {
                 ok: false,

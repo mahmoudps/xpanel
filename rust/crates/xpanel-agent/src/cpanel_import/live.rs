@@ -28,6 +28,7 @@ use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::{Host, Output, Panel};
+use xpanel_lifecycle::safe_path;
 
 use super::formats::{self, Entry, Origin, Source, Walk};
 use super::{
@@ -434,11 +435,10 @@ pub(super) fn record_text(host: &dyn Host, server: &str) -> Result<Option<String
 
 /// The names of a folder of the server; empty when it is not there.
 pub(super) fn names(host: &dyn Host, server: &str) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(host.path(Path::new(server)))
+    let mut out: Vec<String> = safe_path::names(&host.path(Path::new(server)))
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter_map(|name| name.into_string().ok())
         .collect();
     out.sort();
     out
@@ -781,7 +781,11 @@ fn cpanel(host: &dyn Host, user: &str) -> Result<Layout> {
         }
         if name == "main"
             || is_domain(&lower)
-            || lower.strip_prefix("_wildcard_.").is_some_and(is_domain)
+            // Either name of the record of `*.<domain>`, as the archive's reader takes it.
+            || lower
+                .strip_prefix("_wildcard_.")
+                .or_else(|| lower.strip_prefix("*."))
+                .is_some_and(is_domain)
         {
             t.copy(
                 host,
@@ -902,8 +906,8 @@ fn cpanel_databases(host: &dyn Host, client: &[String], user: &str) -> Result<Ve
 }
 
 /// DirectAdmin: the account's records as its user backup lays them out (`backup/`), from
-/// `/usr/local/directadmin/data/users/<user>` and `/etc/virtual`, laid out from DirectAdmin's
-/// documentation; its home where it lies.
+/// `/usr/local/directadmin/data/users/<user>`, `/etc/virtual` and ProFTPD's logins; its home
+/// where it lies.
 fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
     let data = format!("/usr/local/directadmin/data/users/{user}");
     let mut t = Settings::new();
@@ -914,6 +918,10 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
         )));
     }
     t.copy(host, "backup/crontab.conf", &format!("{data}/crontab.conf"))?;
+    if let Some(hash) = shadow_hash(host, user)? {
+        t.add("backup/.shadow", hash.as_bytes())?;
+    }
+    let ftp = record_text(host, "/etc/proftpd.passwd")?.unwrap_or_default();
     let domains: Vec<String> = record_text(host, &format!("{data}/domains.list"))?
         .unwrap_or_default()
         .lines()
@@ -935,13 +943,25 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
         )?;
         t.copy(
             host,
-            &format!("backup/{d}/domain.pointers"),
-            &format!("{own}.pointers"),
+            &format!("backup/{d}/domain.subdomains.docroot.override"),
+            &format!("{own}.subdomains.docroot.override"),
         )?;
-        t.copy(
-            host,
+        let pointers = record_text(host, &format!("{own}.pointers"))?.unwrap_or_default();
+        t.add(&format!("backup/{d}/domain.pointers"), pointers.as_bytes())?;
+        let zones = pointers
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(name, _)| name.trim().to_ascii_lowercase());
+        for zone in zones.filter(|z| is_domain(z)).chain([d.clone()]) {
+            t.copy(
+                host,
+                &format!("backup/{d}/{zone}.db"),
+                &format!("/var/named/{zone}.db"),
+            )?;
+        }
+        t.add(
             &format!("backup/{d}/ftp.passwd"),
-            &format!("{own}.ftp"),
+            da_ftp_logins(&ftp, d).as_bytes(),
         )?;
         if t.copy(
             host,
@@ -960,18 +980,30 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
             &format!("backup/{d}/domain.cacert"),
             &format!("{own}.cacert"),
         )?;
-        for f in ["passwd", "aliases", "quota"] {
+        let mail = format!("/etc/virtual/{d}");
+        let replies = names(host, &format!("{mail}/reply"));
+        let replies = replies
+            .iter()
+            .filter(|n| {
+                super::directadmin::REPLY_FILES
+                    .iter()
+                    .any(|end| n.ends_with(end))
+            })
+            .map(|n| format!("reply/{n}"));
+        let files = [
+            "passwd",
+            "aliases",
+            "quota",
+            "autoresponder.conf",
+            "vacation.conf",
+        ];
+        for f in files.map(str::to_owned).into_iter().chain(replies) {
             t.copy(
                 host,
                 &format!("backup/{d}/email/{f}"),
-                &format!("/etc/virtual/{d}/{f}"),
+                &format!("{mail}/{f}"),
             )?;
         }
-        t.copy(
-            host,
-            &format!("backup/{d}/{d}.db"),
-            &format!("/var/named/{d}.db"),
-        )?;
     }
     let client = client(host, Panel::Directadmin);
     let databases = prefixed_databases(host, &client, user)?;
@@ -1017,6 +1049,24 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
         logs,
         notices: Vec::new(),
     })
+}
+
+/// The logins of domain `d` in ProFTPD's `<login>:<hash>:<uid>:<gid>:<type>:<folder>:<shell>`
+/// lines, as a backup's `ftp.passwd` writes them.
+fn da_ftp_logins(passwd: &str, d: &str) -> String {
+    let own = format!("@{d}");
+    passwd
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .filter(|f| f.len() >= 6 && f[0].ends_with(&own))
+        .map(|f| {
+            let fields = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("passwd", f[1])
+                .append_pair("path", f[5])
+                .finish();
+            format!("{}={fields}\n", f[0])
+        })
+        .collect()
 }
 
 /// A database's `backup/<db>.conf` as DirectAdmin writes it: its hosts and each user's grants
@@ -1716,9 +1766,10 @@ impl Recorder {
         for f in files {
             let path = self.home.join(&f.rel);
             self.pending.remove(&path);
-            let now = open_file(&self.root, &path).and_then(|mut file| {
+            let now = open_file(&self.root, &path).and_then(|file| {
                 let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes).map(|_| bytes)
+                (file.take(f.body.len() as u64 + 1)).read_to_end(&mut bytes)?;
+                Ok(bytes)
             });
             if now.is_ok_and(|b| b == f.body) {
                 continue;
@@ -1902,14 +1953,16 @@ fn device(root: &Path, server: &Path) -> Option<u64> {
         .map(|m| m.dev())
 }
 
-/// The path of each entry of `dir` that `test` names: an account's backup or web log.
+/// The path of each entry of `dir` that `test` names: an account's backup or web log. A folder
+/// the account put a link in place of holds none of its own.
 fn found(host: &dyn Host, dir: &str, test: &NameTest) -> Vec<Value> {
     names(host, dir)
         .into_iter()
         .filter(|n| test(n))
         .filter_map(|n| {
             let server = Path::new(dir).join(&n);
-            let m = std::fs::symlink_metadata(host_path(host.root(), &server)).ok()?;
+            let (_dir, entry) = safe_path::entry(&host_path(host.root(), &server), false).ok()?;
+            let m = std::fs::symlink_metadata(entry).ok()?;
             (m.is_file() || m.is_dir()).then(|| json!(server.to_string_lossy()))
         })
         .collect()
@@ -2093,11 +2146,11 @@ impl Host for LocalHost {
     }
 
     fn run(&self, argv: &[&str], input: Option<&[u8]>) -> io::Result<Output> {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| io::Error::other("no program to run"))?;
-        let mut child = Command::new(program)
+        let mut child = crate::executor::host_program(program)
             .args(args)
             .stdin(if input.is_some() {
                 Stdio::piped()

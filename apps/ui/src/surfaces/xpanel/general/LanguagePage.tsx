@@ -25,18 +25,8 @@ interface PersonalPreferencesView {
   readonly state: 'default' | 'saved' | 'invalid'
   readonly locale: string | null
   readonly inheritedLocale: string | null
-  readonly noticePosition: string
-  readonly notifications: {
-    readonly disk: boolean
-    readonly bandwidth: boolean
-    readonly announcements: boolean
-  }
-  readonly onboardingDismissed: boolean
-  readonly timeZone: string | null
   readonly choices: {
     readonly locales: readonly string[]
-    readonly positions: readonly string[]
-    readonly timeZones: readonly string[]
   }
   readonly revision: string
   readonly updatedAt: string | null
@@ -76,10 +66,6 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
     try {
       await apiPut<PersonalPreferencesView>('/api/auth/personal-preferences', {
         locale: nextRemoteLocale,
-        noticePosition: prefs.noticePosition,
-        notifications: prefs.notifications,
-        onboardingDismissed: prefs.onboardingDismissed,
-        ...(prefs.timeZone !== null ? { timeZone: prefs.timeZone } : {}),
         expectedRevision: languageForm.values.revision,
       })
       languageForm.markSaved()

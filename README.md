@@ -8,7 +8,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 | **xWHM** | The server administrator (root) and resellers | `2087` |
 | **xMail** | Mailbox users: webmail, calendars and contacts | `2096` |
 
-> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/537` in-scope single-server tools (`21` multi-server and external-provider tools remain `researched`), and Stage runs the Pure-Rust release, upgraded with `xpanel-ctl upgrade`. See [Project status](#project-status).
+> **Project status: prelaunch.** Production readiness is not claimed. Releases are tried on real servers, but no catalog tool has published acceptance evidence yet. See [Project status](#project-status).
 
 ## Contents
 
@@ -36,7 +36,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 
 ## Capabilities by area
 
-The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `601` tools: `537` in-scope tools across `203` canonical pages (`68` in xPanel, `116` in xWHM, and `19` in xMail) plus `18` registered route aliases (`221` total routes), and `64` out-of-scope entries. `516` single-server tools carry the `0.1.69` five-profile qualification baseline, while `21` multi-server or external-provider tools remain `researched`; see [Project status](#project-status).
+The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `602` tools: `538` in scope across `204` canonical pages (`69` in xPanel, `116` in xWHM, and `19` in xMail), of which `5` are not implemented and carry the reason, and `64` out of scope. All in-scope tools are `researched` until a release publishes acceptance evidence; see [Project status](#project-status).
 
 | Area | Implemented in source |
 |---|---|
@@ -47,7 +47,7 @@ The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `601`
 | Files | File manager confined by a native helper; Web Disk (WebDAV); FTP with Pure-FTPd; Git repositories; file share links; browser terminal through a native PTY helper; jailed login shell |
 | Databases | MariaDB and PostgreSQL databases and users; phpMyAdmin and phpPgAdmin single sign-on; remote access rules |
 | Security | nftables firewall with ban lists and flood limits; SSH policy that refuses lock-out; optional TOTP two-factor sign-in; scoped API tokens; panel access allowlists and entrance controls; ClamAV account scans; SELinux enforcing on Enterprise Linux |
-| Backups and transfers | Scheduled backups with a control-state snapshot per run; gzip or zstd with read-back verification; local disk, S3-compatible and SFTP destinations; granular restore; account transfers between servers; cPanel backup import |
+| Backups and transfers | Scheduled backups with a control-state snapshot per run; gzip or zstd; local disk, S3-compatible and SFTP destinations; granular restore; account transfers between servers; cPanel backup import |
 | Operations | Server health and resource observations; service manager; logs; rootless container tools; `xuapi` and `xwhmapi` command-line APIs with the same authorization as the web |
 
 ## Architecture
@@ -74,7 +74,7 @@ flowchart LR
   agent --> host
 ```
 
-The workspace consists of 15 Rust crates under `rust/crates/` and the prebuilt SPA under `apps/ui/`:
+The workspace consists of 17 Rust crates under `rust/crates/` and the prebuilt SPA under `apps/ui/`:
 
 - **API daemon** (`xpanel-api`): unprivileged Rust process (`rust/bin/xpanel-api`) with three immutable HTTP/WS listeners on loopback ports `12083`, `12087`, and `12096` behind nginx, plus `SO_PEERCRED` CLI sockets under `/run/xpanel-api/{xuapi,xwhmapi}.sock`. It enforces authentication and authorization and never runs host commands.
 - **Privileged agent** (`xpanel-agent`): root Rust daemon (`rust/bin/xpanel-agent` on `/run/xpanel/agent.sock`). It revalidates every request, reconciles desired state into host configuration, runs allowlisted commands as argv arrays, and dispatches confined Rust host helpers.
@@ -102,7 +102,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 | Item | Requirement |
 |---|---|
-| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, CentOS Stream 9 or 10 ([details](docs/INSTALL.md#requirements)) |
+| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, CentOS Stream 9 or 10 ([details](docs/INSTALL.md#1-check-the-host)) |
 | Host | A fresh, dedicated server with root access, systemd and the cgroup v2 `cpu`, `memory`, `io` and `pids` controllers |
 | Size | The control plane targets 1 vCPU and 1 GB of memory; hosted services and accounts need more |
 | Account storage | `/home` on ext4 (the installer enables journaled quota) or XFS mounted with `uquota` |
@@ -121,11 +121,11 @@ curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releas
 
 The terminal then shows an address and a one-time code. Open the address in your browser: the **setup page** measures the server, fills every field with a value that suits it, lets you review the choices and try the install without changes, and shows the install as it happens. It works in English and Arabic, on a phone too.
 
-To install in the terminal instead, give the command options (`| sudo bash -s -- OPTIONS`). `--dry-run` alone shows the plan. An install needs `--management-hostname=NAME`, the name the panel answers on. Add the management certificate options so it opens in the browser at once, and options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb` and `--php=8.3`; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.
+To install in the terminal instead, give the command options (`| sudo bash -s -- OPTIONS`). `--dry-run` alone shows the plan. An install needs `--management-hostname=NAME`, the name the panel answers on. Add the management certificate options so it opens in the browser at once, and options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb` and `--php=8.3`; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing; this release refuses the conversion itself.
 
 `xpanel-install.sh` downloads one release, checks its SHA-256 and the publisher's Ed25519 signature against the keys pinned in the script, and only then runs that release's `scripts/install.sh`. The [releases page](https://github.com/mahmoudps/xpanel/releases) lists what is published.
 
-[docs/INSTALL.md](docs/INSTALL.md) is the complete guide: host requirements, DNS, firewall ports, the management TLS step, the download-verify-run form, and the same installation by hand from release files you hold. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel can also be converted with `scripts/convert-server.sh`: [docs/CONVERT.md](docs/CONVERT.md).
+[docs/INSTALL.md](docs/INSTALL.md) is the complete guide: host requirements, DNS, firewall ports, the management TLS step, the download-verify-run form, and the same installation by hand from release files you hold. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel keeps its panel: install xPanel on another server and move the accounts from xWHM → Transfers. Converting such a server in place is a plan only for now ([docs/CONVERT.md](docs/CONVERT.md)).
 
 ## Upgrade and rollback
 
@@ -164,7 +164,7 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 
 xPanel is **prelaunch**. Production readiness is not claimed.
 
-- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` qualification baseline (**516** single-server tools across `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **21** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
+- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` lists all **538** in-scope tools as `researched`: no release has published that evidence yet, and gated controls stay disabled without matching host admission.
 - **Stage is not production.** Stage runs each release through `xpanel-ctl upgrade`; prelaunch host/production readiness remain gated on release-specific deployment, recovery, and pilot acceptance.
 - **What tests prove.** Unit, loopback HTTP, and Playwright browser smoke/acceptance suites use disposable fixtures where marked; they do not by themselves prove live hosting, mail delivery, recovery, or capacity on a target host.
 

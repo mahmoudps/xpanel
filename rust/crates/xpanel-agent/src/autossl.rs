@@ -9,12 +9,14 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
-use xpanel_core::{AccountStatus, ErrorCode, Result};
-use xpanel_os::web::{XP_ACME_DIR, XP_SSL_DIR, cert_covers};
+use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
+use xpanel_os::web::{DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, XP_ACME_DIR, XP_SSL_DIR, cert_covers};
 use xpanel_state::autossl::{
-    AUTOSSL_INTERVAL_MS, AUTOSSL_POLICY_FILE, AUTOSSL_RUN_FILE, parse_iso_ms,
+    AUTOSSL_INTERVAL_MS, AUTOSSL_POLICY_FILE, AUTOSSL_RUN_FILE, AutoSslReason, next_run_ms,
+    parse_iso_ms,
 };
 use xpanel_state::{
     AcmeChallenge, CertificateSource, Domain, DomainPatch, MutationOptions, NewCertificate,
@@ -23,6 +25,7 @@ use xpanel_state::{
 };
 
 use crate::error::xpanel_err;
+use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::routes::AgentAppState;
 
 const CERTBOT: &str = "/usr/bin/certbot";
@@ -32,6 +35,75 @@ const CERTBOT_WORK_DIR: &str = "/var/lib/xpanel/certbot-work";
 const CERTBOT_LOGS_DIR: &str = "/var/log/xpanel/certbot";
 const CERTBOT_WEBROOT: &str = "/var/lib/xpanel/certbot-webroot";
 
+/// Makes the server's own certificate again when it is lost, self-signed as `install.sh` makes it:
+/// nginx starts with no site at all while a file that its settings name is missing.
+pub async fn ensure_default_certificate(executor: &LinuxHostExecutor) -> Result<()> {
+    let filled = |path: &str| std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+    if !Path::new("/etc/xpanel").is_dir() || (filled(DEFAULT_TLS_CERT) && filled(DEFAULT_TLS_KEY)) {
+        return Ok(());
+    }
+    let folder = DEFAULT_TLS_KEY.trim_end_matches("/privkey.pem");
+    for path in [XP_SSL_DIR, folder] {
+        executor
+            .run_action(&crate::executor::HostAction::EnsureDir {
+                path: path.to_owned(),
+                mode: 0o755,
+                owner: "root".to_owned(),
+                group: "root".to_owned(),
+            })
+            .await?;
+    }
+    let made = executor.run_command(&default_certificate_argv()).await?;
+    if !made.ok {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!(
+                "the server's own certificate could not be made: {}",
+                made.stderr.trim()
+            ),
+        ));
+    }
+    for (path, mode) in [(DEFAULT_TLS_KEY, "0600"), (DEFAULT_TLS_CERT, "0644")] {
+        let argv = ["/usr/bin/chmod", mode, "--", path].map(str::to_owned);
+        executor.run_command(&argv).await?;
+    }
+    tracing::warn!("the server's own certificate was missing and is made again");
+    Ok(())
+}
+
+fn default_certificate_argv() -> Vec<String> {
+    [
+        OPENSSL,
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "3650",
+        "-subj",
+        "/CN=xpanel-default",
+        "-keyout",
+        DEFAULT_TLS_KEY,
+        "-out",
+        DEFAULT_TLS_CERT,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// The authority certbot asks, whose name every working resolver finds.
+const AUTHORITY_HOST: &str = "acme-v02.api.letsencrypt.org";
+/// One order: the request, the answer to its challenge and the wait for the authority.
+const ORDER_TIMEOUT: Duration = Duration::from_secs(300);
+/// How many new certificates wait for one reload of the web server, and how long the first of
+/// them waits when the authority answers slowly.
+const APPLY_EVERY: usize = 25;
+const APPLY_WITHIN: Duration = Duration::from_secs(120);
+
+const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// Saved AutoSSL policy, with the defaults the xWHM page shows when nothing is saved.
@@ -39,6 +111,8 @@ const DAY_MS: i64 = 86_400_000;
 pub struct AutoSslPolicy {
     pub enabled: bool,
     pub renew_days: i64,
+    /// Whether an uploaded certificate is replaced when it is due.
+    pub replace_uploads: bool,
     pub excluded_accounts: BTreeSet<String>,
     pub excluded_domains: BTreeSet<String>,
 }
@@ -66,6 +140,7 @@ impl AutoSslPolicy {
                 .and_then(Value::as_i64)
                 .filter(|d| (1..=60).contains(d))
                 .unwrap_or(30),
+            replace_uploads: v.is_none_or(|p| p["replaceInvalid"] != false),
             excluded_accounts: strings("excludedAccounts"),
             excluded_domains: strings("excludedDomains"),
         }
@@ -75,7 +150,7 @@ impl AutoSslPolicy {
 /// Why a domain gets no certificate work in this run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    Skip(&'static str),
+    Skip(AutoSslReason),
     Issue { reuse_id: Option<String> },
 }
 
@@ -97,7 +172,7 @@ pub fn decide(
     files_present: &dyn Fn(&StoredCertificate) -> bool,
 ) -> Decision {
     if !account_active || domain.suspended {
-        return Decision::Skip("suspended");
+        return Decision::Skip(AutoSslReason::Suspended);
     }
     if policy
         .excluded_accounts
@@ -107,7 +182,7 @@ pub fn decide(
             .excluded_domains
             .contains(&domain.name.to_ascii_lowercase())
     {
-        return Decision::Skip("excluded");
+        return Decision::Skip(AutoSslReason::Excluded);
     }
     let covering: Vec<&StoredCertificate> =
         certs.iter().filter(|c| covers(c, domain.name)).collect();
@@ -116,7 +191,14 @@ pub fn decide(
         .iter()
         .any(|c| files_present(c) && parse_iso_ms(&c.not_after).is_some_and(|t| t > threshold))
     {
-        return Decision::Skip("valid");
+        return Decision::Skip(AutoSslReason::Valid);
+    }
+    if !policy.replace_uploads
+        && covering
+            .iter()
+            .any(|c| c.source == CertificateSource::Upload && files_present(c))
+    {
+        return Decision::Skip(AutoSslReason::UploadKept);
     }
     // Renew an AutoSSL lineage in place; never overwrite an uploaded certificate.
     let reuse_id = covering
@@ -188,18 +270,16 @@ pub fn finish_run() {
     RUN_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// True when the scheduled run is due: policy enabled and no full run in the last interval.
+/// True when the scheduled run is due: policy enabled and the time after the last full run came.
 pub fn scheduled_run_due(state: &AgentAppState, now_ms: i64) -> Result<bool> {
     let root = state.store.root_dir();
     if !read_policy(root)?.enabled {
         return Ok(false);
     }
-    let last = read_json_if_exists::<Value>(&server_path(root, AUTOSSL_RUN_FILE))?.and_then(|r| {
-        r.get("finishedAt")
-            .and_then(Value::as_str)
-            .and_then(parse_iso_ms)
-    });
-    Ok(last.is_none_or(|t| now_ms - t >= AUTOSSL_INTERVAL_MS))
+    let last = read_json_if_exists::<Value>(&server_path(root, AUTOSSL_RUN_FILE))?;
+    let next = last.as_ref().and_then(next_run_ms);
+    // A run that ended after now ran while the clock was ahead: nothing waits for it.
+    Ok(next.is_none_or(|t| now_ms >= t || t - now_ms > AUTOSSL_INTERVAL_MS))
 }
 
 /// Last run summary for the xWHM AutoSSL page.
@@ -207,24 +287,221 @@ pub fn read_last_run(state: &AgentAppState) -> Result<Option<Value>> {
     read_json_if_exists(&server_path(state.store.root_dir(), AUTOSSL_RUN_FILE))
 }
 
-/// Names to request for a domain: the domain and its `www.` alias, each only when it resolves to
-/// an address this domain is served on. A name that does not point here would fail validation.
-async fn names_to_request(domain: &Domain, served_ips: &BTreeSet<IpAddr>) -> Vec<String> {
-    let mut names = vec![domain.name.clone()];
-    if !domain.name.starts_with("www.") {
-        names.push(format!("www.{}", domain.name));
-    }
-    let mut out = Vec::new();
-    for name in names {
-        let resolved: BTreeSet<IpAddr> = match tokio::net::lookup_host((name.as_str(), 80)).await {
-            Ok(it) => it.map(|sa| sa.ip()).collect(),
-            Err(_) => BTreeSet::new(),
-        };
-        if !resolved.is_empty() && resolved.iter().all(|ip| served_ips.contains(ip)) {
-            out.push(name);
+/// What the name servers say of a name now.
+enum Lookup {
+    /// Its addresses; none when the name does not exist.
+    Addresses(BTreeSet<IpAddr>),
+    /// The name servers of its domain, or the resolver of this server, do not answer.
+    NoAnswer,
+}
+
+/// What a request for a certificate needs beside the stored state.
+trait CertificateHost: Sync {
+    fn lookup(&self, name: &str) -> impl Future<Output = Lookup> + Send;
+    /// One order at the authority, from the request to the issued files.
+    fn certbot(&self, argv: &[String]) -> impl Future<Output = Result<CommandResult>> + Send;
+    fn install(
+        &self,
+        id: &str,
+        lineage: &str,
+    ) -> impl Future<Output = Result<InstalledFiles>> + Send;
+    /// Serves the installed certificates.
+    fn apply(&self) -> impl Future<Output = Value> + Send;
+}
+
+impl CertificateHost for AgentAppState {
+    async fn lookup(&self, name: &str) -> Lookup {
+        match tokio::net::lookup_host((name, 80)).await {
+            Ok(found) => Lookup::Addresses(found.map(|sa| sa.ip()).collect()),
+            // The C library's words for EAI_AGAIN; the error carries no code.
+            Err(e) if e.to_string().contains("Temporary failure") => Lookup::NoAnswer,
+            Err(_) => Lookup::Addresses(BTreeSet::new()),
         }
     }
-    out
+
+    async fn certbot(&self, argv: &[String]) -> Result<CommandResult> {
+        LinuxHostExecutor {
+            timeout: ORDER_TIMEOUT,
+            ..self.executor.as_ref().clone()
+        }
+        .run_command(argv)
+        .await
+    }
+
+    async fn install(&self, id: &str, lineage: &str) -> Result<InstalledFiles> {
+        install_files(self, id, lineage).await
+    }
+
+    async fn apply(&self) -> Value {
+        apply_web_config(self).await
+    }
+}
+
+/// Why a request brought no certificate.
+enum Refused {
+    /// The host could not do its part for this name; the next one is asked for.
+    Name(XpanelError),
+    /// The authority refused this name, in its own words.
+    Order(String),
+    /// The authority did not finish in time.
+    Timeout,
+    /// The authority takes no requests from this server until this time (epoch milliseconds).
+    Authority(i64),
+    /// The resolver of this server does not answer, for any name.
+    Resolver,
+}
+
+impl From<XpanelError> for Refused {
+    fn from(e: XpanelError) -> Self {
+        Self::Name(e)
+    }
+}
+
+impl Refused {
+    fn reason(&self) -> AutoSslReason {
+        match self {
+            Self::Name(_) => AutoSslReason::Failed,
+            Self::Order(_) => AutoSslReason::RequestRefused,
+            Self::Timeout => AutoSslReason::RequestTimeout,
+            Self::Authority(_) => AutoSslReason::RateLimited,
+            Self::Resolver => AutoSslReason::ResolverSilent,
+        }
+    }
+
+    /// When AutoSSL goes on, where no other name can get a certificate now.
+    fn stops_until(&self) -> Option<i64> {
+        match self {
+            Self::Authority(until) => Some(*until),
+            Self::Resolver => Some(now_ms() + HOUR_MS),
+            _ => None,
+        }
+    }
+
+    /// What was said, without the words around it.
+    fn detail(self) -> String {
+        match self {
+            Self::Order(said) => said,
+            other => other.into_error().message,
+        }
+    }
+
+    fn into_error(self) -> XpanelError {
+        match self {
+            Self::Name(e) => e,
+            Self::Order(said) => xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!("certificate request failed: {said}"),
+            ),
+            Self::Timeout => xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the certificate authority did not finish the request in 5 minutes; request the certificate again, or leave it to the next AutoSSL run",
+            ),
+            Self::Authority(until) => {
+                let time = iso_of(until);
+                xpanel_err(
+                    ErrorCode::ServiceUnavailable,
+                    format!(
+                        "the certificate authority takes no more requests from this server until {time}; request the certificate again then"
+                    ),
+                )
+            }
+            Self::Resolver => xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the DNS resolver of this server does not answer; correct it on the Networking page of xWHM, then request the certificate again",
+            ),
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    parse_iso_ms(&now_iso_utc()).unwrap_or_default()
+}
+
+fn iso_of(ms: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(ms / 1000)
+        .map(xpanel_state::format_iso_utc)
+        .unwrap_or_default()
+}
+
+/// When the authority takes requests from this server again, if what certbot `said` is a limit of
+/// the server. A limit of one name or one set of names leaves the others free. An hour at least:
+/// the allowance comes back a request at a time, and a run is worth more than one.
+fn authority_resumes(said: &str, now_ms: i64) -> Option<i64> {
+    let line = said.lines().find(|l| {
+        [
+            "too many new orders",
+            "too many new registrations",
+            "Service busy",
+        ]
+        .iter()
+        .any(|limit| l.contains(limit))
+    })?;
+    let at = line
+        .split_once("retry after ")
+        .and_then(|(_, at)| at.get(..19))
+        .and_then(|at| parse_iso_ms(&format!("{}Z", at.replace(' ', "T"))));
+    Some(at.unwrap_or(now_ms).max(now_ms + HOUR_MS))
+}
+
+/// The addresses of a name. A lookup that finds none is the name's own fault while the
+/// authority's name, which always has addresses, is found: with `myhostname` in
+/// `/etc/nsswitch.conf` a silent resolver answers like one that knows no such name.
+async fn addresses(
+    host: &impl CertificateHost,
+    name: &str,
+) -> std::result::Result<Option<BTreeSet<IpAddr>>, Refused> {
+    let found = match host.lookup(name).await {
+        Lookup::Addresses(found) if !found.is_empty() => return Ok(Some(found)),
+        Lookup::Addresses(none) => Some(none),
+        _ => None,
+    };
+    match host.lookup(AUTHORITY_HOST).await {
+        Lookup::Addresses(known) if !known.is_empty() => Ok(found),
+        _ => Err(Refused::Resolver),
+    }
+}
+
+/// The names of one request.
+enum Names {
+    /// Those that resolve to an address the domain is served on, and the `www.` alias when it is
+    /// left out although visitors may use it: it points elsewhere, or its name servers are silent.
+    Request {
+        names: Vec<String>,
+        left_out: Vec<String>,
+    },
+    /// The domain itself is not reached here, so the authority would refuse it.
+    Skip(AutoSslReason, BTreeSet<IpAddr>),
+}
+
+async fn names_to_request(
+    host: &impl CertificateHost,
+    domain: &Domain,
+    served_ips: &BTreeSet<IpAddr>,
+) -> std::result::Result<Names, Refused> {
+    let here = |found: &BTreeSet<IpAddr>| {
+        !found.is_empty() && found.iter().all(|ip| served_ips.contains(ip))
+    };
+    match addresses(host, &domain.name).await? {
+        None => return Ok(Names::Skip(AutoSslReason::DnsNoAnswer, BTreeSet::new())),
+        Some(found) if found.is_empty() => {
+            return Ok(Names::Skip(AutoSslReason::DnsNoAddress, found));
+        }
+        Some(found) if !here(&found) => {
+            return Ok(Names::Skip(AutoSslReason::DnsNotPointingHere, found));
+        }
+        Some(_) => {}
+    }
+    let mut names = vec![domain.name.clone()];
+    let mut left_out = Vec::new();
+    if !domain.name.starts_with("www.") {
+        let www = format!("www.{}", domain.name);
+        match addresses(host, &www).await? {
+            Some(found) if here(&found) => names.push(www),
+            Some(found) if found.is_empty() => {}
+            _ => left_out.push(www),
+        }
+    }
+    Ok(Names::Request { names, left_out })
 }
 
 fn ensure_webroot() -> Result<()> {
@@ -251,7 +528,11 @@ fn ensure_webroot() -> Result<()> {
     Ok(())
 }
 
-async fn run_certbot(state: &AgentAppState, lineage: &str, names: &[String]) -> Result<()> {
+async fn run_certbot(
+    host: &impl CertificateHost,
+    lineage: &str,
+    names: &[String],
+) -> std::result::Result<(), Refused> {
     let mut argv: Vec<String> = [
         CERTBOT,
         "certonly",
@@ -280,22 +561,28 @@ async fn run_certbot(state: &AgentAppState, lineage: &str, names: &[String]) -> 
         argv.push("-d".to_string());
         argv.push(n.clone());
     }
-    let out = state.executor.run_command(&argv).await?;
+    let out = host.certbot(&argv).await?;
     if out.ok {
         return Ok(());
     }
-    let detail = out
-        .stderr
-        .lines()
-        .chain(out.stdout.lines())
-        .filter(|l| l.contains("Detail:") || l.contains("Error") || l.contains("error"))
-        .take(3)
-        .collect::<Vec<_>>()
-        .join(" ");
-    Err(xpanel_err(
-        ErrorCode::ServiceUnavailable,
-        format!("certificate request failed: {}", detail.trim()),
-    ))
+    let said = format!("{}\n{}", out.stderr, out.stdout);
+    if let Some(until) = authority_resumes(&said, now_ms()) {
+        return Err(Refused::Authority(until));
+    }
+    if out.stderr == "command timed out" {
+        return Err(Refused::Timeout);
+    }
+    // An answer of the authority itself stands alone on the line after this one.
+    let detail = match said.split_once("An unexpected error occurred:\n") {
+        Some((_, rest)) => rest.lines().next().unwrap_or_default().to_owned(),
+        None => said
+            .lines()
+            .filter(|l| l.contains("Detail:") || l.contains("Error") || l.contains("error"))
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    Err(Refused::Order(detail.trim().to_owned()))
 }
 
 struct InstalledFiles {
@@ -369,6 +656,12 @@ async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result
     })
 }
 
+/// Whether the files of the saved certificate `id` are on this server.
+pub(crate) fn pair_on_disk(id: &str) -> bool {
+    xpanel_os::web::cert_paths(id)
+        .is_ok_and(|(cert, key)| Path::new(&cert).is_file() && Path::new(&key).is_file())
+}
+
 fn files_present(c: &StoredCertificate) -> bool {
     Path::new(&c.cert_path).is_file() && Path::new(&c.key_path).is_file()
 }
@@ -387,6 +680,20 @@ fn served_ips(bound: [Option<&str>; 2], pool: &[ServerIpEntry]) -> BTreeSet<IpAd
             std::iter::once(a).chain(public)
         })
         .filter_map(|s| s.parse().ok())
+        .collect()
+}
+
+/// The addresses the DNS of a domain must name: where it is bound, as the internet sees it.
+fn public_ips<'a>(bound: [Option<&'a str>; 2], pool: &'a [ServerIpEntry]) -> Vec<&'a str> {
+    bound
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            pool.iter()
+                .find(|ip| ip.address == a)
+                .and_then(|ip| ip.public_address.as_deref())
+                .unwrap_or(a)
+        })
         .collect()
 }
 
@@ -414,12 +721,12 @@ async fn apply_web_config(state: &AgentAppState) -> Value {
 /// Requests, installs and records a certificate for one domain. Returns the result row; a
 /// domain whose names do not point here comes back `skipped` without contacting the CA.
 async fn issue_for(
-    state: &AgentAppState,
+    host: &impl CertificateHost,
     store: &StateStore,
     domain: &Domain,
     acc: &StoredAccount,
     reuse_id: Option<String>,
-) -> Result<Value> {
+) -> std::result::Result<Value, Refused> {
     let pool = store.get_ip_pool()?;
     let bound = [
         domain.ipv4.as_deref().or(Some(&acc.ipv4)),
@@ -427,22 +734,27 @@ async fn issue_for(
     ];
     let served = served_ips(bound, &pool);
     crate::job_progress::phase("names");
-    let names = names_to_request(domain, &served).await;
-    if !names.iter().any(|n| n == &domain.name) {
-        return Ok(json!({
-            "domain": domain.name,
-            "username": acc.username,
-            "outcome": "skipped",
-            "reason": "dns-not-pointing-here",
-        }));
-    }
+    let expected = public_ips(bound, &pool);
+    let (names, left_out) = match names_to_request(host, domain, &served).await? {
+        Names::Request { names, left_out } => (names, left_out),
+        Names::Skip(reason, found) => {
+            return Ok(json!({
+                "domain": domain.name,
+                "username": acc.username,
+                "outcome": "skipped",
+                "reason": reason,
+                "found": found,
+                "expected": expected,
+            }));
+        }
+    };
     let id = reuse_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let lineage = format!("xpanel-{id}");
     // certbot places the order, answers the HTTP-01 challenge and waits for the CA in one run.
     crate::job_progress::phase("order");
-    run_certbot(state, &lineage, &names).await?;
+    run_certbot(host, &lineage, &names).await?;
     crate::job_progress::phase("install");
-    let files = install_files(state, &id, &lineage).await?;
+    let files = host.install(&id, &lineage).await?;
     store.upsert_certificate(
         &NewCertificate {
             id: Some(id.clone()),
@@ -475,6 +787,8 @@ async fn issue_for(
         "username": acc.username,
         "outcome": "issued",
         "names": names,
+        "leftOut": left_out,
+        "expected": expected,
         "certificateId": id,
         "notAfter": files.not_after,
     }))
@@ -569,12 +883,9 @@ pub async fn issue(state: &AgentAppState, request: IssueRequest) -> Result<Value
     crate::job_progress::item(Some(&domain.name));
     let outcome = issue_for(state, &store, &domain, &acc, reuse_id).await;
     finish_run();
-    let row = outcome?;
+    let row = outcome.map_err(Refused::into_error)?;
     if row["outcome"] != "issued" {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            format!("{} does not resolve to this server", domain.name),
-        ));
+        return Err(not_pointing_here(&domain.name, &row));
     }
     let reconcile = apply_web_config(state).await;
     if reconcile["state"] != "applied" {
@@ -586,37 +897,56 @@ pub async fn issue(state: &AgentAppState, request: IssueRequest) -> Result<Value
     Ok(row)
 }
 
+/// The refusal of a name whose DNS does not lead here, from its row: what the DNS says now and what
+/// it must say.
+fn not_pointing_here(name: &str, row: &Value) -> XpanelError {
+    let list = |key: &str| {
+        let addresses = row[key].as_array().into_iter().flatten();
+        let addresses: Vec<&str> = addresses.filter_map(Value::as_str).collect();
+        addresses.join(", ")
+    };
+    let (found, expected) = (list("found"), list("expected"));
+    let message = if row["reason"] == json!(AutoSslReason::DnsNoAnswer) {
+        format!(
+            "the name servers of {name} do not answer; correct its DNS, then request the certificate again"
+        )
+    } else if found.is_empty() {
+        format!("{name} has no address; point it to {expected}, then request the certificate again")
+    } else {
+        format!(
+            "{name} points to {found}; point it to {expected}, then request the certificate again"
+        )
+    };
+    xpanel_err(ErrorCode::Validation, message)
+}
+
 /// Requests, installs and records the certificate of one WHM domain forward. No account or hosted
 /// site owns the name, so the record has no account; the name must resolve to the forward's own
 /// address. `reuse_id` renews that lineage in place.
 async fn issue_forward_cert(
-    state: &AgentAppState,
+    host: &impl CertificateHost,
     store: &StateStore,
     forward: &xpanel_state::domain_forwards::DomainForward,
     reuse_id: Option<String>,
-) -> Result<Value> {
+) -> std::result::Result<Value, Refused> {
     let ip: IpAddr = forward
         .ip
         .parse()
         .map_err(|_| xpanel_err(ErrorCode::Validation, "the forward address is invalid"))?;
-    let resolved: BTreeSet<IpAddr> =
-        match tokio::net::lookup_host((forward.domain.as_str(), 80)).await {
-            Ok(it) => it.map(|sa| sa.ip()).collect(),
-            Err(_) => BTreeSet::new(),
-        };
+    let resolved = addresses(host, &forward.domain).await?.unwrap_or_default();
     if resolved.is_empty() || resolved.iter().any(|r| *r != ip) {
-        return Err(xpanel_err(
+        return Err(Refused::Name(xpanel_err(
             ErrorCode::Validation,
             format!("{} does not resolve to {}", forward.domain, forward.ip),
-        ));
+        )));
     }
     let id = reuse_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let lineage = format!("xpanel-{id}");
     let names = vec![forward.domain.clone()];
     crate::job_progress::phase("order");
-    run_certbot(state, &lineage, &names).await?;
+    run_certbot(host, &lineage, &names).await?;
     crate::job_progress::phase("install");
-    let files = install_files(state, &id, &lineage).await?;
+    let files = host.install(&id, &lineage).await?;
     store.upsert_certificate(
         &NewCertificate {
             id: Some(id.clone()),
@@ -674,7 +1004,7 @@ pub async fn issue_forward(state: &AgentAppState, domain: &str) -> Result<Value>
     ensure_webroot().inspect_err(|_| finish_run())?;
     let outcome = issue_forward_cert(state, &store, forward, reuse_id).await;
     finish_run();
-    let certificate = outcome?;
+    let certificate = outcome.map_err(Refused::into_error)?;
     if apply_web_config(state).await["state"] != "applied" {
         return Err(xpanel_err(
             ErrorCode::ServiceUnavailable,
@@ -690,14 +1020,36 @@ pub async fn run(state: &AgentAppState, account_id: Option<&str>, manual: bool) 
     let store = open_store(state);
     let root = state.store.root_dir().to_path_buf();
     let policy = read_policy(&root)?;
-    let started = now_iso_utc();
     if !policy.enabled && !manual {
-        return Ok(json!({ "state": "disabled", "startedAt": started }));
+        return Ok(json!({ "state": "disabled", "startedAt": now_iso_utc() }));
     }
     ensure_webroot()?;
+    let record = run_for(state, &store, &policy, account_id, manual).await?;
+    if account_id.is_none() {
+        let path: PathBuf = server_path(&root, AUTOSSL_RUN_FILE);
+        atomic_write_json(&path, &record, 0o640, None)?;
+    }
+    Ok(record)
+}
+
+/// The run itself, up to its last domain or to the first answer that stops every request.
+async fn run_for(
+    host: &impl CertificateHost,
+    store: &StateStore,
+    policy: &AutoSslPolicy,
+    account_id: Option<&str>,
+    manual: bool,
+) -> Result<Value> {
+    let started = now_iso_utc();
     let now_ms = parse_iso_ms(&started).unwrap_or_default();
     let mut results = Vec::new();
-    let mut changed = false;
+    let mut stopped = None;
+    let mut not_reached = 0;
+    let (mut issued, mut refused) = (0, 0);
+    // Issued certificates the web server does not serve yet.
+    let mut waiting = 0;
+    let mut applied = tokio::time::Instant::now();
+    let mut reconcile = json!({ "state": "not-needed" });
     let domains = store.live().list_domains(account_id)?;
     let count = domains.len() as u64;
     for (done, domain) in domains.into_iter().enumerate() {
@@ -718,7 +1070,7 @@ pub async fn run(state: &AgentAppState, account_id: Option<&str>, manual: bool) 
                 suspended: domain.suspended,
             },
             acc.status == AccountStatus::Active,
-            &policy,
+            policy,
             &acc.username,
             &certs,
             now_ms,
@@ -731,23 +1083,36 @@ pub async fn run(state: &AgentAppState, account_id: Option<&str>, manual: bool) 
             }
             Decision::Issue { reuse_id } => reuse_id,
         };
-        match issue_for(state, &store, &domain, &acc, reuse_id).await {
-            Ok(row) => {
-                changed |= row["outcome"] == "issued";
+        match issue_for(host, store, &domain, &acc, reuse_id).await {
+            Ok(row) if row["outcome"] == "issued" => {
+                issued += 1;
+                waiting += 1;
                 results.push(row);
             }
-            Err(e) => results.push(json!({
-                "domain": domain.name,
-                "username": acc.username,
-                "outcome": "failed",
-                "error": e.message,
-            })),
+            Ok(row) => {
+                refused += 1;
+                results.push(row);
+            }
+            Err(e) => {
+                refused += 1;
+                stopped = e.stops_until().map(|until| (e.reason(), until));
+                results.push(failed_row(&domain.name, Some(&acc.username), e));
+            }
+        }
+        if stopped.is_some() {
+            not_reached = count - done as u64 - 1;
+            break;
+        }
+        if waiting == APPLY_EVERY || (waiting > 0 && applied.elapsed() >= APPLY_WITHIN) {
+            reconcile = host.apply().await;
+            waiting = 0;
+            applied = tokio::time::Instant::now();
         }
     }
     // Forward certificates renew with the full run; a forward without one is issued only on request.
-    if account_id.is_none() {
+    if account_id.is_none() && stopped.is_none() {
         let certs = store.list_certificates(None)?;
-        for forward in crate::compiler::read_domain_forwards(Some(&root))? {
+        for forward in crate::compiler::read_domain_forwards(Some(store.root()))? {
             let Some(cert) = forward_certificate(&certs, &forward.domain)
                 .filter(|c| c.source == CertificateSource::Acme)
             else {
@@ -759,38 +1124,53 @@ pub async fn run(state: &AgentAppState, account_id: Option<&str>, manual: bool) 
             if !due {
                 continue;
             }
-            match issue_forward_cert(state, &store, &forward, Some(cert.id.clone())).await {
+            match issue_forward_cert(host, store, &forward, Some(cert.id.clone())).await {
                 Ok(c) => {
-                    changed = true;
+                    issued += 1;
+                    waiting += 1;
                     results.push(json!({ "domain": forward.domain, "username": null, "outcome": "issued", "names": c["names"], "certificateId": c["id"], "notAfter": c["notAfter"] }));
                 }
-                Err(e) => results.push(json!({ "domain": forward.domain, "username": null, "outcome": "failed", "error": e.message })),
+                Err(e) => {
+                    refused += 1;
+                    stopped = e.stops_until().map(|until| (e.reason(), until));
+                    results.push(failed_row(&forward.domain, None, e));
+                    if stopped.is_some() {
+                        break;
+                    }
+                }
             }
         }
     }
-    let reconcile = if changed {
-        apply_web_config(state).await
-    } else {
-        json!({ "state": "not-needed" })
-    };
-    let record = json!({
+    if waiting > 0 {
+        reconcile = host.apply().await;
+    }
+    Ok(json!({
         "startedAt": started,
         "finishedAt": now_iso_utc(),
         "scope": account_id,
         "manual": manual,
+        "counts": { "issued": issued, "refused": refused, "notReached": not_reached },
         "results": results,
         "reconcile": reconcile,
-    });
-    if account_id.is_none() {
-        let path: PathBuf = server_path(&root, AUTOSSL_RUN_FILE);
-        atomic_write_json(&path, &record, 0o640, None)?;
-    }
-    Ok(record)
+        "stopped": stopped.map(|(reason, _)| reason),
+        "resumeAt": stopped.map(|(_, at)| iso_of(at)),
+    }))
+}
+
+fn failed_row(domain: &str, username: Option<&str>, refused: Refused) -> Value {
+    json!({
+        "domain": domain,
+        "username": username,
+        "outcome": "failed",
+        "reason": refused.reason(),
+        "error": refused.detail(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn domain(name: &str) -> DomainRef<'_> {
         DomainRef {
@@ -858,6 +1238,244 @@ mod tests {
         );
     }
 
+    /// A certbot, a resolver and a web server that write down what they are asked.
+    #[derive(Default)]
+    struct FakeHost {
+        /// Names that point to another server.
+        elsewhere: Vec<String>,
+        /// Names whose name servers do not answer; `*` when the resolver itself does not.
+        silent: Vec<String>,
+        /// The silent ones answer like names that do not exist, as with `myhostname`.
+        unknown: bool,
+        /// What certbot prints from this order on, counted from 1.
+        refuses: Option<(usize, &'static str)>,
+        lookups: Mutex<Vec<String>>,
+        orders: Mutex<Vec<String>>,
+        order_takes: Duration,
+        /// How many orders were done at each reload of the web server.
+        applied_at: Mutex<Vec<usize>>,
+    }
+
+    impl CertificateHost for FakeHost {
+        async fn lookup(&self, name: &str) -> Lookup {
+            self.lookups.lock().unwrap().push(name.to_owned());
+            if self.silent.iter().any(|s| s == "*" || s == name) {
+                return if self.unknown {
+                    Lookup::Addresses(BTreeSet::new())
+                } else {
+                    Lookup::NoAnswer
+                };
+            }
+            let elsewhere = self.elsewhere.iter().any(|s| s == name);
+            let address = if elsewhere {
+                "198.51.100.9"
+            } else {
+                "192.0.2.10"
+            };
+            Lookup::Addresses(BTreeSet::from([address.parse().unwrap()]))
+        }
+
+        async fn certbot(&self, argv: &[String]) -> Result<CommandResult> {
+            tokio::time::sleep(self.order_takes).await;
+            let mut orders = self.orders.lock().unwrap();
+            orders.push(argv.last().unwrap().clone());
+            let said = self
+                .refuses
+                .filter(|(from, _)| orders.len() >= *from)
+                .map(|(_, said)| said);
+            Ok(CommandResult {
+                ok: said.is_none(),
+                code: i32::from(said.is_some()),
+                stdout: String::new(),
+                stderr: said.unwrap_or_default().to_owned(),
+            })
+        }
+
+        async fn install(&self, id: &str, _lineage: &str) -> Result<InstalledFiles> {
+            Ok(InstalledFiles {
+                cert_path: format!("{XP_SSL_DIR}/{id}/fullchain.pem"),
+                key_path: format!("{XP_SSL_DIR}/{id}/privkey.pem"),
+                not_after: "2099-01-01T00:00:00.000Z".to_owned(),
+                fingerprint: None,
+            })
+        }
+
+        async fn apply(&self) -> Value {
+            let orders = self.orders.lock().unwrap().len();
+            self.applied_at.lock().unwrap().push(orders);
+            json!({ "state": "applied" })
+        }
+    }
+
+    /// A full run over this many sites of one account.
+    async fn run_over(sites: usize, host: &FakeHost) -> Value {
+        let dir = crate::test_dir::TestDir::new("xpanel-autossl");
+        let (state, _db) = crate::routes::tests::test_state(&dir);
+        let names: Vec<String> = (0..sites).map(|n| format!("s{n:03}.test")).collect();
+        crate::routes::tests::test_domains(&dir, &names);
+        let policy = AutoSslPolicy::from_value(None);
+        run_for(host, &open_store(&state), &policy, None, false)
+            .await
+            .unwrap()
+    }
+
+    /// What certbot prints when the authority refuses an order.
+    const NEW_ORDERS: &str = "Saving debug log to /var/log/xpanel/certbot/letsencrypt.log\nAn unexpected error occurred:\ntoo many new orders (300) from this account in the last 3h0m0s, retry after 2098-12-25 18:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-orders-per-account\nAsk for help or search for solutions at https://community.letsencrypt.org.";
+    const ONE_NAME: &str = "An unexpected error occurred:\ntoo many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2098-12-25 18:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-exact-set-of-identifiers";
+
+    #[tokio::test]
+    async fn a_run_stops_when_the_authority_takes_no_more_orders() {
+        let host = FakeHost {
+            refuses: Some((3, NEW_ORDERS)),
+            ..FakeHost::default()
+        };
+        let run = run_over(6, &host).await;
+        assert_eq!(host.orders.lock().unwrap().len(), 3);
+        // The two it got are served.
+        assert_eq!(*host.applied_at.lock().unwrap(), [3]);
+        let rows = run["results"].as_array().unwrap();
+        let outcomes: Vec<&str> = rows.iter().filter_map(|r| r["outcome"].as_str()).collect();
+        assert_eq!(outcomes, ["issued", "issued", "failed"]);
+        assert_eq!(
+            run["counts"],
+            json!({ "issued": 2, "refused": 1, "notReached": 3 })
+        );
+        assert_eq!(run["stopped"], "rate-limited");
+        assert_eq!(run["resumeAt"], "2098-12-25T18:00:00.000Z");
+        assert_eq!(rows[2]["reason"], "rate-limited");
+    }
+
+    #[test]
+    fn the_run_after_a_limit_waits_an_hour_at_least() {
+        let now = parse_iso_ms("2098-12-25T17:59:30Z").unwrap();
+        assert_eq!(authority_resumes(NEW_ORDERS, now), Some(now + HOUR_MS));
+        assert_eq!(
+            authority_resumes("Service busy; retry later.", now),
+            Some(now + HOUR_MS)
+        );
+        assert_eq!(authority_resumes(ONE_NAME, now), None);
+    }
+
+    #[tokio::test]
+    async fn a_limit_of_one_name_leaves_the_others_and_is_told() {
+        let host = FakeHost {
+            refuses: Some((1, ONE_NAME)),
+            ..FakeHost::default()
+        };
+        let run = run_over(3, &host).await;
+        assert_eq!(host.orders.lock().unwrap().len(), 3);
+        assert_eq!(run["stopped"], Value::Null);
+        assert_eq!(run["counts"]["refused"], 3);
+        let row = &run["results"][0];
+        assert_eq!(row["reason"], "request-refused");
+        let said = row["error"].as_str().unwrap();
+        assert!(said.starts_with("too many certificates (5)"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_run_stops_when_the_resolver_of_the_server_does_not_answer() {
+        for unknown in [false, true] {
+            let host = FakeHost {
+                silent: vec!["*".to_owned()],
+                unknown,
+                ..FakeHost::default()
+            };
+            let run = run_over(6, &host).await;
+            assert_eq!(*host.lookups.lock().unwrap(), ["s000.test", AUTHORITY_HOST]);
+            assert!(host.orders.lock().unwrap().is_empty());
+            assert_eq!(run["stopped"], "resolver-silent");
+            assert_eq!(run["results"][0]["reason"], "resolver-silent");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_domain_whose_name_servers_do_not_answer_is_named_and_the_run_goes_on() {
+        let host = FakeHost {
+            silent: vec!["s001.test".to_owned()],
+            ..FakeHost::default()
+        };
+        let run = run_over(3, &host).await;
+        assert_eq!(host.orders.lock().unwrap().len(), 2);
+        assert_eq!(run["stopped"], Value::Null);
+        assert_eq!(run["results"][1]["reason"], "dns-no-answer");
+        // A name that does not exist.
+        let host = FakeHost {
+            unknown: true,
+            ..host
+        };
+        let run = run_over(3, &host).await;
+        assert_eq!(run["stopped"], Value::Null);
+        assert_eq!(run["results"][1]["reason"], "dns-no-address");
+    }
+
+    #[tokio::test]
+    async fn a_name_that_points_elsewhere_is_told_with_both_addresses() {
+        let host = FakeHost {
+            elsewhere: vec!["s000.test".to_owned(), "www.s001.test".to_owned()],
+            ..FakeHost::default()
+        };
+        let run = run_over(2, &host).await;
+        let row = &run["results"][0];
+        assert_eq!(row["reason"], "dns-not-pointing-here");
+        assert_eq!(
+            (&row["found"], &row["expected"]),
+            (&json!(["198.51.100.9"]), &json!(["192.0.2.10"]))
+        );
+        assert_eq!(
+            not_pointing_here("s000.test", row).message,
+            "s000.test points to 198.51.100.9; point it to 192.0.2.10, then request the certificate again"
+        );
+        // The other one has its certificate, without the name visitors would be warned at.
+        let row = &run["results"][1];
+        assert_eq!(row["names"], json!(["s001.test"]));
+        assert_eq!(row["leftOut"], json!(["www.s001.test"]));
+        assert_eq!(
+            run["counts"],
+            json!({ "issued": 1, "refused": 1, "notReached": 0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_long_run_serves_its_certificates_on_the_way() {
+        let host = FakeHost::default();
+        run_over(60, &host).await;
+        assert_eq!(*host.applied_at.lock().unwrap(), [25, 50, 60]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_orders_are_served_after_two_minutes() {
+        let host = FakeHost {
+            order_takes: Duration::from_secs(40),
+            ..FakeHost::default()
+        };
+        run_over(7, &host).await;
+        assert_eq!(*host.applied_at.lock().unwrap(), [3, 6, 7]);
+    }
+
+    #[test]
+    fn the_command_for_the_servers_own_certificate_makes_both_files() {
+        let dir = crate::test_dir::TestDir::new("xpanel-default-cert");
+        let here = |path: &str| {
+            let name = Path::new(path).file_name().unwrap();
+            dir.join(name).to_string_lossy().into_owned()
+        };
+        let argv: Vec<String> = default_certificate_argv()
+            .into_iter()
+            .map(|a| match a.as_str() {
+                DEFAULT_TLS_KEY | DEFAULT_TLS_CERT => here(&a),
+                _ => a,
+            })
+            .collect();
+        let made = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let read = |path| std::fs::read_to_string(here(path)).unwrap();
+        assert!(read(DEFAULT_TLS_KEY).contains("PRIVATE KEY"));
+        assert!(read(DEFAULT_TLS_CERT).contains("BEGIN CERTIFICATE"));
+    }
+
     #[test]
     fn openssl_dates_convert_to_iso() {
         assert_eq!(
@@ -895,7 +1513,7 @@ mod tests {
 
         assert_eq!(
             decide(&d, true, &p, "u", std::slice::from_ref(&far), now, &yes),
-            Decision::Skip("valid")
+            Decision::Skip(AutoSslReason::Valid)
         );
         // Missing files make a far-off expiry worthless.
         assert_eq!(
@@ -912,7 +1530,25 @@ mod tests {
         );
         // An expiring upload is replaced by a new lineage, never overwritten.
         assert_eq!(
-            decide(&d, true, &p, "u", &[upload], now, &yes),
+            decide(&d, true, &p, "u", std::slice::from_ref(&upload), now, &yes),
+            Decision::Issue { reuse_id: None }
+        );
+        // Where root turned that off, it stays until its owner replaces it.
+        let keep = AutoSslPolicy::from_value(Some(&json!({ "replaceInvalid": false })));
+        assert_eq!(
+            decide(
+                &d,
+                true,
+                &keep,
+                "u",
+                std::slice::from_ref(&upload),
+                now,
+                &yes
+            ),
+            Decision::Skip(AutoSslReason::UploadKept)
+        );
+        assert_eq!(
+            decide(&d, true, &keep, "u", &[upload], now, &no),
             Decision::Issue { reuse_id: None }
         );
         // One carried from an old server after its end is renewed at the next run, whatever the
@@ -935,19 +1571,19 @@ mod tests {
         }
         assert_eq!(
             decide(&d, false, &p, "u", &[], now, &yes),
-            Decision::Skip("suspended")
+            Decision::Skip(AutoSslReason::Suspended)
         );
 
         let excl =
             AutoSslPolicy::from_value(Some(&json!({ "excludedDomains": ["S1.example.test"] })));
         assert_eq!(
             decide(&d, true, &excl, "u", &[], now, &yes),
-            Decision::Skip("excluded")
+            Decision::Skip(AutoSslReason::Excluded)
         );
         let excl_acc = AutoSslPolicy::from_value(Some(&json!({ "excludedAccounts": ["u"] })));
         assert_eq!(
             decide(&d, true, &excl_acc, "u", &[], now, &yes),
-            Decision::Skip("excluded")
+            Decision::Skip(AutoSslReason::Excluded)
         );
     }
 
@@ -971,7 +1607,7 @@ mod tests {
                 now,
                 &|_| true
             ),
-            Decision::Skip("valid")
+            Decision::Skip(AutoSslReason::Valid)
         );
     }
 }

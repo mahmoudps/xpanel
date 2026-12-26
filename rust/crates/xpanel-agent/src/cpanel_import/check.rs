@@ -78,8 +78,32 @@ mod tests {
         assert!(!read.to_string().contains("authString"));
         assert!(!read.to_string().contains(&"a".repeat(86)));
 
-        std::fs::write(&path, b"not an archive").unwrap();
-        assert!(check_file(&path).is_err());
+        let whole = std::fs::read(&path).unwrap();
+        // A gzip of bytes no tar header holds: the reader's own words would quote them.
+        let mut noise = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut noise, &[0xb7; 4096]).unwrap();
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(whole.as_slice())
+            .read_to_end(&mut plain)
+            .unwrap();
+        for (bytes, message) in [
+            (
+                plain[..plain.len() / 4].to_vec(),
+                "the archive ends too early: it was not copied in full",
+            ),
+            (
+                b"not an archive".to_vec(),
+                "the archive is not a .tar, .tar.gz or .tar.zst file",
+            ),
+            (noise.finish().unwrap(), "the archive is damaged"),
+            (
+                whole[..whole.len() / 2].to_vec(),
+                "the archive ends too early: it was not copied in full",
+            ),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(check_file(&path).unwrap_err().message, message);
+        }
         assert!(check_file(&dir.join("missing.tar.gz")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }

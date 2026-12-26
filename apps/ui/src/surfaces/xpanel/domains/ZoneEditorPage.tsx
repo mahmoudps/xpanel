@@ -552,7 +552,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
-        reversible={false}
+        reversible
         open={Boolean(deleteRecordTargets)}
         onOpenChange={(open) => {
           if (!open) setDeleteRecordTargets(null)

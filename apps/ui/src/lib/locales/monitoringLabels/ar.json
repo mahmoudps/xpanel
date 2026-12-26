@@ -9,7 +9,8 @@
     "drift": "انحراف الإعدادات",
     "certificates": "شهادات TLS",
     "reboot": "الحاجة لإعادة التشغيل",
-    "bandwidth": "استهلاك النطاق الترددي"
+    "bandwidth": "استهلاك النطاق الترددي",
+    "separation": "الفصل بين الحسابات"
   },
   "healthStates": {
     "ok": "سليم",
@@ -50,14 +51,20 @@
     "inodes_ok": "عدد الملفات ضمن الحد",
     "inodes_high": "عدد الملفات يقترب من الحد",
     "inodes_full": "عدد الملفات على وشك بلوغ الحد",
-    "services_ok": "لا توجد خدمة فاشلة",
-    "services_failed": "توقفت خدمة بسبب خطأ",
+    "services_ok": "لا توجد خدمة فاشلة أو متوقفة",
+    "services_failed": "خدمة يجب أن تعمل لا تعمل",
     "services_partial": "تعذّر فحص بعض الخدمات",
     "services_unread": "تعذّرت قراءة الخدمات",
     "service_failed": "توقفت الخدمة بسبب خطأ",
+    "service_stopped": "الخدمة متوقفة مع أنها تبدأ مع السيرفر",
+    "service_unanswered": "الخدمة تعمل لكنها لا تستجيب",
     "service_unchecked": "تعذّر فحص الخدمة",
+    "service_port_held": "برنامج آخر يستعمل منفذ الخدمة",
+    "pool_socket_missing": "ملف اتصال PHP الخاص بالحساب مفقود، فصفحات PHP فيه تعطي خطأ",
+    "databases_waiting": "قواعد البيانات ومستخدموها وصلاحياتها المحفوظة تنتظر أن يستلمها خادم قواعد البيانات",
     "drift_none": "ملفات الإعدادات مطابقة",
     "drift_found": "عُدّلت ملفات إعدادات خارج xPanel",
+    "change_not_applied": "آخر تغيير محفوظ غير مطبَّق على الخادم لأنه رفضه",
     "drift_unread": "تعذّرت مقارنة ملفات الإعدادات",
     "no_generation": "لم تُطبَّق أي إعدادات بعد",
     "manifest_missing": "قائمة الملفات المُدارة مفقودة",
@@ -67,10 +74,11 @@
     "certificates_none": "لا توجد شهادات محفوظة",
     "certificates_ok": "كل الشهادات صالحة",
     "certificates_warning": "شهادة تنتهي قريبًا",
-    "certificates_problem": "انتهت صلاحية شهادة",
+    "certificates_problem": "انتهت صلاحية شهادة أو ضاعت ملفاتها",
     "certificates_unread": "تعذّرت قراءة الشهادات",
     "cert_expiring": "تنتهي قريبًا",
     "cert_expired": "منتهية الصلاحية",
+    "cert_lost": "ملفاتها غير موجودة على هذا الخادم",
     "cert_unread": "تعذّرت قراءة تاريخ الانتهاء",
     "reboot_required": "تحديث مثبّت ينتظر إعادة التشغيل",
     "reboot_not_required": "لا حاجة إلى إعادة التشغيل",
@@ -78,7 +86,13 @@
     "bandwidth_ok": "ضمن الحدود الشهرية",
     "bandwidth_warning": "قريب من الحد الشهري",
     "bandwidth_problem": "تجاوز الحد الشهري",
-    "bandwidth_unread": "لم تُقَس حركة البيانات بعد"
+    "bandwidth_unread": "لم تُقَس حركة البيانات بعد",
+    "separation_ok": "لا يشترك أي حساب مع غيره في اسم أو خدمة",
+    "separation_warning": "يوجد ما هو متاح لغير صاحبه",
+    "separation_unread": "تعذرت قراءة الحسابات المحفوظة",
+    "name_of_account": "مجاور لاسم يخص حسابًا آخر",
+    "name_of_server": "مجاور لاسم يخص هذا الخادم",
+    "service_open": "متاح لكل الحسابات"
   },
   "healthEvidence": {
     "load": "دقيقة {load1}، 5 دقائق {load5}، 15 دقيقة {load15}. المعالجات: {processors}، الحمل على كل معالج: {perProcessor}",
@@ -89,7 +103,7 @@
     "services": "نشطة: {active}، فاشلة: {failed}، متوقفة: {inactive}، غير مستخدمة: {unused}، غير مثبتة: {notInstalled}، لم تُفحص: {unchecked}",
     "drift": "الجيل #{generation}. الملفات المختلفة: {files}",
     "generation": "الجيل #{generation}",
-    "certificates": "المحفوظة: {saved}. تنتهي خلال {days} يومًا: {expiring}. المنتهية: {expired}",
+    "certificates": "المحفوظة: {saved}. تنتهي خلال {days} يومًا: {expiring}. المنتهية: {expired}. بلا ملفات: {lost}",
     "bandwidth": "{month}. حسابات لها حد: {limited}، بلا حد: {unlimited}، تعرض صفحة تجاوز الحد: {serving}",
     "diskSpaceItem": "{device} ({type}): المستخدم {used}، المتاح {available} (استُخدم {percent})",
     "diskInodesItem": "{device}: استُخدم {used} من {total} ({percent})",
@@ -100,7 +114,12 @@
       "limited": "تُعرض صفحة تجاوز الحد",
       "enforced": "الحد مُطبَّق",
       "open": "الحد غير مُطبَّق"
-    }
+    },
+    "separation": "مواقع مجاورة لاسم يخص غير صاحبها: {names}. خدمات متاحة لكل الحسابات: {services}",
+    "separationItem": "موقع الحساب {account}. الاسم {held} يخص {holder}",
+    "separationServer": "موقع الحساب {account}. الاسم {held} من أسماء هذا الخادم",
+    "separationService": "يجيب بلا كلمة مرور على {address}. لكل حساب خدمة Redis خاصة به",
+    "portHeld": "المنفذ {port}: {program} للمستخدم {user}، العملية {process}"
   },
   "disk": {
     "free": "المتاح {free}",

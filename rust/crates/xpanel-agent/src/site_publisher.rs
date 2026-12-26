@@ -227,10 +227,7 @@ pub fn target(acc: &AccountRecord, domain_id: &str, domains: &[DomainRecord]) ->
             "choose an active file-backed domain",
         ));
     }
-    let served = match d.site.as_ref().and_then(|s| s.run_directory.as_ref()) {
-        Some(run) => format!("{}/{run}", d.doc_root),
-        None => d.doc_root.clone(),
-    };
+    let served = d.served_folder();
     let path = served
         .strip_prefix(&format!("{}/", a.home))
         .filter(|rel| {

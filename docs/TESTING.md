@@ -8,6 +8,7 @@ Run commands from the repository root using the Rust toolchain in [rust-toolchai
 |---|---|---|---|
 | Fast | After every change | The tests the change touches (`cargo test -p <crate> <filter>`), then `cargo test --workspace` | Under 5 min wall |
 | Full | Once per release candidate, and in CI | `cargo test --workspace -- --include-ignored` | One run per source |
+| Real programs | Once per release candidate, and after a change of a rendered file or of the installer's packages | `scripts/real-programs.sh` | One run per source |
 | Release / visual | Only when shipping, alone on the machine, from a clean commit | The browser, visual and native checks below | — |
 
 - A Rust test that takes 2 s or more is tagged `slow` with `#[ignore = "slow"]` in the same change: the fast lane skips it, the full lane runs it with `--include-ignored`. No other `#[ignore]` is allowed.
@@ -25,7 +26,38 @@ cargo test --workspace -- --include-ignored     # full lane
 
 `pnpm test:rust` and `pnpm test:rust:full` run the same two commands; `pnpm test:fast` includes the fast lane.
 
-The full lane covers all 16 crates (`xpanel-setup`, `xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing it proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
+The full lane covers all 17 crates (`xpanel-setup`, `xpanel-apache-https`, `xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing it proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
+
+## The configuration read by the real programs
+
+```bash
+scripts/real-programs.sh                        # every supported system that has an image
+scripts/real-programs.sh debian:13              # one system
+```
+
+`rust/crates/xpanel-agent/tests/full_server/mod.rs` builds a server with every option set and each text at its longest,
+in the characters that grow most when they are escaped. `cargo test -p xpanel-agent --test every_option` checks what
+that server renders for each system without its programs. The script gives the same files to the programs themselves. In
+a fresh container of each system it runs the installer's package and system steps, writes the configuration, and runs
+the checks the agent runs before it activates a change (`nginx -t`, `apachectl -t`, `php-fpm -t` and the others of the
+generation). It then runs `postfix check`, `doveconf -n`, `visudo -c`, `systemd-analyze verify` and `nft -f`, starts
+nginx, Apache, PHP-FPM and PowerDNS, asks a site of each kind for its answer, and runs the agent's own DNSSEC and system
+update commands. A warning fails a check like an error does.
+
+It needs Docker, `zig` and `cargo-zigbuild`, takes about four minutes for a system, and is not part of `cargo test`. A
+container has no service manager and no disk of its own: units run by systemd, disk quotas, SELinux and restarts still
+need a server.
+
+A rename of a database that sites write to is proven against a real server, in the release lane. The test
+`a_rename_keeps_every_row_a_server_in_use_acknowledged` runs its client inside the container `XPANEL_TEST_DATABASE`
+names and returns at once when the variable is not set, so a plain `cargo test` proves nothing about it. Use a
+throwaway server of each engine (`mariadb:11.8`, `mysql:8.4`); each run takes about a minute:
+
+```bash
+docker run --rm -d --name xpanel-test-database -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb:11.8
+XPANEL_TEST_DATABASE=xpanel-test-database cargo test -p xpanel-agent --lib -- a_rename_keeps_every_row
+docker stop xpanel-test-database
+```
 
 ## UI build, typecheck, unit tests, and bundle budget (`@xpanel/ui`)
 
@@ -134,7 +166,7 @@ Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/ins
 ## Exit status and honest interpretation
 
 - Preflight checks (`--preflight`) report `ready` or `blocked` (exit `2`); availability is never a pass.
-- Synthetic/loopback browser passes and unit/integration tests in `cargo test --workspace` prove their asserted contracts only. They do not qualify live hosting services, mail delivery, capacity, or the pending `0.1.83` Pure-Rust Stage cutover.
+- Synthetic/loopback browser passes and unit/integration tests in `cargo test --workspace` prove their asserted contracts only. They do not qualify live hosting services, mail delivery, capacity, or a release on a real server.
 - Bind every report to the exact commit/tree, runtime versions, observed output, and cleanup confirmation. Never place real passwords, MFA material, tokens, private keys, session cookies, or customer data in logs, screenshots, or CI artifacts.
 
 See the [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) and [scenario mapping](planning/acceptance-scenario-mapping.json) for observable release acceptance gates.

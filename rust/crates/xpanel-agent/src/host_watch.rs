@@ -3,8 +3,9 @@
 //! hourly budget and mailing root when a service keeps failing.
 //!
 //! Settings are root desired state in two small panel files; the probe state and the last events
-//! live in one file under `/var/lib/xpanel/svc`. With nothing enabled a tick reads two small files
-//! and does nothing else.
+//! live in one file under `/var/lib/xpanel/svc`. A server without saved settings has every service
+//! watched and none restarted. With nothing enabled a tick reads two small files and does nothing
+//! else.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -18,6 +19,7 @@ use xpanel_db::NewAuditEntry;
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
+use crate::executor::HostAction;
 use crate::routes::AgentAppState;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
@@ -35,7 +37,8 @@ pub enum Probe {
     Http,
     Smtp,
     Imap,
-    Tcp,
+    Mysql,
+    Ftp,
     Dns,
 }
 
@@ -44,9 +47,9 @@ pub const WATCHED_SERVICES: [(&str, Probe, u16); 6] = [
     ("nginx", Probe::Http, 80),
     ("postfix", Probe::Smtp, 25),
     ("dovecot", Probe::Imap, 143),
-    ("mariadb", Probe::Tcp, 3306),
+    ("mariadb", Probe::Mysql, 3306),
     ("pdns", Probe::Dns, 53),
-    ("pure-ftpd", Probe::Tcp, 21),
+    ("pure-ftpd", Probe::Ftp, 21),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +71,17 @@ impl Default for Watchdog {
     fn default() -> Self {
         Self {
             budget_per_hour: 2,
-            services: BTreeMap::new(),
+            services: WATCHED_SERVICES
+                .iter()
+                .map(|(id, ..)| {
+                    let service = WatchdogService {
+                        enabled: true,
+                        auto_restart: false,
+                        interval_sec: 120,
+                    };
+                    ((*id).to_owned(), service)
+                })
+                .collect(),
         }
     }
 }
@@ -233,6 +246,8 @@ fn push_event(events: &mut Vec<WatchEvent>, at: i64, target: &str, kind: &str) {
 pub enum NextStep {
     Nothing,
     Restart,
+    /// The service stopped answering and is not restarted by itself: mail root once.
+    AlertFailure,
     /// The hourly restart budget is spent: mail root once.
     AlertBudget,
 }
@@ -266,9 +281,14 @@ pub fn on_probe(
     }
     entry.failing = true;
     if !row.auto_restart {
-        return NextStep::Nothing;
+        if entry.alerted {
+            return NextStep::Nothing;
+        }
+        entry.alerted = true;
+        push_event(events, at, id, "alert");
+        return NextStep::AlertFailure;
     }
-    entry.restarts.retain(|t| at - t < HOUR_MS);
+    entry.restarts.retain(|t| (0..HOUR_MS).contains(&(at - t)));
     if entry.restarts.len() >= budget as usize {
         if entry.alerted {
             return NextStep::Nothing;
@@ -317,12 +337,15 @@ async fn dns_answers(port: u16) -> bool {
 
 pub async fn probe_service(probe: Probe, port: u16) -> bool {
     match probe {
-        Probe::Smtp => {
+        Probe::Smtp | Probe::Ftp => {
             banner(port, None, |b| {
                 b.starts_with(b"220 ") || b.starts_with(b"220-")
             })
             .await
         }
+        // The kernel still takes connections for a server that hangs, so only its first packet
+        // counts: the greeting (protocol 10) or an error, such as too many connections.
+        Probe::Mysql => banner(port, None, |b| matches!(b.get(4), Some(10 | 0xff))).await,
         Probe::Imap => {
             banner(port, None, |b| {
                 b.starts_with(b"* OK") || b.starts_with(b"* PREAUTH")
@@ -338,14 +361,6 @@ pub async fn probe_service(probe: Probe, port: u16) -> bool {
             .await
         }
         Probe::Dns => dns_answers(port).await,
-        Probe::Tcp => matches!(
-            tokio::time::timeout(
-                PROBE_TIMEOUT,
-                tokio::net::TcpStream::connect(("127.0.0.1", port))
-            )
-            .await,
-            Ok(Ok(_))
-        ),
     }
 }
 
@@ -391,6 +406,12 @@ async fn ping_pool(socket: &str, timeout: Duration) -> bool {
 
 fn alert_text(id: &str, step: &str, restarts: usize) -> (String, String) {
     match step {
+        "failure" => (
+            format!("xPanel watchdog: {id} does not answer"),
+            format!(
+                "{id} failed its probe. Its automatic restart is off, so it was left as it is.\n"
+            ),
+        ),
         "budget" => (
             format!("xPanel watchdog: {id} keeps failing"),
             format!(
@@ -481,13 +502,27 @@ pub async fn tick(
         .unwrap_or_default();
     let mut failing = 0;
     for (id, probe, port, row) in watched {
-        if state.services.get(id).is_some_and(|e| at < e.next_at) {
+        if state
+            .services
+            .get(id)
+            .is_some_and(|e| e.waits(row.interval_sec, at))
+        {
             continue;
         }
-        let ok = probe_service(probe, port).await;
+        // One lost answer on a busy server is no failure.
+        let ok = probe_service(probe, port).await || probe_service(probe, port).await;
+        // The services of a server that has just started are still starting: ask again at the next run.
+        if !ok && crate::server_health::monotonic_secs() < crate::server_health::STOPPED_AFTER_SECS
+        {
+            continue;
+        }
         failing += usize::from(!ok);
         match on_probe(&mut state, id, row, watchdog.budget_per_hour, ok, at) {
             NextStep::Nothing => {}
+            NextStep::AlertFailure => {
+                let (subject, text) = alert_text(id, "failure", 0);
+                alert_root(st, &subject, &text).await;
+            }
             NextStep::AlertBudget => {
                 let restarts = state.services.get(id).map_or(0, |e| e.restarts.len());
                 let (subject, text) = alert_text(id, "budget", restarts);
@@ -529,12 +564,12 @@ pub async fn tick(
             .retain(|k, _| pools.iter().any(|(u, v)| *k == format!("{u}:{v}")));
         for (user, version) in pools {
             let key = format!("{user}:{version}");
-            if at < state.pools.get(&key).copied().unwrap_or(0) {
+            let interval_ms = i64::from(guardian.interval_sec) * 1000;
+            let next = state.pools.get(&key).copied().unwrap_or(0);
+            if (at + 1..=at + interval_ms).contains(&next) {
                 continue;
             }
-            state
-                .pools
-                .insert(key.clone(), at + i64::from(guardian.interval_sec) * 1000);
+            state.pools.insert(key.clone(), at + interval_ms);
             let Ok(paths) = xpanel_os::web_backend::fpm_paths(&user, &version) else {
                 continue;
             };
@@ -548,15 +583,13 @@ pub async fn tick(
             }
             failing += 1;
             push_event(&mut state.events, at, &key, "failure");
-            let restarted = st
-                .executor
-                .run_command(&[
-                    "/usr/bin/systemctl".to_owned(),
-                    "restart".to_owned(),
-                    paths.unit,
-                ])
-                .await
-                .is_ok_and(|r| r.ok);
+            let open = crate::compiler::open_fpm_socket(&paths);
+            let restart = HostAction::Systemd {
+                verb: "restart".to_owned(),
+                unit: paths.unit,
+            };
+            let restarted = st.executor.run_action(&open).await.is_ok()
+                && st.executor.run_action(&restart).await.is_ok();
             push_event(
                 &mut state.events,
                 at,
@@ -604,6 +637,86 @@ fn installed(id: &str) -> bool {
     crate::mail_policy::service_installed(id)
 }
 
+impl WatchEntry {
+    /// Whether the next probe is still to come. One later than the longest wait [`on_probe`] sets
+    /// was saved while the clock ran ahead.
+    fn waits(&self, interval_sec: u32, at: i64) -> bool {
+        let longest = i64::from(interval_sec) * 1000 * (1_i64 << self.restarts.len().min(12));
+        (at + 1..=at + longest).contains(&self.next_at)
+    }
+
+    /// The last probe's answer, or `None` when the service is not watched now or its next probe is
+    /// overdue: that answer says nothing about the present.
+    fn failing_now(&self, row: Option<&WatchdogService>, now: i64) -> Option<bool> {
+        let current = self.next_at + 2 * HOST_WATCH_INTERVAL_SECS as i64 * 1000;
+        (row.is_some_and(|r| r.enabled) && now <= current).then_some(self.failing)
+    }
+}
+
+/// The watched services whose last probe failed and that still give no answer: a service may have
+/// started since that probe.
+pub async fn unanswered_now(root: &Path, state_path: &Path, now: i64) -> Vec<&'static str> {
+    let failing = unanswered(root, state_path, now);
+    let mut still = Vec::new();
+    for (id, probe, port) in WATCHED_SERVICES {
+        if failing.contains(&id) && !probe_service(probe, port).await {
+            still.push(id);
+        }
+    }
+    still
+}
+
+/// The PHP pools of active accounts without a socket, as (account, version), but for the units of
+/// `waiting`, which are still to start. Asked twice: a pool that restarts makes its socket anew.
+pub async fn pools_without_socket(
+    st: &AgentAppState,
+    waiting: &BTreeSet<String>,
+) -> Vec<(String, String)> {
+    let engine = st
+        .store
+        .live()
+        .read_snapshot()
+        .ok()
+        .and_then(|s| s.server.map(|s| s.settings.engine));
+    if engine != Some(xpanel_core::Engine::Apache) {
+        return Vec::new();
+    }
+    let mut gone: Vec<_> = active_pools(st)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(user, version)| {
+            let paths = xpanel_os::web_backend::fpm_paths(&user, &version).ok()?;
+            (!waiting.contains(&paths.unit)).then_some((user, version, paths.socket))
+        })
+        .collect();
+    let missing = |socket: &str| !Path::new(socket).exists();
+    gone.retain(|(.., socket)| missing(socket));
+    if !gone.is_empty() {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        gone.retain(|(.., socket)| missing(socket));
+    }
+    gone.into_iter()
+        .map(|(user, version, _)| (user, version))
+        .collect()
+}
+
+/// The watched services that did not answer their last probe.
+fn unanswered(root: &Path, state_path: &Path, now: i64) -> Vec<&'static str> {
+    let watchdog = read_watchdog(root);
+    let state: WatchState = read_json_if_exists(state_path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    WATCHED_SERVICES
+        .iter()
+        .map(|(id, ..)| *id)
+        .filter(|id| {
+            let entry = state.services.get(*id);
+            entry.and_then(|e| e.failing_now(watchdog.services.get(*id), now)) == Some(true)
+        })
+        .collect()
+}
+
 /// `GET /host/watchdog`: the saved settings, every watchable service with its live probe state,
 /// and every event kept, the newest first.
 pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
@@ -625,7 +738,7 @@ pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
                 "enabled": row.is_some_and(|r| r.enabled),
                 "autoRestart": row.is_some_and(|r| r.auto_restart),
                 "intervalSec": row.map_or(60, |r| r.interval_sec),
-                "failing": entry.map(|e| e.failing),
+                "failing": entry.and_then(|e| e.failing_now(row, now)),
                 "nextProbeAt": entry.map(|e| iso_ms(e.next_at)),
                 "restartsLastHour": entry.map(|e| e.restarts.iter().filter(|t| now - **t < HOUR_MS).count()),
             })
@@ -775,6 +888,58 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_service_answers_with_the_greeting_of_its_protocol() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for (probe, said, answers) in [
+            (
+                Probe::Mysql,
+                &b"k\0\0\0\n5.5.5-10.11.14-MariaDB\0"[..],
+                true,
+            ),
+            (
+                Probe::Mysql,
+                b"\x17\0\0\0\xff\x10\x04Too many connections",
+                true,
+            ),
+            (Probe::Mysql, b"", false),
+            (Probe::Ftp, b"220---------- Welcome\r\n", true),
+            (Probe::Ftp, b"421 Too many users\r\n", false),
+            (Probe::Smtp, b"220 mail ESMTP\r\n", true),
+            (Probe::Imap, b"220 mail ESMTP\r\n", false),
+        ] {
+            let serve = async {
+                let (mut client, _) = listener.accept().await.unwrap();
+                client.write_all(said).await.unwrap();
+            };
+            let (answered, ()) = tokio::join!(probe_service(probe, port), serve);
+            assert_eq!(answered, answers, "{probe:?} {said:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_server_whose_port_is_open_does_not_answer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for probe in [Probe::Mysql, Probe::Ftp, Probe::Smtp, Probe::Http] {
+            assert!(!probe_service(probe, port).await, "{probe:?}");
+        }
+    }
+
+    #[test]
+    fn every_service_is_watched_and_none_restarted_until_root_says_otherwise() {
+        let dir = crate::test_dir::TestDir::new("watch-default");
+        let watchdog = read_watchdog(&dir);
+        assert_eq!(watchdog.services.len(), WATCHED_SERVICES.len());
+        assert!(
+            watchdog
+                .services
+                .values()
+                .all(|s| s.enabled && !s.auto_restart)
+        );
+    }
+
     #[test]
     fn a_failing_service_restarts_within_budget_then_alerts_once() {
         let mut st = WatchState::default();
@@ -809,6 +974,21 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_waits_its_interval_and_not_for_a_clock_that_ran_ahead() {
+        let mut entry = WatchEntry {
+            next_at: 60_000,
+            ..Default::default()
+        };
+        assert!(entry.waits(60, 0) && entry.waits(60, 59_999));
+        assert!(!entry.waits(60, 60_000));
+        entry.next_at = 172_800_000;
+        assert!(!entry.waits(60, 0));
+        entry.restarts = vec![0, 0];
+        entry.next_at = 240_000;
+        assert!(entry.waits(60, 0));
+    }
+
+    #[test]
     fn the_views_show_every_event_kept_newest_first() {
         let dir = crate::test_dir::TestDir::new("watch-events");
         let path = dir.join("watch.json");
@@ -828,17 +1008,45 @@ mod tests {
     #[test]
     fn recovery_is_recorded_and_clears_the_alert() {
         let mut st = WatchState::default();
+        let steps = [(false, 10), (false, 15), (true, 20)]
+            .map(|(ok, at)| on_probe(&mut st, "postfix", &row(false), 2, ok, at));
+        // Without a restart of its own, a failure is told once.
         assert_eq!(
-            on_probe(&mut st, "postfix", &row(false), 2, false, 10),
-            NextStep::Nothing
-        );
-        assert_eq!(
-            on_probe(&mut st, "postfix", &row(false), 2, true, 20),
-            NextStep::Nothing
+            steps,
+            [NextStep::AlertFailure, NextStep::Nothing, NextStep::Nothing]
         );
         assert!(!st.services["postfix"].failing);
         let kinds: Vec<&str> = st.events.iter().map(|e| e.kind.as_str()).collect();
-        assert_eq!(kinds, ["failure", "recovered"]);
+        assert_eq!(kinds, ["failure", "alert", "recovered"]);
+    }
+
+    #[test]
+    fn a_probe_result_counts_only_while_the_service_is_watched_and_probed() {
+        let dir = crate::test_dir::TestDir::new("watch-now");
+        std::fs::create_dir_all(dir.join("server")).unwrap();
+        let path = dir.join("watch.json");
+        let mut state = WatchState::default();
+        on_probe(&mut state, "nginx", &row(false), 2, false, 0);
+        atomic_write_json(&path, &state, 0o600).unwrap();
+        let watch = |enabled: bool| {
+            let mut settings = Watchdog::default();
+            let service = WatchdogService {
+                enabled,
+                ..row(false)
+            };
+            settings.services.insert("nginx".into(), service);
+            atomic_write_json(&dir.join(WATCHDOG_FILE), &settings, 0o640).unwrap();
+        };
+        let shown = |now| watchdog_view(&dir, &path, now)["services"][0]["failing"].clone();
+        watch(true);
+        assert_eq!(unanswered(&dir, &path, 60_000), ["nginx"]);
+        assert_eq!(shown(60_000), json!(true));
+        // The probe that was due did not come.
+        assert!(unanswered(&dir, &path, HOUR_MS).is_empty());
+        assert_eq!(shown(HOUR_MS), json!(null));
+        watch(false);
+        assert!(unanswered(&dir, &path, 60_000).is_empty());
+        assert_eq!(shown(60_000), json!(null));
     }
 
     #[test]
@@ -866,21 +1074,5 @@ mod tests {
         assert_eq!(&req[req.len() - 8..], &[1, 5, 0, 1, 0, 0, 0, 0]);
         let ping = xpanel_os::web_backend::FPM_PING_PATH.as_bytes();
         assert!(req.windows(ping.len()).any(|w| w == ping));
-    }
-
-    #[tokio::test]
-    async fn probes_read_the_protocol_banner_on_loopback() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((mut s, _)) = listener.accept().await {
-                let _ = s.write_all(b"220 mail ESMTP\r\n").await;
-            }
-        });
-        assert!(probe_service(Probe::Smtp, port).await);
-        assert!(probe_service(Probe::Tcp, port).await);
-        assert!(!probe_service(Probe::Imap, port).await);
     }
 }

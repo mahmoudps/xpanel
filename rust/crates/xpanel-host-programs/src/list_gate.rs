@@ -1,4 +1,4 @@
-use crate::boxtrapper::strip_leading_release_header;
+use crate::boxtrapper::{MAX_ROW, strip_leading_release_header};
 use crate::mime::{
     MAX_HEAD, MAX_VIEW, addresses, clean, compact_day, is_valid_id, iso_utc_millis, parse_head,
     wildcard,
@@ -8,13 +8,14 @@ use crate::notice::{
     notify, read_message,
 };
 use crate::sendmail::{
-    SendmailInput, SendmailRunner, SystemSendmail, ensure_dir_700, spool, write_file_600,
+    SendmailInput, SendmailRunner, SystemSendmail, ensure_dir_700, open_file, read_text, spool,
+    write_file_600,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -336,7 +337,7 @@ fn split_header_fields(head_bytes: &[u8]) -> Vec<&[u8]> {
 
 /// The fan-out copy: delivery trace of the hidden user goes, the list headers of RFC 2369 and RFC 2919 come in.
 pub fn write_outgoing(rules: &ListGateRules, source: &Path, target: &Path) -> io::Result<()> {
-    let mut input = File::open(source)?;
+    let mut input = open_file(source)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -448,7 +449,7 @@ fn read_held(store: &Path, id: &str) -> Option<HeldRow> {
     if !is_valid_id(id) {
         return None;
     }
-    let text = fs::read_to_string(held_file(store, id, ".json")).ok()?;
+    let text = read_text(&held_file(store, id, ".json"), MAX_ROW).ok()?;
     let val: serde_json::Value = serde_json::from_str(&text).ok()?;
     let obj = val.as_object()?;
     if obj.get("id").and_then(|v| v.as_str()) != Some(id) {
@@ -517,7 +518,7 @@ fn held_ids(store: &Path) -> io::Result<Vec<String>> {
 fn purge(store: &Path, rules: &ListGateRules, now: OffsetDateTime) -> io::Result<()> {
     let mark = store.join(".purged");
     let today = compact_day(now);
-    if let Ok(existing) = fs::read_to_string(&mark)
+    if let Ok(existing) = read_text(&mark, MAX_ROW)
         && existing == today
     {
         return Ok(());
@@ -721,7 +722,7 @@ fn adopt(store: &Path, maildir: &Path, now: OffsetDateTime) -> io::Result<()> {
         .collect();
     for name in names {
         let file_path = incoming.join(&name);
-        let mut f = File::open(&file_path)?;
+        let mut f = open_file(&file_path)?;
         let id = new_id(now);
         let spooled = spool(&store.join("held"), &id, &mut f, LIST_RELEASE_HEADER)?;
         drop(f);
@@ -770,7 +771,7 @@ pub fn message_view(store: &Path, id: &str) -> io::Result<serde_json::Value> {
     let Some(row) = read_held(store, id) else {
         return Ok(serde_json::json!({ "found": false }));
     };
-    let mut f = File::open(held_file(store, id, ".eml"))?;
+    let mut f = open_file(&held_file(store, id, ".eml"))?;
     let total_size = f.metadata()?.len();
     let mut buf = vec![0u8; MAX_VIEW];
     let mut read_len = 0;

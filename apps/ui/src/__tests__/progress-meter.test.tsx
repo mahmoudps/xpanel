@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { JobProgress, ProgressBar, ProgressMeter } from '../components/ProgressMeter.tsx'
 import { ToastProvider } from '../components/Toast.tsx'
-import { ApiError } from '../lib/api-client.ts'
+import { ApiError, setReaderLocale } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
 import { isJobStarted, jobError, jobOutcome, type JobView, type Meter } from '../lib/jobs.ts'
 
@@ -27,7 +27,7 @@ const job = (over: Partial<JobView> = {}): JobView => ({
   kind: 'backup.run',
   status: 'running',
   progress: 0,
-  summary: 'Back up 3 accounts (manual)',
+  summary: 'Back up 3 accounts',
   summaryValues: [],
   accountId: null,
   actor: 'root',
@@ -136,7 +136,7 @@ describe('ProgressMeter', () => {
 
   it('names a job by its kind and falls back to the server summary', () => {
     expect(render(<JobProgress job={job()} />)).toContain('Server backup run')
-    expect(render(<JobProgress job={job({ kind: 'host.unknown' })} />)).toContain('Back up 3 accounts (manual)')
+    expect(render(<JobProgress job={job({ kind: 'host.unknown' })} />)).toContain('Back up 3 accounts')
   })
 
   it('names a host job step by the title the server gave it', () => {
@@ -213,5 +213,28 @@ describe('job results', () => {
 
     expect(jobError(job({ status: 'cancelled' })).status).toBe(409)
     expect(jobError(job({ status: 'failed', error: 'stopped' })).status).toBe(500)
+    expect(failed.unknownOutcome).toBe(false)
+  })
+
+  it('says in the reader\'s language that a job stopped or failed without a reason', () => {
+    setReaderLocale('ar')
+    try {
+      expect(jobError(job({ status: 'cancelled' })).message).toBe('أُوقفت المهمة قبل أن تنتهي.')
+      expect(jobError(job({ status: 'failed' })).message).toBe('فشلت المهمة ولم تذكر السبب.')
+    } finally {
+      setReaderLocale(null)
+    }
+  })
+
+  it('never calls a job whose end nobody saw a failure', () => {
+    const interrupted = job({
+      status: 'failed', failureClass: 'unknown_outcome', error: 'The agent stopped while this job ran', meter: meter(),
+    })
+    expect(jobError(interrupted).unknownOutcome).toBe(true)
+    expect(jobError({ ...interrupted, failure: { status: 503, code: 'SERVICE_UNAVAILABLE', message: 'stopped' } }).unknownOutcome).toBe(true)
+    const html = render(<JobProgress job={interrupted} />)
+    expect(html).toContain('Outcome unverified')
+    expect(html).toContain('The agent stopped while this job ran')
+    expect(html).not.toContain('Failed')
   })
 })

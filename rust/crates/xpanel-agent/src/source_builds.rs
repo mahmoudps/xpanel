@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use xpanel_core::{AuditOutcome, ErrorCode, Result};
 use xpanel_db::NewAuditEntry;
 
@@ -127,10 +126,8 @@ async fn view(op: HostCall) -> Result<Value> {
 fn is_due(row: &Value, now: OffsetDateTime) -> bool {
     match row["state"].as_str() {
         Some("stale") => true,
-        Some("rebuild_failed") => {
-            let at = row["failedAt"].as_str().unwrap_or("");
-            OffsetDateTime::parse(at, &Rfc3339).map_or(true, |at| now - at >= RETRY_AFTER)
-        }
+        Some("rebuild_failed") => xpanel_state::saved_time(row["failedAt"].as_str(), now)
+            .is_none_or(|at| now - at >= RETRY_AFTER),
         _ => false,
     }
 }
@@ -229,7 +226,7 @@ mod tests {
         assert_eq!(state_of(false, false, false), "stale");
         assert_eq!(state_of(false, true, false), "rebuild_failed");
         assert_eq!(state_of(false, true, true), "rebuilding");
-        let now = OffsetDateTime::parse("2026-01-02T09:00:00Z", &Rfc3339).unwrap();
+        let now = time::macros::datetime!(2026-01-02 9:00 UTC);
         let due = |state: &str, at: &str| is_due(&json!({ "state": state, "failedAt": at }), now);
         assert!(due("stale", ""));
         assert!(!due("current", "") && !due("rebuilding", ""));

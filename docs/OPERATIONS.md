@@ -12,6 +12,7 @@ Run administrative commands below as root.
 | `xpanel-agent.service` | `root` | Compiled Rust reconciler & host daemon (`rust/bin/xpanel-agent`), on `/run/xpanel/agent.sock` |
 | `xpanel-lifecycle.socket` / `.service` | `root` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle`, `LISTEN_FDS=2` on `/run/xpanel-lifecycle/{upgrade,operator}.sock`, exits after `15s` idle grace, `0 MB` idle RSS) |
 | `xpanel-management-tls.service` / `.timer` | `root` | Renews the management certificate (`xpanel-ctl tls renew`) |
+| `xpanel-recover.service` | `root` | At boot, only when a change of the release was cut: ends it or goes back (`xpanel-ctl recover --apply --yes`) |
 | `xpanel.slice` | — | Parent cgroup v2 slice of the per-account slices |
 
 ```sh
@@ -20,6 +21,12 @@ journalctl -u xpanel-agent.service -n 100 --no-pager
 ```
 
 During generation activation, Apache and Dovecot reload when their managed files change, including removals and repairs to missing or edited files. A forced apply with identical inputs keeps a running service up and still starts a stopped one. Apache log rotation retains its separate reload to reopen the logs.
+
+A change that writes the PHP pools of many accounts restarts them several at a time, as many as the server has processors and at most eight, for up to 60 seconds. The pools after that restart once the change is applied: the answer and the audit entry `reconcile.applied` say how many (`poolsWaiting`, `accountPoolsWaiting`), and `generations/waiting.json` keeps them over a restart of the agent. Until its turn a pool runs on with its settings from before. The first three pools of each PHP version decide over the change: when none of them starts, the change is refused and undone. Otherwise a pool that does not start is recorded as a problem of its account, and the change goes on. A change that is refused also restarts what already ran with it: the shared services at once, the pools after the answer.
+
+systemd holds the socket of every pool (`xpanel-php-fpm-<user>-<version>.socket`), so visitors wait while the pool restarts. A pool that stops, restarts or reloads first lets its running pages end, for up to 10 seconds; a page that takes longer is cut. New visitors wait as long. To keep a pool stopped by hand, stop its `.socket` as well: a visitor starts the service of an open socket again.
+
+Every change also gives MariaDB the saved databases, users and rights. When it does not take them within 60 seconds, because it is stopped, hangs or refuses, the rest of the change stays applied and they wait: `generations/waiting.json` holds the reason, and Server health shows it under System services. The panel sends them again every minute and records `databases.applied` once MariaDB took them. A change of a database, a database user or its remote hosts, and moving an account to the trash or back, answers with a failure in that case: it is saved, but not yet in MariaDB.
 
 ## Command-line tools
 
@@ -45,7 +52,7 @@ During generation activation, Apache and Dovecot reload when their managed files
 | `xpanel-ctl rollback-release --release VER [--apply --yes]` | Plan or roll back to an installed release |
 | `xpanel-ctl recover [--apply --yes]` | Recover an interrupted lifecycle operation |
 | `xpanel-ctl releases prune [--dry-run\|--apply]` | Inspect or remove unneeded old releases |
-| `xpanel-ctl tls <plan\|configure\|prepare\|verify\|renew\|reset-access>` | Management TLS lifecycle and ingress access recovery |
+| `xpanel-ctl tls <plan\|configure\|prepare\|status\|verify\|renew\|reset-access>` | Management TLS lifecycle and ingress access recovery |
 | `xpanel-ctl release <package\|verify\|...>` | Pure-Rust release packaging and verification |
 | `xpanel-ctl quota-setup [path] [--apply --yes]` | Verify and enable user disk quota on `/home` |
 | `xpanel-ctl db migrate [--check]` | Verify or apply SQLite operational migrations |
@@ -72,11 +79,13 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | Command | Does |
 |---|---|
 | `server status` | Health, load and counts (`GET /api/server/overview`) |
-| `config check`, `config apply` | Compare the services with the saved configuration; write it again (`/api/server/drift`, `/api/server/reconcile`) |
+| `config check`, `config apply` | Compare the services with the saved configuration; write it again (`/api/server/drift`, `/api/server/reconcile`). `notApplied` in the answer of the check says why the server refused the last saved change; the sites run as before it until `config apply` succeeds. A check during another change waits up to 10 seconds for its end, then answers `409` |
 | `service list`, `service restart <id>` | The services and their state; restart one |
 | `account list`, `account show <id>`, `account suspend <id>`, `account unsuspend <id>` | Hosting accounts, by id or user name |
-| `account check`, `account repair <name>` | Check the accounts' saved state and host files; repair one account (`fixes` defaults to `["ownership","rerender"]`) |
+| `account check`, `account repair <name>` | Check the accounts' saved state and host files; repair one account (`fixes` defaults to `["ownership","rerender"]`). Files its containers wrote as one of its sub-ids keep their owner |
 | `ssl renew` | Issue and renew the certificates that are due |
+| `backup run`, `backup-schedule show`, `backup-schedule set enabled:=true frequency=daily` | Run the backup schedule now; show it; change the settings given and keep the others |
+| `root set-password password=@-` | Set root's own password for the panel, read from standard input; the system's root password stays. Root's sessions and API tokens end (`POST /api/auth/change-password`) |
 | `login create`, `login list`, `login revoke <id>` | A one-time root sign-in link (15 minutes unless `lifetimeMinutes:=` 5 to 1440); the reply carries the link once |
 | `token create <name>`, `token list`, `token revoke <id>` | API tokens; `scopes:=[..]`, `readOnly:=true`, `expiresInDays:=`, `allowedIps:=[..]` |
 | `node list`, `node invite`, `node link <code> label=<name> role=<web\|dns\|mail\|db\|all>` | Linked servers: make a link code on one, link with it on the other (`code=@-` reads it from standard input; the code names its server) |
@@ -85,7 +94,7 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | `transfer list`, `transfer check`, `transfer stop`, `transfer retry`, `transfer cancel`, `transfer delete` | The transfers with their conflicts and results; check both servers; end, go on with or remove one |
 | `xuapi backup list`, `xuapi backup preview <file>`, `xuapi backup restore <file>` | An account's backups; what a restore adds and replaces; restore the files (mail stays; the replaced files are backed up first) |
 
-A transfer between two xPanel servers, on the server that receives the accounts. First, on both servers: set root's own password at the first sign-in to xWHM, and give the panel a trusted certificate for its management name; without them the servers refuse to link. Then `node invite` on one and `node link` on the other. A linked server answers to its label, its own name (`new.example`) or the name of its panel (`whm.new.example`).
+A transfer between two xPanel servers, on the server that receives the accounts. First, on both servers: set root's own password, at the first sign-in to xWHM or with `xwhmapi root set-password`, and give the panel a trusted certificate for its management name; without them the servers refuse to link. Then `node invite` on one and `node link` on the other. A linked server answers to its label, its own name (`new.example`) or the name of its panel (`whm.new.example`).
 
 ```bash
 xwhmapi node allow new.example hours:=24          # on the source
@@ -101,13 +110,23 @@ xwhmapi transfer start <id>                       # moves the accounts and shows
 xwhmapi transfer list                             # what arrived, account by account
 ```
 
+A `transfer start` that leaves an account behind ends as failed and prints the reason of each such account.
 After `transfer read` the source's hostname names the transfer too. `transfer start` moves exactly what was reviewed: the
 command sends the digest of the review it reads, and a change in between is refused. `import start` finds a fetched
 account by its name at the source; while its backup is still being read it says that only a reviewed import can start.
+An account whose review shows mail routing (forwarders, default addresses) also needs the choice
+`importMailRouting:=true` or `importMailRouting:=false`; without it `import start` is refused.
+
+`import add`, `import fetch`, `import start` and `import sync` end when the import's record is settled, not when the
+host's part ends: the last step records the certificates, moves the webmail data, checks the sites and suspends an
+account that was suspended. When any step fails, the command exits with a failure and the record's reason; a failed
+`import start` has then removed the partial account. A restart of the panel during an import ends its job as failed too.
+A failed import keeps its archive, and `import start` runs it again from there. The archive of a finished import is removed
+once the account was read back whole; its record and its report stay (`docs/planning/SERVER-MIGRATION.md`).
 
 Sites, databases, mailboxes and FTP logins keep their passwords. The panel password of an account does not leave its server: set a new one for each moved account before its owner signs in to xPanel.
 
-Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash.
+Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash. `root set-password` works in the same place only. It follows the rules of the sign-in page (at least 8 characters, not the password already set) and leaves the same audit entry, `auth.password_changed`.
 
 ## Upgrades
 
@@ -161,6 +180,14 @@ A browser tab that stays open across an upgrade checks the served page every 5 m
 tab comes back into view. When the release has changed, the next page change loads it, so a form is
 never cut off mid-edit and no screen keeps running code of the previous release.
 
+When the agent starts on another release than the one that applied the configuration last, it applies the configuration once by itself, so what the new release renders differently reaches the server without a change in the panel. This runs after the upgrade has settled, as the job `system.configuration` ("Apply the configuration of release …") in **Jobs**. A unit of one account that does not start is passed and named in the audit entry. When the host refuses the configuration, the previous one is restored, the job ends as failed with the reason, the release stays, and the agent tries again an hour later or at its next start. Other changes wait while it runs.
+
+A folder or a file inside an account's home (a document root, `tmp`, `logs`, `mail`, the filter rules of a mailbox, the folder of an FTP or Web Disk login) belongs to the account, which can put a file, a link or a folder without permission in its place, or fill its quota. A step there that fails is passed, so the changes of every other account and of the administrator go through; the audit entry names the paths (`accountPathsNotDone`), the answer of a change names those of its own account (`hostWarnings`) and the panel shows them as a warning, and **Site health** in xPanel and the account's health check in xWHM show the path with the reason until the folder is back or the next change makes it. The account's own change is refused with the same words. A step in one home that hangs is given up after 10 seconds, and the rest of that home is then left. The root agent opens every path name by name: in a folder an account can write it follows a link only to that account's own folders, so a document root may link to another folder of the same home, and refuses one that leads anywhere else. A failure outside a home, or a configuration a service's own test refuses, still stops the change and restores the previous configuration.
+
+A saved value of a site is checked by the rule its nginx, Apache or PHP file is written with: `xpanel-os` holds the rule, and the save in `xpanel-state` calls it for each value the change touches, so a wrong one is refused with its field named. A value that got into the state another way (an older release, a restored file, a smaller plan) is still read. The part of the configuration it belongs to (the account's nginx file, its Apache or OpenLiteSpeed sites, a PHP version, a scheduled task, a container stack, a DNS zone, a database) then keeps its last files, and every other account's changes go through. The failure is recorded beside the units that did not start: the audit entry names the file in `accountPathsNotDone`, and **Site health** and the account's health check show the site, the field and the reason until the value is right. A change of that same account is refused with that reason. A suspended account keeps no such file, since it may be what the suspension closes. A part that every account shares, such as the nginx main file or a zone of the server, refuses the change.
+
+An FTP login limited to a folder of the home works through a view of the homes that follows no links (`/run/xpanelftp`, one `run-xpanelftp-*.mount` unit for each folder of homes). When that folder, or a folder on the way to it, is a link, the login is refused; a link inside it is listed but does not open. A login of the whole home follows the links its account may read. Enterprise Linux 8 has no such mount, so there a folder login opens the folder directly and a link in its place is followed.
+
 When the agent starts on a new release, and every hour after, it installs the OS packages the release declares and the host lacks, in one host job (`system.packages.release:<version>`, scheduler `release-packages`). It starts that job once per release, and only when the agent runs as root; `xwhmapi server upgrade_packages_retry` retries a failed one.
 
 `GET /api/server/upgrade/packages` lists, per release feature, the declared packages and source builds that are missing, with a revision. `POST /api/server/upgrade/packages/retry` with that `expectedRevision` queues one job that installs only the missing packages (a list refresh first on Debian, one install per feature, then the EL source builds through `install.sh --el-source-build=<id>`); it refuses a stale revision, a release with nothing missing, a running job of the release, another running package manager, or a package database that needs repair. The job succeeds only when a re-read of the package database finds nothing missing.
@@ -182,7 +209,7 @@ the authenticated operator. Closing this record never stops, starts or rolls bac
 
 ### Operating system updates
 
-**Server > Updates** reads the plan from `apt-get -s upgrade`, or on EL from the saved `dnf` lists (`repoquery --upgrades` and the security advisories of `updateinfo`): security, kernel and version of each package, a revision and whether a restart is due (`/run/reboot-required`, or `needs-restarting -r` on EL) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). The package list is read again only when the installed packages, the package lists or the sources changed since the last read; otherwise the page shows the last list at once. `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` (`dnf upgrade` on EL) of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
+xWHM → **System updates** reads the plan from `apt-get -s upgrade`, or on EL from the saved `dnf` lists (`repoquery --upgrades` and the security advisories of `updateinfo`): security, kernel and version of each package, a revision and whether a restart is due (`/run/reboot-required`, or `needs-restarting -r` on EL) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). The package list is read again only when the installed packages, the package lists or the sources changed since the last read; otherwise the page shows the last list at once. `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` (`dnf upgrade` on EL) of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
 
 Held packages come from `apt-mark showhold`, or from `dnf versionlock list` on EL, where a server without that plugin has none. A held package with an update stays in the list as held, with its new version, and no apply names it: the package manager would fail the whole run. Lift the hold on the host first. `holds`, `counts.held` and each `held` are `null` when the package manager did not answer. The MariaDB upgrade reads the same list: a held MariaDB package with an update turns `canApply` off with the reason `held-packages` and its name in `blocked`, and holds that could not be read do so with `holds-not-read`.
 
@@ -191,12 +218,14 @@ Held packages come from `apt-mark showhold`, or from `dnf versionlock list` on E
 | Situation | Action |
 |---|---|
 | An upgrade failed its health checks | The upgrade returns an error. It checks the backup digest and integrity, restores the previous database, release, tools, receipts and any recorded state layout backup, then restarts the previous services. Failed recovery retains the writer barrier and reports `UPGRADE_RECOVERY_REQUIRED`. |
-| An upgrade or recovery was interrupted | `xpanel-ctl status` reports retained attention. Use the authenticated candidate controller to run `recover --apply --yes`. Recovery requires one pending journal matching the writer barrier for a restore. Do not delete lifecycle barrier files by hand. |
-| A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` if prerequisites hold), or restore the off-host recovery set. A release-only rollback requires a matching database schema and complete tool inventory. It cannot safely replace a newer live database with an old snapshot. |
+| An upgrade, a rollback of a release or a recovery was interrupted, also by a power cut | The sites go on, and the panel may stay closed: its address shows the page "The panel is closed for a moment", as it does for some seconds in every update. `xpanel-ctl status` reports retained attention. After a restart of the server `xpanel-recover.service` does the recovery by itself: a release that was whole and only lacked its start is started, any other goes back to the release before (`journalctl -u xpanel-recover.service`). Without a restart, use the authenticated candidate controller to run `recover --apply --yes`. Recovery requires one pending journal matching the writer barrier for a restore. Do not delete lifecycle barrier files by hand. |
+| A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes`), or restore the off-host recovery set. It works like an upgrade in the other direction: a backup of the control database, a journal, the tools, units, receipts and management pages of the older release, and the release that ran before comes back when a step fails. It requires the same database schema and a complete tool inventory. `settingsDropped` in the plan and in the result names every saved setting the older release does not know, with the files that hold it: the older release leaves such a file alone until its next save of it, which drops the setting. |
 | The root password is lost | As root: `(umask 077; read -rs -p "New root password: " p; printf %s "$p" > /var/lib/xpanel/root-password.request)`, then `chown xpanel:xpanel /var/lib/xpanel/root-password.request` and `systemctl restart xpanel-api`. At start the API takes the request once (a regular file of `xpanel`, mode `0600`, at most 4 KiB), deletes it, ends every root session and API token, clears the sign-in lockout and the security questions of root and asks for a new password at the next sign-in (audit `server.root_password.reset_from_host`). |
 | A configuration change broke a service | Roll back to an earlier generation: **Server > Upgrade** in xWHM, tab **Rollback generations**, or `POST /api/generations/{id}/rollback`. |
 | A reconciliation was interrupted (crash, kill, dropped request) | The agent recovers `generations/journal/active-journal.json` at start and before the next reconcile: before activation the generation is marked failed; from activation on the backed-up files are restored and the generation rolled back (audit `reconcile.recovered`). Do not delete the journal by hand. |
 | Reconcile refuses: the generation "needs operator attention" | The rollback did not complete, or host prerequisites new to the host were running. Check the host, then run `xwhmapi generations resolve_failed id=<generation>` (`POST /api/generations/{id}/resolve-failed`). It refuses unless every backed-up file equals its backup or the failed candidate and the previous generation is still active. Add `attestPreActions:=true` only after verifying the users, directories and quotas; the attestation is audited (`reconcile.attention_resolved`). |
+
+An upgrade leads only to a newer release: `update`, `upgrade` and the panel refuse an older one, however it is signed (`UPGRADE_OLDER_RELEASE`). `rollback-release` is the only way back. Both refuse while a backup, a restore, a transfer or another job runs that they would cut (`LIFECYCLE_JOB_RUNNING`, with the name of the job): wait until it ends, or cancel it in the panel. Both wait up to five minutes for a saved change the server still applies, such as the first one after a start, and refuse after that without having started (`LIFECYCLE_WRITER_LOCK_BUSY`). An upgrade also asks nginx to test its settings before it stops anything, because the panel is served through nginx: when nginx refuses them, the upgrade ends with `LIFECYCLE_NGINX_REFUSED` and the reason, and nothing has changed.
 
 Configuration generations and releases are separate: a generation rollback never changes the installed release, and a release rewind restores its own snapshot.
 
@@ -209,6 +238,8 @@ The newest 50 generations that went live are kept, with at most 50 failed ones a
 Installed releases live side by side under `/opt/xpanel/releases`. After an upgrade settles successfully, `xpanel-ctl releases prune` removes releases nothing needs any more. It never prunes after a failed or rolled-back upgrade. A release stays when a verified record or live reference names it: the current release, the rollback target, an open transition, a newer or unfinished prepared release, a newer staged release that was never installed here, a unit file, or a running process.
 
 The upgrade reports the result as `releaseRetention` in its outcome. Retention reads only the schema 2 transition journals the upgrade writes; any other file in `/var/lib/xpanel-lifecycle/installation-transitions` stops it with `RELEASE_RETENTION_RECORD_UNVERIFIED`, naming the file, and nothing is removed.
+
+Before it switches, an update copies the control database to `/var/lib/xpanel-lifecycle/backups/pre-<version>-<stamp>-<operation>.db`. The same rule removes these copies: the one of the update that made the running release stays, and so does one an open transition names. The room an update asks for includes the copy.
 
 ```sh
 xpanel-ctl releases prune --dry-run   # what would be removed, and why each kept release stays
@@ -253,11 +284,32 @@ unit's journal and shows **Last operation failed** until the next change. Removi
 that is not in the account's `~/perl5` library is refused with `module_not_installed`
 before any unit starts.
 
+### RabbitMQ
+
+Installing RabbitMQ keeps its ports (5672, 25672) and the Erlang name service (4369) on `127.0.0.1`. The panel writes its own block at the end of `/etc/rabbitmq/rabbitmq-env.conf`, removes other `NODE_IP_ADDRESS` lines and leaves every other line as it is; `/etc/rabbitmq/xpanel-inetrc` leads the node's host name to the loopback address. A node keeps the name its stored data has under `/var/lib/rabbitmq/mnesia`. A server that had RabbitMQ before keeps its listeners, settings and node name: neither an upgrade nor a change in the panel touches them, only a new installation after a removal does.
+
+## Long changes and short memory
+
+One change is applied at a time, and an activation may take 10 minutes. The agent answers a change after at most 12 minutes, and the API, the command line and the panel's nginx each wait a little longer. When the wait ends first, the answer says that the host may still be working. Applies and jobs have 32 places of their own, so waiting changes do not keep the panel from answering reads.
+
+After a crash in the middle of an activation the agent serves at once and settles the interrupted change beside that; a new change waits for it. Then it applies the saved state, so what was saved while the agent was away reaches the server without another change; one the host refuses is a failed `system.configuration` job with the reason, tried again every hour.
+
+At the first start after an update the agent also writes the panel's units and its nginx site as the new release has them. When a unit changed, the agent and the API start once more to take it, so the panel is away for some seconds a second time; the sites keep answering.
+
+The job of an update that was cut, as by a power failure, ends within 15 minutes of the next start: as succeeded when the release it asked for runs, otherwise as failed.
+
+The agent samples each account's usage every pass in one transaction. Samples older than a day keep one per account and quarter of an hour, and all go after 8 days.
+
+`OOMScoreAdjust=-500` makes the agent one of the last processes the kernel ends when memory is short. The programs it starts, such as `tar` and `mariadb-dump`, are ordinary candidates, and the loss of one does not stop the agent (`OOMPolicy=continue`, from systemd 243).
+
 ## Account limits
 
 Every apply sets each account's plan disk limit as a kernel quota on the filesystem that holds the
 homes (`setquota`), so a changed plan reaches existing accounts at the next apply. Run
-`xpanel-ctl quota-setup` once to turn quotas on; until then the enforced disk value reads as unavailable.
+`xpanel-ctl quota-setup` once to turn quotas on. Until then no disk limit is in force: a change of an
+account or a plan names the accounts it leaves without one (`hostWarnings`), xWHM marks them in the
+account list and under **Site health**, and the enforced disk value reads as unavailable. A limit the
+server refuses is named the same way, with the reason `setquota` gave.
 CPU, memory, process and I/O limits come from the account's cgroup v2 slice. **Resource limits** in
 xWHM and **Resources** in xPanel show each value as the kernel reads it, with IOPS and CPU rates
 from the change between two readings (the previous one when it is under a minute old, otherwise one taken a second earlier); a value the kernel does not report stays empty.
@@ -269,12 +321,20 @@ first, read from the sites' access logs by the bandwidth meter.
 
 Shell access is part of the plan. An account has a jailed shell only on a plan with shell access:
 asking for one on another plan is refused, and a plan change gives the account its new plan's shell.
+The jailed shell also serves SFTP and `scp`, with the account's own rights and inside its login isolation when that is on.
+An account that xPanel creates has no system password, so it signs in with an SSH key.
 
 ## Account applications
 
 Node.js, Python and Ruby apps (account owner, *Applications*) and Go and Java projects (root, xWHM *Application projects*) are saved per account in `state/accounts/<username>/runtime.json`. Each enabled entry compiles into three units: `xpanel-app-<user>-<app>.service` runs the app as the account with the per-account slice and sandbox, `xpanel-appproxy-<user>-<app>.socket` is the root-owned front socket `/run/xpanel-app-proxy/<user>-<app>.sock` (group of the nginx user, `0660`), and `xpanel-appproxy-<user>-<app>.service` runs `systemd-socket-proxyd` as the account. The account's nginx site routes the app's domain path to the front socket. Environment values are in `/etc/xpanel/accounts/<user>/runtime/<app>.env` (`0600`, root; see [State layout](STATE-LAYOUT.md#generated-configuration-of-each-account)). Stopping or removing an app removes its units through the generation diff; a change that fails the configuration tests is undone and answers `CONFIG_TEST_FAILED`.
 
 Projects listen on a private port from `20000` to `29999`. nftables lets only the owning uid connect to or answer from it on loopback; *Open port* also accepts it from outside. Python environments are created as the account with `python<version> -m venv ~/python-envs/<name>` by a host job. Dependency installs and account caches are not run by the panel. The account's container units run rootless Podman in its slice.
+
+A container image the account lacks is downloaded before the change is applied, for at most 5 minutes, so a slow registry does not hold the other changes of the server; a download that fails changes nothing. A new stack or app whose apply is undone leaves no units and no `~/containers/<name>` folder, unless that folder was there before. *Start* and *Restart* clear the failed state of the units first, so they also work after a crash loop made systemd give up, and *Start* starts again what is on but stopped for good.
+
+The health check of an image (`HEALTHCHECK`) is not run: Podman runs it from a timer of the user's own systemd, which no account has. Its unit starts a container that ended again, by the restart policy of the container.
+
+On Debian 13 and Ubuntu 26.04 rootless containers reach the network through `slirp4netns`, which `/etc/containers/containers.conf.d/90-xpanel.conf` selects: AppArmor there keeps Podman's default, `pasta`, out of an account's network folder.
 
 ### Rootless container reads
 
@@ -293,9 +353,9 @@ Backups and restores run as jobs: the request answers `202` with the job, and it
 
 Every long job carries the same meter in its `detail.meter`, written at most once a second; a measure not taken yet (bytes, speed, time left, a count) is left out of it, never sent as `null`. Jobs of the host job runner (package installs and removals, PHP versions and extensions, database engine changes, containers, Composer, the web stack, repairs, antivirus scans, system updates, swap, home moves, in-place verify, rollback and cleanup) show their steps, done of total steps, and the package manager's own percent during a package transaction; every one can be stopped before its next step. Website snapshots, restores and extracts (`backup.website`, `restore.website`, `restore.website-extract`), a manual AutoSSL run (`ssl.autossl.run`, domains checked of total), one certificate request (`ssl.issue`: names, the certificate authority's order with its HTTP-01 validation, install, web server reload), the restore of an imported cPanel archive (`restore.cpanel-import`: archive check, unpack with bytes, files, comparison, databases done of total, certificates, DKIM), the steps around it (`restore.cpanel-import.fetch`: packing on the source, the copy, a home streamed apart, digest; `restore.cpanel-import.inspect`: digest and the read of the archive; `restore.cpanel-import.sync`: the fetch of what changed and its restore in one job), mailbox maintenance (mailboxes done of total) and the server benchmark run as jobs of the agent too, and a run left behind by a stopped agent is marked failed with an unknown outcome. A site application install, update, rollback or removal (`application.install`, `application.update`, `application.rollback`, `application.remove`, from xPanel *App catalog*, WHM *Site Software* or a one-click install) answers `202` once the reviewed revisions, the stored release and the database it needs are checked; a second change of the same directory while one runs answers `409` (`application_change_running`). The job then checks the signed release, saves the current files, writes the application files (bytes the worker took of the release), reads them back and commits. A failed stage restores the previous files, and the job's error says whether they are back (`recovery`). It cannot be stopped, because from the snapshot on only recovery may put files back. When the job ends, the API purges the database it created for an install that changed nothing and moves a removed application's database to the trash; a database the API could not settle (it stopped first) stays on the Databases page. A certificate request is one order at the certificate authority and an archive restore is one account restored whole (the import removes the account when it fails), so neither can be stopped, nor can the fetch, inspection or sync of an archive; a request the host refuses (a name it does not serve, a changed archive) answers at once and starts no job. An account owner reads its own jobs at `/api/account/jobs` and `/api/account/jobs/{id}` (`xuapi jobs list`, `xuapi jobs get_item`). A File Manager compress or extract (`files.compress`, `files.extract`) answers its checks at once (names, paths, the destination, a zip's directory, the scan of the sources against the size and quota limits), then runs as an account job: archive entries done of their total, bytes done (of the sources' size for a compress, of the declared size for a zip, of the archive read for a tar or a single compressed file) and the entry worked on. It can be stopped between whole entries; a stopped run publishes nothing (no archive under its name, no extracted item). `xuapi files run` and `xwhmapi accounts files` follow the job.
 
-Each scheduled run writes one archive per account and a control-state snapshot (`xpanel-control-<timestamp>.tar.gz` or `.tar.zst`) holding a copy of the control database, under `/var/lib/xpanel/backups`. An archive is verified by a full read-back (gzip CRC or zstd frame checksum) before upload.
+Each scheduled run writes one archive per account and a control-state snapshot (`xpanel-control-<timestamp>.tar.gz` or `.tar.zst`) holding a copy of the control database, under `/var/lib/xpanel/backups`. An account archive takes its name only after tar, the compressor and the writer all ended without an error and the file was flushed to the disk; then it is uploaded. It is not read back at that point: a restore, or a look into the archive, is what reads it.
 
-An account of any size can be backed up, restored and transferred: one archive may be 1 TiB, a step may run 12 hours, and the writer stops before the free space of its disk falls under 1 GiB (the archive is then removed and the backup names the reason). The account reads its home and root writes the archive straight into `/var/lib/xpanel/backups`, so an account at its disk quota is backed up too; an incremental archive briefly needs room there for its uncompressed copy as well. A folder or file the account had closed even to itself (such as a `public_ftp` of mode 0) is opened to its owner first, and to nobody else. A restore reads the archive where it lies. An account transferred from another server is staged on the disk under `/var/lib/xpanel-account-restores`; the agent empties that folder when it starts. The restore review compares every file; the page lists the first 10,000 of them and its counts cover all.
+An account of any size can be backed up, restored and transferred: one archive may be 1 TiB, a step may run 12 hours, and the writer stops before the free space of its disk falls under a tenth of the disk, and never under 1 GiB (the archive is then removed and the backup names the reason). The account reads its home and root writes the archive straight into `/var/lib/xpanel/backups`, so an account at its disk quota is backed up too; an incremental archive briefly needs room there for its uncompressed copy as well. A folder or file the account had closed even to itself (such as a `public_ftp` of mode 0) is opened to its owner first, and to nobody else. A restore reads the archive where it lies. An account transferred from another server is staged on the disk under `/var/lib/xpanel-account-restores`; the agent empties that folder when it starts. The restore review compares every file; the page lists the first 10,000 of them and its counts cover all.
 
 ### Backup types and retention
 
@@ -303,36 +363,80 @@ An account of any size can be backed up, restored and transferred: one archive m
 
 - **Compressed:** a whole archive every run, `xpanel-backup-<user>-<stamp>.tar.gz` (or `.tar.zst`).
 - **Uncompressed:** a whole archive every run as a plain tar, `xpanel-backup-<user>-<stamp>.tar`: larger on disk and at destinations, but made and restored without compression work. The compression setting does not apply.
-- **Incremental:** a full archive `xpanel-backup-<user>-<stamp>-full.tar.*` on the *full archive day* (UTC weekday), then each run a differential `xpanel-backup-<user>-<stamp>-diff-<full stamp>.tar.*` holding only what changed since that full. A new full is also made when none exists in the schedule's compression, when its level file is missing, and when the newest full is seven days old (a missed full day).
+- **Incremental:** a full archive `xpanel-backup-<user>-<stamp>-full.tar.*` on the *full archive day* (UTC weekday), then each run a differential `xpanel-backup-<user>-<stamp>-diff-<full stamp>.tar.*` holding only what changed since that full. A new full is also made when none exists in the schedule's compression, when its level file is missing, when the newest full is seven days old (a missed full day), and when the full is no longer the file that was made.
 
-Every archive is built as the account with GNU tar `--listed-incremental` under `nice -n 19 ionice -c3`; the account's tar rewrites a copy of the level file staged in its root-owned folder under `/var/lib/xpanel-account-restores`, and root keeps the full's level beside it as `<full>.level` (`0600`, never listed or uploaded). Database dumps and zones are written whole into every archive. Rootless Podman storage the image rebuilds (`~/.local/share/containers/storage/` `overlay*`, `libpod`, `db.sql`, `cache`, `tmp`) is left out, because Podman makes its overlay work folders unreadable even to the account; named volumes (`storage/volumes`) are kept. A differential restores together with its full only: browse, file, mail, database and home restores read the files it holds from it, and the files its directory records name as unchanged from the full; files deleted before the differential was made are not restored. A differential whose full is gone is refused.
+Every archive is built as the account with GNU tar `--listed-incremental` under `nice -n 19 ionice -c3`; the account's tar rewrites a copy of the level file staged in its root-owned folder under `/var/lib/xpanel-account-restores`, and root keeps the full's level beside it as `<full>.level` (`0600`, never listed or uploaded). The full's sha256 is taken while the archive is written and kept beside it with its size and change time as `<full>.seal`. Before a differential, an untouched full is taken at its size and change time and not read again; one that something touched is read once and compared. A full that differs is listed as damaged and the run makes a new full. A full made before the seal existed is not followed either: the first incremental run after such an update makes a new full of each account. Bytes a failing disk changes without a write are not noticed by this check. Database dumps and zones are written whole into every archive. Rootless Podman storage the image rebuilds (`~/.local/share/containers/storage/` `overlay*`, `libpod`, `db.sql`, `cache`, `tmp`) is left out, because Podman makes its overlay work folders unreadable even to the account; named volumes (`storage/volumes`) are kept. An account with containers is read and restored in its own user namespace (`podman unshare`), because a database container writes its files as one of the account's sub-ids; those files take the same owners back. The files are copied while the container runs. A database that is written to at that moment starts from the copy, but a row in it can be damaged without a message, so the account also saves a dump of it under `~/containers`, or stops the container before the backup. A home restore, or a restore of files under `~/containers`, stops the containers that run and starts them again when it ends. A backup does not stop them: the files of a running database are copied as they change, so an app that must be whole at one moment also needs a dump of its own database. A differential restores together with its full only: browse, file, mail, database and home restores read the files it holds from it, and the files its directory records name as unchanged from the full; files deleted before the differential was made are not restored. A differential whose full is damaged or gone is refused, and the list, the browse and the restore say which of the two it is.
 
-**Retention** keeps, per account, the newest archive, the newest *daily copies*, the newest archive of each of the last *weekly* ISO weeks and *monthly* months, and the full of every kept differential (`chain_base`). It runs after each scheduled account backup:
+A file the account writes while tar reads it is in the archive as tar read it. The run names such files (`changedFiles`, at most 100), because a database file or a large log among them may not be usable on its own. A restore of chosen files or mail gives every name of a hard-linked file its content, also when the archive keeps the content under a name that was not chosen. A whole home is restored only when the plan's disk limit and the disk have room for it; otherwise nothing changes. A site may go on writing meanwhile: a recovery archive of the home is made first, and what is written to a restored file after that is replaced by the archive's copy.
 
-- Without **strict retention**, only after the account's archive was made and sent to every destination of the run; a failed run never removes older archives.
+**Retention** keeps, per account, the newest archive, the newest *daily copies*, the newest archive of each of the last *weekly* ISO weeks and *monthly* months, and the full of every kept differential (`chain_base`). An archive that cannot be restored, a damaged full or a differential whose full is damaged or missing, takes the place of no good one: it is deleted once *daily copies* newer archives can be restored. It runs after each scheduled account backup:
+
+- Without **strict retention**, only after the account's archive was made and sent to every destination of the run; a failed run never removes older archives, except when the disk has no room for a new one: the run then removes what these rules no longer keep of its accounts, once, and tries that account again.
 - With **strict retention**, after every run, also when an archive or upload failed.
 
 Each run then applies each destination's retention plan to the archives listed there, with the destination's *retention days* as a floor (archives newer than it are kept), under the same rule: a destination that missed an archive of the run is skipped unless retention is strict. The run record lists each destination's outcome, and **Run history** shows it as *Remote cleanup*: removed archives, nothing due, held after a failed upload, or failed. *Prune expired archives* on a destination shows the same plan and deletes exactly the reviewed one.
 
+### Archives of a removed account
+
+When an account is deleted for good, its archives move from `/var/lib/xpanel/backups/<username>/` to `/var/lib/xpanel/backups/_removed/<username>-<stamp>/`, so a new account of the same name neither sees nor restores them. Retention does not touch them. Root lists them in xWHM → Restore accounts, or with `xwhmapi backups workspace_removed_list`. To use them, create the account and give them to it, there or with `xwhmapi backups workspace_removed_give_back folder=<folder>`. Archives at a remote destination stay under the username; only administrators reach them.
+
 ### Remote destinations
 
-A scheduled run sends each archive to every enabled destination of the schedule, under `<folder>/<username>/` (`<folder>/_control/` for the control snapshot). The local archive stays either way; a failed upload marks the run `partial`.
+A scheduled run sends each archive to every enabled destination of the schedule, under `<folder>/<username>/` (`<folder>/_control/` for the control snapshot). The local archive stays either way; a failed upload marks the run `partial`. An upload may take 6 hours, and it gives up when the connection stays silent for 5 minutes. A destination that lacks the full of a differential, such as one added in the middle of the week, gets that full first.
 
-- **Kinds:** S3-compatible storage (`s3`, `backblaze`; path-style `https://` requests signed with AWS Signature Version 4) and SFTP (OpenSSH `sftp` in batch mode). Retention lists and deletes archives at the destination (see above); free space is read where the transport can tell.
-- **Credentials:** profiles live in `/etc/xpanel/backup-credentials.json` (mode `0600`, refused otherwise). An SFTP profile is an ed25519 key pair generated into `/etc/xpanel/backup-keys` (`0700`); install its public key on the remote account. An S3 profile holds an access key pair; the panel shows `secretSet`, never the secret. A profile no destination uses can be deleted from *Credential profiles*; an SSH profile's key pair is deleted with it, and a profile a destination still names is refused. curl reads the signed headers from standard input, so no key or signature appears in a process list.
+- **Kinds:** S3-compatible storage (`s3`, `backblaze`; path-style `https://` requests signed with AWS Signature Version 4; an archive over 128 MiB goes as a multipart upload, whose parts are removed at the storage when it fails. A server that stops in the middle cannot remove them: give the bucket a lifecycle rule that aborts incomplete multipart uploads) and SFTP (OpenSSH `sftp` in batch mode). Retention lists and deletes archives at the destination (see above); free space is read where the transport can tell. SFTP and FTP uploads arrive as `.xpanel-part` and take their own name once they are whole, so the remote user needs the right to rename and remove files; FTP uses TLS up to 1.2, because some servers lose the end of a large upload with TLS 1.3.
+- **Credentials:** profiles live in `/etc/xpanel/backup-credentials.json` (mode `0600`, refused otherwise). An SFTP profile is an ed25519 key pair generated into `/etc/xpanel/backup-keys` (`0700`); install its public key on the remote account. An S3 profile holds an access key pair, saved from *Backup destinations* → *Credential profiles*, and serves `s3` and `backblaze` destinations; the panel shows `secretSet`, never the secret. A profile no destination uses can be deleted from *Credential profiles*; an SSH profile's key pair is deleted with it, and a profile a destination still names is refused. curl reads the signed headers from standard input, so no key or signature appears in a process list.
 - **Verification:** *Test* writes, reads back and deletes a random probe object. The first SFTP test pins the host keys the server offers into `/var/lib/xpanel/backup-known-hosts/<target digest>` and shows their SHA-256 fingerprints: compare them with the remote host before activating. Later connections use `StrictHostKeyChecking=yes` against that file only.
 - **Binding:** a passed test records a proof bound to the destination's target digest (endpoint, bucket, region, folder, user, credential) and the credential revision. Editing any of these, or rotating the key, makes the destination unverified; it is skipped until tested again. Only tested and activated destinations can be added to the schedule.
+
+#### Fetching an archive back
+
+*Destinations > Archives and retention* lists what a tested and active destination holds; **Fetch to this server** brings one archive back, as does `xwhmapi backups workspace_destinations_recover id=<destination id> archive=<folder>/<file>`. It runs as a `backup.fetch` job that can be stopped and waits for a running backup.
+
+- The account must exist here. On a new server, fetch the `_control` snapshot first and restore the panel settings, which bring the accounts back. When accounts come back this way the backup schedule is turned off, because an archive of an empty home would push the good ones out of its keep counts: turn it on after the files are restored.
+- A differential brings its full with it, unless a whole one is here. A full that is damaged here is replaced; any other archive that is already here is kept.
+- The archive must leave a tenth of the backup disk free, and at least 1 GiB. Each file arrives under a temporary private name and takes its own only when its size and checksum are right, so an archive in the list is whole.
+- Each archive is sent with its sha256 beside it (`<file>.sha256`), which retention removes together with it. It proves that the archive is the one that was sent, not who wrote it: anyone who can write at the destination can replace both. An archive without one, as earlier releases sent them, is fetched and reported as not proven.
+- The next scheduled run applies the local keep counts to a fetched archive like to any other, so restore an old one before that.
 
 ### Control-plane recovery set
 
 The control plane is recovered as one consistent set:
 
 - `/var/lib/xpanel/control.db` with its `-wal` and `-shm` files: identity, sessions, MFA, tokens, jobs and audit;
-- `/var/lib/xpanel/state`: desired state, with the configuration generations in `generations/`. The scheduled control snapshot leaves the generations out: they belong to this server and its `control.db`;
-- `/etc/xpanel`: environments, protected credentials (`agent.token`, `server.secret`, `ingress.secret`), release trust and management TLS configuration;
+- `/var/lib/xpanel/state`: desired state, with the configuration generations in `generations/`;
+- `/etc/xpanel`: environments, protected credentials (`agent.token`, `server.secret`, `ingress.secret`), release trust, management TLS configuration and the certificates of the sites (`ssl/`). A site whose certificate files are gone answers HTTPS with the server's own certificate, and browsers warn; the next AutoSSL run orders a new one, and one that you uploaded is uploaded again;
+- `/var/lib/xpanel/backup-known-hosts`: the host keys of SFTP destinations; without them each one is tested again before a backup goes there;
 - `/var/lib/xpanel-lifecycle`: installation receipt, lifecycle journal and upgrade snapshots.
 
-Never copy a live `control.db` alone. Stop `xpanel-api` and `xpanel-agent`, or use the scheduled control snapshot (`VACUUM INTO`). `server.secret` seals stored authentication material: a database restored without its matching secret cannot unseal it. Keep the set off the host and protected; it holds credentials.
+When you put `state` back by hand, set `enabled` to `false` in `state/server/backups/schedule.json` before you start `xpanel-agent`, and turn the schedule on in the panel after the files of the accounts are restored.
+
+Never copy a live `control.db` alone. Stop `xpanel-api` and `xpanel-agent`, or use the panel snapshot. `server.secret` seals stored authentication material: a database restored without its matching secret cannot unseal it. Keep the set off the host and protected; it holds credentials.
+
+### Panel snapshot
+
+xWHM → Panel data makes one, and so does every scheduled run that includes the panel. It is one private archive in `/var/lib/xpanel/backups/_control` (`0700`) that holds:
+
+- the state files, read while no change is being written;
+- `control.db`, a whole copy (`VACUUM INTO`, then `PRAGMA quick_check`) taken right after them;
+- `snapshot.json`: the release that made it, and when.
+
+It leaves out the configuration generations, which belong to this server, the archives that imports and transfers read (the folders under `state/server/transfers/`; their records are in), and `/etc/xpanel`: keep a copy of that folder yourself. An archive gets its name only when it is whole; a failed or interrupted one is never listed. The schedule's keep counts hold for the snapshots on this server too.
+
+A restore puts the state files back as one journalled change: all of them, or none after an error, and it names a file it cannot read. The archives of imports on the server stay where they are. It refuses a snapshot of a newer release, or one that would touch an account in the Trash. The database copy is for the recovery of a lost server and is never restored by the panel: stop `xpanel-api` and `xpanel-agent`, put `/etc/xpanel` back first, then extract `control.db` to `/var/lib/xpanel/control.db` (owner `xpanel`, `0600`) without its old `-wal` and `-shm` files.
+
+### Bring a lost server back
+
+You need the off-host copy of `/etc/xpanel` and the archives at a backup destination. Work as root on the new server, in the panel or with `xwhmapi`, in this order:
+
+1. Install the release the lost server ran, on the same operating system.
+2. Stop `xpanel-api` and `xpanel-agent`, copy `/etc/xpanel` back over the new one with its owners and modes (with SELinux, then `restorecon -RF /etc/xpanel`), and start both. Do not delete the new one first: it holds the certificate of the server itself, `ssl/default`. Files of the lost server under `accounts` that the configuration no longer has are removed by the next change. The agent gives nginx the restored `ingress.secret` when it starts; the panel refuses sign-ins that arrive with another one.
+3. Run `xpanel-ctl tls apply` with the panel's name and the address of this server ([First start](INSTALL.md#6-first-start)). It opens ports `2083`, `2087` and `2096`. A certificate of the lost server that is still valid is used again. Until then the panel is reached with `xwhmapi` on the server.
+4. Add the destination that holds the archives, test and activate it, fetch the newest `_control` snapshot and restore the panel settings. The accounts come back without files, the backup schedule is off, and the scheduled tasks of each account wait until its home is restored or one of them is saved again. Go on only when the answer says `reconcile: applied`; otherwise repair what `message` names and run `xwhmapi server reconcile_create` first.
+5. Stop both services again, put `control.db` back as above, and start them. The sign-ins, second factors and tokens of the lost server work from here.
+6. For each account fetch its newest archive, then restore its files, its databases and zones, and its mail. A suspended account is unsuspended for the restore and suspended again after it. An account whose archive holds no file that the new home lacks answers that there is nothing to restore: go on with it.
+7. When this server has another address than the lost one, add it under **IP addresses** and move the accounts to it with the IP migration (`xwhmapi ips migrate`), which changes their DNS records and sender policies too. Do this after the zones are restored: an archive of an earlier release brings the lost address back. For a zone that is restored later from such an archive run the same migration again: it moves the records alone. When no zone names the lost addresses any more, delete them under **IP addresses**.
+8. Run AutoSSL, test each destination, and turn the backup schedule on.
 
 ## TLS
 
@@ -353,7 +457,7 @@ xpanel-ctl tls renew
 xpanel-ctl tls reset-access
 ```
 
-`xpanel-management-tls.timer` triggers `xpanel-ctl tls renew`. `verify` observes the ingress without changes. `reset-access` returns the default ports and host names after a panel-access change locked you out; it restarts the panel and rolls back on failure. `active-command.json` and `active-transition.json` in the state directory mark an unresolved transition: inspect them, do not delete them. The [ingress guide](../deploy/nginx/README.md) has the full contract.
+`xpanel-management-tls.timer` triggers `xpanel-ctl tls renew`. `status` shows the saved settings, the certificate and whether nginx listens on the panel's ports (`listeners`; `ok` is false when a port is missing). `verify` observes the ingress without changes. `reset-access` returns the default ports and host names after a panel-access change locked you out; it restarts the panel and rolls back on failure. `active-command.json` and `active-transition.json` in the state directory mark an unresolved transition: inspect them, do not delete them. The [ingress guide](../deploy/nginx/README.md) has the full contract.
 
 ### Site and service certificates
 
@@ -368,6 +472,7 @@ Certificates for hosted sites, mail and Web Disk are separate from the managemen
 
 - **SSL storage.** The agent generates RSA 2048/4096 and ECDSA P-256/P-384 keys, signing requests and self-signed certificates with `/usr/bin/openssl`, and imports pasted keys and certificates. Key material reaches openssl on stdin only. Lists never carry PEM text; viewing one item returns its PEM to its own account, its reseller and root.
 - **Manual install.** A pasted certificate chain and key, or a stored certificate with its stored key and an optional CA bundle, is checked before anything is written: strict PEM, the site certificate first and each issuer after it (signatures verified), valid now, DNS names only, the key matching the certificate (RSA from 2048 bits, EC P-256 or P-384), and every name belonging to the account. The pair is written under a new certificate id, recorded as an upload bound to the domain, and applied to the web server in the same request; a failed apply is reported as an error.
+- **AutoSSL** checks every domain each 12 hours and requests the certificates that are missing or near their end, one after another. One order may take 5 minutes. The web server gets the new certificates every 25 orders, after two minutes when the orders are slow, and at the end of the run. The run stops where every further request would fail too: when the certificate authority takes no more requests from the server, or when the server's own DNS resolver does not answer. It goes on at the time the authority names, an hour later at least. A limit of one name, and a domain whose name servers are silent, leave the rest of the run as it is. The result of the run (`counts`), the page and the renewal log tell how many certificates were issued, how many were refused and the next step for each. The certificate leaves out a `www` name that points to another server; the page and the log name it.
 - **Removal** unbinds the certificate from its domains, deletes the record and applies the change. The files stay on disk and nothing is revoked at the issuer.
 - **DKIM.** Every reconcile gives each hosted domain and mailbox domain a 2048-bit RSA key, `/etc/opendkim/keys/<domain>/<selector>.private` (`0600`, owner `opendkim`), generated with `/usr/bin/openssl`; a domain keeps its selector (`xpYYYYMM` when first signed). `/etc/opendkim/signing.json` holds only the public keys and a SHA-256 of each private key (so an unchanged key is not re-read with openssl), and `KeyTable`, `SigningTable`, `TrustedHosts` and the managed block of `/etc/opendkim.conf` name them. Postfix passes SMTP and local submissions, webmail included, to the OpenDKIM milter, which signs them. The zone of each domain publishes the key, and email authentication repair publishes a key only when the private key on disk still matches it. A host without `/usr/sbin/opendkim` gets no keys.
 - **Mail.** Installing a stored server certificate for `mail` records it for the server hostname. Dovecot and Postfix use the latest-expiring certificate that covers the hostname and is not self-signed: Dovecot gets `ssl = required`, and the Postfix fragments get the smtpd certificate with client submission on public `587` (STARTTLS) and `465` (implicit TLS). Without one, submission stays on loopback `587` for webmail. The panel listener keeps the management certificate, and FTP serves the host's self-signed default certificate.
@@ -380,13 +485,13 @@ Certificates for hosted sites, mail and Web Disk are separate from the managemen
 
 These tools change how the server can be reached. Test them on a lab guest with console access before Stage.
 
-- **Firewall.** Rules, prefix lists, imports and staged drafts are saved in `/var/lib/xpanel/state/server/firewall.json` and rendered into one `table inet xpanel` generation, checked with `nft -c -f` and loaded with `nft -f`. SSH, `80`, `443`, `2083`, `2087`, `2096` and the panel port are always accepted before any operator rule, so a rule cannot close them; ban sets still drop listed addresses first. Backend ports `12083`, `12087`, `12096` accept loopback sources only. Every change is applied at once and kept pending in `server/firewall/pending.json`; unless it is confirmed within 120 seconds the API restores the last confirmed rules and applies them again, also after an API restart. Port forwards enable IP forwarding through `/etc/sysctl.d/90-xpanel-forward.conf`. A save of a prefix list sends the whole list: the page opens a saved list with its entries, refuses a new list under a saved name, and asks before a save removes saved entries. The action of a list that has a rule is the rule's; delete the rule to choose another. An empty list renders no rule line, so its rule neither accepts nor drops anything.
+- **Firewall.** Rules, prefix lists, imports and staged drafts are saved in `/var/lib/xpanel/state/server/firewall.json` and rendered into one `table inet xpanel` generation, checked with `nft -c -f` and loaded with `nft -f`. SSH, `80`, `443`, `2083`, `2087`, `2096` and the panel port are always accepted before any operator rule, so a rule cannot close them; ban sets still drop listed addresses first. Backend ports `12083`, `12087`, `12096` accept loopback sources only. On loopback, only root and the nginx user reach the port of the web server behind nginx, so the visitor address it logs and checks comes from nginx. Every change is applied at once and kept pending in `server/firewall/pending.json`; unless it is confirmed within 120 seconds the API restores the last confirmed rules and applies them again, also after an API restart. Port forwards enable IP forwarding through `/etc/sysctl.d/90-xpanel-forward.conf`. A save of a prefix list sends the whole list: the page opens a saved list with its entries, refuses a new list under a saved name, and asks before a save removes saved entries. The action of a list that has a rule is the rule's; delete the rule to choose another. An empty list renders no rule line, so its rule neither accepts nor drops anything.
 - **Adaptive traffic protection.** Open Flood Protection in xWHM to review per-source network, transport and web limits. Check a proxy or a shared address before enabling enforcement. The host sees its immediate peer at the packet layer. Use a provider's upstream filtering for link saturation. The [traffic protection guide](decisions/traffic-protection.md) explains scope, delayed requests and temporary limits.
 - For firewall and traffic protection changes, check pending.canConfirm in either view. Only the initiating browser login, the same authorized token or the same kernel-authenticated CLI principal can confirm a change. Another login cannot replace the trial, even for the same user. Do not copy a session or token to another browser. The agent checks the original principal again before applying a rollback. A failed rollback is retried after 15, 30 and 60 seconds. If verification still fails, the pending file remains for recovery on the next firewall request or API startup. Verify access, identity and the applied rules before proceeding. Resolve outstanding trials before upgrading because an older record lacks the authority required for unattended recovery.
 - **Root SSH keys.** xWHM adds and removes keys in `/root/.ssh/authorized_keys`. Each change first copies the file to `authorized_keys.bak.<timestamp>`, writes the new file root-owned with mode `0600` and reads it back, restoring the old file on a mismatch. Only keys the panel added (`/var/lib/xpanel/state/security/root-managed-keys.json`) can be removed, and never the last key.
 - **Root password.** The agent sends `root:<password>` to `/usr/sbin/chpasswd` on stdin and reports success only when the root hash in `/etc/shadow` changed.
 - **Fail2ban.** The Software Center lists this optional package. The intrusion page shows **Fail2ban not installed** when `GET /api/server/security-tools/intrusion` reports `not_installed` for a missing client. A failed or unrecognized status read reports `unavailable`. Only a successful read can show zero jails. Direct unban in the address lookup requires an observed `sshd` jail. The panel manages SSH auto-ban independently.
-- **SSH auto-ban.** When enabled, the agent reads sshd failures in the policy window from the journal every minute and adds each address over the threshold to `xpanel_banned`/`xpanel_banned6` (SSH and panel ports) with an nftables timeout of the ban length. Panel bans are listed in `server/security-tools/ssh-autoban-bans.json`; every firewall apply runs `nft add element` with each running ban's remaining time right after `nft -f`, so a rule change never lifts a ban. A boot loads `/etc/nftables.conf` with empty ban sets and the next pass restores them within a minute. Loopback and the xWHM panel-access allowlist (`server/sec-panel-access.json`, `listeners.xwhm`) are never banned; an operator outside that allowlist who fails too often is locked out of SSH and the panel until the ban ends or is lifted from another address. Firewall accept rules do not exempt an address from auto-ban.
+- **SSH auto-ban.** When enabled, the agent reads the refused sign-ins that sshd itself, running as root, wrote to the journal in the policy window, every minute, counts each to the address of its connection and adds each address over the threshold to `xpanel_banned`/`xpanel_banned6` (SSH and panel ports) with an nftables timeout of the ban length. Panel bans are listed in `server/security-tools/ssh-autoban-bans.json`; every firewall apply runs `nft add element` with each running ban's remaining time right after `nft -f`, so a rule change never lifts a ban. A boot loads `/etc/nftables.conf` with empty ban sets and the next pass restores them within a minute. Loopback and the xWHM panel-access allowlist (`server/sec-panel-access.json`, `listeners.xwhm`) are never banned; an operator outside that allowlist who fails too often is locked out of SSH and the panel until the ban ends or is lifted from another address. Firewall accept rules do not exempt an address from auto-ban.
 - **Firewall rule order.** `POST /api/firewall/rules/{id}/move` with `position` (0-based) and `expectedRevision` reorders a rule through the same pending-confirm window. Rules read back with the page's actions: `allow` (accept), `deny` (drop) and `reject`; export keeps the stored `accept`/`drop`/`reject`.
 - **Disabled PHP functions.** The list in *Account isolation* is saved in `server/security-tools/php-functions.json` and rendered into the `disable_functions` line of every PHP pool and OpenLiteSpeed virtual host, less the account exceptions of the server settings. The save applies it before it answers, and the page counts the site files that carry exactly this list. Functions that defeat isolation (`pcntl_fork`, `dl` and others) stay disabled whatever the list says.
 - **Shell fork bomb protection.** Off until root turns it on. `server/security-tools/fork-bomb.json` then renders `/etc/security/limits.d/` entries for the accounts with a shell, and the browser terminal carries the same limits as unit properties. `nproc` counts every process of the account, its PHP workers included. The page reports `pam_missing` while SSH sessions do not load `pam_limits`, and how many account slices have a `TasksMax` of their own.
@@ -397,6 +502,68 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **IP Blocker.** Each account's blocks are saved in `accounts/<username>/web/extras.json` (`ipBlocker`) and rendered as `deny` lines in every nginx site of the account; ranges and IPv4 prefixes become the exact covering CIDR blocks, a host name blocks the addresses it resolves to when added, and loopback is refused at save and again at render. The traffic monitor's block action adds one address or CIDR block to the same list.
 - **Service passwords.** Mailbox, FTP and Web Disk passwords are stored as `{SHA512-CRYPT}` hashes, the one scheme every supported Dovecot and Pure-FTPd reads (EL 9 Dovecot has no `ARGON2ID`). Panel sign-ins stay Argon2id. Hashes saved as `{ARGON2ID}` before this still verify in the panel and on Dovecot builds with libsodium; a new password replaces them.
 - **Directory Privacy.** The folder's `.htaccess` gets a `# BEGIN xPanel directory-privacy` block and the users go to `~/.htpasswds/<folder>/passwd` as SHA-512-crypt hashes. Both files are written by the confined account file helper, as the account and beneath its home, never by root. A hand-edited block, other access rules at the same level or an unknown password file line stop the save until reviewed.
+
+### Names of other accounts and of the server
+
+An account may not take a name that equals another account's domain, or that stands above or below one, nor the `www`
+name of one. The same holds for the names of the server: its hostname, the panel origins, the domain forwards and the
+zones that belong to no account. One rule (`xpanel-core/src/domain_names.rs`) serves account creation, new domains and
+subdomains, renames, wildcards, proxy projects, imports, transfers and restores. Below a name of its own, an account may
+take any name nobody else holds.
+
+- The administrator may add such a name; only a shared `www` name is refused to everyone. An import and a transfer name it
+  in their review (`domain-overlap`).
+- Names that already overlap keep loading and serving. **Server health** lists each one with its account and the holder of
+  the other name, under *Separation between accounts*.
+
+### What one account may hold of a shared limit
+
+| Limit | Server | One account | Kept for the administrator |
+|---|---|---|---|
+| Browser terminals open at once | 8 | 2 | 2 |
+| Live panel connections | 256 | 64 | 16 |
+| Active file share links | none | 50 | none |
+
+### Suspensions and team members
+
+- A suspension that the administrator locked is lifted or changed by the administrator only. A reseller gets the refusal
+  with that reason, and keeps every other suspension of its accounts.
+- A team member's end date counts at every sign-in and at every request of a running session, on API tokens and on live
+  channels. After it, the member is refused like a suspended one.
+- A team member opens the pages of its roles, and every member opens the home page, the language and its own sign-in
+  security. Backups are the Administrator role's. The home page shows a member only the counts its roles read, and never the
+  owner's recent activity.
+
+### WHMCS connection
+
+xWHM → *WHMCS* holds the token, the switch, the allowed addresses and the package map. `POST
+/api/integrations/whmcs/provision` takes the token in `X-xPanel-WHMCS-Token` and an `action`: `TestConnection`,
+`CreateAccount`, `SuspendAccount`, `UnsuspendAccount`, `TerminateAccount`, `ChangePackage` or `ChangePassword`. Each runs
+the panel's own account operation and answers `ok` only after it did; any other action is refused. A call is refused while
+the switch is off, and from an address outside a list that is not empty. A package without a mapped plan uses the plan of
+the same name. A domain on, above or below a name of another holder is refused, because the customer chose it. Every call
+is in the audit log.
+
+### Shared cache service
+
+Accounts have a Redis and a Memcached of their own (xPanel → *Redis & Memcached*), on a socket in their home. No part of
+the panel uses the Redis of the server, so a new install leaves `redis-server.service` disabled and stopped; **Database
+services → Redis** in xWHM starts it. An update never stops one that runs. **Server health** says when it answers every
+account without a password, and links to the page that sets a password or stops it.
+
+### Web servers and databases after a failure
+
+`90-xpanel-restart.conf` in the drop-in folder of `nginx.service` and of Apache's unit makes systemd start each again 2
+seconds after it ended by itself or could not start, without a limit of tries. The same file does so for MariaDB and
+PostgreSQL after 30 seconds, so they come back once a full disk has room. A service stopped by hand stays stopped.
+The panel does not go down with its agent: while `xpanel-agent.service` is stopped, the pages say the agent cannot be
+reached.
+
+### OpenLiteSpeed as the web engine
+
+Its workers run as `nobody` for every site, so each account gives that user read access to its document roots through access lists (package `acl`), which new files inherit: only passage through the home and the folders above a root. Owner, group and mode stay, other accounts still have no access, and a file only its owner can read is not served. The mode for others does not matter, so a file with mode `640` is served. The first time, the agent walks the whole tree of each root. After a switch back to Apache the entries stay and have no use; `setfacl -RP -x u:nobody,d:u:nobody -- <folder>` as the account removes them.
+
+`lshttpd.service` is the engine's own unit with `lshttpd.service.d/90-xpanel.conf`, which ends every process at a stop: Apache takes the same port. It also removes `/tmp/lshttpd` before a start and after a stop: the engine's own script signals the process whose number it finds there, and after a restart of the server another program may have it. An update of the package enables and starts the engine again; the same file refuses that start while Apache serves the sites. On Debian, whose package brings no unit, xPanel puts it in `/usr/local/lib/systemd/system`, which the package leaves alone. Ports `7080` (console) and `8088` (sample site) are always closed from outside.
 
 ### Largest upload to a site
 
@@ -417,6 +584,44 @@ of the web server settings, 1 to 10240 MiB, 128 when it was never saved.
 The first start of a release with this setting moves the firewall's former `maxBodyMb` into it (no limit becomes 10240)
 and drops the two values from the server's php.ini; what it replaced is in `server/upload-limit-backups/`. A server that
 is not set up yet keeps the value in the firewall's file until a start finds its settings.
+
+### Open files of nginx
+
+xPanel works out the open-file limit of nginx from its worker connections and the number of sites, in steps that double (`4096`, `8192`, `16384`). A change inside a step reloads nginx and no site is away. A change that enters another step restarts it once, since systemd gives a service its limit at the start: with 728 sites every site was away for about 6 seconds. With the default settings one step comes near 450 sites and the next near 1,470; save a higher open-file limit of nginx before a large import to choose the moment.
+
+### Run directory of a site
+
+xPanel → Site settings → *Run directory* (`site.runDirectory` on `PUT /api/domains/{id}/site-settings`) names a folder
+inside the document root, such as `public` of a Laravel project. Apache and OpenLiteSpeed serve that folder only, so
+`.env` and the program's source beside it have no address. PHP still reads them: its limit is the account's home.
+
+- Aliases, `www` and a wildcard without a folder of its own follow it. A wildcard with its own folder serves that folder
+  as it is. Folder protection, the `.htaccess` tools, Site Publisher and one-click applications work in the served
+  folder. Composer, staging, website backups and the disk limit keep the whole document root.
+- A folder that does not exist is refused when it is set. When it is deleted later the site answers without its files,
+  never with the folder around it; the next applied change makes the folder again, empty.
+- An early release saved the setting without serving the folder. The update of such a server applies it: a site that has
+  it serves the folder from the first applied configuration. Before that update, look for sites that set it and check
+  that the folder holds the site's start page.
+
+### Folder of a wildcard
+
+A domain with its wildcard on answers every name below it that has no site of its own. It serves the domain's document
+root, or a folder of its own: xPanel → Site settings → *Wildcard document root*, or `wildcardDocRoot` on
+`PUT /api/domains/{id}/site-settings` (`null` returns it to the document root). The folder is inside the account's home,
+and it goes when the wildcard is turned off; its files stay.
+
+- The exact names of the domain and of every declared subdomain keep their own folders. Apache and OpenLiteSpeed serve the
+  wildcard as a second site named `_wildcard_.<domain>`, read after every exact name; nginx stays one site.
+- PHP version and pool, certificate, redirect, suspension, limits, logs and statistics are the domain's.
+- A website backup holds both folders, and a clean restore empties both before it writes them.
+- A website restore checks first that the backup reads whole and that the plan and the disks have room, and copies what it will replace: each database, and for a clean restore the site's files. When it fails, that copy is put back. What could not be put back, or a restore that was cut by a stopped agent, leaves the copy: the job names it, `xuapi website_backups list` shows it under `recoveries`, and the *Website backups* card of the account's Backup page offers it. Put it back with `xuapi website_backups run op=recover id=<copy>`, or delete it with `op=discard`. A restore whose databases did not all come back ends as failed and names them. The restore of chosen databases from an account archive copies them first in the same way.
+- The document roots of other domains inside the site's folder are left as they are, and the result names them (`leftAsTheyWere`). Restore those sites from their own backups.
+- A website restore with `mode=merge` keeps the site's newer files. It is refused before it changes anything when
+  what it adds has no room in the plan or on the disk. A link that stands where the backup has a
+  folder is removed and the folder comes back in its place; what the link leads to is not touched, and `linksReplaced`
+  names the links. When files of the backup could not come back, such as those of a folder the site has as a file now,
+  the job ends as failed, counts them in `missing` and names the first in `firstMissing` and `message`.
 
 ### Web application firewall
 
@@ -441,7 +646,7 @@ after a reload. To remove the package, switch the firewall off first.
 
 Alerts cover security (SSH and panel sign-ins, lockouts, SSH bans, malware, two-factor changes) and monitoring
 (load, memory, swap, disks, inodes, services, configuration drift, certificates, reboots, bandwidth, backups, failed
-jobs and upgrades, account disk and bandwidth). The design is in [the alerting note](planning/ALERTING.md).
+jobs and upgrades, mail waiting to go out, account disk and bandwidth). The design is in [the alerting note](planning/ALERTING.md).
 
 - **Where.** xWHM → Monitoring → Alerts for root (every alert) and resellers (their accounts' alerts); xPanel →
   General → Alerts for account owners (their own account). Each page has Inbox, Rules, Channels, Delivery log and
@@ -453,6 +658,16 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
 - **Rules.** Root saves which rules run, their limits and severities in `server/alerting/rules.json`. Resellers and
   owners read the rules and mute the ones they do not want on the Quiet hours tab. The SSH sign-in rule follows the
   switch on the SSH page. Turning off a security rule asks for confirmation; nothing else does.
+- **Services.** A service that failed, one the server starts at boot that has been down for 2 minutes, also while
+  systemd tries it again and again, and one that runs but gives the watchdog no answer raise the *services* alert, named
+  one by one. The watchdog asks the web, mail, DNS,
+  database and FTP services for their greeting every 2 minutes and restarts none, until root saves other settings. A service that is stopped and disabled,
+  not installed, or started on demand by an active socket or timer raises none.
+- **Backups.** The *backup* alert of an account fires when a scheduled run failed for it, when the schedule should have
+  made an archive since its last good one and did not, and when an agent restart cut its run; it clears with the next
+  good archive. A clock that ran ahead does not hide a missing backup: an archive or a run dated in the future counts
+  as made when its file was written. An alert last seen more than ten minutes in the future counts as old, so it closes
+  like any other.
 - **Channels.** Each owner keeps up to 10 in `<scope>/alerting/channels.json`: email (through the panel's own mail
   server), Telegram (bot token and chat id), SMS (Twilio account SID, sender and auth token, or an HTTPS gateway that
   takes `{ "to", "text" }` with a bearer token), Slack and Discord (the channel's incoming-webhook address) and
@@ -504,6 +719,32 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
   `xwhmapi alerting <function>` and `xuapi alerting <function>` reach the same routes (`policy_update`,
   `channel_update`, `channel_signing_key`, `rules_update` for root).
 
+### Webhooks, error reports and notices
+
+The agent's `server-events` pass, once a minute, tells what happened to those who asked for it. It starts at the
+present: nothing that happened before the first pass is told.
+
+- **Webhooks** (xWHM → Integrations). Each address gets the events it was saved with: `account.created`,
+  `account.suspended`, `account.unsuspended`, `account.deleted` (after the host applied the change; a moved account
+  counts as created),
+  `backup.completed` (with the `state` of the run and each account's outcome), `ssl.renewed` (one per domain of an
+  AutoSSL run) and `job.failed`. The body is `{ "event", "at", "data" }`, signed as the alert webhooks are, with the
+  delivery id in `X-Xpanel-Delivery`; a test also carries `"test": true`. A refused delivery is sent again with the same
+  id after 30 seconds, then 2, 5, 15 and 30 minutes, and is then failed. The page shows the last delivery of each
+  address; `server/integrations-deliveries.json` keeps the last 100 and all that still wait.
+- **Error reports** go to the saved Sentry address: each failed job, and each configuration change or panel upgrade
+  that failed, at the saved sample rate. One that does not arrive is not sent again.
+- **Notices** (xWHM → Notifications) go to the contact address of an account, in the panel's default language: account
+  created, suspended, active again, deleted, and outgoing mail held. Each is off until root turns it on. An account that comes
+  from another server gets none for the steps of the move.
+- **Certificate report.** The AutoSSL settings say who gets it: the administrator (failures, unless changed) and the
+  contact address of each account for its own domains (nobody, unless changed). *Failures* are orders that failed;
+  *problems* adds domains that cannot get one yet, such as a domain that points elsewhere; *all events* adds the new
+  certificates. The same trouble of a domain is mailed once, until it changes. With **Replace expiring uploaded
+  certificates** off, AutoSSL leaves an uploaded certificate alone, also after its end.
+
+The cursors of the pass and what it told are in `server/server-events.json`.
+
 ## Server tools
 
 Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what the host reports after the change. A change that would leave root code on the server (tasks, scripts, triggers, webhooks, daemons, saved commands) or make an account an administrator needs a signed-in root session; API tokens are refused.
@@ -524,7 +765,10 @@ Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what th
 ## Diagnostics
 
 - Disk full: check `df -h` and `df -i` for `/`, `/var/lib/xpanel` and `/home` before cleaning anything; keep the database with its WAL, backups and audit. Do not remove generations by hand: the agent keeps only the newest ones (see [Rollback and recovery](#rollback-and-recovery)).
+- **Room for a full disk.** The agent holds 32 MiB in `/var/lib/xpanel/disk-room` and 8 MiB of free pages and write log inside `control.db`. When less than 16 MiB are left it deletes the file within a minute, checks the disk at once and opens the alert, so the panel still takes a sign-in, saves a change and deletes old logs and backups. It holds the file again once 256 MiB are free. A program that goes on writing uses the 32 MiB too: a sign-in still works, and a change is refused with the reason until space is freed. After a restart on a full disk PostgreSQL stays failed until root starts it on the *Services* page.
 - Agent unreachable: compare `systemctl status xpanel-agent.service`, `journalctl -u xpanel-agent.service`, and `stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock`. Never widen the socket permissions.
+- The journal of `xpanel-api.service` and `xpanel-agent.service` holds warnings and errors. `RUST_LOG` in the service's environment changes the level.
+- `systemctl status` may say that a unit "changed on disk" after a change in the panel. The agent has systemd read its new units once per change and enables them after that, so the note is harmless and goes with the next `systemctl daemon-reload`.
 - Every step-by-step procedure is in the [operational runbooks](operations/runbooks.md).
 
 ## Account trash

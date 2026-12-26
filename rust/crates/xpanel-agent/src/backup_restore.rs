@@ -3,23 +3,26 @@
 //! selected databases; file restore extracts selected home files as the account user, either in
 //! place or under `xpanel-restored/<archive>/`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Limit, Result};
+use xpanel_core::{ErrorCode, Limit, Result, XpanelError};
 
 use crate::backups::{
     ArchiveLink, MAX_BACKUP_BYTES, MAX_LOCAL_COPY_BYTES, archive_link,
     assert_backup_account_target, bounded_writer, is_valid_account_backup_name, local_unavailable,
     sha256_file_hex, tar_compression_flag,
 };
+use crate::container_data;
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor, MAX_FILE_LISTING_BYTES};
 use crate::job_progress;
 use crate::peer_auth::open_nofollow_readonly;
 use crate::ports::{AccountRecord, DatabaseRecord, DnsZoneRecord, ServiceUserRecord};
+use crate::recovery::{self, Loaded};
 
 /// Root-owned parent of the per-run dump folders; 0711 so an account reaches only its own.
 /// It sits outside `/var/lib/xpanel` (2770 xpanel:xpanel), which accounts cannot traverse, so the
@@ -40,12 +43,22 @@ const MAX_ZONE_BYTES: u64 = 512 * 1024;
 pub struct ArchiveMember {
     pub path: String,
     pub bytes: u64,
+    /// A file with content of its own: also a further name of one, whose content is under `link`.
     pub regular: bool,
+    /// For a further name of a file, the member that holds its content.
+    pub link: Option<String>,
 }
 
 /// Reads `tar --list --verbose --numeric-owner` output: mode, owner, size, date, time, name.
 pub fn parse_verbose_listing(listing: &str) -> Vec<ArchiveMember> {
+    let unquote = |name: &str| {
+        crate::cpanel_import::tar_unquote(name)
+            .to_string_lossy()
+            .into_owned()
+    };
     let mut out = Vec::new();
+    // Where `out` has a further name of a file, with that name as listed.
+    let mut links = Vec::new();
     for line in listing.lines() {
         let mut rest = line;
         let mut fields = Vec::with_capacity(5);
@@ -59,17 +72,44 @@ pub fn parse_verbose_listing(listing: &str) -> Vec<ArchiveMember> {
         if fields.len() < 5 || name.is_empty() {
             continue;
         }
-        let regular = fields[0].starts_with('-');
+        if fields[0].starts_with('h') {
+            links.push((out.len(), name));
+        }
         out.push(ArchiveMember {
-            path: crate::cpanel_import::tar_unquote(name)
-                .to_string_lossy()
-                .into_owned(),
+            path: unquote(name),
             bytes: fields[2].parse().unwrap_or(0),
-            regular,
+            regular: fields[0].starts_with('-'),
+            link: None,
         });
+    }
+    if links.is_empty() {
+        return out;
+    }
+    let sizes: std::collections::HashMap<String, u64> = out
+        .iter()
+        .filter(|m| m.regular)
+        .map(|m| (m.path.clone(), m.bytes))
+        .collect();
+    for (at, listed) in links {
+        // `<name> link to <file>`: a name may hold those words itself, so the file decides.
+        let found = listed.match_indices(LINK_TO).find_map(|(i, _)| {
+            let target = unquote(&listed[i + LINK_TO.len()..]);
+            Some((unquote(&listed[..i]), *sizes.get(&target)?, target))
+        });
+        if let Some((path, bytes, target)) = found {
+            out[at] = ArchiveMember {
+                path,
+                bytes,
+                regular: true,
+                link: Some(target),
+            };
+        }
     }
     out
 }
+
+/// What tar's listing puts between a further name of a file and the member with its content.
+const LINK_TO: &str = " link to ";
 
 /// The dump member for one database: `.xpanel-backup-data/databases/<engine>/<name>.sql`.
 pub(crate) fn dump_member(engine: &str, name: &str) -> String {
@@ -110,16 +150,7 @@ fn args(items: &[&str]) -> Vec<String> {
 
 /// `mariadb-dump` with the admin defaults file (`base`), writing the dump file itself.
 pub(crate) fn mariadb_dump_argv(mut base: Vec<String>, name: &str, file: &str) -> Vec<String> {
-    base.extend(
-        [
-            "--single-transaction",
-            "--routines",
-            "--triggers",
-            "--events",
-            "--hex-blob",
-        ]
-        .map(str::to_owned),
-    );
+    base.extend(xpanel_os::db::DUMP_OPTIONS.map(str::to_owned));
     base.push(format!("--result-file={file}"));
     base.extend(["--".to_owned(), name.to_owned()]);
     base
@@ -159,6 +190,58 @@ fn zone_member_json(zone: &DnsZoneRecord) -> Result<String> {
             format!("zone {} could not be serialized: {e}", zone.name),
         )
     })
+}
+
+/// Archive member with the addresses the account had, beside its saved zones.
+const ADDRESSES_MEMBER: &str = ".xpanel-backup-data/addresses.json";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ArchivedAddresses {
+    ipv4: String,
+    ipv6: Option<String>,
+}
+
+/// Archived records on the addresses the account has now, not on those it had: a zone put back
+/// after a move to another address or server does not lead there again.
+fn records_here(
+    records: &[xpanel_state::DnsRecord],
+    then: &ArchivedAddresses,
+    now: &xpanel_core::Account,
+) -> Vec<xpanel_state::DnsRecord> {
+    let left = |r: &xpanel_state::DnsRecord| {
+        now.ipv6.is_none()
+            && r.r#type == xpanel_state::DnsRecordType::Aaaa
+            && then.ipv6.as_ref() == Some(&r.content)
+    };
+    let here = |ip: &str| match &now.ipv6 {
+        _ if ip == then.ipv4 => now.ipv4.clone(),
+        Some(ipv6) if then.ipv6.as_deref() == Some(ip) => ipv6.clone(),
+        _ => ip.to_owned(),
+    };
+    (records.iter().filter(|r| !left(r)))
+        .map(|r| xpanel_state::account_moves::record_moved(r, here))
+        .collect()
+}
+
+/// The text of one regular archive member.
+async fn member_text(
+    executor: &LinuxHostExecutor,
+    path: &Path,
+    file: &str,
+    member: String,
+) -> Result<Option<String>> {
+    let res = executor
+        .run_command(&[
+            "/usr/bin/tar".to_owned(),
+            "--extract".to_owned(),
+            "--to-stdout".to_owned(),
+            tar_compression_flag(file).to_owned(),
+            format!("--file={}", path.display()),
+            "--".to_owned(),
+            member,
+        ])
+        .await?;
+    Ok(res.ok.then_some(res.stdout))
 }
 
 /// The saved records of an archived zone member, each through the validation a saved zone
@@ -271,6 +354,21 @@ pub async fn stage_database_dumps(
             .await?;
     }
     let dumped: Result<()> = async {
+        if !zone_files.is_empty() {
+            let addresses = json!(ArchivedAddresses {
+                ipv4: acc.ipv4.clone(),
+                ipv6: acc.ipv6.clone(),
+            });
+            executor
+                .run_action(&HostAction::WriteFile {
+                    path: stage.join(ADDRESSES_MEMBER).to_string_lossy().into_owned(),
+                    content: addresses.to_string(),
+                    mode: 0o640,
+                    owner: "root".to_owned(),
+                    group: acc.username.clone(),
+                })
+                .await?;
+        }
         for (zone, content) in &zone_files {
             if local_deadline.is_some_and(|end| Instant::now() >= end) {
                 return Err(local_unavailable());
@@ -390,7 +488,13 @@ fn archive_path(root: &Path, account: &AccountRecord, file: &str) -> Result<Path
         ));
     }
     let path = root.join(user).join(file);
-    let meta = open_nofollow_readonly(&path)?
+    let meta = open_nofollow_readonly(&path)
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::NotFound,
+                format!("the backup archive {file} is not on this server"),
+            )
+        })?
         .metadata()
         .map_err(|_| xpanel_err(ErrorCode::NotFound, "backup archive not found"))?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BACKUP_BYTES {
@@ -432,8 +536,9 @@ pub(crate) async fn list_members(
 
 /// What a restore reads for one archive. A differential holds only what changed since its full;
 /// its listing names the unchanged files (`N` in GNU tar's directory records), and those are
-/// read from the full. Files the full has but the differential does not name were deleted
-/// before the differential was made, so they are not part of it.
+/// read from the full, under the name their folder had there when it was renamed since. Files the
+/// full has but the differential does not name were deleted before the differential was made, so
+/// they are not part of it.
 pub(crate) struct Chain {
     pub path: PathBuf,
     /// The archive's own members, then the unchanged files of its full.
@@ -441,10 +546,29 @@ pub(crate) struct Chain {
     pub full: Option<ChainFull>,
 }
 
+impl Chain {
+    /// The further names of files, each with the member that holds the content.
+    fn links(&self) -> BTreeMap<&str, &str> {
+        self.members
+            .iter()
+            .filter_map(|m| Some((m.path.as_str(), m.link.as_deref()?)))
+            .collect()
+    }
+}
+
 pub(crate) struct ChainFull {
     pub path: PathBuf,
-    /// The member names read from the full.
-    pub members: std::collections::BTreeSet<String>,
+    /// The files read from the full: their path in the differential's home, then in the full.
+    pub members: BTreeMap<String, String>,
+}
+
+/// Why an archive cannot be restored, by the name the list of archives gives the same problem.
+fn unrestorable(problem: &str, message: impl Into<String>) -> XpanelError {
+    xpanel_err_detail(
+        ErrorCode::PreconditionFailed,
+        message,
+        &[("reason", json!(problem))],
+    )
 }
 
 /// The archive with, for a differential, the unchanged files of its full.
@@ -457,7 +581,12 @@ pub(crate) async fn open_chain(
     let path = archive_path(root, account, file)?;
     let Some(ArchiveLink::Differential { base }) = archive_link(&account.account.username, file)
     else {
-        let members = list_members(executor, &path, file).await?;
+        let members = list_members(executor, &path, file)
+            .await
+            .map_err(|e| match e.code {
+                ErrorCode::PreconditionFailed => unrestorable("archive_damaged", e.message),
+                _ => e,
+            })?;
         return Ok(Chain {
             path,
             members,
@@ -465,13 +594,83 @@ pub(crate) async fn open_chain(
         });
     };
     let full_path = archive_path(root, account, &base).map_err(|_| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
+        unrestorable(
+            "full_missing",
             format!(
                 "the full archive {base} this differential restores over is not on this server"
             ),
         )
     })?;
+    let records = read_dumpdirs(executor, &path, file).await?;
+    let unchanged = records.unchanged;
+    let mut members = parse_verbose_listing(&records.members);
+    assert_members_inside(&members)?;
+    let mut taken = BTreeMap::new();
+    let held = list_members(executor, &full_path, &base)
+        .await
+        .map_err(|e| match e.code {
+            ErrorCode::PreconditionFailed => unrestorable(
+                "full_damaged",
+                format!(
+                    "the full archive {base} this differential restores over is damaged or cannot be read"
+                ),
+            ),
+            _ => e,
+        })?;
+    for mut held in held {
+        // An unchanged name may still have no member here: tar's records also name sockets and
+        // the files left out of the archive.
+        let found = names_listed(&held).find_map(|name| unchanged.get_key_value(name));
+        if let Some((name, path)) = found {
+            taken.insert(path.clone(), name.clone());
+            held.path.clone_from(path);
+            members.push(held);
+        }
+    }
+    Ok(Chain {
+        path,
+        members,
+        full: Some(ChainFull {
+            path: full_path,
+            members: taken,
+        }),
+    })
+}
+
+/// The names a listed member may have, the longest first: tar lists a link with what it leads to,
+/// as `<name> -> <target>` or `<name> link to <name>`, and a name may hold those words itself.
+fn names_listed(member: &ArchiveMember) -> impl Iterator<Item = &str> {
+    let path = member.path.as_str();
+    let mut ends: Vec<usize> = vec![path.len()];
+    if !member.regular {
+        let links = [" -> ", " link to "];
+        ends.extend(
+            links
+                .iter()
+                .flat_map(|to| path.match_indices(to))
+                .map(|(at, _)| at),
+        );
+        ends.sort_unstable_by(|a, b| b.cmp(a));
+    }
+    ends.into_iter().map(|end| &path[..end])
+}
+
+/// What the listing of an incremental archive says.
+pub(crate) struct Dumpdirs {
+    /// The member lines.
+    members: String,
+    /// The unchanged files: their path in the full, then their path now.
+    unchanged: BTreeMap<String, String>,
+    /// Where the full holds what was removed and then gave its name to a renamed folder. GNU tar
+    /// does not rename over a folder that is not empty.
+    pub(crate) replaced: Vec<String>,
+}
+
+pub(crate) async fn read_dumpdirs(
+    executor: &LinuxHostExecutor,
+    path: &Path,
+    file: &str,
+) -> Result<Dumpdirs> {
     let res = executor
         .for_file_listing()
         .run_command(&[
@@ -486,83 +685,175 @@ pub(crate) async fn open_chain(
         ])
         .await?;
     if !res.ok {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
+        return Err(unrestorable(
+            "archive_damaged",
             "the backup archive could not be read",
         ));
     }
-    let (listing, unchanged) = split_dumpdirs(&res.stdout)?;
-    let mut members = parse_verbose_listing(&listing);
-    assert_members_inside(&members)?;
-    let taken: std::collections::BTreeSet<String> = list_members(executor, &full_path, &base)
-        .await?
-        .into_iter()
-        .filter(|m| unchanged.contains(&m.path))
-        .inspect(|m| members.push(m.clone()))
-        .map(|m| m.path)
+    split_dumpdirs(&res.stdout)
+}
+
+/// Stands for the temporary folder GNU tar's rename records leave unnamed. No path holds it.
+const RENAME_TEMPORARY: &str = "\0";
+
+/// Splits `tar --list --incremental -vv` output into the member lines and the files its
+/// directory records name as unchanged: their path in the full, then their path now. A record
+/// follows its directory's line, one `<N|Y|D> <name>` per entry, and ends with an empty line.
+/// The first record also holds the folders renamed since the full, as `R <old path>` and
+/// `T <new path>` pairs in the order they were renamed; an empty path is the temporary folder
+/// (`X <its parent>`) of folders that swapped names.
+///
+/// tar prints these names as they are, so one with a line break takes more than one line: a line
+/// without a flag goes on with the name before it, and only an empty line that a member's line
+/// or the end follows closes the record.
+fn split_dumpdirs(listing: &str) -> Result<Dumpdirs> {
+    let mut members = String::new();
+    // Each directory with its unchanged entries.
+    let mut unchanged: Vec<(String, Vec<String>)> = Vec::new();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    let mut lines = listing
+        .strip_suffix('\n')
+        .unwrap_or(listing)
+        .split('\n')
+        .peekable();
+    while let Some(line) = lines.next() {
+        members.push_str(line);
+        members.push('\n');
+        let dir = parse_verbose_listing(line)
+            .pop()
+            .filter(|m| line.starts_with('d') && m.path.ends_with('/'));
+        let Some(dir) = dir else { continue };
+        if !lines
+            .peek()
+            .is_some_and(|next| next.is_empty() || record_entry(next).is_some())
+        {
+            continue;
+        }
+        let mut record: Vec<(char, String)> = Vec::new();
+        while let Some(line) = lines.next() {
+            if line.is_empty() && lines.peek().is_none_or(|next| is_member_line(next)) {
+                break;
+            }
+            match (record_entry(line), record.last_mut()) {
+                (Some((flag, name)), _) => record.push((flag, name.to_owned())),
+                (None, Some((_, name))) => {
+                    name.push('\n');
+                    name.push_str(line);
+                }
+                (None, None) => {}
+            }
+        }
+        let mut renamed_from = None;
+        let mut names = Vec::new();
+        for (flag, name) in record {
+            if matches!(flag, 'R' | 'T' | 'X') {
+                if !is_inside(&name) {
+                    return Err(outside_home());
+                }
+                let path = if name.is_empty() {
+                    RENAME_TEMPORARY.to_owned()
+                } else {
+                    name
+                };
+                match flag {
+                    'R' => renamed_from = Some(path),
+                    'T' => renames.extend(renamed_from.take().map(|from| (from, path))),
+                    _ => {}
+                }
+                continue;
+            }
+            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+                return Err(outside_home());
+            }
+            if flag == 'N' {
+                names.push(name);
+            }
+        }
+        unchanged.push((dir.path, names));
+    }
+    let renames: Vec<(&str, &str)> = renames
+        .iter()
+        .map(|(from, to)| (from.as_str(), to.as_str()))
         .collect();
-    Ok(Chain {
-        path,
+    let mut files = BTreeMap::new();
+    for (dir, names) in unchanged {
+        let held = path_before(&renames, dir.trim_end_matches('/'));
+        files.extend(
+            names
+                .into_iter()
+                .map(|name| (format!("{held}/{name}"), format!("{dir}{name}"))),
+        );
+    }
+    Ok(Dumpdirs {
         members,
-        full: Some(ChainFull {
-            path: full_path,
-            members: taken,
-        }),
+        unchanged: files,
+        replaced: replaced_by_renames(&renames),
     })
 }
 
-/// Splits `tar --list --incremental -vv` output into the member lines and the paths its
-/// directory records name as unchanged. A record follows its directory's line, one
-/// `<N|Y|D> <name>` per entry, and ends with an empty line.
-pub(crate) fn split_dumpdirs(
-    listing: &str,
-) -> Result<(String, std::collections::BTreeSet<String>)> {
-    let mut members = String::new();
-    let mut unchanged = std::collections::BTreeSet::new();
-    // The directory whose record may follow, and whether its record is being read.
-    let mut dir: Option<String> = None;
-    let mut in_record = false;
-    for line in listing.lines() {
-        let opens = dir.is_some()
-            && (line.is_empty() || ["N ", "Y ", "D "].iter().any(|f| line.starts_with(f)));
-        if in_record || opens {
-            if line.is_empty() {
-                in_record = false;
-                dir = None;
-                continue;
-            }
-            in_record = true;
-            let (flag, name) = line.split_at_checked(2).unwrap_or(("", ""));
-            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    "the archive contains a path outside the account home",
-                ));
-            }
-            if flag == "N " {
-                unchanged.insert(format!("{}{name}", dir.as_deref().unwrap_or("./")));
-            }
-            continue;
+/// One line of a directory's record: its flag and the name.
+fn record_entry(line: &str) -> Option<(char, &str)> {
+    let (flag, name) = line.split_at_checked(2)?;
+    let flag = flag.strip_suffix(' ')?.chars().next()?;
+    matches!(flag, 'N' | 'Y' | 'D' | 'R' | 'T' | 'X').then_some((flag, name))
+}
+
+/// Whether a line begins with the type and permissions of a member.
+fn is_member_line(line: &str) -> bool {
+    line.as_bytes()
+        .get(1..11)
+        .is_some_and(|b| b[9] == b' ' && b[..9].iter().all(|c| b"-rwxsStT".contains(c)))
+}
+
+/// The paths before all renames that a renamed folder takes over, without those that hold a
+/// renamed folder themselves: tar moves that one away.
+fn replaced_by_renames(renames: &[(&str, &str)]) -> Vec<String> {
+    let before = |i: usize, path| path_before(&renames[..i], path);
+    let moved: Vec<String> = (0..renames.len())
+        .map(|i| before(i, renames[i].0))
+        .collect();
+    (0..renames.len())
+        .filter(|i| renames[*i].1 != RENAME_TEMPORARY)
+        .map(|i| before(i, renames[i].1))
+        .filter(|place| {
+            let inside = format!("{place}/");
+            !moved.iter().any(|m| m == place || m.starts_with(&inside))
+        })
+        .collect()
+}
+
+/// Where the folder `dir` was before the renames, undone from the last to the first.
+fn path_before(renames: &[(&str, &str)], dir: &str) -> String {
+    let mut path = dir.to_owned();
+    for (from, to) in renames.iter().rev() {
+        if let Some(rest) = path
+            .strip_prefix(to)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        {
+            path = format!("{from}{rest}");
         }
-        dir = parse_verbose_listing(line)
-            .pop()
-            .filter(|m| line.starts_with('d') && m.path.ends_with('/'))
-            .map(|m| m.path);
-        members.push_str(line);
-        members.push('\n');
     }
-    Ok((members, unchanged))
+    path
+}
+
+fn outside_home() -> XpanelError {
+    xpanel_err(
+        ErrorCode::Validation,
+        "the archive contains a path outside the account home",
+    )
+}
+
+/// Whether an archived name stays in the folder it is extracted to.
+fn is_inside(name: &str) -> bool {
+    !name.starts_with('/') && name.split('/').all(|seg| seg != "..")
 }
 
 /// Refuses the whole archive when any member name is absolute or climbs with `..`.
 fn assert_members_inside(members: &[ArchiveMember]) -> Result<()> {
     for m in members {
         let name = m.path.split(" -> ").next().unwrap_or("");
-        if name.starts_with('/') || name.split('/').any(|seg| seg == "..") {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "the archive contains a path outside the account home",
-            ));
+        if !is_inside(name) {
+            return Err(outside_home());
         }
     }
     Ok(())
@@ -660,7 +951,7 @@ fn current_mailboxes(users: &[ServiceUserRecord], account_id: &str) -> Vec<Strin
 }
 
 fn mail_component(members: &[ArchiveMember], current: &[String]) -> Value {
-    let mut boxes = std::collections::BTreeMap::<String, (u64, u64)>::new();
+    let mut boxes = BTreeMap::<String, (u64, u64)>::new();
     for (path, bytes) in home_files(members) {
         if let Some(address) = archived_mailbox(&path) {
             let b = boxes.entry(address).or_default();
@@ -693,7 +984,7 @@ fn mail_component(members: &[ArchiveMember], current: &[String]) -> Value {
 /// a regular file and its size, and the bytes left under the plan quota (`None`: unlimited).
 #[derive(Debug, Default)]
 struct HomeNow {
-    present: std::collections::BTreeMap<String, (bool, u64)>,
+    present: BTreeMap<String, (bool, u64)>,
     remaining: Option<i64>,
 }
 
@@ -734,7 +1025,7 @@ fn stat_argv() -> Vec<String> {
 }
 
 /// `mode\tsize\t<home>/<path>\0` records, keyed by the path relative to the home.
-fn parse_stat_listing(home: &str, out: &str) -> std::collections::BTreeMap<String, (bool, u64)> {
+fn parse_stat_listing(home: &str, out: &str) -> BTreeMap<String, (bool, u64)> {
     out.split_terminator('\0')
         .filter_map(|record| {
             let mut parts = record.splitn(3, '\t');
@@ -751,19 +1042,26 @@ fn parse_stat_listing(home: &str, out: &str) -> std::collections::BTreeMap<Strin
 async fn stat_as_account(
     account: &AccountRecord,
     paths: &[String],
-) -> Result<std::collections::BTreeMap<String, (bool, u64)>> {
+) -> Result<BTreeMap<String, (bool, u64)>> {
+    let lister = LinuxHostExecutor::default().for_file_listing();
+    let run = container_data::as_account(account, stat_argv(), lister.timeout)?;
+    stat_as(&account.account.home, run, paths).await
+}
+
+async fn stat_as(
+    home: &str,
+    (argv, user): (Vec<String>, Option<&str>),
+    paths: &[String],
+) -> Result<BTreeMap<String, (bool, u64)>> {
     if paths.is_empty() {
         return Ok(Default::default());
     }
-    let home = &account.account.home;
     let input: Vec<u8> = paths
         .iter()
         .flat_map(|p| format!("{home}/{p}\0").into_bytes())
         .collect();
     let lister = LinuxHostExecutor::default().for_file_listing();
-    let res = lister
-        .run_command_input(&stat_argv(), Some(&account.account.username), Some(&input))
-        .await?;
+    let res = lister.run_command_input(&argv, user, Some(&input)).await?;
     // xargs answers 123 when stat missed a path; anything else means the check did not run.
     if !(res.ok || res.code == 123) || res.stdout.len() >= MAX_FILE_LISTING_BYTES {
         return Err(xpanel_err(
@@ -772,6 +1070,29 @@ async fn stat_as_account(
         ));
     }
     Ok(parse_stat_listing(home, &res.stdout))
+}
+
+/// The bytes a merge of the archive `file` adds: what each of its files holds more than the one in
+/// its place.
+pub(crate) async fn merged_bytes(
+    executor: &LinuxHostExecutor,
+    archive: &Path,
+    file: &str,
+    home: &str,
+    user: Option<&str>,
+) -> Result<u64> {
+    let members = list_members(executor, archive, file).await?;
+    let files = || {
+        members
+            .iter()
+            .filter(|m| m.regular && m.link.is_none())
+            .map(|m| (m.path.trim_start_matches("./"), m.bytes))
+    };
+    let paths: Vec<String> = files().map(|(path, _)| path.to_owned()).collect();
+    let there = stat_as(home, (stat_argv(), user), &paths).await?;
+    Ok(files()
+        .map(|(path, bytes)| bytes.saturating_sub(there.get(path).map_or(0, |(_, b)| *b)))
+        .sum())
 }
 
 fn destinations(plan: &FilePlan) -> Vec<String> {
@@ -979,22 +1300,36 @@ pub async fn components(
             }
             let members = list_members(executor, &path, file).await?;
             let archived = archived_databases(&members);
-            let mut restored = Vec::new();
-            job_progress::phase("databases");
-            for (index, name) in wanted.iter().enumerate() {
-                // A stop is taken between databases; each one loads whole or not at all.
-                if job_progress::cancel_requested() {
-                    break;
-                }
-                job_progress::units(index as u64, Some(wanted.len() as u64), "databases");
-                job_progress::item(Some(name));
+            let owned = crate::website_backups::own_databases(databases, account);
+            let mut chosen = Vec::new();
+            for name in &wanted {
                 let Some((engine, _, _)) = archived.iter().find(|(_, n, _)| n == name) else {
                     return Err(xpanel_err(
                         ErrorCode::NotFound,
                         format!("the archive holds no dump of {name}"),
                     ));
                 };
-                let reader = vec![
+                let database = (name.clone(), engine.clone());
+                if !owned.contains(&database) {
+                    return Err(xpanel_err(ErrorCode::NotFound, "database not found"));
+                }
+                chosen.push(database);
+            }
+            // Loading replaces a database table by table: each one is copied before any changes.
+            let _slot = crate::website_backups::hold(&account.account.username)?;
+            job_progress::phase("recovery");
+            let long = executor.for_account_data();
+            let (kept, copy) = recovery::make(&long, root, account, None, &chosen).await?;
+            let (mut restored, mut failed, mut broken) = (Vec::new(), Vec::new(), Vec::new());
+            job_progress::phase("databases");
+            for (index, (name, engine)) in chosen.iter().enumerate() {
+                // A stop is taken between databases.
+                if job_progress::cancel_requested() {
+                    break;
+                }
+                job_progress::units(index as u64, Some(wanted.len() as u64), "databases");
+                job_progress::item(Some(name));
+                let reader = [
                     "/usr/bin/tar".to_owned(),
                     "--extract".to_owned(),
                     "--to-stdout".to_owned(),
@@ -1003,18 +1338,17 @@ pub async fn components(
                     "--".to_owned(),
                     dump_member(engine, name),
                 ];
-                if engine == "postgresql" {
-                    crate::postgres::load_into_database(
-                        executor, account, databases, name, &reader,
-                    )
-                    .await?;
-                } else {
-                    crate::mariadb_ops::load_into_database(
-                        executor, account, databases, name, &reader, None,
-                    )
-                    .await?;
+                let before = crate::website_backups::cat_argv(&recovery::dump_file(&kept, name));
+                let new = recovery::load(executor, account, databases, name, engine, &reader);
+                let old = recovery::load(executor, account, databases, name, engine, &before);
+                match recovery::load_or_put_back(new, old).await {
+                    Loaded::New => restored.push(name.clone()),
+                    Loaded::PutBack => failed.push(name.clone()),
+                    Loaded::Broken => {
+                        failed.push(name.clone());
+                        broken.push(name.clone());
+                    }
                 }
-                restored.push(name.clone());
             }
             job_progress::units(
                 restored.len() as u64,
@@ -1022,9 +1356,18 @@ pub async fn components(
                 "databases",
             );
             job_progress::item(None);
+            let id = copy.id.clone();
+            if broken.is_empty() {
+                recovery::discard(&kept);
+            } else {
+                recovery::keep_only(&kept, copy, false, &broken);
+            }
+            if let Some(why) = recovery::databases_failed(&restored, &failed, &broken, Some(&id)) {
+                job_progress::fail_with(why);
+            }
             let skipped: Vec<&String> = wanted.iter().filter(|n| !restored.contains(n)).collect();
             Ok(
-                json!({ "file": file, "restored": { "databases": restored }, "skipped": { "databases": skipped } }),
+                json!({ "file": file, "restored": { "databases": restored }, "failed": { "databases": failed }, "skipped": { "databases": skipped } }),
             )
         }
         "zones" => {
@@ -1037,6 +1380,15 @@ pub async fn components(
                 ));
             }
             let members = list_members(executor, &path, file).await?;
+            let has_addresses = (members.iter())
+                .any(|m| m.regular && m.path == ADDRESSES_MEMBER && m.bytes <= MAX_ZONE_BYTES);
+            let then: ArchivedAddresses = if has_addresses {
+                let text = member_text(executor, &path, file, ADDRESSES_MEMBER.to_owned()).await?;
+                text.and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default()
+            } else {
+                ArchivedAddresses::default()
+            };
             let mut out = Vec::new();
             for zone in &wanted {
                 let member = format!("{BACKUP_DATA_DIR}/dns/{zone}.json");
@@ -1055,24 +1407,14 @@ pub async fn components(
                         format!("the archived zone {zone} is larger than 512 KiB"),
                     ));
                 }
-                let res = executor
-                    .run_command(&[
-                        "/usr/bin/tar".to_owned(),
-                        "--extract".to_owned(),
-                        "--to-stdout".to_owned(),
-                        tar_compression_flag(file).to_owned(),
-                        format!("--file={}", path.display()),
-                        "--".to_owned(),
-                        member,
-                    ])
-                    .await?;
-                if !res.ok {
+                let Some(text) = member_text(executor, &path, file, member).await? else {
                     return Err(xpanel_err(
                         ErrorCode::PreconditionFailed,
                         format!("the archived zone {zone} could not be read"),
                     ));
-                }
-                let records = archived_zone_records(zone, &res.stdout)?;
+                };
+                let records = archived_zone_records(zone, &text)?;
+                let records = records_here(&records, &then, &account.account);
                 out.push(json!({ "name": zone, "records": records }));
             }
             Ok(json!({ "file": file, "zones": out }))
@@ -1328,7 +1670,7 @@ fn plan_files(
         ));
     }
     let files = home_files(members);
-    let mut chosen = std::collections::BTreeMap::new();
+    let mut chosen = BTreeMap::new();
     for p in paths {
         let p = restore_path(p)?;
         let under = format!("{p}/");
@@ -1420,10 +1762,10 @@ fn destination_view(file: &str, dest: Destination) -> Value {
 /// Restore results from the plan and the home after extraction: a kept existing file is
 /// `skipped-exists`; anything not read back at its archived size needs verification.
 fn restore_results(
-    after: &std::collections::BTreeMap<String, (bool, u64)>,
+    after: &BTreeMap<String, (bool, u64)>,
     plan: &FilePlan,
 ) -> (Vec<Value>, Value, bool) {
-    let mut counts = std::collections::BTreeMap::from([
+    let mut counts = BTreeMap::from([
         ("restored", 0u64),
         ("skipped-exists", 0),
         ("failed", 0),
@@ -1486,13 +1828,16 @@ pub async fn files(
                     ErrorCode::Validation | ErrorCode::PreconditionFailed
                 ) =>
             {
-                let reason = if e.code == ErrorCode::Validation {
-                    "unsafe"
-                } else {
-                    "file"
+                let reason = match e.detail.get("reason") {
+                    Some(problem) => problem.clone(),
+                    None => json!("archive_unsafe"),
+                };
+                let base = match archive_link(&account.account.username, file) {
+                    Some(ArchiveLink::Differential { base }) => Some(base),
+                    _ => None,
                 };
                 return Ok(json!({
-                    "archive": { "file": file, "integrity": "rejected", "reason": reason, "bytes": null, "sha256": null },
+                    "archive": { "file": file, "integrity": "rejected", "reason": reason, "base": base, "bytes": null, "sha256": null },
                     "folder": copy_dir(file),
                     "entries": [],
                 }));
@@ -1582,7 +1927,15 @@ pub async fn files(
             "no selected file can be restored",
         ));
     }
-    if let Err(e) = extract_chain(executor, account, &chain, file, dest, &members).await {
+    let work = extract_chain(executor, account, &chain, file, dest, &members);
+    let over_containers =
+        dest != Destination::NewFolder && members.iter().any(|m| container_data::holds(m));
+    let extracted = if over_containers {
+        container_data::while_stopped(executor, account, work).await
+    } else {
+        work.await
+    };
+    if let Err(e) = extracted {
         return Err(xpanel_err_detail(
             e.code,
             format!("{}; files may be partly restored, review them", e.message),
@@ -1609,13 +1962,16 @@ pub async fn files(
 
 /// `tar` extracting only the members named in the NUL-separated `list` (already checked against
 /// the archive listing) into `target`; `keep_existing` leaves a file that is already there
-/// untouched.
+/// untouched. A named folder gets its archived permissions and brings nothing in it. The first
+/// name of a `moved` pair is written as the second; a pair of folders, both with a last `/`, moves
+/// the files directly in the first.
 fn extract_argv(
     staged: &str,
     target: &str,
     file: &str,
     keep_existing: bool,
     list: &str,
+    moved: &[(String, String)],
 ) -> Vec<String> {
     let mut argv = vec![
         "/usr/bin/tar".to_owned(),
@@ -1624,18 +1980,26 @@ fn extract_argv(
         format!("--file={staged}"),
         format!("--directory={target}"),
         "--no-same-owner".to_owned(),
+        "--preserve-permissions".to_owned(),
     ];
-    // GNU tar refuses `--no-overwrite-dir` beside `--skip-old-files`; skipping already keeps
-    // an existing directory's metadata.
-    argv.push(
-        if keep_existing {
-            "--skip-old-files"
+    if keep_existing {
+        argv.push("--skip-old-files".to_owned());
+    }
+    // tar runs every expression over every name, so a name first loses its `./` for a number
+    // and gets its new folder after: folders that swapped names are not renamed twice.
+    for (i, (from, _)) in moved.iter().enumerate() {
+        let name = sed_quote(from, ".*[]^$\\,");
+        argv.push(if from.ends_with('/') {
+            format!("--transform=s,^{name}\\([^/]*\\)$,{i}:\\1,S")
         } else {
-            "--no-overwrite-dir"
-        }
-        .to_owned(),
-    );
+            format!("--transform=s,^{name}$,{i}:,S")
+        });
+    }
+    for (i, (_, to)) in moved.iter().enumerate() {
+        argv.push(format!("--transform=s,^{i}:,{},S", sed_quote(to, "&\\,")));
+    }
     argv.extend([
+        "--no-recursion".to_owned(),
         "--null".to_owned(),
         "--verbatim-files-from".to_owned(),
         format!("--files-from={list}"),
@@ -1643,8 +2007,226 @@ fn extract_argv(
     argv
 }
 
+fn sed_quote(text: &str, special: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if special.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Names one run of tar changes; more take another run over the archive.
+const MAX_MOVED: usize = 500;
+
+/// What one run of tar extracts: the names it changes (see [`extract_argv`]), then the names in
+/// the archive.
+type TarRun = (Vec<(String, String)>, Vec<String>);
+
+/// Splits files (path now, path in the archive) into runs of tar. A further name of a file is
+/// written with the content of the member `links` gives it, never as a link to a file that is in
+/// the home already. A run writes a member once, so each more name takes one more run; where the
+/// archive `replace`s what is there, tar itself links names it writes together: those that keep
+/// their folder, and those whose folder took one new name.
+fn tar_runs<'a>(
+    files: impl Iterator<Item = (&'a String, &'a String)>,
+    links: &BTreeMap<&str, &str>,
+    replace: bool,
+) -> Vec<TarRun> {
+    let folder = |path: &str| {
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        format!("{dir}/")
+    };
+    let (linked, files): (Vec<_>, Vec<_>) =
+        files.partition(|(now, _)| links.contains_key(now.as_str()));
+    let written_here: BTreeMap<&str, &str> = files
+        .iter()
+        .filter(|_| replace)
+        .map(|(now, held)| (held.as_str(), now.as_str()))
+        .collect();
+    let mut same = Vec::new();
+    let mut moved = BTreeMap::<(String, String), Vec<String>>::new();
+    let mut rounds: Vec<TarRun> = Vec::new();
+    let mut written = BTreeMap::<&str, usize>::new();
+    for (now, held) in linked {
+        let content = links[now.as_str()];
+        match written_here.get(content) {
+            Some(to) if now == held && *to == content => {
+                same.push(held.clone());
+                continue;
+            }
+            Some(to)
+                if held != content
+                    && folder(held) == folder(content)
+                    && folder(now) == folder(to) =>
+            {
+                let folders = (folder(held), folder(now));
+                moved.entry(folders).or_default().push(held.clone());
+                continue;
+            }
+            _ => {}
+        }
+        let round = written.entry(content).or_default();
+        if rounds.len() == *round {
+            rounds.push(Default::default());
+        }
+        rounds[*round].0.push((content.to_owned(), now.clone()));
+        rounds[*round].1.push(content.to_owned());
+        *round += 1;
+    }
+    for (now, held) in files {
+        if now == held {
+            same.push(held.clone());
+        } else {
+            moved
+                .entry((folder(held), folder(now)))
+                .or_default()
+                .push(held.clone());
+        }
+    }
+    let mut runs: Vec<TarRun> = Vec::new();
+    for (i, (folders, names)) in moved.into_iter().enumerate() {
+        if i % MAX_MOVED == 0 {
+            runs.push((Vec::new(), std::mem::take(&mut same)));
+        }
+        if let Some(run) = runs.last_mut() {
+            run.0.push(folders);
+            run.1.extend(names);
+        }
+    }
+    if !same.is_empty() {
+        runs.push((Vec::new(), same));
+    }
+    for (names, members) in rounds {
+        runs.extend(
+            names
+                .chunks(MAX_MOVED)
+                .zip(members.chunks(MAX_MOVED))
+                .map(|(names, members)| (names.to_vec(), members.to_vec())),
+        );
+    }
+    runs
+}
+
+/// The folders above `files` that `archived` holds, all as `./` names.
+fn parent_folders<'a>(
+    archived: &[ArchiveMember],
+    files: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    let held: BTreeSet<&str> = archived
+        .iter()
+        .filter_map(|m| m.path.strip_suffix('/'))
+        .collect();
+    let mut folders = BTreeSet::new();
+    for file in files {
+        let mut path = file.as_str();
+        while let Some((folder, _)) = path.rsplit_once('/') {
+            if folder == "." || folders.contains(folder) {
+                break;
+            }
+            if held.contains(folder) {
+                folders.insert(folder.to_owned());
+            }
+            path = folder;
+        }
+    }
+    folders
+}
+
+/// What takes its archived permissions once the files are in it.
+#[derive(Default)]
+struct Folders {
+    /// Not there yet. tar must be given their names: a folder it makes only on the way to a file
+    /// gets the umask of the account, not its archived permissions.
+    missing: Vec<String>,
+    /// Read-only ones, open to their owner now: tar could not write a file into them.
+    opened: Vec<String>,
+}
+
+/// The folders above `files` that need [`Folders`]' care, the read-only ones opened. A
+/// differential names every folder of the home, also those whose files are in its full.
+async fn prepare_folders<'a>(
+    account: &AccountRecord,
+    chain: &Chain,
+    file: &str,
+    dest: Destination,
+    files: impl Iterator<Item = &'a String>,
+) -> Result<Folders> {
+    let folders: Vec<(String, String)> = parent_folders(&chain.members, files)
+        .into_iter()
+        .map(|folder| {
+            let path = folder.trim_start_matches("./");
+            let to = match dest {
+                Destination::NewFolder => format!("{}/{path}", copy_dir(file)),
+                Destination::InPlace | Destination::Replace => path.to_owned(),
+            };
+            (folder, to)
+        })
+        .collect();
+    let to: Vec<String> = folders.iter().map(|(_, to)| to.clone()).collect();
+    let present = stat_as_account(account, &to).await?;
+    // What containers wrote belongs to their users; the namespace writes there anyway.
+    let there = |to: &&String| present.contains_key(*to) && !container_data::holds(to);
+    let there: Vec<&String> = to.iter().filter(there).collect();
+    let home = &account.account.home;
+    let lister = LinuxHostExecutor::default().for_file_listing();
+    let (argv, user) = container_data::as_account(account, open_folders_argv(), lister.timeout)?;
+    let opened = open_folders(&lister, home, (&argv, user), &there).await?;
+    let mut out = Folders::default();
+    for (folder, to) in folders {
+        if !present.contains_key(&to) {
+            out.missing.push(folder);
+        } else if opened.contains(&to) {
+            out.opened.push(folder);
+        }
+    }
+    Ok(out)
+}
+
+/// Opens each read-only folder it reads on stdin to its owner, and prints those it opened. An
+/// empty one is printed too: a change of the settings made it, so its permissions are not the
+/// account's and the archive's go over them.
+fn open_folders_argv() -> Vec<String> {
+    [
+        "/usr/bin/xargs",
+        "-0",
+        "-r",
+        "/bin/sh",
+        "-c",
+        r#"exec /usr/bin/find "$@" -maxdepth 0 -type d \( ! -perm -0300 -exec /bin/chmod u+rwx {} \; -print0 -o -empty -print0 \)"#,
+        "sh",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// A folder that stays closed is left to tar, which names it when a file cannot be written.
+async fn open_folders(
+    executor: &LinuxHostExecutor,
+    home: &str,
+    (argv, user): (&[String], Option<&str>),
+    folders: &[&String],
+) -> Result<BTreeSet<String>> {
+    if folders.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let input: Vec<u8> = folders
+        .iter()
+        .flat_map(|p| format!("{home}/{p}\0").into_bytes())
+        .collect();
+    let res = executor.run_command_input(argv, user, Some(&input)).await?;
+    let opened = res.stdout.split_terminator('\0');
+    Ok(opened
+        .filter_map(|p| p.strip_prefix(home)?.strip_prefix('/'))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Extracts `members` of a chain, each from the archive that holds it: the full's unchanged
-/// files first, then the archive's own.
+/// files first, then the archive's own. The folders that had to be made come from the archive
+/// itself; after files of the full they come last, so a read-only one takes its files first.
 async fn extract_chain(
     executor: &LinuxHostExecutor,
     account: &AccountRecord,
@@ -1653,17 +2235,57 @@ async fn extract_chain(
     dest: Destination,
     members: &[String],
 ) -> Result<()> {
-    let (from_full, own): (Vec<String>, Vec<String>) = members
-        .iter()
-        .cloned()
-        .partition(|m| chain.full.as_ref().is_some_and(|f| f.members.contains(m)));
-    if let Some(full) = &chain.full
-        && !from_full.is_empty()
-    {
-        extract_as_account(executor, account, &full.path, file, dest, &from_full).await?;
+    let (from_full, own): (Vec<String>, Vec<String>) = members.iter().cloned().partition(|m| {
+        chain
+            .full
+            .as_ref()
+            .is_some_and(|f| f.members.contains_key(m))
+    });
+    let Folders {
+        missing: mut folders,
+        opened,
+    } = prepare_folders(account, chain, file, dest, members.iter()).await?;
+    let links = chain.links();
+    if let Some(full) = &chain.full {
+        let files = from_full
+            .iter()
+            .filter_map(|m| full.members.get_key_value(m));
+        extract_from_full(executor, account, full, file, dest, files, &links).await?;
     }
-    if !own.is_empty() {
-        extract_as_account(executor, account, &chain.path, file, dest, &own).await?;
+    let keep = dest != Destination::Replace;
+    let mut runs = tar_runs(own.iter().map(|m| (m, m)), &links, !keep);
+    let last = match runs.as_mut_slice() {
+        [(_, names)] if from_full.is_empty() && opened.is_empty() => {
+            names.splice(0..0, folders);
+            None
+        }
+        _ => {
+            folders.extend(opened);
+            Some((Vec::new(), folders))
+        }
+    };
+    for run in &runs {
+        extract_as_account(executor, account, &chain.path, file, dest, keep, run).await?;
+    }
+    if let Some(run) = last {
+        extract_as_account(executor, account, &chain.path, file, dest, false, &run).await?;
+    }
+    Ok(())
+}
+
+/// Extracts `files` (path now, path in the full) of a differential from its full.
+async fn extract_from_full<'a>(
+    executor: &LinuxHostExecutor,
+    account: &AccountRecord,
+    full: &ChainFull,
+    file: &str,
+    dest: Destination,
+    files: impl Iterator<Item = (&'a String, &'a String)>,
+    links: &BTreeMap<&str, &str>,
+) -> Result<()> {
+    let keep = dest != Destination::Replace;
+    for run in tar_runs(files, links, !keep) {
+        extract_as_account(executor, account, &full.path, file, dest, keep, &run).await?;
     }
     Ok(())
 }
@@ -1676,8 +2298,38 @@ async fn extract_as_account(
     archive: &Path,
     file: &str,
     dest: Destination,
+    keep_existing: bool,
+    (moved, members): &TarRun,
+) -> Result<()> {
+    // Data of containers put back where it was takes its owners back; a copy is the account's.
+    let (containers, files): (Vec<String>, Vec<String>) = members
+        .iter()
+        .cloned()
+        .partition(|m| dest != Destination::NewFolder && container_data::holds(m));
+    let flag = tar_compression_flag(file);
+    let owners = !containers.is_empty()
+        && container_data::keeps_owners(executor, account, archive, flag).await?;
+    for (members, owners) in [(files, false), (containers, owners)] {
+        let how = (keep_existing, owners);
+        extract_members(executor, account, archive, file, dest, how, moved, &members).await?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn extract_members(
+    executor: &LinuxHostExecutor,
+    account: &AccountRecord,
+    archive: &Path,
+    file: &str,
+    dest: Destination,
+    (keep_existing, owners): (bool, bool),
+    moved: &[(String, String)],
     members: &[String],
 ) -> Result<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
     let acc = &account.account;
     let user = acc.username.as_str();
     let target = match dest {
@@ -1735,14 +2387,15 @@ async fn extract_as_account(
             })
             .await?;
         let executor = executor.for_account_data();
+        let mut argv = extract_argv("-", &target, file, keep_existing, &list, moved);
+        if owners {
+            argv.retain(|a| a != "--no-same-owner");
+            argv.splice(2..2, ["--same-owner", "--numeric-owner"].map(str::to_owned));
+        }
+        let (argv, user) = container_data::as_account(account, argv, executor.timeout)?;
+        let reader = crate::backups::archive_reader(archive);
         executor
-            .run_pipeline(
-                &crate::backups::archive_reader(archive),
-                None,
-                &extract_argv("-", &target, file, dest != Destination::Replace, &list),
-                Some(user),
-                executor.timeout,
-            )
+            .run_pipeline(&reader, None, &argv, user, executor.timeout)
             .await
     }
     .await;
@@ -1759,8 +2412,19 @@ async fn extract_as_account(
 struct HomeEntry {
     kind: char,
     bytes: u64,
-    mtime: String,
+    /// The Unix second of its last change.
+    changed: i64,
     path: String,
+}
+
+/// Whether the file `path` is as it was restored at the Unix second `at`, or shows that the site
+/// changed it since: tar gives a restored file the time it has in the archive.
+fn reads_back(path: &str, bytes: Option<u64>, now: Option<&HomeEntry>, at: i64) -> bool {
+    match now {
+        Some(e) => e.kind == 'f' && (Some(e.bytes) == bytes || e.changed >= at),
+        // PHP keeps its sessions there and deletes the old ones.
+        None => path.starts_with("tmp/"),
+    }
 }
 
 fn parse_home_listing(out: &str) -> Result<Vec<HomeEntry>> {
@@ -1776,7 +2440,7 @@ fn parse_home_listing(out: &str) -> Result<Vec<HomeEntry>> {
     let mut entries = Vec::new();
     for record in out.split_terminator('\0') {
         let mut parts = record.splitn(4, '\t');
-        let (Some(kind), Some(bytes), Some(mtime), Some(path)) =
+        let (Some(kind), Some(bytes), Some(changed), Some(path)) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(invalid());
@@ -1784,7 +2448,11 @@ fn parse_home_listing(out: &str) -> Result<Vec<HomeEntry>> {
         entries.push(HomeEntry {
             kind: kind.chars().next().ok_or_else(invalid)?,
             bytes: bytes.parse().map_err(|_| invalid())?,
-            mtime: mtime.to_owned(),
+            changed: changed
+                .split('.')
+                .next()
+                .and_then(|seconds| seconds.parse().ok())
+                .ok_or_else(invalid)?,
             path: path.to_owned(),
         });
     }
@@ -1792,43 +2460,35 @@ fn parse_home_listing(out: &str) -> Result<Vec<HomeEntry>> {
     Ok(entries)
 }
 
-/// The home read as the account, so a planted symlink never makes root list elsewhere. Mail,
-/// its settings and in-progress backup archives are left out: a home restore keeps them.
+/// Mail, its settings, in-progress backup archives and what Podman builds again are left out: a
+/// home restore keeps them.
+pub(crate) fn read_home_argv(home: &str) -> Vec<String> {
+    let kept = [
+        format!("{home}/mail"),
+        format!("{home}/etc"),
+        format!("{home}/.xpanel-backup-*"),
+        xpanel_os::web::account_probe_target(home),
+    ];
+    let mut argv = ["/usr/bin/find", home, "-mindepth", "1", "("]
+        .map(str::to_owned)
+        .to_vec();
+    for path in kept.into_iter().chain(container_data::rebuilt(home)) {
+        argv.extend(["-path".to_owned(), path, "-o".to_owned()]);
+    }
+    argv.pop();
+    argv.extend([")", "-prune", "-o", "-printf", "%y\\t%s\\t%T@\\t%P\\0"].map(str::to_owned));
+    argv
+}
+
+/// The home read as the account, so a planted symlink never makes root list elsewhere.
 async fn read_home(
     executor: &LinuxHostExecutor,
     account: &AccountRecord,
 ) -> Result<Vec<HomeEntry>> {
-    let home = &account.account.home;
-    let argv: Vec<String> = [
-        "/usr/bin/find",
-        home,
-        "-mindepth",
-        "1",
-        "(",
-        "-path",
-        &format!("{home}/mail"),
-        "-o",
-        "-path",
-        &format!("{home}/etc"),
-        "-o",
-        "-path",
-        &format!("{home}/.xpanel-backup-*"),
-        "-o",
-        "-path",
-        &xpanel_os::web::account_probe_target(home),
-        ")",
-        "-prune",
-        "-o",
-        "-printf",
-        "%y\\t%s\\t%T@\\t%P\\0",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
+    let argv = read_home_argv(&account.account.home);
     let executor = executor.for_file_listing();
-    let res = executor
-        .run_command_as(&argv, Some(&account.account.username))
-        .await?;
+    let (argv, user) = container_data::as_account(account, argv, executor.timeout)?;
+    let res = executor.run_command_as(&argv, user).await?;
     if !res.ok {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -1852,18 +2512,16 @@ fn home_difference(
     archived: &[(String, u64)],
     current: &[HomeEntry],
 ) -> Result<Value> {
-    let now: std::collections::BTreeMap<&str, &HomeEntry> =
-        current.iter().map(|e| (e.path.as_str(), e)).collect();
-    let stored: std::collections::BTreeMap<&str, u64> =
-        archived.iter().map(|(p, b)| (p.as_str(), *b)).collect();
-    let mut paths: std::collections::BTreeSet<&str> = stored.keys().copied().collect();
+    let now: BTreeMap<&str, &HomeEntry> = current.iter().map(|e| (e.path.as_str(), e)).collect();
+    let stored: BTreeMap<&str, u64> = archived.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+    let mut paths: BTreeSet<&str> = stored.keys().copied().collect();
     paths.extend(
         current
             .iter()
             .filter(|e| e.kind != 'd')
             .map(|e| e.path.as_str()),
     );
-    let mut counts = std::collections::BTreeMap::from([
+    let mut counts = BTreeMap::from([
         ("add", 0u64),
         ("replace", 0),
         ("keep", 0),
@@ -1910,12 +2568,13 @@ fn home_difference(
             "currentBytes": present.map(|e| e.bytes),
         }));
     }
+    // The home is not part of it: a site that is open writes sessions and caches all the time, and
+    // the recovery archive keeps what the restore writes over.
     let revision = sha256_hex(
         json!({
             "file": file,
             "archive": [archive_meta.0, archive_meta.1],
             "archived": archived,
-            "current": current.iter().map(|e| json!([e.kind.to_string(), e.bytes, e.mtime, e.path])).collect::<Vec<_>>(),
         })
         .to_string()
         .as_bytes(),
@@ -1976,12 +2635,55 @@ fn is_revision(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Refuses a restore whose files need more room than the plan or the disk of the home has left.
+/// The files it replaces give theirs back.
+async fn assert_home_room(
+    executor: &LinuxHostExecutor,
+    account: &AccountRecord,
+    disk_limit: Limit,
+    preview: &Value,
+    detail: &[(&str, Value)],
+) -> Result<()> {
+    let rows = preview["rows"].as_array().into_iter().flatten();
+    let need: u64 = rows
+        .filter(|row| matches!(row["state"].as_str(), Some("add" | "replace")))
+        .map(|row| {
+            let bytes = |key: &str| row[key].as_u64().unwrap_or(0);
+            bytes("archiveBytes").saturating_sub(bytes("currentBytes"))
+        })
+        .sum();
+    let left = remaining_quota(executor, account, disk_limit).await;
+    let free = crate::website_backups::free_bytes(Path::new(&account.account.home));
+    home_room(need, left, free)
+        .map_err(|message| xpanel_err_detail(ErrorCode::LimitExceeded, message, detail))
+}
+
+/// A disk keeps a tenth of what is written free beside it; one that cannot be measured is not
+/// asked about.
+fn home_room(
+    need: u64,
+    left: Option<i64>,
+    free: Option<u64>,
+) -> std::result::Result<(), &'static str> {
+    if !fits(need, left) {
+        return Err("the restored files exceed the account plan disk quota; nothing was changed");
+    }
+    if free.is_some_and(|free| need > 0 && free < need + need.div_ceil(10)) {
+        return Err("the disk of the home has no room for the restored files; nothing was changed");
+    }
+    Ok(())
+}
+
+/// Why a restore is refused whose archive has nothing the home lacks.
+pub(crate) const NOTHING_TO_RESTORE: &str = "nothing_to_restore";
+
 /// Restores the home files of one archive after the owner reviewed them: the reviewed revision
 /// is required, a separate recovery archive of the current home is kept first, mail is never touched, and every restored file is read back at its archived size.
 pub async fn restore_home(
     executor: &LinuxHostExecutor,
     root: &Path,
     account: &AccountRecord,
+    disk_limit: Limit,
     file: &str,
     expected_revision: &str,
 ) -> Result<Value> {
@@ -1997,7 +2699,7 @@ pub async fn restore_home(
     if reviewed["revision"] != expected_revision {
         return Err(xpanel_err_detail(
             ErrorCode::Conflict,
-            "archive or home files changed after review",
+            "the archive changed after the review",
             &unchanged,
         ));
     }
@@ -2007,10 +2709,14 @@ pub async fn restore_home(
     {
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
-            "the reviewed archive requires no home-file changes",
-            &unchanged,
+            "the home already has every file of this archive; there is nothing to restore",
+            &[
+                ("stateChanged", json!(false)),
+                ("reason", json!(NOTHING_TO_RESTORE)),
+            ],
         ));
     }
+    assert_home_room(executor, account, disk_limit, &reviewed, &unchanged).await?;
     job_progress::phase("recovery");
     let recovery = match crate::backups::create_account_backup(
         executor,
@@ -2046,10 +2752,12 @@ pub async fn restore_home(
     if current["revision"] != expected_revision {
         return Err(xpanel_err_detail(
             ErrorCode::Conflict,
-            "home files changed while the recovery archive was prepared",
+            "the archive changed while the recovery archive was prepared",
             &kept,
         ));
     }
+    // The recovery archive may have taken the room.
+    assert_home_room(executor, account, disk_limit, &current, &kept).await?;
     let inspect = [
         ("stateChanged", json!(true)),
         ("verificationRequired", json!(true)),
@@ -2062,47 +2770,52 @@ pub async fn restore_home(
         );
     }
     job_progress::phase("files");
-    let restored = async {
-        // A differential's unchanged files come from its full, mail and its settings left out.
+    let started = time::OffsetDateTime::now_utc().unix_timestamp();
+    let restored = container_data::while_stopped(executor, account, async {
         let chain = open_chain(executor, root, account, file).await?;
+        let dest = Destination::Replace;
+        // Mail, its settings and the dumps are not part of the home.
+        let of_home = |path: &str| {
+            path.strip_prefix("./").is_some_and(|path| {
+                !mail_path(path) && path.split('/').next() != Some(BACKUP_DATA_DIR)
+            })
+        };
+        let entries = chain.members.iter().map(|m| &m.path);
+        let entries = entries.filter(|path| of_home(path));
+        let folders = prepare_folders(account, &chain, file, dest, entries).await?;
+        let mut again = folders.opened;
+        // A differential's unchanged files come from its full.
         if let Some(full) = &chain.full {
-            let unchanged: Vec<String> = full
-                .members
-                .iter()
-                .filter(|m| !mail_path(m.strip_prefix("./").unwrap_or(m)))
-                .cloned()
-                .collect();
-            if !unchanged.is_empty() {
-                extract_as_account(
-                    executor,
-                    account,
-                    &full.path,
-                    file,
-                    Destination::Replace,
-                    &unchanged,
-                )
-                .await?;
-            }
+            let unchanged = full.members.iter().filter(|(now, _)| of_home(now));
+            let links = chain.links();
+            extract_from_full(executor, account, full, file, dest, unchanged, &links).await?;
+            again.extend(folders.missing);
         }
-        crate::backups::restore_account_backup(executor, root, account, file).await
-    }
+        crate::backups::restore_account_backup(executor, root, account, file).await?;
+        // The archive's own run leaves a folder that is there as it is.
+        let run = (Vec::new(), again);
+        extract_as_account(executor, account, &chain.path, file, dest, false, &run).await?;
+        Ok(read_home(executor, account).await.ok())
+    })
     .await;
-    if let Err(e) = restored {
-        tracing::warn!(account = %account.account.username, error = %e.message, "home restore stopped");
-        return Err(xpanel_err_detail(
-            ErrorCode::PreconditionFailed,
-            "restore requires inspection; the recovery archive is retained",
-            &inspect,
-        ));
-    }
+    let after = match restored {
+        Ok(home) => home,
+        Err(e) => {
+            tracing::warn!(account = %account.account.username, error = %e.message, "home restore stopped");
+            return Err(xpanel_err_detail(
+                ErrorCode::PreconditionFailed,
+                format!(
+                    "{}; the home may be partly restored, its recovery archive is kept",
+                    e.message
+                ),
+                &inspect,
+            ));
+        }
+    };
     job_progress::phase("verify");
-    let after = read_home(executor, account).await.ok();
     let read_back = after.as_ref().is_some_and(|home| {
-        let sizes: std::collections::HashMap<&str, u64> = home
-            .iter()
-            .filter(|e| e.kind == 'f')
-            .map(|e| (e.path.as_str(), e.bytes))
-            .collect();
+        let now: std::collections::HashMap<&str, &HomeEntry> =
+            home.iter().map(|e| (e.path.as_str(), e)).collect();
         reviewed["rows"]
             .as_array()
             .into_iter()
@@ -2110,11 +2823,10 @@ pub async fn restore_home(
             .all(|row| {
                 let state = row["state"].as_str();
                 !matches!(state, Some("add" | "replace"))
-                    || row["path"]
-                        .as_str()
-                        .and_then(|path| sizes.get(path))
-                        .copied()
-                        == row["archiveBytes"].as_u64()
+                    || row["path"].as_str().is_some_and(|path| {
+                        let bytes = row["archiveBytes"].as_u64();
+                        reads_back(path, bytes, now.get(path).copied(), started)
+                    })
             })
     });
     if !read_back {
@@ -2136,6 +2848,7 @@ pub async fn restore_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn local_copy_shares_the_staging_limit_across_zones_and_dumps() {
@@ -2172,6 +2885,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 path: "./public_html/my file.txt".into(),
                 bytes: 12,
                 regular: true,
+                link: None,
             }
         );
         assert!(!members[3].regular, "a symlink is not a restorable file");
@@ -2213,7 +2927,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             argv[1],
             "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf"
         );
-        assert!(argv.contains(&"--single-transaction".to_owned()));
+        assert_eq!(argv[2..9], xpanel_os::db::DUMP_OPTIONS);
         assert!(argv.iter().all(|a| !a.contains("password")));
         assert_eq!(&argv[argv.len() - 2..], ["--", "alice_wp"]);
         let (reader, writer) = postgres_dump_argv("alice_pg", "/stage/x.sql");
@@ -2254,6 +2968,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             "x.tar.gz",
             true,
             "/var/lib/xpanel-account-restores/alice/x.tar.gz.list",
+            &[],
         );
         assert_eq!(
             argv,
@@ -2264,15 +2979,154 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 "--file=/var/lib/xpanel-account-restores/alice/x.tar.gz",
                 "--directory=/home/alice/xpanel-restored/x",
                 "--no-same-owner",
+                "--preserve-permissions",
                 "--skip-old-files",
+                "--no-recursion",
                 "--null",
                 "--verbatim-files-from",
                 "--files-from=/var/lib/xpanel-account-restores/alice/x.tar.gz.list",
             ]
         );
-        let replace = extract_argv("/s.tar.gz", "/home/alice", "x.tar.gz", false, "/s.list");
+        let replace = extract_argv(
+            "/s.tar.gz",
+            "/home/alice",
+            "x.tar.gz",
+            false,
+            "/s.list",
+            &[],
+        );
         assert!(!replace.contains(&"--skip-old-files".to_owned()));
-        assert!(replace.contains(&"--no-overwrite-dir".to_owned()));
+    }
+
+    /// Runs `argv` with the umask 0027 that a program run as an account gets.
+    fn run_as_restore(argv: &[String], stdin: Option<&Path>) {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 027; exec \"$@\"", "sh"])
+            .args(argv)
+            .stdin(stdin.map_or_else(std::process::Stdio::null, |path| {
+                std::fs::File::open(path).unwrap().into()
+            }))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{argv:?}");
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[tokio::test]
+    async fn every_restore_gives_files_and_folders_the_permissions_they_had() {
+        let dir = crate::test_dir::TestDir::new("xpanel-restore-modes");
+        let files = [
+            ("public_html/index.html", 0o644),
+            ("public_html/img/upload.txt", 0o664),
+            ("public_html/img/private.txt", 0o600),
+            ("public_html/there/file.txt", 0o644),
+        ];
+        let folders = [("public_html", 0o755), ("public_html/img", 0o775)];
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("public_html/img")).unwrap();
+        std::fs::create_dir(home.join("public_html/there")).unwrap();
+        for (path, mode) in files {
+            std::fs::write(home.join(path), "x").unwrap();
+            set_mode(&home.join(path), mode);
+        }
+        std::fs::write(home.join("public_html/not-chosen.txt"), "x").unwrap();
+        for (path, mode) in folders {
+            set_mode(&home.join(path), mode);
+        }
+        set_mode(&home.join("public_html/there"), 0o755);
+        let archive = dir.join("a.tar.gz");
+        run_as_restore(
+            &[
+                "/usr/bin/tar".to_owned(),
+                "--create".to_owned(),
+                "--gzip".to_owned(),
+                format!("--file={}", archive.display()),
+                format!("--directory={}", home.display()),
+                ".".to_owned(),
+            ],
+            None,
+        );
+        let archived = list_members(&LinuxHostExecutor::default(), &archive, "a.tar.gz")
+            .await
+            .unwrap();
+        let chosen = files.map(|(path, _)| format!("./{path}"));
+        let mut named = parent_folders(&archived, chosen.iter());
+        assert_eq!(
+            named.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["./public_html", "./public_html/img", "./public_html/there"]
+        );
+        let list = dir.join("members.list");
+        let list_arg = list.to_string_lossy();
+        for restore in ["home", "website", "files", "files kept"] {
+            let target = dir.join(format!("restored {restore}"));
+            std::fs::create_dir(&target).unwrap();
+            let into = target.to_string_lossy();
+            let argv = match restore {
+                "home" => crate::backups::home_extract_argv(&into, "--gzip", &[]),
+                "website" => crate::website_backups::extract_argv(&into, false),
+                _ => {
+                    // A folder that is there is not named, and keeps its permissions.
+                    std::fs::create_dir_all(target.join("public_html/there")).unwrap();
+                    set_mode(&target.join("public_html/there"), 0o700);
+                    set_mode(&target.join("public_html"), 0o755);
+                    named.remove("./public_html");
+                    named.remove("./public_html/there");
+                    let names: Vec<String> = named.iter().chain(&chosen).cloned().collect();
+                    std::fs::write(&list, names.join("\0") + "\0").unwrap();
+                    let keep = restore == "files kept";
+                    extract_argv("-", &into, "a.tar.gz", keep, &list_arg, &[])
+                }
+            };
+            run_as_restore(&argv, Some(&archive));
+            for (path, mode) in files.into_iter().chain(folders) {
+                assert_eq!(mode_of(&target.join(path)), mode, "{restore}: {path}");
+            }
+            if restore.starts_with("files") {
+                assert_eq!(mode_of(&target.join("public_html/there")), 0o700);
+                assert!(!target.join("public_html/not-chosen.txt").exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_folder_of_a_new_account_takes_the_permissions_of_the_archive() {
+        let dir = crate::test_dir::TestDir::new("xpanel-restore-new-account");
+        for (name, mode) in [("empty", 0o755), ("used", 0o755), ("closed", 0o500)] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            if name != "empty" {
+                std::fs::write(dir.join(name).join("file"), "x").unwrap();
+            }
+            set_mode(&dir.join(name), mode);
+        }
+        let folders = dir.join("folders");
+        let names = ["empty", "used", "closed", "missing"]
+            .map(|name| format!("{}\0", dir.join(name).to_str().unwrap()));
+        std::fs::write(&folders, names.concat()).unwrap();
+        let argv = open_folders_argv();
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::fs::File::open(&folders).unwrap())
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let mut opened: Vec<&str> = said
+            .split_terminator('\0')
+            .filter_map(|path| path.rsplit('/').next())
+            .collect();
+        opened.sort_unstable();
+        // The archive's permissions go over the folders it names; one in use keeps its own.
+        assert_eq!(opened, ["closed", "empty"]);
+        assert_eq!(mode_of(&dir.join("closed")), 0o700);
+        assert_eq!(mode_of(&dir.join("used")), 0o755);
     }
 
     const RESTORE_LISTING: &str = "\
@@ -2293,11 +3147,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 
     /// The temp home as `stat` run as the account reports it.
     fn seen(dir: &Path, remaining: Option<i64>) -> HomeNow {
-        fn walk(
-            dir: &Path,
-            base: &Path,
-            out: &mut std::collections::BTreeMap<String, (bool, u64)>,
-        ) {
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, (bool, u64)>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let m = std::fs::symlink_metadata(e.path()).unwrap();
                 let rel = e
@@ -2506,6 +3356,49 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             ]
         );
 
+        // The account moved to another address after the archive was made.
+        let mut now = crate::staging::tests::account().account;
+        now.ipv4 = "192.0.2.7".to_owned();
+        now.ipv6 = None;
+        let then = ArchivedAddresses {
+            ipv4: "203.0.113.10".to_owned(),
+            ipv6: Some("2001:db8::10".to_owned()),
+        };
+        let mut records = restored;
+        for (id, kind, content) in [
+            ("4", xpanel_state::DnsRecordType::Aaaa, "2001:db8::10"),
+            ("5", xpanel_state::DnsRecordType::A, "198.51.100.9"),
+            (
+                "6",
+                xpanel_state::DnsRecordType::Txt,
+                "v=spf1 a ip4:203.0.113.10 -all",
+            ),
+        ] {
+            records.push(xpanel_state::DnsRecord {
+                id: id.to_owned(),
+                r#type: kind,
+                content: content.to_owned(),
+                ..records[0].clone()
+            });
+        }
+        let contents = |then: &ArchivedAddresses| -> Vec<String> {
+            (records_here(&records, then, &now).into_iter())
+                .map(|r| r.content)
+                .collect()
+        };
+        assert_eq!(
+            contents(&then),
+            [
+                "192.0.2.7",
+                "mail.alice.example",
+                "5 5060 sip.alice.example",
+                "198.51.100.9",
+                "v=spf1 a ip4:192.0.2.7 -all"
+            ]
+        );
+        // An archive made before the addresses were kept in it comes back as it is.
+        assert_eq!(contents(&ArchivedAddresses::default())[0], "203.0.113.10");
+
         // A rendered zone file, or a record a zone save would refuse, is not a saved zone.
         for bad in [
             "$ORIGIN alice.example.\n@ 3600 IN SOA ns1. hostmaster. 1 3600 1800 1209600 3600\n",
@@ -2635,16 +3528,18 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             ]
         );
         assert!(is_revision(view["revision"].as_str().unwrap()));
-        let touched = home(&[
+        let busy = home(&[
             ("d", 4096, "public_html"),
             ("f", 91, "public_html/index.php"),
-            ("f", 7, "notes.txt"),
+            ("f", 7, "tmp/sess_1"),
         ]);
-        let again = home_difference("x.tar.gz", (1000, 1), &archived, &touched).unwrap();
-        assert_ne!(
+        let again = home_difference("x.tar.gz", (1000, 1), &archived, &busy).unwrap();
+        assert_eq!(
             view["revision"], again["revision"],
-            "a home change invalidates the review"
+            "a site that writes does not stop its restore"
         );
+        let other = home_difference("x.tar.gz", (1000, 2), &archived, &busy).unwrap();
+        assert_ne!(view["revision"], other["revision"]);
 
         // A symlink or a file where the archive has a folder is never written through.
         let planted = home(&[("l", 9, "public_html")]);
@@ -2659,6 +3554,25 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             ("l", 11, "public_html/index.php"),
         ]);
         assert!(home_difference("x.tar.gz", (1000, 1), &archived, &swapped).is_err());
+    }
+
+    #[test]
+    fn a_restored_file_the_site_wrote_since_reads_back() {
+        let at = 1_765_850_400;
+        let now = |changed: i64| HomeEntry {
+            kind: 'f',
+            bytes: 9,
+            changed,
+            path: String::new(),
+        };
+        let back = |bytes, now: Option<HomeEntry>| {
+            reads_back("public_html/a", Some(bytes), now.as_ref(), at)
+        };
+        assert!(back(9, Some(now(at - 900))));
+        assert!(back(5, Some(now(at + 1))));
+        assert!(!back(5, Some(now(at - 900))));
+        assert!(!back(5, None));
+        assert!(reads_back("tmp/sess_1", Some(5), None, at));
     }
 
     #[test]
@@ -2698,6 +3612,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 &exec,
                 &root,
                 &acc,
+                Limit::Unlimited,
                 "xpanel-backup-alice-20261216T020000Z.tar.gz",
                 revision,
             )
@@ -2706,6 +3621,106 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             assert_eq!(err.code, ErrorCode::Validation, "{revision}");
             assert_eq!(err.detail.get("stateChanged"), Some(&json!(false)));
         }
+    }
+
+    #[test]
+    fn a_whole_home_is_restored_only_where_it_fits() {
+        assert!(home_room(1000, None, Some(1100)).is_ok());
+        assert!(home_room(1000, Some(1000), None).is_ok());
+        assert!(home_room(0, Some(0), Some(0)).is_ok());
+        assert!(home_room(1000, Some(999), Some(5000)).is_err());
+        assert!(home_room(1000, None, Some(1099)).is_err());
+    }
+
+    /// Reads and restores further names of a file with the host's own tar.
+    #[tokio::test]
+    async fn every_name_of_a_hard_linked_file_is_listed_and_restored_with_its_content() {
+        let dir = crate::test_dir::TestDir::new("xpanel-restore-links");
+        let home = dir.join("home");
+        let cur = "mail/alice.example.test/info/cur";
+        let sent = "mail/alice.example.test/info/.Sent/cur";
+        for folder in [cur, sent, "public_html"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let first = format!("{cur}/1.host:2,S");
+        std::fs::write(home.join(&first), "message").unwrap();
+        let names = [
+            format!("{sent}/1.host:2,S"),
+            "public_html/a link to b".to_owned(),
+        ];
+        for name in &names {
+            std::fs::hard_link(home.join(&first), home.join(name)).unwrap();
+        }
+        let archive = dir.join("a.tar.gz");
+        run_as_restore(
+            &args(&[
+                "/usr/bin/tar",
+                "--create",
+                "--gzip",
+                "--sort=name",
+                &format!("--file={}", archive.display()),
+                &format!("--directory={}", home.display()),
+                ".",
+            ]),
+            None,
+        );
+        let members = list_members(&LinuxHostExecutor::default(), &archive, "a.tar.gz")
+            .await
+            .unwrap();
+        let listed: BTreeMap<String, u64> = home_files(&members).into_iter().collect();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.values().all(|bytes| *bytes == 7), "{listed:?}");
+        let mail = mail_component(&members, &[]);
+        assert_eq!(mail["mailboxes"][0]["messages"], json!(2));
+
+        let chain = Chain {
+            path: archive.clone(),
+            members,
+            full: None,
+        };
+        let links = chain.links();
+        assert_eq!(links.len(), 2);
+        // The home has another file under the name that holds the content.
+        let into = dir.join("into");
+        let content = into.join(links.values().next().unwrap());
+        std::fs::create_dir_all(content.parent().unwrap()).unwrap();
+        std::fs::write(&content, "a newer text").unwrap();
+        let wanted: Vec<String> = links.keys().map(|name| (*name).to_owned()).collect();
+        for (moved, names) in tar_runs(wanted.iter().map(|m| (m, m)), &links, false) {
+            let list = dir.join("list");
+            let text: String = names.iter().map(|m| format!("{m}\0")).collect();
+            std::fs::write(&list, text).unwrap();
+            let (into, list) = (into.to_string_lossy(), list.to_string_lossy());
+            let argv = extract_argv("-", &into, "a.tar.gz", true, &list, &moved);
+            run_as_restore(&argv, Some(&archive));
+        }
+        for name in &wanted {
+            assert_eq!(
+                std::fs::read_to_string(into.join(name)).unwrap(),
+                "message",
+                "{name}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&content).unwrap(), "a newer text");
+    }
+
+    #[test]
+    fn a_run_of_tar_writes_each_member_once() {
+        let names = ["./a", "./b", "./c"].map(str::to_owned);
+        let links = BTreeMap::from([("./b", "./a"), ("./c", "./a")]);
+        let runs = |replace| tar_runs(names.iter().map(|m| (m, m)), &links, replace);
+        let pair = |to: &str| vec![("./a".to_owned(), to.to_owned())];
+        let one = vec!["./a".to_owned()];
+        assert_eq!(
+            runs(false),
+            [
+                (vec![], one.clone()),
+                (pair("./b"), one.clone()),
+                (pair("./c"), one)
+            ]
+        );
+        let together = ["./b", "./c", "./a"].map(str::to_owned).to_vec();
+        assert_eq!(runs(true), [(vec![], together)]);
     }
 
     #[test]
@@ -2729,6 +3744,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 path: bad.to_owned(),
                 bytes: 1,
                 regular: true,
+                link: None,
             }];
             assert!(assert_members_inside(&members).is_err(), "{bad}");
         }
@@ -2759,6 +3775,14 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         ] {
             std::fs::write(home.join(path), text).unwrap();
         }
+        let links = [("storage", "../sub"), ("odd -> name", "sub/c.txt")];
+        for (name, target) in links {
+            symlink(target, home.join("public_html").join(name)).unwrap();
+        }
+        let hard = home.join("public_html/sub/hard.txt");
+        std::fs::hard_link(home.join("public_html/sub/c.txt"), hard).unwrap();
+        // tar leaves a socket out, and still names it among the unchanged.
+        let _socket = std::os::unix::net::UnixListener::bind(home.join("s")).unwrap();
         let tar = |argv: &[String]| {
             let status = std::process::Command::new("/usr/bin/tar")
                 .args(argv)
@@ -2802,13 +3826,20 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 ("public_html/b.txt".to_owned(), 2),
                 ("public_html/new.txt".to_owned(), 3),
                 ("public_html/sub/c.txt".to_owned(), 1),
+                ("public_html/sub/hard.txt".to_owned(), 1),
                 ("sp ace.txt".to_owned(), 3),
             ]
         );
         let from_full = &chain.full.as_ref().unwrap().members;
         assert_eq!(
-            from_full.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["./public_html/sub/c.txt", "./sp ace.txt"]
+            from_full.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "./public_html/odd -> name",
+                "./public_html/storage",
+                "./public_html/sub/c.txt",
+                "./public_html/sub/hard.txt",
+                "./sp ace.txt"
+            ]
         );
 
         let restored = dir.join("restored");
@@ -2817,7 +3848,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         std::fs::write(
             &list,
             from_full
-                .iter()
+                .values()
                 .map(|m| format!("{m}\0"))
                 .collect::<String>(),
         )
@@ -2829,6 +3860,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             full,
             false,
             &list.to_string_lossy(),
+            &[],
         )[1..]);
         tar(&[
             "--extract".to_owned(),
@@ -2841,20 +3873,245 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         assert_eq!(read("public_html/new.txt").as_deref(), Some("new"));
         assert_eq!(read("public_html/sub/c.txt").as_deref(), Some("c"));
         assert_eq!(read("sp ace.txt").as_deref(), Some("x y"));
+        assert_eq!(read("public_html/sub/hard.txt").as_deref(), Some("c"));
+        for (name, target) in links {
+            let link = std::fs::read_link(restored.join("public_html").join(name));
+            assert_eq!(link.ok(), Some(PathBuf::from(target)), "{name}");
+        }
         assert_eq!(
             read("public_html/a.txt"),
             None,
             "deleted before the differential"
         );
 
-        // Without its full a differential is refused, not half restored.
+        // Without its full, or with a damaged one, a differential is refused, not half restored,
+        // and the refusal names the full.
+        std::fs::write(archives.join(full), "damaged").unwrap();
+        let refused = async || {
+            open_chain(&exec, &dir.join("root"), &acc, diff)
+                .await
+                .err()
+                .unwrap()
+        };
+        // Browsing gives the reason the list of archives gives.
+        let browsed = async |file: &str| {
+            let body = json!({ "file": file });
+            let root = dir.join("root");
+            let view = super::files(&exec, &root, &acc, Limit::Unlimited, "browse", &body).await;
+            let archive = &view.unwrap()["archive"];
+            assert_eq!(archive["integrity"], "rejected", "{file}");
+            // The page names the full archive a differential needs.
+            assert_eq!(
+                archive["base"],
+                if file == diff {
+                    json!(full)
+                } else {
+                    json!(null)
+                }
+            );
+            archive["reason"].clone()
+        };
+        let err = refused().await;
+        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        assert!(
+            err.message.contains(full) && err.message.contains("damaged"),
+            "{err}"
+        );
+        assert_eq!(browsed(diff).await, "full_damaged");
+        assert_eq!(browsed(full).await, "archive_damaged");
         std::fs::remove_file(archives.join(full)).unwrap();
-        let err = open_chain(&exec, &dir.join("root"), &acc, diff)
+        assert_eq!(browsed(diff).await, "full_missing");
+        let err = refused().await;
+        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        assert!(err.message.contains(full), "{err}");
+        // The full itself, asked for by name, is said to be missing without its path here.
+        let err = open_chain(&exec, &dir.join("root"), &acc, full)
             .await
             .err()
             .unwrap();
-        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert!(!err.message.contains("root/alice"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Folders renamed since the full: GNU tar names the old folder of each, and leaves the
+    /// unchanged files directly in it to the full.
+    #[tokio::test]
+    async fn a_differential_after_renamed_folders_restores_every_file() {
+        let dir = crate::test_dir::TestDir::new("xpanel-chain-renamed");
+        let home = dir.join("home");
+        let archives = dir.join("root/alice");
+        std::fs::create_dir_all(&archives).unwrap();
+        let odd = "public_html/v1.0 [a*b]$^\\&,x";
+        for (folder, file) in [
+            ("public_html/old", "same.txt"),
+            ("public_html/old/deep/er", "deep.txt"),
+            ("public_html/one", "first.txt"),
+            ("public_html/two", "second.txt"),
+            ("public_html/inner", "صورة.txt"),
+            ("public_html/into", "stays.txt"),
+            // What macOS calls the icon of a folder, and line breaks.
+            ("public_html/into", "Icon\r"),
+            ("public_html/into", "a\n\nb"),
+            ("public_html/into", "tail\n"),
+            ("public_html/into", "z.txt"),
+            (odd, "odd.txt"),
+        ] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+            std::fs::write(home.join(folder).join(file), format!("{folder}/{file}")).unwrap();
+        }
+        let old = home.join("public_html/old");
+        symlink("deep/er", old.join("link")).unwrap();
+        std::fs::hard_link(old.join("same.txt"), old.join("hard.txt")).unwrap();
+        let tar = |argv: &[String]| {
+            let status = std::process::Command::new("/usr/bin/tar")
+                .args(argv)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{argv:?}");
+        };
+        let level = dir.join("level.snar");
+        let full = "xpanel-backup-alice-20261213T020000Z-full.tar.gz";
+        let diff = "xpanel-backup-alice-20261216T020000Z-diff-20261213T020000Z.tar.gz";
+        let create = |file: &str| {
+            tar(&[
+                "--create".to_owned(),
+                "--gzip".to_owned(),
+                format!("--listed-incremental={}", level.display()),
+                format!("--file={}", archives.join(file).display()),
+                format!("--directory={}", home.display()),
+                ".".to_owned(),
+            ]);
+        };
+        create(full);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let odd_now = "public_html/v1.1 &\\1,[z]";
+        for (from, to) in [
+            ("public_html/old", "public_html/new"),
+            ("public_html/one", "public_html/swap"),
+            ("public_html/two", "public_html/one"),
+            ("public_html/swap", "public_html/two"),
+            ("public_html/inner", "public_html/into/inner"),
+            (odd, odd_now),
+        ] {
+            std::fs::rename(home.join(from), home.join(to)).unwrap();
+        }
+        std::fs::write(home.join("public_html/new/later.txt"), "later").unwrap();
+        // A read-only folder has to take its files before it gets its permissions back.
+        let folders = [
+            ("public_html", 0o755),
+            ("public_html/new", 0o775),
+            ("public_html/new/deep", 0o711),
+            ("public_html/new/deep/er", 0o755),
+            ("public_html/one", 0o555),
+            ("public_html/two", 0o705),
+            ("public_html/into", 0o755),
+            ("public_html/into/inner", 0o751),
+            (odd_now, 0o755),
+        ];
+        for (folder, mode) in folders {
+            set_mode(&home.join(folder), mode);
+        }
+        create(diff);
+
+        let mut acc = crate::staging::tests::account();
+        acc.account.uid = 20_003;
+        let exec = LinuxHostExecutor::default();
+        let chain = open_chain(&exec, &dir.join("root"), &acc, diff)
+            .await
+            .unwrap();
+        let expected: BTreeMap<String, String> = [
+            ("public_html/new/same.txt", "public_html/old/same.txt"),
+            ("public_html/new/hard.txt", "public_html/old/same.txt"),
+            (
+                "public_html/new/deep/er/deep.txt",
+                "public_html/old/deep/er/deep.txt",
+            ),
+            ("public_html/new/later.txt", "later"),
+            ("public_html/two/first.txt", "public_html/one/first.txt"),
+            ("public_html/one/second.txt", "public_html/two/second.txt"),
+            (
+                "public_html/into/inner/صورة.txt",
+                "public_html/inner/صورة.txt",
+            ),
+            ("public_html/into/stays.txt", "public_html/into/stays.txt"),
+        ]
+        .into_iter()
+        .map(|(path, text)| (path.to_owned(), text.to_owned()))
+        .chain(["Icon\r", "a\n\nb", "tail\n", "z.txt"].map(|name| {
+            let path = format!("public_html/into/{name}");
+            (path.clone(), path)
+        }))
+        .chain([(format!("{odd_now}/odd.txt"), format!("{odd}/odd.txt"))])
+        .collect();
+        let listed: BTreeMap<String, u64> = home_files(&chain.members).into_iter().collect();
+        let sizes = expected
+            .iter()
+            .map(|(path, text)| (path.clone(), text.len() as u64))
+            .collect();
+        assert_eq!(listed, sizes);
+
+        let restored = dir.join("restored");
+        std::fs::create_dir_all(&restored).unwrap();
+        let target = restored.to_string_lossy();
+        let list = dir.join("members.list");
+        let extract = |archive: &str, keep: bool, (moved, names): &TarRun| {
+            if names.is_empty() {
+                return;
+            }
+            std::fs::write(&list, names.join("\0") + "\0").unwrap();
+            let archive = archives.join(archive);
+            let list = list.to_string_lossy();
+            let argv = extract_argv("-", &target, full, keep, &list, moved);
+            run_as_restore(&argv, Some(&archive));
+        };
+        // This folder is there already, read-only.
+        let shut = "public_html/one".to_owned();
+        std::fs::create_dir_all(restored.join(&shut)).unwrap();
+        std::fs::write(restored.join(&shut).join("second.txt"), "now").unwrap();
+        set_mode(&restored.join(&shut), 0o555);
+        let folders_there = [&shut, &"public_html/gone".to_owned()];
+        let opened = open_folders(&exec, &target, (&open_folders_argv(), None), &folders_there)
+            .await
+            .unwrap();
+        assert!(opened.iter().eq([&shut]), "{opened:?}");
+        let from_full = &chain.full.as_ref().unwrap().members;
+        for run in tar_runs(from_full.iter(), &chain.links(), true) {
+            extract(full, false, &run);
+        }
+        let (_, own): (Vec<String>, Vec<String>) = listed
+            .keys()
+            .map(|path| format!("./{path}"))
+            .partition(|path| from_full.contains_key(path));
+        let named = parent_folders(&chain.members, from_full.keys().chain(&own));
+        extract(diff, false, &(Vec::new(), own));
+        extract(diff, false, &(Vec::new(), named.into_iter().collect()));
+        for (folder, mode) in folders {
+            assert_eq!(mode_of(&restored.join(folder)), mode, "{folder}");
+        }
+        for (path, text) in &expected {
+            assert_eq!(
+                std::fs::read_to_string(restored.join(path)).ok().as_ref(),
+                Some(text),
+                "{path}"
+            );
+        }
+        let new = restored.join("public_html/new");
+        let inode = |file: &str| {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(new.join(file)).unwrap().ino()
+        };
+        assert_eq!(inode("same.txt"), inode("hard.txt"), "still one file");
+        assert_eq!(
+            std::fs::read_link(new.join("link")).unwrap(),
+            Path::new("deep/er")
+        );
+        for gone in ["old", "swap", "inner"] {
+            assert!(!restored.join("public_html").join(gone).exists(), "{gone}");
+        }
+        for home in [&home, &restored] {
+            set_mode(&home.join("public_html/one"), 0o755);
+        }
     }
 
     #[test]
@@ -2870,16 +4127,32 @@ drwxr-x--- 20003/20003       0 2026-12-16 02:00 ./empty/
 drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
 -rw-r----- 0/20003        4096 2026-12-16 02:00 .xpanel-backup-data/databases/mariadb/alice_wp.sql
 ";
-        let (members, unchanged) = split_dumpdirs(listing).unwrap();
-        assert_eq!(unchanged.into_iter().collect::<Vec<_>>(), ["./sp ace.txt"]);
+        let Dumpdirs {
+            members, unchanged, ..
+        } = split_dumpdirs(listing).unwrap();
+        assert_eq!(
+            unchanged.into_iter().collect::<Vec<_>>(),
+            [("./sp ace.txt".to_owned(), "./sp ace.txt".to_owned())]
+        );
         let parsed = parse_verbose_listing(&members);
         assert_eq!(parsed.len(), 5);
         assert_eq!(home_files(&parsed), [("public_html/b.txt".to_owned(), 3)]);
         assert_eq!(archived_databases(&parsed).len(), 1);
-        for bad in ["N ../x", "N a/b", "N .."] {
+        for bad in [
+            "N ../x",
+            "N a/b",
+            "N ..",
+            "N a\nR ../x\nT ./b",
+            "N a\nR ./b\nT /etc",
+            "N a\nX ./b/../..",
+        ] {
             let listing = format!("drwxr-x--- 1/1 0 2026-12-16 02:00 ./\n{bad}\n\n");
             assert!(split_dumpdirs(&listing).is_err(), "{bad}");
         }
+        // A name with line breaks, at the end of the listing too.
+        let last = "drwxr-x--- 1/1 9 2026-12-16 02:00 ./\nN a\n\nb\nN tail\n\n\n";
+        let names = split_dumpdirs(last).unwrap().unchanged;
+        assert!(names.into_keys().eq(["./a\n\nb", "./tail\n"]));
     }
 
     /// Builds real archives with the host `tar` and reads them through the agent's listing.

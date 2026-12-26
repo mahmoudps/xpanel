@@ -150,8 +150,8 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   const usage = live?.usage ?? home?.usage ?? null
 
   const addonCount = live?.counts.addonDomains ?? (home?.domains.filter(d => d.kind === 'addon').length ?? 0)
-  const mailboxCount = live?.counts.mailboxes ?? (home?.serviceUsers.filter(u => u.services.email).length ?? 0)
-  const dbCount = live?.counts.mariadbDatabases ?? (home?.databases.filter(db => db.engine === 'mariadb' && db.trashedAt === null).length ?? 0)
+  const mailboxCount = live?.counts.mailboxes ?? (home?.serviceUsers?.filter(u => u.services.email).length ?? 0)
+  const dbCount = live?.counts.mariadbDatabases ?? (home?.databases?.filter(db => db.engine === 'mariadb' && db.trashedAt === null).length ?? 0)
 
   const diskLimitBytes = typeof planResources?.diskMb === 'number' ? planResources.diskMb * 1024 * 1024 : undefined
   const memoryLimitBytes = typeof planResources?.memoryMb === 'number' ? planResources.memoryMb * 1024 * 1024 : undefined

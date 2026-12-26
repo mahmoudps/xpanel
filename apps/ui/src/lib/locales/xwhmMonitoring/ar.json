@@ -482,7 +482,8 @@
     "openOpsAssistant": "فتح مساعد العمليات",
     "checkAgain": "فحص مجددًا",
     "filterHealthChecks": "تصفية فحوصات الصحة...",
-    "countAdditionalItemsOmittedBeyond": "تم إخفاء {count, plural, zero {# عنصر إضافي} one {عنصر إضافي واحد} two {عنصرين إضافيين} few {# عناصر إضافية} many {# عنصرًا إضافيًا} other {# عنصر إضافي}} بعد حد 25 عنصرًا."
+    "countAdditionalItemsOmittedBeyond": "تم إخفاء {count, plural, zero {# عنصر إضافي} one {عنصر إضافي واحد} two {عنصرين إضافيين} few {# عناصر إضافية} many {# عنصرًا إضافيًا} other {# عنصر إضافي}} بعد حد 25 عنصرًا.",
+    "openRedis": "عيّن كلمة مرور أو أوقف الخدمة"
   },
   "jobs": {
     "cancellationRequestedRunningStepFinishes": "طُلب الإلغاء. تنتهي الخطوة الجارية أولًا.",

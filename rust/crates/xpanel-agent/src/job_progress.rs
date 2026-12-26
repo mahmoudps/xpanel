@@ -21,6 +21,7 @@ use time::OffsetDateTime;
 use tokio::sync::Notify;
 use xpanel_core::progress::{Outcome, Tracker};
 use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_db::repos::jobs::AGENT_KIND_PREFIXES;
 
 use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_utc};
 
@@ -28,27 +29,30 @@ use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_utc};
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// How often [`watch_size`] reads the size of a file a child process writes.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
-/// The kinds whose work runs inside the agent's own process, outside the host job runner: a row
-/// of them left running by a stopped agent is settled at start.
-pub const KIND_PREFIXES: [&str; 12] = [
-    crate::account_cleanup::JOB_KIND,
-    "application.",
-    "backup.",
-    "restore.",
-    "files.",
-    "mail.maintenance.quota-recalc",
-    "mail.maintenance.resync",
-    "mail.maintenance.index",
-    "mail.maintenance.search-rebuild",
-    "monitoring.benchmark",
-    "ssl.autossl.run",
-    "ssl.issue",
-];
+/// The jobs that run now. One left behind by a crash stops counting after a day.
+pub async fn running(db: &dyn AgentDbPort) -> Result<Vec<DurableJobRecord>> {
+    let since = crate::schedulers::iso(OffsetDateTime::now_utc() - time::Duration::days(1));
+    let mut jobs = db.list_durable_jobs(None, Some("running"), 500).await?;
+    jobs.retain(|j| j.updated_at > since);
+    Ok(jobs)
+}
+
+/// The kinds whose work goes on in the panel once the host's part has ended: an import ends when
+/// its record is settled. The host leaves such a row running, enters the last step of its plan and
+/// saves how its own part ended as `detail.ended`; the panel ends the row.
+pub const PANEL_ENDS: &str = "restore.cpanel-import";
+
+/// `e` as a job keeps it: what its request would have answered.
+fn failure(e: &XpanelError) -> Value {
+    let mut failure = json!(e);
+    failure["status"] = json!(e.status());
+    failure
+}
 
 /// What a job is, before it runs.
 #[derive(Debug, Clone)]
 pub struct JobSpec {
-    /// `backup.account`, `backup.run`, `restore.home`: the first word is in [`KIND_PREFIXES`].
+    /// `backup.account`, `backup.run`, `restore.home`: the first word is in [`AGENT_KIND_PREFIXES`].
     pub kind: &'static str,
     pub account_id: Option<String>,
     pub actor: String,
@@ -84,6 +88,11 @@ fn with_tracker(f: impl FnOnce(&mut Tracker, OffsetDateTime)) {
 /// Enters a phase of the current job (a step of its plan or a finer activity).
 pub fn phase(id: &str) {
     with_tracker(|t, now| t.phase(id, now));
+}
+
+/// Ends the running step, failed or done, while the job goes on with the others.
+pub fn end_step(failed: bool) {
+    with_tracker(|t, now| t.end_step(failed, now));
 }
 
 /// Names the account, database or file the current job works on now.
@@ -277,9 +286,10 @@ impl TrackedJobs {
     }
 
     /// A job row of these kinds that is still running belonged to an agent that stopped: its
-    /// outcome is unknown, and it is recorded so instead of showing as running for ever.
-    pub async fn settle_interrupted(&self) {
-        for prefix in KIND_PREFIXES {
+    /// outcome is unknown, and it is recorded so instead of showing as running for ever. A restore
+    /// that left a copy of what it was replacing (`kept`) names it.
+    pub async fn settle_interrupted(&self, kept: &[crate::recovery::RecoveryCopy]) {
+        for prefix in AGENT_KIND_PREFIXES {
             let Ok(rows) = self
                 .db
                 .list_durable_jobs(Some(prefix), Some("running"), 500)
@@ -288,12 +298,30 @@ impl TrackedJobs {
                 continue;
             };
             for mut job in rows {
-                job.status = "failed".to_owned();
-                job.error = Some(
-                    "The agent stopped while this job ran; check the result before you run it again"
-                        .to_owned(),
-                );
-                job.failure_class = Some("unknown_outcome".to_owned());
+                const STOPPED: &str = "The agent stopped while this job ran; check the result before you run it again";
+                if job.kind.starts_with(PANEL_ENDS) {
+                    // The host's part ended before the stop: the panel's own part goes on.
+                    if job.detail["ended"].is_string() {
+                        continue;
+                    }
+                    let mut e = XpanelError::new(ErrorCode::ServiceUnavailable, STOPPED);
+                    e.detail
+                        .insert("verificationRequired".to_owned(), json!(true));
+                    job.detail["failure"] = failure(&e);
+                    job.detail["failureClass"] = json!("unknown_outcome");
+                    job.detail["ended"] = json!("failed");
+                } else {
+                    job.status = "failed".to_owned();
+                    let copy = kept.iter().find(|copy| {
+                        job.kind.starts_with("restore.")
+                            && job.account_id.as_ref() == Some(&copy.account_id)
+                            && copy.created_at >= job.created_at
+                    });
+                    job.error = Some(copy.map_or_else(|| STOPPED.to_owned(), |copy| {
+                        format!("The agent stopped while this restore ran; what it was replacing is kept in the recovery copy {}", copy.id)
+                    }));
+                    job.failure_class = Some("unknown_outcome".to_owned());
+                }
                 job.updated_at = now_iso_utc();
                 if let Err(e) = self.db.update_durable_job(job).await {
                     tracing::warn!(error = %e.message, "an interrupted job was not settled");
@@ -380,9 +408,22 @@ impl TrackedJobs {
             (Ok(_), true, _) => Outcome::Cancelled,
             (Ok(_), false, None) => Outcome::Succeeded,
         };
+        let status = match ended {
+            Outcome::Succeeded => "succeeded",
+            Outcome::Failed => "failed",
+            Outcome::Cancelled => "cancelled",
+        };
+        let panel_ends = job.kind.starts_with(PANEL_ENDS);
         let meter = {
             let mut tracker = live.tracker.lock().expect("job tracker");
-            tracker.finish(ended, OffsetDateTime::now_utc());
+            let now = OffsetDateTime::now_utc();
+            if !panel_ends {
+                tracker.finish(ended, now);
+            } else if ended == Outcome::Succeeded
+                && let Some(last) = tracker.progress().steps.last().map(|s| s.id.clone())
+            {
+                tracker.phase(&last, now);
+            }
             tracker.progress().clone()
         };
         if let Value::Object(detail) = &mut job.detail {
@@ -393,23 +434,22 @@ impl TrackedJobs {
                     detail.insert("result".to_owned(), result.clone());
                 }
                 Err(e) => {
-                    let mut failure = json!(e);
-                    failure["status"] = json!(e.status());
-                    detail.insert("failure".to_owned(), failure);
+                    detail.insert("failure".to_owned(), failure(e));
                 }
             }
+            if panel_ends {
+                detail.insert("ended".to_owned(), json!(status));
+                detail.insert("cancellable".to_owned(), json!(false));
+            }
         }
-        job.status = match ended {
-            Outcome::Succeeded => "succeeded",
-            Outcome::Failed => "failed",
-            Outcome::Cancelled => "cancelled",
+        if !panel_ends {
+            job.status = status.to_owned();
+            job.error = match (&outcome, ended) {
+                (Err(e), _) => Some(e.message.clone()),
+                (Ok(_), Outcome::Failed) => reported,
+                _ => None,
+            };
         }
-        .to_owned();
-        job.error = match (&outcome, ended) {
-            (Err(e), _) => Some(e.message.clone()),
-            (Ok(_), Outcome::Failed) => reported,
-            _ => None,
-        };
         job.updated_at = now_iso_utc();
         if let Err(e) = self.db.update_durable_job(job).await {
             tracing::warn!(error = %e.message, "a finished job was not saved");
@@ -491,6 +531,17 @@ mod tests {
     }
 
     #[test]
+    fn the_jobs_of_the_agent_are_known_to_a_change_of_the_release() {
+        for kind in [
+            crate::account_cleanup::JOB_KIND,
+            crate::release_apply::JOB_KIND,
+            PANEL_ENDS,
+        ] {
+            assert!(xpanel_db::repos::jobs::is_cut_by_a_restart(kind), "{kind}");
+        }
+    }
+
+    #[test]
     fn the_place_a_cat_has_reached_in_a_file_is_read() {
         let path = std::env::temp_dir().join(format!("xpanel-cat-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, vec![b'x'; 4 << 20]).unwrap();
@@ -558,6 +609,53 @@ mod tests {
             .collect();
         assert_eq!(steps, ["done", "skipped", "done"]);
         assert!(done.detail["meter"]["rate"].is_null());
+        let _ = std::fs::remove_dir_all(_dir);
+    }
+
+    #[tokio::test]
+    async fn an_import_job_stays_open_for_the_panel_and_says_how_the_hosts_part_ended() {
+        let (_dir, db) = db().await;
+        let jobs = TrackedJobs::new(db.clone());
+        let import = || JobSpec {
+            kind: "restore.cpanel-import",
+            steps: &["mail", "finishing"],
+            ..spec(true)
+        };
+        let rows = || db.list_durable_jobs(Some(PANEL_ENDS), None, 10);
+        jobs.run(import(), async {
+            phase("mail");
+            Ok(json!({ "home": 1 }))
+        })
+        .await
+        .unwrap();
+        let row = rows().await.unwrap().remove(0);
+        assert_eq!(row.status, "running");
+        assert_eq!(row.detail["ended"], "succeeded");
+        assert_eq!(row.detail["result"]["home"], 1);
+        assert_eq!(row.detail["cancellable"], false);
+        assert_eq!(row.detail["meter"]["phase"], "finishing");
+        assert_eq!(row.detail["meter"]["steps"][0]["state"], "done");
+
+        let refused = XpanelError::new(ErrorCode::LimitExceeded, "too large");
+        let _ = jobs.run(import(), async { Err(refused) }).await;
+        let failed = rows().await.unwrap();
+        let failed = failed.iter().find(|r| r.id != row.id).unwrap();
+        assert_eq!((failed.status.as_str(), &failed.error), ("running", &None));
+        assert_eq!(failed.detail["ended"], "failed");
+        assert_eq!(failed.detail["failure"]["message"], "too large");
+
+        // A restart of the host ends only its own part, and only where that had not ended.
+        let (cut, _) = jobs.open(&import()).await.unwrap();
+        TrackedJobs::new(db.clone()).settle_interrupted(&[]).await;
+        let cut = db.get_durable_job(&cut.id).await.unwrap().unwrap();
+        assert_eq!(cut.status, "running");
+        assert_eq!(cut.detail["ended"], "failed");
+        assert_eq!(
+            cut.detail["failure"]["detail"]["verificationRequired"],
+            true
+        );
+        let kept = db.get_durable_job(&row.id).await.unwrap().unwrap();
+        assert_eq!(kept.detail["ended"], "succeeded");
         let _ = std::fs::remove_dir_all(_dir);
     }
 
@@ -735,7 +833,7 @@ mod tests {
         let (_dir, db) = db().await;
         let jobs = TrackedJobs::new(db.clone());
         let (job, _) = jobs.open(&spec(false)).await.unwrap();
-        jobs.settle_interrupted().await;
+        jobs.settle_interrupted(&[]).await;
         let row = db.get_durable_job(&job.id).await.unwrap().unwrap();
         assert_eq!(row.status, "failed");
         assert_eq!(row.failure_class.as_deref(), Some("unknown_outcome"));
@@ -752,16 +850,19 @@ mod tests {
         let out = jobs
             .run(spec(false), async move {
                 phase("archive");
+                let reported = || CURRENT.with(|l| l.tracker.lock().unwrap().progress().bytes);
                 let written = watch_size(&path, None, async {
                     std::fs::write(&path, vec![0u8; 4096]).unwrap();
-                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    for _ in 0..1000 {
+                        if json!(reported()) == json!(4096) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                     7
                 })
                 .await;
-                Ok(json!({
-                    "written": written,
-                    "bytes": CURRENT.with(|l| l.tracker.lock().unwrap().progress().bytes),
-                }))
+                Ok(json!({ "written": written, "bytes": reported() }))
             })
             .await
             .unwrap();

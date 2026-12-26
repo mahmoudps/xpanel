@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use super::machine::Engine;
 use super::model::Pass;
 use super::model::{DatabaseMove, Host, Phase, RunState, StepState, Undo};
-use super::panels::stack;
+use super::panels::{cyberpanel, stack};
 use super::system::{
-    INSTALL_LEAVES, RPM_KEY, UnitState, XPANEL_START, exists, is_database_unit, is_setting,
-    is_trigger_unit, loaded_units, needed_anew, quota_file, relink_alternatives, run, run_ok,
-    set_aside, sql, unit_state, valid_unit, xpanel_paths,
+    INSTALL_LEAVES, Packager, RPM_KEY, UnitState, XPANEL_START, exists, is_database_unit,
+    is_setting, is_trigger_unit, loaded_units, needed_anew, quota_file, relink_alternatives, run,
+    run_ok, set_aside, sql, unit_state, valid_unit, xpanel_paths,
 };
 use super::{database, snapshot};
 use crate::error::{LifecycleError, Result};
+use crate::safe_path;
 use crate::units::{COORDINATOR_UNIT_NAMES, MANAGED_UNIT_NAMES};
 
 /// Why the run cannot be rolled back, or None when it can.
@@ -102,17 +103,29 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
             snapshot::restore(host, dir, id, paths)?;
             relink_alternatives(host)
         }
-        Undo::Units { units } => restore_units(engine, units),
+        Undo::Units { units } => {
+            let restored = restore_units(engine, units);
+            // Written for CyberPanel only.
+            match fs::read_to_string(host.path(&dir.join(snapshot::WATCHDOGS))) {
+                Ok(watchdogs) => restored.and(cyberpanel::start_watchdogs(host, &watchdogs)),
+                Err(_) => restored,
+            }
+        }
         Undo::Packages { .. } => {
             let packager = engine.planner().packager()?;
             snapshot::return_packages(host, dir, engine.id(), packager)?;
-            // One the install took away itself, which no snapshot holds.
-            let now = packager.records(host)?;
-            let gone: Vec<String> = snapshot::recorded_packages(host, dir)?
-                .into_iter()
-                .filter(|p| p.1 && !now.contains(p))
-                .map(|(name, _)| name)
-                .collect();
+            // One the install or the system's own update took away, which no snapshot holds.
+            let before = snapshot::recorded_packages(host, dir)?;
+            let gone = || -> Result<Vec<String>> {
+                let now = packager.records(host)?;
+                let gone = before.iter().filter(|p| p.1 && !now.contains(p));
+                Ok(gone.map(|(name, _)| name.clone()).collect())
+            };
+            snapshot::return_lost(host, dir, packager, &gone()?)?;
+            let running = fs::read_to_string(host.path(Path::new("/proc/sys/kernel/osrelease")))
+                .unwrap_or_default();
+            let mut gone = gone()?;
+            gone.retain(|name| !other_kernel(name, running.trim()));
             if gone.is_empty() {
                 return Ok(());
             }
@@ -132,6 +145,22 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
         Undo::DatabaseUsers => snapshot::restore_database_users(host, dir),
         Undo::State { account } => engine.parts.unstate(host, &engine.ctx, account),
     }
+}
+
+/// Whether a package belongs to one kernel release, and not to the one the server runs. A package
+/// that names no release (`linux-image-virtual`, which brings the updates) belongs to none.
+fn other_kernel(package: &str, running: &str) -> bool {
+    // `6.8.0-147` of `linux-image-6.8.0-147-generic`, `6.12.48+deb13` of Debian's.
+    fn release(name: &str) -> Option<(&str, Option<&str>)> {
+        let mut parts = name.split('-').skip_while(|p| {
+            !p.starts_with(|c: char| c.is_ascii_digit()) || p.matches('.').count() < 2
+        });
+        let version = parts.next()?;
+        let build = parts.next().filter(|p| p.parse::<u32>().is_ok());
+        Some((version, build))
+    }
+    package.starts_with("linux-")
+        && release(running).is_some_and(|now| release(package).is_some_and(|r| r != now))
 }
 
 /// Where the snapshot recorded what now lies at `path`: before the run's renames moved it.
@@ -185,13 +214,11 @@ fn rename_back(engine: &Engine<'_>, from: &Path, to: &Path) -> Result<()> {
     if exists(host, from) {
         set_aside(host, engine.id(), from)?;
     }
-    if let Some(parent) = from.parent() {
-        fs::create_dir_all(host.path(parent)).map_err(LifecycleError::io_with(format!(
-            "create {}",
-            parent.display()
-        )))?;
-    }
-    fs::rename(host.path(to), host.path(from)).map_err(LifecycleError::io_with(format!(
+    let moved = safe_path::entry(&host.path(to), false).and_then(|(_to_dir, now)| {
+        let (_from_dir, old) = safe_path::entry(&host.path(from), true)?;
+        fs::rename(now, old)
+    });
+    moved.map_err(LifecycleError::io_with(format!(
         "move {} back to {}",
         to.display(),
         from.display()
@@ -408,6 +435,9 @@ fn stop_added_units(engine: &Engine<'_>) -> Result<()> {
 fn remove_installed(engine: &Engine<'_>) -> Result<()> {
     take_brought(engine)?;
     let packager = engine.planner().packager()?;
+    if packager == Packager::Apt {
+        snapshot::set_sources_aside(engine.host, &engine.ctx.snapshot, engine.id())?;
+    }
     snapshot::return_versions(engine.host, &engine.ctx.snapshot, packager)?;
     take_brought(engine)
 }
@@ -438,4 +468,35 @@ fn take_brought(engine: &Engine<'_>) -> Result<()> {
     packager.take_back(host, &leave, "--remove")?;
     packager.take_back(host, &purge, "--purge")?;
     packager.erase(host, &keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::other_kernel;
+
+    #[test]
+    fn only_a_package_of_a_kernel_the_server_does_not_run_may_stay_away() {
+        for (package, running, other) in [
+            ("linux-image-6.8.0-147-generic", "6.8.0-155-generic", true),
+            ("linux-tools-6.8.0-147", "6.8.0-155-generic", true),
+            ("linux-hwe-6.8-headers-6.8.0-57", "6.8.0-155-generic", true),
+            ("linux-headers-6.8.0-155", "6.8.0-155-generic", false),
+            ("linux-image-virtual", "6.8.0-155-generic", false),
+            ("linux-libc-dev", "6.8.0-155-generic", false),
+            (
+                "linux-headers-6.12.48+deb13-common",
+                "6.12.48+deb13-amd64",
+                false,
+            ),
+            (
+                "linux-image-6.12.41+deb13-amd64",
+                "6.12.48+deb13-amd64",
+                true,
+            ),
+            ("php-6.8.0-147", "6.8.0-155-generic", false),
+            ("linux-image-6.8.0-147-generic", "", false),
+        ] {
+            assert_eq!(other_kernel(package, running), other, "{package} {running}");
+        }
+    }
 }

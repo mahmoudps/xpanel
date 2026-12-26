@@ -52,8 +52,6 @@ interface BrandingPayload {
   readonly productName: string
   readonly footerText: string
   readonly hidePoweredBy: boolean
-  readonly primaryColor: string
-  readonly accentColor: string
   readonly supportUrl: string
   readonly supportEmail: string
   readonly defaultTheme: 'light' | 'dark'
@@ -87,8 +85,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
             productName: data.branding.productName,
             footerText: data.branding.footerText,
             hidePoweredBy: data.branding.hidePoweredBy,
-            primaryColor: data.branding.primaryColor,
-            accentColor: data.branding.accentColor,
             supportUrl: data.branding.supportUrl,
             supportEmail: data.branding.supportEmail,
             defaultTheme: data.branding.defaultTheme,
@@ -103,8 +99,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
     productName: '',
     footerText: '',
     hidePoweredBy: false,
-    primaryColor: '',
-    accentColor: '',
     supportUrl: '',
     supportEmail: '',
     defaultTheme: 'light' as 'light' | 'dark',
@@ -116,8 +110,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
     productName,
     footerText,
     hidePoweredBy,
-    primaryColor,
-    accentColor,
     supportUrl,
     supportEmail,
     defaultTheme,
@@ -127,8 +119,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
   const setProductName = (value: string) => form.set('productName', value)
   const setFooterText = (value: string) => form.set('footerText', value)
   const setHidePoweredBy = (value: boolean) => form.set('hidePoweredBy', value)
-  const setPrimaryColor = (value: string) => form.set('primaryColor', value)
-  const setAccentColor = (value: string) => form.set('accentColor', value)
   const setSupportUrl = (value: string) => form.set('supportUrl', value)
   const setSupportEmail = (value: string) => form.set('supportEmail', value)
   const setDefaultTheme = (value: 'light' | 'dark') => form.set('defaultTheme', value)
@@ -150,8 +140,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
         productName: productName.trim(),
         footerText: footerText.trim(),
         hidePoweredBy,
-        primaryColor: primaryColor.trim(),
-        accentColor: accentColor.trim(),
         supportUrl: supportUrl.trim(),
         supportEmail: supportEmail.trim(),
         defaultTheme,
@@ -274,9 +262,9 @@ export default function BrandingPage(props: WorkspacePageProps) {
         ]}
       />
 
-      <Columns split="7:5">
+      <Columns>
         {loading ? (
-          <Skeleton heightClass="h-60" />
+          <Skeleton heightClass="h-[55rem] @min-[50rem]/page:h-[38rem]" />
         ) : error ? (
           <ErrorState
             message={error.message}
@@ -286,7 +274,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
         ) : (
           <Card>
             <CardHeader
-              title={translate(locale, 'xwhmServer.branding.identityColorPalette')}
+              title={translate(locale, 'xwhmServer.branding.identity')}
               subtitle={translate(locale, 'xwhmServer.common.lastUpdatedUpdatedat', { updatedAt: formatTimestamp(data?.updatedAt, locale) })}
               actions={<Palette className="size-4 text-text-2" />}
             />
@@ -298,32 +286,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
                 </Field>
                 <Field label={translate(locale, 'xwhmServer.branding.productTitle')}>
                   {({ id }) => <Input id={id} value={productName} onChange={(e) => setProductName(e.target.value)} />}
-                </Field>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field
-                  label={translate(locale, 'xwhmServer.branding.primaryBrandColor')}
-                  hint={translate(locale, 'xwhmServer.branding.sixdigitHexValueEG')}
-                >
-                  {({ id }) => (
-                    <Input
-                      id={id}
-                      technicalLtr
-                      value={primaryColor}
-                      onChange={(e) => setPrimaryColor(e.target.value)}
-                    />
-                  )}
-                </Field>
-                <Field label={translate(locale, 'xwhmServer.branding.accentColor')}>
-                  {({ id }) => (
-                    <Input
-                      id={id}
-                      technicalLtr
-                      value={accentColor}
-                      onChange={(e) => setAccentColor(e.target.value)}
-                    />
-                  )}
                 </Field>
               </div>
 
@@ -407,7 +369,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
         )}
 
         <Column>
-          {!loading && !error && (
+          {loading ? (
+            <>
+              <Skeleton heightClass="h-48" />
+              <Skeleton heightClass="h-48" />
+            </>
+          ) : !error && (
             <>
               <Card>
                 <CardHeader
@@ -524,7 +491,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
         open={resetOpen}
         onOpenChange={setResetOpen}
         title={translate(locale, 'xwhmServer.branding.resetPanelBranding')}
-        description={translate(locale, 'xwhmServer.branding.brandingTextColorsImagesDeleted')}
+        description={translate(locale, 'xwhmServer.branding.brandingTextImagesDeleted')}
         confirmLabel={translate(locale, 'common.reset')}
         destructive
         onConfirm={handleResetBranding}

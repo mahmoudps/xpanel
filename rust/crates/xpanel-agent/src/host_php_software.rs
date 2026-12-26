@@ -1,6 +1,6 @@
 //! Host PHP and software handlers for `/host/php/*` and `/host/software/*`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use xpanel_core::{ErrorCode, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
-use crate::executor::HostAction;
+use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::ports::{DurableJobRecord, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
 
@@ -454,6 +454,146 @@ fn render_addon_drop_in(
         _ => {}
     }
     Ok(lines.join("\n") + "\n")
+}
+
+const RABBITMQ_ENV: &str = "/etc/rabbitmq/rabbitmq-env.conf";
+const RABBITMQ_INETRC: &str = "/etc/rabbitmq/xpanel-inetrc";
+const RABBITMQ_DATA: &str = "/var/lib/rabbitmq/mnesia";
+const RABBITMQ_BEGIN: &str = "# xPanel: RabbitMQ answers on this server only";
+const RABBITMQ_END: &str = "# xPanel: end";
+const EPMD_DROP_IN: (&str, &str) = (
+    "/etc/systemd/system/epmd.socket.d/90-xpanel.conf",
+    "[Socket]\nListenStream=\nListenStream=127.0.0.1:4369\n",
+);
+
+/// The name a line of RabbitMQ's environment file sets, without the prefix both forms may have.
+fn rabbitmq_key(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = line.strip_prefix("export ").unwrap_or(line);
+    let key = line.split_once('=')?.0.trim();
+    Some(key.strip_prefix("RABBITMQ_").unwrap_or(key))
+}
+
+/// RabbitMQ's environment file with the lines that keep it on the loopback address in place of the
+/// address it had, and every other line of the administrator as it is. A node keeps its name,
+/// since its data is stored under it: the administrator's, else that of the `data` it left.
+fn rabbitmq_env(current: &str, data: Option<&str>) -> String {
+    let mut ours = false;
+    let mut lines: Vec<&str> = current
+        .lines()
+        .filter(|line| {
+            ours |= *line == RABBITMQ_BEGIN;
+            let keep = !ours && rabbitmq_key(line) != Some("NODE_IP_ADDRESS");
+            ours &= *line != RABBITMQ_END;
+            keep
+        })
+        .collect();
+    let name = format!("NODENAME={}", data.unwrap_or("rabbit@localhost"));
+    let named = lines.iter().any(|l| rabbitmq_key(l) == Some("NODENAME"));
+    lines.push(RABBITMQ_BEGIN);
+    if !named {
+        lines.push(&name);
+    }
+    let args = |key: &str, more: &str| {
+        format!(
+            "RABBITMQ_{key}=\"${{RABBITMQ_{key}:-${key}}} {more}-kernel inetrc '{RABBITMQ_INETRC}'\""
+        )
+    };
+    let server = args(
+        "SERVER_ADDITIONAL_ERL_ARGS",
+        "-kernel inet_dist_use_interface {127,0,0,1} ",
+    );
+    let ctl = args("CTL_ERL_ARGS", "");
+    lines.extend(["NODE_IP_ADDRESS=127.0.0.1", &server, &ctl, RABBITMQ_END]);
+    lines.join("\n") + "\n"
+}
+
+/// Erlang's own host table: the names a node of this server may carry lead to the loopback
+/// address, which is where it listens, whatever the resolver says.
+fn rabbitmq_inetrc(env: &str, hostname: &str) -> String {
+    let named = env
+        .lines()
+        .filter(|l| rabbitmq_key(l) == Some("NODENAME"))
+        .filter_map(|l| l.rsplit_once('@'))
+        .map(|(_, host)| host.trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()));
+    let short = hostname.split('.').next().unwrap_or_default();
+    let hosts: BTreeSet<String> = named
+        .chain([hostname, short])
+        .filter(|h| {
+            !h.is_empty()
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        })
+        .map(|h| format!("\"{h}\""))
+        .collect();
+    let hosts: Vec<String> = hosts.into_iter().collect();
+    format!(
+        "{{lookup, [file, native]}}.\n{{host, {{127,0,0,1}}, [{}]}}.\n",
+        hosts.join(", ")
+    )
+}
+
+/// The node whose data is in `dir`, the one used last when there are several.
+fn rabbitmq_data_node(dir: &Path) -> Option<String> {
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name())))
+        .filter_map(|(at, name)| Some((at, name.into_string().ok()?)))
+        .filter(|(_, name)| {
+            let (node, host) = name.split_once('@').unwrap_or_default();
+            let plain = |s: &str| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            };
+            plain(node) && plain(host) && !name.ends_with("-plugins-expand")
+        })
+        .max()
+        .map(|(_, name)| name)
+}
+
+/// Before RabbitMQ is installed: the packages start it and its name service on every address of
+/// the server, and it answers on this server only from its first start. What an earlier
+/// installation left, its settings and its data, stays in use.
+pub(crate) async fn keep_rabbitmq_local(ex: &LinuxHostExecutor) -> Result<()> {
+    let current = ex.read_file(RABBITMQ_ENV).await?.unwrap_or_default();
+    let env = rabbitmq_env(
+        &current,
+        rabbitmq_data_node(Path::new(RABBITMQ_DATA)).as_deref(),
+    );
+    let hostname = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let inetrc = rabbitmq_inetrc(&env, hostname.trim());
+    for (path, content) in [
+        (RABBITMQ_INETRC, inetrc.as_str()),
+        (RABBITMQ_ENV, env.as_str()),
+        EPMD_DROP_IN,
+    ] {
+        let dir = Path::new(path).parent().unwrap_or(Path::new("/"));
+        ex.run_action(&HostAction::EnsureDir {
+            path: dir.to_string_lossy().into_owned(),
+            mode: 0o755,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+        ex.write_file(path, content, 0o644, "root", "root").await?;
+    }
+    // The name service an earlier removal left behind still holds the port on every address.
+    let systemctl = async |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once(&"/usr/bin/systemctl")
+            .chain(args)
+            .map(|a| (*a).to_owned())
+            .collect();
+        ex.run_command(&argv).await.is_ok_and(|r| r.ok)
+    };
+    ex.run_action(&HostAction::SystemdDaemonReload).await?;
+    if systemctl(&["is-active", "--quiet", "epmd.socket"]).await {
+        systemctl(&["stop", "--", "epmd.socket", "epmd.service"]).await;
+        systemctl(&["start", "--", "epmd.socket"]).await;
+    }
+    Ok(())
 }
 
 /// The config test: systemd must report the cap and address filter the drop-in sets.
@@ -956,7 +1096,7 @@ async fn handle_one_click(state: &AgentAppState, q: &HashMap<String, String>) ->
                 "username": uname,
                 "domainId": d.id,
                 "domain": d.name,
-                "docRoot": d.doc_root,
+                "docRoot": d.served_folder(),
             })
         })
         .collect();
@@ -1055,8 +1195,46 @@ mod software_tests {
 #[cfg(test)]
 mod addon_config_tests {
     use super::{
-        addon_drop_in_listen, addon_show_matches, drop_in_memory_mb, render_addon_drop_in,
+        addon_drop_in_listen, addon_show_matches, drop_in_memory_mb, rabbitmq_data_node,
+        rabbitmq_env, rabbitmq_inetrc, render_addon_drop_in,
     };
+    use std::fs;
+
+    #[test]
+    fn rabbitmq_becomes_local_and_keeps_the_administrators_lines_and_its_data() {
+        let fresh = rabbitmq_env("", None);
+        assert!(fresh.contains("\nNODENAME=rabbit@localhost\nNODE_IP_ADDRESS=127.0.0.1\n"));
+        assert!(fresh.contains("inet_dist_use_interface {127,0,0,1}"));
+
+        let admin = "# mine\n#NODENAME=rabbit\nLOG_BASE=/srv/log\nRABBITMQ_NODE_IP_ADDRESS=0.0.0.0\nSERVER_ADDITIONAL_ERL_ARGS=\"+P 1048576\"\n";
+        let env = rabbitmq_env(admin, Some("rabbit@svc"));
+        assert!(env.starts_with(
+            "# mine\n#NODENAME=rabbit\nLOG_BASE=/srv/log\nSERVER_ADDITIONAL_ERL_ARGS=\"+P 1048576\"\n"
+        ));
+        assert!(!env.contains("0.0.0.0"));
+        assert!(env.contains("\nNODENAME=rabbit@svc\n"));
+        assert!(env.contains("ERL_ARGS:-$SERVER_ADDITIONAL_ERL_ARGS}"));
+        assert_eq!(rabbitmq_env(&env, Some("rabbit@svc")), env, "a second time");
+        assert_eq!(
+            rabbitmq_inetrc(&env, "svc.example.test"),
+            "{lookup, [file, native]}.\n{host, {127,0,0,1}, [\"svc\", \"svc.example.test\"]}.\n"
+        );
+
+        let named = rabbitmq_env("NODENAME=\"bunny@mq1\"\n", Some("rabbit@svc"));
+        assert_eq!(named.matches("NODENAME").count(), 1);
+        assert!(rabbitmq_inetrc(&named, "svc").contains("[\"mq1\", \"svc\"]"));
+    }
+
+    #[test]
+    fn the_data_of_a_rabbitmq_node_names_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-rabbitmq");
+        assert_eq!(rabbitmq_data_node(&dir.join("absent")), None);
+        for name in ["rabbit@svc", "rabbit@svc-plugins-expand", "other"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        fs::write(dir.join("rabbit@svc.pid"), "1").unwrap();
+        assert_eq!(rabbitmq_data_node(&dir).as_deref(), Some("rabbit@svc"));
+    }
 
     #[test]
     fn memcached_drop_in_caps_memory_and_keeps_loopback() {

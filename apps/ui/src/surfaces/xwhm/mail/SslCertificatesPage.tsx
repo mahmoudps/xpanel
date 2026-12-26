@@ -36,6 +36,10 @@ import {
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
+import {
+  countsText, issuedToast, reasonText, rowText, runToast,
+  type AutoSslCounts, type AutoSslRow, type AutoSslRun, type IssuedCertificate,
+} from '../../auto-ssl.ts'
 import { useSslStore } from '../../SslStore.tsx'
 import './messages.ts'
 
@@ -85,7 +89,10 @@ interface AutoSslResponse {
     readonly excludedAccounts: readonly string[]
     readonly excludedDomains: readonly string[]
   }
-  readonly scheduler: CertWorkspaceResponse['renewalScheduler']
+  readonly scheduler: CertWorkspaceResponse['renewalScheduler'] & {
+    readonly stopped: string | null
+    readonly counts: AutoSslCounts | null
+  }
   readonly queue: readonly {
     readonly username: string
     readonly domain: string
@@ -95,15 +102,11 @@ interface AutoSslResponse {
     readonly nextAttemptAt: string
     readonly lastCode: string | null
   }[]
-  readonly log: readonly {
+  readonly log: readonly (AutoSslRow & {
     readonly at: string
     readonly trigger: string
     readonly username: string
-    readonly domain: string
-    readonly result: string
-    readonly code: string | null
-    readonly message: string
-  }[]
+  })[]
 }
 
 const SOON_MS = 30 * 86_400_000
@@ -234,7 +237,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     setRunningAutoSsl(true)
     try {
       // The run is a job: its meter shows each domain it checks, then the outcome.
-      await autoSslJob.follow(apiPost<JobStarted>('/api/server/ssl/autossl/run', {}))
+      const run = await autoSslJob.follow<AutoSslRun>(apiPost<JobStarted>('/api/server/ssl/autossl/run', {}))
+      pushToast(runToast(locale, run))
       if (autoSsl) await loadAutoSsl()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -260,12 +264,9 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         ...(certificateId ? { certificateId } : {}),
       })
       setIssueOpen(false)
-      await issueJob.follow(Promise.resolve(started))
-      pushToast({
-        title: certificateId ? translate(locale, 'xwhmMail.sslCertificates.certificateRenewed') : translate(locale, 'xwhmMail.sslCertificates.certificateIssued'),
-        description: domain,
-        tone: 'ok',
-      })
+      const issued = await issueJob.follow<IssuedCertificate>(Promise.resolve(started))
+      const title = certificateId ? translate(locale, 'xwhmMail.sslCertificates.certificateRenewed') : translate(locale, 'xwhmMail.sslCertificates.certificateIssued')
+      pushToast(issuedToast(locale, title, issued))
       await loadWorkspace()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -533,6 +534,14 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
             </Button>
           ) : (
             <div className="ds-form">
+              {autoSsl.scheduler.stopped && (
+                <div role="status" className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] leading-[20px] text-text">
+                  <p>{reasonText(locale, autoSsl.scheduler.stopped)}</p>
+                  {autoSsl.scheduler.nextRunAt && (
+                    <p data-ds-ts="true">{translate(locale, 'sslStore.run.nextRun', { time: formatTimestamp(autoSsl.scheduler.nextRunAt, locale) })}</p>
+                  )}
+                </div>
+              )}
               <LiveFormNotice form={autoSslForm} />
               <div className="flex flex-wrap gap-x-8 gap-y-2">
                 <Switch
@@ -615,7 +624,12 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
 
       {autoSsl && (
         <Card>
-          <CardHeader title={translate(locale, 'xwhmMail.sslCertificates.renewalLog')} />
+          <CardHeader
+            title={translate(locale, 'xwhmMail.sslCertificates.renewalLog')}
+            subtitle={autoSsl.scheduler.counts
+              ? `${translate(locale, 'sslStore.run.lastRun')}: ${countsText(locale, autoSsl.scheduler.counts)}`
+              : undefined}
+          />
           <CardBody>
             <DataTable
               rows={autoSsl.log}
@@ -626,7 +640,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
                 { id: 'at', header: translate(locale, 'xwhmMail.common.time'), cell: r => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>, mobileRole: 'secondary' },
                 { id: 'domain', header: translate(locale, 'xwhmMail.common.domain'), cell: r => <Bdi className="font-mono">{r.domain}</Bdi>, mobileRole: 'primary' },
                 { id: 'result', header: t('common.status'), cell: r => <StatusBadge tone={r.result === 'issued' || r.result === 'renewed' ? 'ok' : r.result === 'failed' ? 'bad' : 'warn'} label={stateLabel(locale, r.result)} />, mobileRole: 'metric' },
-                { id: 'message', header: t('common.details'), cell: r => <span className="text-[13px] text-text-2">{r.message}</span> },
+                { id: 'message', header: t('common.details'), cell: r => <span className="text-[13px] text-text-2">{rowText(locale, r)}</span> },
               ]}
             />
           </CardBody>
@@ -788,7 +802,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           if (!open) setDeleteCert(null)
         }}
         title={translate(locale, 'xwhmMail.sslCertificates.removeStoredCertificate')}
-        description={translate(locale, 'xwhmMail.sslCertificates.certificateKeyDeletedBrowsersStop')}
+        description={translate(locale, 'xwhmMail.sslCertificates.certificateRemovedFilesStay')}
         targetLabel={deleteCert?.names[0] ?? deleteCert?.id ?? ''}
         destructive
         confirmLabel={t('common.delete')}

@@ -3,6 +3,8 @@
 
 use crate::backup_restore::BACKUP_DATA_DIR;
 use crate::backup_transport::{Remote, RemoteArchive};
+use crate::container_data;
+use crate::cpanel_fetch::Removed;
 use crate::crypto_util::{Sha256, base64_decode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
@@ -12,7 +14,6 @@ use crate::ports::{
     AccountRecord, AgentDbPort, DatabaseRecord, DurableJobRecord, is_account_home,
     is_valid_username, now_compact_stamp, now_iso_utc,
 };
-use crate::reconciler::HostReconciler;
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -38,8 +39,11 @@ pub const BACKUP_RUN_LEDGER_PATH: &str = "/var/lib/xpanel/backup-runs.json";
 pub const MAX_BACKUP_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 /// The most a timed local copy (the assistant's) may write in one archive.
 pub(crate) const MAX_LOCAL_COPY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// What an archive leaves free on the disk it is written to.
-const ARCHIVE_DISK_RESERVE: u64 = 1024 * 1024 * 1024;
+/// What an archive leaves free on a disk of `total` bytes, which often holds the sites, the mail
+/// and the databases too.
+fn disk_reserve(total: u64) -> u64 {
+    (total / 10).max(1024 * 1024 * 1024)
+}
 pub const MAX_UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 /// The largest GNU tar level file kept or staged.
 pub const MAX_LEVEL_BYTES: u64 = 512 * 1024 * 1024;
@@ -53,6 +57,13 @@ pub struct AccountBackupArchive {
     pub kind: String,
     /// The full archive a differential restores over.
     pub base: Option<String>,
+    /// Why the archive cannot be restored, when that is known: `archive_damaged`,
+    /// `full_missing` or `full_damaged`.
+    pub problem: Option<String>,
+    /// Files of the live home that changed while they were read, so the archive may hold a part
+    /// of them only. Known when the archive is made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
 }
 
 impl AccountBackupArchive {
@@ -61,6 +72,8 @@ impl AccountBackupArchive {
         Self {
             kind: link.kind().to_owned(),
             base: link.base().map(str::to_owned),
+            problem: None,
+            changed_files: Vec::new(),
             file,
             bytes,
         }
@@ -134,12 +147,37 @@ pub struct BackupRunLedger {
     pub schema_version: u32,
     #[serde(default)]
     pub last_scheduled_at: Option<String>,
+    /// The run in progress; one that is here when the agent starts was cut.
+    #[serde(default)]
+    pub running: Option<RunningRun>,
     #[serde(default)]
     pub runs: Vec<serde_json::Value>,
     #[serde(default)]
     pub recoveries: Vec<serde_json::Value>,
     #[serde(default)]
     pub restores: Vec<serde_json::Value>,
+}
+
+impl BackupRunLedger {
+    /// Puts the end of the running run first in the list; the oldest beyond 50 go.
+    fn record(&mut self, run: serde_json::Value) {
+        if run["trigger"] == "scheduled" {
+            self.last_scheduled_at = run["startedAt"].as_str().map(str::to_owned);
+        }
+        self.running = None;
+        self.runs.insert(0, run);
+        self.runs.truncate(50);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningRun {
+    pub id: String,
+    pub trigger: String,
+    pub actor: String,
+    pub started_at: String,
+    pub usernames: Vec<String>,
 }
 
 pub fn default_backup_root() -> PathBuf {
@@ -339,6 +377,23 @@ fn account_archives(
         }
     }
     rows.sort_by(|a, b| a.file.cmp(&b.file));
+    let fulls: std::collections::BTreeMap<String, bool> = rows
+        .iter()
+        .filter(|a| a.kind == "full")
+        .map(|a| {
+            let damaged = read_seal(&dir.join(&a.file)).is_some_and(|s| s.damaged);
+            (a.file.clone(), damaged)
+        })
+        .collect();
+    for row in &mut rows {
+        let problem = match (&row.base, fulls.get(row.base.as_ref().unwrap_or(&row.file))) {
+            (None, Some(true)) => "archive_damaged",
+            (Some(_), Some(true)) => "full_damaged",
+            (Some(_), None) => "full_missing",
+            _ => continue,
+        };
+        row.problem = Some(problem.to_owned());
+    }
     Ok(rows)
 }
 
@@ -387,24 +442,24 @@ pub(crate) fn local_unavailable() -> xpanel_core::XpanelError {
     )
 }
 
-fn no_archive_room() -> xpanel_core::XpanelError {
-    xpanel_err(
-        ErrorCode::LimitExceeded,
-        "the disk has no room for the backup archive; no archive was kept",
-    )
+pub(crate) fn no_archive_room() -> xpanel_core::XpanelError {
+    xpanel_err(ErrorCode::LimitExceeded, NO_ROOM)
 }
 
+const NO_ROOM: &str = "the backup disk has no room for the archive, since a tenth of it stays \
+    free; free some space there or keep fewer copies";
+
 /// What one archive may take on the disk that holds `path`.
-fn archive_room(path: &Path) -> Result<u64> {
+pub(crate) fn archive_room(path: &Path) -> Result<u64> {
     let fs = nix::sys::statvfs::statvfs(path).map_err(|_| {
         xpanel_err(
             ErrorCode::PreconditionFailed,
             "the free space of the backup disk could not be read",
         )
     })?;
-    (fs.blocks_available() as u64)
-        .saturating_mul(fs.fragment_size() as u64)
-        .checked_sub(ARCHIVE_DISK_RESERVE)
+    let bytes = |blocks: u64| blocks.saturating_mul(fs.fragment_size());
+    bytes(fs.blocks_available())
+        .checked_sub(disk_reserve(bytes(fs.blocks())))
         .filter(|room| *room > 0)
         .map(|room| room.min(MAX_BACKUP_BYTES))
         .ok_or_else(no_archive_room)
@@ -448,28 +503,47 @@ fn filled(file: &Path, room: u64) -> bool {
     size.saturating_add(1024 * 1024) >= room
 }
 
-/// Writes what `reader` prints, run as `user`, to the new private `file`.
-async fn write_archive(
+/// Writes what `reader` prints, run as `account` or else as root, to the new private `file`. With
+/// `sum` it answers the file's sha256, taken while the file is written.
+pub(crate) async fn write_archive(
     executor: &LinuxHostExecutor,
     content: &ArchiveContent,
     reader: &[String],
-    user: Option<&str>,
+    account: Option<&AccountRecord>,
     codes: &[i32],
     file: &Path,
-) -> Result<()> {
+    sum: bool,
+) -> Result<(Option<String>, String)> {
     new_private_file(file)?;
     let (reader, room) = bound_archive(executor, content, reader.to_vec(), file)?;
-    let writer = vec![
-        "/usr/bin/dd".to_owned(),
-        format!("of={}", file.display()),
-        "bs=64K".to_owned(),
-        "status=none".to_owned(),
-    ];
+    let (reader, user) = match account {
+        Some(account) => container_data::as_account(account, reader, executor.timeout)?,
+        None => (reader, None),
+    };
+    let writer = if sum {
+        vec!["/usr/bin/tee".to_owned(), file.display().to_string()]
+    } else {
+        vec![
+            "/usr/bin/dd".to_owned(),
+            format!("of={}", file.display()),
+            "bs=64K".to_owned(),
+            "status=none".to_owned(),
+        ]
+    };
     let (writer, _) = bound_archive(executor, content, writer, file)?;
-    let run =
-        executor.run_pipeline_accepting(&reader, user, codes, &writer, None, executor.timeout);
+    let summer = sum.then(|| lowest_priority(vec![SHA256SUM.to_owned()]));
+    let run = executor.pipeline(
+        &reader,
+        user,
+        codes,
+        &writer,
+        None,
+        summer.as_deref(),
+        executor.timeout,
+    );
     job_progress::watch_size(file, None, run)
         .await
+        .and_then(|(printed, said)| Ok((sum.then(|| printed_sha256(&printed)).transpose()?, said)))
         .map_err(|e| {
             if content.local.is_none() && filled(file, room) {
                 no_archive_room()
@@ -591,6 +665,129 @@ pub(crate) fn new_private_file(path: &Path) -> Result<File> {
         })
 }
 
+const SHA256SUM: &str = "/usr/bin/sha256sum";
+
+/// The sum `sha256sum` printed.
+fn printed_sha256(printed: &str) -> Result<String> {
+    printed
+        .get(..64)
+        .filter(|sum| sum.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the sha256 of the archive could not be read",
+            )
+        })
+}
+
+/// The sha256 of the archive at `path`, read at the lowest priority.
+pub(crate) async fn sha256_of(executor: &LinuxHostExecutor, path: &Path) -> Result<String> {
+    let argv = [SHA256SUM, "--", &path.to_string_lossy()].map(str::to_owned);
+    let read = executor
+        .for_account_data()
+        .run_command(&lowest_priority(argv.to_vec()))
+        .await?;
+    printed_sha256(if read.ok { &read.stdout } else { "" })
+}
+
+/// What a full archive was when it was made, kept beside it. Differentials are made against a
+/// full only while it is still that file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FullSeal {
+    sha256: String,
+    bytes: u64,
+    /// The inode change time in nanoseconds. Every write moves it, so a full is read again only
+    /// after something touched it.
+    changed_at: i64,
+    damaged: bool,
+}
+
+/// The full `base` of `folder` while it is still whole. One nothing vouches for, such as a full
+/// made before fulls were sealed, is no base: the run makes a new full.
+async fn whole_base<'a>(
+    executor: &LinuxHostExecutor,
+    folder: &Path,
+    base: Option<&'a str>,
+) -> Option<&'a str> {
+    let base = base?;
+    (full_is_whole(executor, &folder.join(base)).await == Some(true)).then_some(base)
+}
+
+fn seal_path(full: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.seal", full.display()))
+}
+
+fn read_seal(full: &Path) -> Option<FullSeal> {
+    read_json_if_exists(&seal_path(full)).ok().flatten()
+}
+
+fn seal_full(full: &Path, sha256: String, damaged: bool) -> Result<()> {
+    let meta = open_nofollow_readonly(full)?.metadata().map_err(|_| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the full archive could not be read",
+        )
+    })?;
+    let seal = FullSeal {
+        sha256,
+        bytes: meta.len(),
+        changed_at: changed_at(&meta),
+        damaged,
+    };
+    atomic_write_json(&seal_path(full), &seal, 0o600)
+}
+
+fn changed_at(meta: &fs::Metadata) -> i64 {
+    meta.ctime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(meta.ctime_nsec())
+}
+
+/// Whether the full is still the archive that was made, or `None` when nothing says so: it was
+/// made before fulls were sealed, or it cannot be checked now. Its size and change time answer;
+/// after a change its contents are read again, and the answer is kept.
+async fn full_is_whole(executor: &LinuxHostExecutor, full: &Path) -> Option<bool> {
+    let seal = read_seal(full)?;
+    let meta = fs::symlink_metadata(full).ok()?;
+    if meta.len() == seal.bytes && changed_at(&meta) == seal.changed_at {
+        return Some(!seal.damaged);
+    }
+    let argv = [SHA256SUM, "--", &full.to_string_lossy()].map(str::to_owned);
+    let read = executor
+        .for_account_data()
+        .run_command(&lowest_priority(argv.to_vec()))
+        .await
+        .ok()?;
+    let whole = match read.code {
+        0 => read.stdout.starts_with(&seal.sha256),
+        // The disk could not give the file back.
+        1 => false,
+        // Stopped before it had read the file, which says nothing about it.
+        _ => return None,
+    };
+    seal_full(full, seal.sha256, !whole).ok()?;
+    Some(whole)
+}
+
+/// Whether tar reads the archive `path`, named `file`, to its end.
+async fn reads_to_its_end(executor: &LinuxHostExecutor, path: &Path, file: &str) -> Result<bool> {
+    let argv = [
+        "/usr/bin/tar",
+        "--list",
+        "--index-file=/dev/null",
+        tar_compression_flag(file),
+        &format!("--file={}", path.display()),
+    ]
+    .map(str::to_owned);
+    let read = executor
+        .for_account_data()
+        .run_command(&lowest_priority(argv.to_vec()))
+        .await?;
+    Ok(read.ok)
+}
+
 /// Where the level of a full archive is kept: beside it, under a name no archive listing shows.
 pub fn level_path(root: &Path, username: &str, full: &str) -> PathBuf {
     root.join(username).join(format!("{full}.level"))
@@ -598,19 +795,20 @@ pub fn level_path(root: &Path, username: &str, full: &str) -> PathBuf {
 
 /// The full a scheduled incremental run's differential follows, or `None` when the run makes a
 /// new full: when no full with a kept level has the run's extension, on `full_weekday` (once
-/// that UTC day), and when the newest full is a week old.
+/// that UTC day), and when the newest full is a week old. A full dated after `now` was made while
+/// the clock ran ahead and is followed by none.
 pub fn incremental_base<'a>(
     fulls: &'a [String],
     ext: &str,
     full_weekday: u8,
     now: OffsetDateTime,
 ) -> Option<&'a str> {
-    let newest = fulls
+    let (newest, at) = fulls
         .iter()
         .filter(|f| f.ends_with(&format!("-full.{ext}")))
+        .filter_map(|f| Some((f, archive_made_at(f)?)))
+        .filter(|(_, at)| *at < now)
         .max()?;
-    let at = crate::backup_restore::archive_created_at(newest)
-        .and_then(|t| OffsetDateTime::parse(&t, &Rfc3339).ok())?;
     let full_day = now.weekday().number_days_from_sunday() == full_weekday;
     if now - at >= time::Duration::days(7) || (full_day && at.date() != now.date()) {
         return None;
@@ -618,17 +816,11 @@ pub fn incremental_base<'a>(
     Some(newest)
 }
 
-/// The parts of rootless Podman storage a backup leaves out: layers, container state and caches.
-const PODMAN_REBUILT_STORAGE: &[&str] = &[
-    "overlay",
-    "overlay-containers",
-    "overlay-images",
-    "overlay-layers",
-    "libpod",
-    "db.sql",
-    "cache",
-    "tmp",
-];
+/// When the archive was made, by its name.
+pub(crate) fn archive_made_at(file: &str) -> Option<OffsetDateTime> {
+    let at = crate::backup_restore::archive_created_at(file)?;
+    OffsetDateTime::parse(&at, &Rfc3339).ok()
+}
 
 /// How an archive is built. The account reads its home; root writes every file, below the backup
 /// root, so an archive takes nothing of the account's quota. Each command runs at the lowest CPU
@@ -642,6 +834,14 @@ pub struct ArchiveSteps {
     pub compress: Option<Vec<String>>,
 }
 
+pub(crate) fn lowest_priority(argv: Vec<String>) -> Vec<String> {
+    ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(argv)
+        .collect()
+}
+
 /// With a level file the home is one listed-incremental archive (GNU tar allows only one
 /// directory then), the dumps are appended to it in `plain`, and it is compressed last.
 pub fn archive_steps(
@@ -652,13 +852,6 @@ pub fn archive_steps(
     compression: Compression,
     level: Option<&str>,
 ) -> ArchiveSteps {
-    let low = |argv: Vec<String>| -> Vec<String> {
-        ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"]
-            .into_iter()
-            .map(str::to_string)
-            .chain(argv)
-            .collect()
-    };
     let mut create = vec!["/usr/bin/tar".to_string(), "--create".to_string()];
     match level {
         Some(level) => create.push(format!("--listed-incremental={level}")),
@@ -674,14 +867,8 @@ pub fn archive_steps(
         "--exclude=./{}",
         xpanel_os::web::ACCOUNT_PROBE_FOLDER
     ));
-    // Rootless Podman keeps image layers and container state under the account's own home; its
-    // overlay work folders are unreadable even to the account, and every part is rebuilt from the
-    // image. Named volumes hold the account's data and stay in the archive.
-    for part in PODMAN_REBUILT_STORAGE {
-        create.push(format!(
-            "--exclude=./.local/share/containers/storage/{part}"
-        ));
-    }
+    // Named volumes hold the account's data and stay in the archive.
+    create.extend(container_data::rebuilt(".").map(|part| format!("--exclude={part}")));
     if exclude_mail {
         create.push("--exclude=./mail".to_string());
         create.push("--exclude=./etc".to_string());
@@ -697,7 +884,7 @@ pub fn archive_steps(
             data(&mut create, stage);
         }
         return ArchiveSteps {
-            create: low(create),
+            create: lowest_priority(create),
             append: None,
             compress: None,
         };
@@ -709,7 +896,7 @@ pub fn archive_steps(
             format!("--file={plain}"),
         ];
         data(&mut append, stage);
-        low(append)
+        lowest_priority(append)
     });
     let compress = match compression {
         Compression::Zstd => Some(vec!["/usr/bin/zstd", "--quiet", "--stdout", "--", plain]),
@@ -717,9 +904,10 @@ pub fn archive_steps(
         Compression::Uncompressed => None,
     };
     ArchiveSteps {
-        create: low(create),
+        create: lowest_priority(create),
         append,
-        compress: compress.map(|argv| low(argv.into_iter().map(str::to_string).collect())),
+        compress: compress
+            .map(|argv| lowest_priority(argv.into_iter().map(str::to_string).collect())),
     }
 }
 
@@ -826,8 +1014,7 @@ pub async fn create_account_backup(
     let file = format!("xpanel-backup-{}-{stamp}{tail}.{ext}", acc.username);
     let dest_dir = root.join(&acc.username);
     let destination = dest_dir.join(&file);
-    // Named as the leftover sweep of the backup root knows them.
-    let part = || dest_dir.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
+    let part = || dest_dir.join(format!("{PART_PREFIX}{}", uuid::Uuid::new_v4()));
     let (plain, packed) = (part(), part());
 
     executor
@@ -865,7 +1052,8 @@ pub async fn create_account_backup(
         content.level.as_deref(),
     );
 
-    let create_res: Result<u64> = async {
+    let sealed = content.link == ArchiveLink::Full;
+    let create_res: Result<(u64, Vec<String>)> = async {
         let stopped = "stopped as asked before the archive was stored; no archive was kept";
         stop_point(stopped)?;
         job_progress::phase("archive");
@@ -874,8 +1062,16 @@ pub async fn create_account_backup(
             .run_command_as(&open_to_owner_argv(&acc.home), Some(&acc.username))
             .await?;
         // GNU tar ends with 1 when a file of a live home changed while it was read.
-        let user = Some(acc.username.as_str());
-        write_archive(executor, content, &steps.create, user, &[0, 1], &plain).await?;
+        let (_, said) = write_archive(
+            executor,
+            content,
+            &steps.create,
+            Some(account),
+            &[0, 1],
+            &plain,
+            false,
+        )
+        .await?;
         if let Some(append) = &steps.append {
             stop_point(stopped)?;
             let (argv, room) = bound_archive(executor, content, append.clone(), &plain)?;
@@ -887,13 +1083,22 @@ pub async fn create_account_backup(
                 return Err(crate::executor::command_failed(&made));
             }
         }
-        let made = match &steps.compress {
+        let (made, sum) = match &steps.compress {
             Some(compress) => {
                 stop_point(stopped)?;
-                write_archive(executor, content, compress, None, &[0], &packed).await?;
-                &packed
+                let (sum, _) =
+                    write_archive(executor, content, compress, None, &[0], &packed, sealed).await?;
+                (&packed, sum)
             }
-            None => &plain,
+            // The dumps were added in place, so only the finished file has a sum.
+            None if sealed => {
+                let argv = [SHA256SUM, "--", &plain.to_string_lossy()].map(str::to_owned);
+                let read = executor
+                    .run_command(&lowest_priority(argv.to_vec()))
+                    .await?;
+                (&plain, Some(printed_sha256(&read.stdout)?))
+            }
+            None => (&plain, None),
         };
         let bytes = fs::symlink_metadata(made).map_or(0, |m| m.len());
         if bytes == 0 || bytes > MAX_BACKUP_BYTES {
@@ -910,7 +1115,11 @@ pub async fn create_account_backup(
         stop_point(stopped)?;
         job_progress::phase("store");
         publish_archive(made, &destination)?;
-        Ok(bytes)
+        if let Some(sum) = sum {
+            // A full without its seal is still whole; the next run makes a new full.
+            let _ = seal_full(&destination, sum, false);
+        }
+        Ok((bytes, changed_files(&said)))
     }
     .await;
 
@@ -920,8 +1129,33 @@ pub async fn create_account_backup(
     if let Some(stage) = &dumps {
         crate::backup_restore::remove_stage(executor, stage).await;
     }
-    let bytes = create_res?;
-    Ok(AccountBackupArchive::new(&acc.username, file, bytes))
+    let (bytes, changed_files) = create_res?;
+    Ok(AccountBackupArchive {
+        changed_files,
+        ..AccountBackupArchive::new(&acc.username, file, bytes)
+    })
+}
+
+/// How many files that changed an archive names.
+const MAX_CHANGED_FILES: usize = 100;
+
+/// The files GNU tar says it read while they changed, shrank or went away, under the home.
+fn changed_files(said: &str) -> Vec<String> {
+    const CHANGES: [&str; 3] = [
+        ": file changed as we read it",
+        ": File removed before we read it",
+        ": File shrank by ",
+    ];
+    said.lines()
+        .filter_map(|line| {
+            let named = line.split_once(": ")?.1;
+            let end = CHANGES.iter().find_map(|change| named.rfind(change))?;
+            let name = crate::cpanel_import::tar_unquote(&named[..end]);
+            let name = name.to_string_lossy();
+            Some(name.strip_prefix("./").unwrap_or(&name).to_owned())
+        })
+        .take(MAX_CHANGED_FILES)
+        .collect()
 }
 
 /// Root reads an archive of the store for the account's tar, which could not open it itself.
@@ -933,8 +1167,55 @@ pub(crate) fn archive_reader(archive: &Path) -> Vec<String> {
     ]
 }
 
+/// `tar` reading an archive from stdin over the home, without mail and its settings; run as the
+/// account. With `containers` it leaves those folders of container data to [`container_extract_argv`].
+pub(crate) fn home_extract_argv(home: &str, flag: &str, containers: &[&str]) -> Vec<String> {
+    let mut argv = vec![
+        "/usr/bin/tar".to_string(),
+        "--extract".to_string(),
+        flag.to_string(),
+        "--file=-".to_string(),
+        format!("--directory={home}"),
+        "--no-overwrite-dir".to_string(),
+        "--no-same-owner".to_string(),
+        "--preserve-permissions".to_string(),
+        "--anchored".to_string(),
+        "--exclude=./.xpanel-backup-data".to_string(),
+        "--exclude=.xpanel-backup-data".to_string(),
+        // A home restore never touches mail or its settings.
+        "--exclude=./mail".to_string(),
+        "--exclude=./etc".to_string(),
+        "--exclude=mail".to_string(),
+        "--exclude=etc".to_string(),
+    ];
+    argv.extend(containers.iter().map(|f| format!("--exclude=./{f}")));
+    argv.push("--".to_string());
+    argv
+}
+
+/// `tar` reading an archive from stdin, for its folders of container data alone: in the account's
+/// user namespace each file takes back the sub-id it belonged to.
+fn container_extract_argv(home: &str, flag: &str, containers: &[&str]) -> Vec<String> {
+    let mut argv = [
+        "/usr/bin/tar",
+        "--extract",
+        flag,
+        "--file=-",
+        &format!("--directory={home}"),
+        "--same-owner",
+        "--numeric-owner",
+        "--preserve-permissions",
+        "--",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    argv.extend(containers.iter().map(|f| format!("./{f}")));
+    argv
+}
+
 /// Extracts an account archive over the home as the account, leaving mail and its settings.
-/// Only `backup_restore::restore_home` calls it, after the owner's reviewed confirmation.
+/// Only `backup_restore::restore_home` calls it, after the owner's reviewed confirmation and with
+/// the account's containers stopped.
 pub async fn restore_account_backup(
     executor: &LinuxHostExecutor,
     root: &Path,
@@ -985,34 +1266,24 @@ pub async fn restore_account_backup(
     }
     assert_safe_archive_members(&listed.stdout)?;
 
-    let extract_argv = vec![
-        "/usr/bin/tar".to_string(),
-        "--extract".to_string(),
-        flag.to_string(),
-        "--file=-".to_string(),
-        format!("--directory={}", acc.home),
-        "--no-overwrite-dir".to_string(),
-        "--no-same-owner".to_string(),
-        "--anchored".to_string(),
-        "--exclude=./.xpanel-backup-data".to_string(),
-        "--exclude=.xpanel-backup-data".to_string(),
-        // A home restore never touches mail or its settings.
-        "--exclude=./mail".to_string(),
-        "--exclude=./etc".to_string(),
-        "--exclude=mail".to_string(),
-        "--exclude=etc".to_string(),
-        "--".to_string(),
-    ];
-
-    executor
-        .run_pipeline(
-            &archive_reader(&source),
-            None,
-            &extract_argv,
-            Some(&acc.username),
-            executor.timeout,
-        )
-        .await?;
+    let mut containers = container_data::FOLDERS.to_vec();
+    containers.retain(|f| listed.stdout.lines().any(|m| m == format!("./{f}/")));
+    if !containers.is_empty()
+        && !container_data::keeps_owners(executor, account, &source, flag).await?
+    {
+        containers.clear();
+    }
+    let mut runs = vec![home_extract_argv(&acc.home, flag, &containers)];
+    if !containers.is_empty() {
+        runs.push(container_extract_argv(&acc.home, flag, &containers));
+    }
+    for run in runs {
+        let (argv, user) = container_data::as_account(account, run, executor.timeout)?;
+        let reader = archive_reader(&source);
+        executor
+            .run_pipeline(&reader, None, &argv, user, executor.timeout)
+            .await?;
+    }
     crate::selinux::relabel_home(executor, &acc.username, &acc.home).await;
     Ok(serde_json::json!({ "file": file }))
 }
@@ -1061,58 +1332,6 @@ pub fn list_panel_backups(root: &Path) -> Result<Vec<PanelBackupRow>> {
     }
     rows.sort_by(|a, b| b.file.cmp(&a.file));
     Ok(rows)
-}
-
-pub async fn create_panel_backup(
-    executor: &LinuxHostExecutor,
-    root: &Path,
-    state_dir: &Path,
-) -> Result<AccountBackupArchive> {
-    let dir = root.join(PANEL_BACKUP_SUBDIR);
-    fs::create_dir_all(&dir).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("failed creating control snapshot dir: {e}"),
-        )
-    })?;
-    let stamp = now_compact_stamp();
-    let file = format!("xpanel-control-{stamp}.tar.gz");
-    let target = dir.join(&file);
-    let target_str = target.to_string_lossy().into_owned();
-    let state_str = state_dir.to_string_lossy().into_owned();
-    let res = executor
-        .run_command(&[
-            "/usr/bin/tar".to_string(),
-            "--create".to_string(),
-            "--gzip".to_string(),
-            format!("--file={target_str}"),
-            format!("--directory={state_str}"),
-            "--exclude=./.lock".to_string(),
-            // Generations are this host's own history, listed in its control database. Old ones
-            // are removed at any time, which would fail the archive.
-            "--exclude=./generations".to_string(),
-            "--".to_string(),
-            ".".to_string(),
-        ])
-        .await?;
-    if !res.ok {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("control snapshot tar failed: {}", res.stderr.trim()),
-        ));
-    }
-    let meta = fs::symlink_metadata(&target).map_err(|_| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            "created control snapshot missing",
-        )
-    })?;
-    Ok(AccountBackupArchive {
-        file,
-        bytes: meta.len(),
-        kind: ArchiveLink::Standalone.kind().to_owned(),
-        base: None,
-    })
 }
 
 pub fn handle_panel_backup_upload(
@@ -1214,136 +1433,6 @@ pub fn handle_panel_backup_upload(
     Ok(serde_json::json!({ "file": file }))
 }
 
-pub async fn restore_panel_snapshot(
-    executor: &LinuxHostExecutor,
-    store: &FileDesiredStateStore,
-    reconciler: &HostReconciler,
-    root: &Path,
-    file: &str,
-    overwrite: bool,
-    actor: &str,
-) -> Result<serde_json::Value> {
-    if !is_valid_control_snapshot_name(file) {
-        return Err(xpanel_err_detail(
-            ErrorCode::Validation,
-            "invalid snapshot name",
-            &[("stateChanged", serde_json::json!(false))],
-        ));
-    }
-    let dir = root.join(PANEL_BACKUP_SUBDIR);
-    let archive_path = dir.join(file);
-    if !archive_path.is_file() {
-        return Err(xpanel_err_detail(
-            ErrorCode::NotFound,
-            "the snapshot is not on this server",
-            &[("stateChanged", serde_json::json!(false))],
-        ));
-    }
-    let stage = dir.join(format!(".restore-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&stage).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("failed creating restore stage dir: {e}"),
-        )
-    })?;
-
-    let extract_res = executor
-        .run_command(&[
-            "/usr/bin/tar".to_string(),
-            "--extract".to_string(),
-            tar_compression_flag(file).to_string(),
-            format!("--file={}", archive_path.display()),
-            format!("--directory={}", stage.display()),
-            "--exclude=./control.db".to_string(),
-            "--exclude=control.db".to_string(),
-        ])
-        .await;
-    let extracted_ok = extract_res.map(|r| r.ok).unwrap_or(false);
-    if !extracted_ok {
-        let _ = fs::remove_dir_all(&stage);
-        return Err(xpanel_err_detail(
-            ErrorCode::PreconditionFailed,
-            "the snapshot could not be extracted",
-            &[("stateChanged", serde_json::json!(false))],
-        ));
-    }
-
-    let never_restored: BTreeSet<&str> = [
-        ".lock",
-        "authority.json",
-        "control.db",
-        "generations",
-        xpanel_state::paths::REMOVED_ACCOUNTS_FILE,
-    ]
-    .into();
-    let mut files_to_restore = Vec::new();
-    let mut skipped = 0usize;
-    let mut skipped_items = Vec::new();
-    let mut total = 0usize;
-
-    fn walk_dir(
-        base: &Path,
-        cur: &Path,
-        never: &BTreeSet<&str>,
-        out: &mut Vec<PathBuf>,
-    ) -> std::io::Result<()> {
-        for entry in fs::read_dir(cur)? {
-            let entry = entry?;
-            let path = entry.path();
-            let rel = path.strip_prefix(base).unwrap_or(&path);
-            if let Some(first) = rel.components().next() {
-                let first_str = first.as_os_str().to_string_lossy();
-                if never.contains(first_str.as_ref()) {
-                    continue;
-                }
-            }
-            let meta = fs::symlink_metadata(&path)?;
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                walk_dir(base, &path, never, out)?;
-            } else if meta.is_file() && !meta.file_type().is_symlink() {
-                out.push(rel.to_path_buf());
-            }
-        }
-        Ok(())
-    }
-
-    let mut rels = Vec::new();
-    let _ = walk_dir(&stage, &stage, &never_restored, &mut rels);
-    for rel in rels {
-        total += 1;
-        let dest = store.root_dir().join(&rel);
-        if !overwrite && dest.exists() {
-            skipped += 1;
-            if skipped_items.len() < 200 {
-                skipped_items.push(rel.to_string_lossy().into_owned());
-            }
-            continue;
-        }
-        if let Ok(bytes) = fs::read(stage.join(&rel)) {
-            files_to_restore.push((rel, bytes, 0o640));
-        }
-    }
-    let restored = files_to_restore.len();
-    let restore_res = store.restore_state_files(&files_to_restore);
-    let _ = fs::remove_dir_all(&stage);
-    restore_res?;
-
-    let reconcile_status = reconciler
-        .reconcile_async(false, actor, Default::default())
-        .await
-        .map(|o| o.status)
-        .unwrap_or_else(|_| "failed".to_string());
-
-    Ok(serde_json::json!({
-        "restored": restored,
-        "skipped": skipped,
-        "skippedItems": skipped_items,
-        "total": total,
-        "overwrite": overwrite,
-        "reconcile": reconcile_status,
-    }))
-}
-
 pub struct BackupRunController {
     store: Arc<FileDesiredStateStore>,
     db: Arc<dyn AgentDbPort>,
@@ -1364,6 +1453,26 @@ struct LocalRun<'a> {
     deadline: Instant,
 }
 
+/// How many accounts whose archive failed a run names in the list of runs.
+const LISTED_FAILURES: usize = 20;
+
+/// A run as the list of runs shows it.
+fn run_in_short(mut run: serde_json::Value) -> serde_json::Value {
+    let rows = match run["accounts"].take() {
+        serde_json::Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
+    run["accountCount"] = rows.len().into();
+    let mut failed: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row["outcome"] != "created")
+        .collect();
+    run["failedCount"] = failed.len().into();
+    failed.truncate(LISTED_FAILURES);
+    run["accounts"] = failed.into();
+    run
+}
+
 fn archive_limit(previous: &[AccountBackupArchive]) -> Result<u64> {
     let largest = previous
         .iter()
@@ -1380,7 +1489,7 @@ fn has_headroom(available: u64, total: u64, needed: u64) -> bool {
         && available <= total
         && available
             .checked_sub(needed)
-            .is_some_and(|left| left >= (total / 10).max(1024 * 1024 * 1024))
+            .is_some_and(|left| left >= disk_reserve(total))
 }
 
 fn check_headroom(path: &Path, needed: u64) -> Result<()> {
@@ -1474,21 +1583,10 @@ impl BackupRunController {
         self
     }
 
-    /// What the backups page reads. A run in progress is a job; this never waits for it.
-    pub async fn view(&self) -> Result<serde_json::Value> {
-        let mut archives = Vec::new();
-        for acc in self.store.live().list_account_records()? {
-            for a in list_account_backups(&self.backup_root, &acc).unwrap_or_default() {
-                archives.push(serde_json::json!({
-                    "accountId": acc.account.id,
-                    "username": acc.account.username,
-                    "file": a.file,
-                    "bytes": a.bytes,
-                    "kind": a.kind,
-                    "base": a.base,
-                }));
-            }
-        }
+    /// The recorded runs in short: the counts and the first accounts whose archive was not made
+    /// and sent; [`Self::run_record`] has one whole. A run in progress is a job; this never waits
+    /// for it.
+    pub fn view(&self) -> Result<serde_json::Value> {
         let ledger: BackupRunLedger = read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
         let rev = sha256_hex(
             serde_json::to_string(&ledger)
@@ -1502,12 +1600,40 @@ impl BackupRunController {
             "lastScheduledAt": ledger.last_scheduled_at,
             "scheduler": { "state": "running", "tickSeconds": SCHEDULER_TICK.as_secs() },
             "storage": null,
-            "runs": ledger.runs,
+            "runs": ledger.runs.into_iter().map(run_in_short).collect::<Vec<_>>(),
             "recoveries": ledger.recoveries,
             "restores": ledger.restores,
-            "archives": archives,
             "nativeQualified": true,
         }))
+    }
+
+    /// One recorded run with every account.
+    pub fn run_record(&self, id: &str) -> Result<serde_json::Value> {
+        let ledger: BackupRunLedger = read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
+        ledger
+            .runs
+            .into_iter()
+            .find(|run| run["id"] == id)
+            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "backup run not found"))
+    }
+
+    /// The archives of every account on this server.
+    pub fn archives(&self) -> Result<Vec<serde_json::Value>> {
+        let mut archives = Vec::new();
+        for acc in self.store.live().list_account_records()? {
+            for a in list_account_backups(&self.backup_root, &acc).unwrap_or_default() {
+                archives.push(serde_json::json!({
+                    "accountId": acc.account.id,
+                    "username": acc.account.username,
+                    "file": a.file,
+                    "bytes": a.bytes,
+                    "kind": a.kind,
+                    "base": a.base,
+                    "problem": a.problem,
+                }));
+            }
+        }
+        Ok(archives)
     }
 
     /// One extra local account copy. Never opens a destination, applies retention,
@@ -1649,6 +1775,76 @@ impl BackupRunController {
             .await
     }
 
+    /// Saves a change of the run records; nothing is written before the panel's folder exists.
+    fn change_ledger(&self, change: impl FnOnce(&mut BackupRunLedger)) -> Result<()> {
+        let mut ledger: BackupRunLedger =
+            read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
+        change(&mut ledger);
+        if self.ledger_path.parent().is_some_and(Path::exists) {
+            atomic_write_json(&self.ledger_path, &ledger, 0o600)?;
+        }
+        Ok(())
+    }
+
+    /// Records the run a stopped agent cut, with the archives it had made, and removes the archives
+    /// it was writing. Called at start, before any run.
+    pub fn settle_cut_run(&self) -> Result<()> {
+        let folders = fs::read_dir(&self.backup_root).into_iter().flatten();
+        for folder in folders.flatten().filter(|f| {
+            f.file_type().is_ok_and(|t| t.is_dir())
+                && is_valid_username(&f.file_name().to_string_lossy())
+        }) {
+            for file in fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+                if file.file_name().to_string_lossy().starts_with(PART_PREFIX)
+                    && let Err(e) = fs::remove_file(file.path())
+                {
+                    tracing::warn!(error = %e, "a cut archive was not removed");
+                }
+            }
+        }
+        let ledger: BackupRunLedger = read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
+        let Some(cut) = ledger.running else {
+            return Ok(());
+        };
+        let started = OffsetDateTime::parse(&cut.started_at, &Rfc3339).ok();
+        let made = |username: &str| {
+            let dir = fs::read_dir(self.backup_root.join(username)).ok()?;
+            dir.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|file| is_valid_account_backup_name(username, file))
+                // The name keeps whole seconds.
+                .filter(|file| {
+                    archive_made_at(file).map(|at| at + time::Duration::SECOND) > started
+                })
+                .max()
+        };
+        let accounts: Vec<_> = cut
+            .usernames
+            .iter()
+            .map(|username| {
+                let archive = made(username);
+                let outcome = if archive.is_some() {
+                    "created"
+                } else {
+                    "interrupted"
+                };
+                serde_json::json!({ "username": username, "archive": archive, "outcome": outcome })
+            })
+            .collect();
+        let entry = serde_json::json!({
+            "id": cut.id,
+            "trigger": cut.trigger,
+            "state": "interrupted",
+            "actor": cut.actor,
+            "startedAt": cut.started_at,
+            "finishedAt": now_iso_utc(),
+            "accounts": accounts,
+            "control": null,
+            "retention": [],
+        });
+        self.change_ledger(|ledger| ledger.record(entry))
+    }
+
     async fn wait_for_lock(&self) -> OwnedMutexGuard<()> {
         match self.lock.clone().try_lock_owned() {
             Ok(lease) => lease,
@@ -1668,7 +1864,8 @@ impl BackupRunController {
             return Ok(None);
         };
         let ledger: BackupRunLedger = read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
-        if !schedule_due(&schedule, ledger.last_scheduled_at.as_deref(), now) {
+        let again = schedule.enabled && cut_run_is_due(&ledger.runs);
+        if !again && !schedule_due(&schedule, ledger.last_scheduled_at.as_deref(), now) {
             return Ok(None);
         }
         let snapshot = self.store.live().read_snapshot()?;
@@ -1717,12 +1914,26 @@ impl BackupRunController {
     ) -> Result<serde_json::Value> {
         let run_id = uuid::Uuid::new_v4().to_string();
         let started_at = now_iso_utc();
+        self.change_ledger(|ledger| {
+            ledger.running = Some(RunningRun {
+                id: run_id.clone(),
+                trigger: options.trigger.to_owned(),
+                actor: actor.to_owned(),
+                started_at: started_at.clone(),
+                usernames: accounts
+                    .iter()
+                    .map(|a| a.account.username.clone())
+                    .collect(),
+            });
+        })?;
         let mut rows = Vec::new();
         let mut failed = 0usize;
         // Destinations that missed an archive of this run.
         let mut unsent = BTreeSet::<String>::new();
         let mut cancelled = false;
+        let (mut short, mut no_room) = (false, false);
         let count = accounts.len() as u64;
+        let held = self.held_archives(options).await;
         for (index, acc) in accounts.iter().enumerate() {
             if cancelled || job_progress::cancel_requested() {
                 cancelled = true;
@@ -1755,64 +1966,31 @@ impl BackupRunController {
             } else {
                 None
             };
-            let dbs: &[DatabaseRecord] = if options.include_databases {
-                &snapshot.databases
-            } else {
-                &[]
-            };
-            let mut content = ArchiveContent {
-                compression: options.compression,
-                local: budget,
-                zones: if options.include_dns {
-                    account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id)
-                } else {
-                    Vec::new()
-                },
-                ..Default::default()
-            };
-            let created = match self.chain_link(acc, options).await {
-                Ok(staged) => {
-                    if let Some((link, level)) = &staged {
-                        content.link = link.clone();
-                        content.level = Some(level.to_string_lossy().into_owned());
-                    }
-                    let created = create_account_backup(
-                        &self.executor,
-                        &self.backup_root,
-                        acc,
-                        !options.include_mail,
-                        dbs,
-                        &content,
-                    )
-                    .await;
-                    if let Some((link, level)) = staged {
-                        if let (ArchiveLink::Full, Ok(made)) = (&link, &created) {
-                            // A full whose level is not kept is still whole; the next run makes
-                            // a new full instead of a differential.
-                            let _ = keep_level(
-                                &level,
-                                &level_path(&self.backup_root, &acc.account.username, &made.file),
-                            );
-                        }
-                        let _ = self
-                            .executor
-                            .run_action(&HostAction::RemovePath {
-                                path: level.to_string_lossy().into_owned(),
-                            })
-                            .await;
-                    }
-                    created
+            let mut created = self.archive(acc, snapshot, options, budget).await;
+            // What the saved rules no longer keep makes room, once a run: runs whose uploads
+            // failed leave it behind, and so does a schedule saved with fewer copies.
+            if let (Err(e), Some(keep), false) = (&created, options.retention, short)
+                && e.message == NO_ROOM
+            {
+                short = true;
+                let mut removed = 0;
+                for acc in accounts {
+                    removed += self.prune(acc, keep).await;
                 }
-                Err(e) => Err(e),
-            };
+                if removed > 0 {
+                    created = self.archive(acc, snapshot, options, budget).await;
+                }
+            }
+            no_room |= matches!(&created, Err(e) if e.message == NO_ROOM);
             let succeeded = match created {
                 Ok(created) => {
                     let local = self
                         .backup_root
                         .join(&acc.account.username)
                         .join(&created.file);
-                    let (uploads, upload_failed) =
-                        self.send(options, &acc.account.username, &local).await;
+                    let (uploads, upload_failed) = self
+                        .send(options, &acc.account.username, &local, &held)
+                        .await;
                     failed += usize::from(upload_failed);
                     for (dest, row) in options.destinations.iter().zip(&uploads) {
                         if row["outcome"] != "sent" {
@@ -1825,6 +2003,7 @@ impl BackupRunController {
                         "kind": created.kind,
                         "base": created.base,
                         "bytes": created.bytes,
+                        "changedFiles": created.changed_files,
                         "outcome": if upload_failed { "upload_failed" } else { "created" },
                         "uploads": uploads,
                     }));
@@ -1859,36 +2038,49 @@ impl BackupRunController {
         }
         job_progress::units(count, Some(count), "accounts");
         job_progress::item(None);
+        if !cancelled {
+            job_progress::end_step(failed > 0);
+        }
         let control = if options.include_control && !cancelled {
             job_progress::phase("control");
-            Some(
-                match create_panel_backup(&self.executor, &self.backup_root, self.store.root_dir())
-                    .await
-                {
-                    Ok(a) => {
-                        let local = self.backup_root.join(PANEL_BACKUP_SUBDIR).join(&a.file);
-                        let (uploads, upload_failed) =
-                            self.send(options, PANEL_BACKUP_SUBDIR, &local).await;
-                        failed += usize::from(upload_failed);
-                        for (dest, row) in options.destinations.iter().zip(&uploads) {
-                            if row["outcome"] != "sent" {
-                                unsent.insert(dest.id.clone());
-                            }
-                        }
-                        serde_json::json!({
-                            "archive": a.file,
-                            "bytes": a.bytes,
-                            "outcome": if upload_failed { "upload_failed" } else { "created" },
-                            "uploads": uploads,
-                        })
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        unsent.extend(options.destinations.iter().map(|d| d.id.clone()));
-                        serde_json::json!({ "archive": null, "outcome": "failed", "error": e.message })
-                    }
-                },
+            let made = crate::panel_snapshots::create_panel_backup(
+                &self.executor,
+                &*self.db,
+                &self.backup_root,
+                self.store.root_dir(),
             )
+            .await;
+            let row = match made {
+                Ok(a) => {
+                    let local = self.backup_root.join(PANEL_BACKUP_SUBDIR).join(&a.file);
+                    let (uploads, upload_failed) =
+                        self.send(options, PANEL_BACKUP_SUBDIR, &local, &held).await;
+                    failed += usize::from(upload_failed);
+                    for (dest, row) in options.destinations.iter().zip(&uploads) {
+                        if row["outcome"] != "sent" {
+                            unsent.insert(dest.id.clone());
+                        }
+                    }
+                    serde_json::json!({
+                        "archive": a.file,
+                        "bytes": a.bytes,
+                        "outcome": if upload_failed { "upload_failed" } else { "created" },
+                        "uploads": uploads,
+                    })
+                }
+                Err(e) => {
+                    failed += 1;
+                    unsent.extend(options.destinations.iter().map(|d| d.id.clone()));
+                    serde_json::json!({ "archive": null, "outcome": "failed", "error": e.message })
+                }
+            };
+            if let Some(keep) = options.retention
+                && (row["outcome"] == "created" || options.strict_retention)
+            {
+                crate::panel_snapshots::prune(&self.backup_root, keep);
+            }
+            job_progress::end_step(row["outcome"] != "created");
+            Some(row)
         } else {
             None
         };
@@ -1916,6 +2108,7 @@ impl BackupRunController {
                     Err(e) => serde_json::json!({ "destinationId": dest.id, "outcome": "failed", "error": e.message }),
                 });
             }
+            job_progress::end_step(retention.iter().any(|r| r["outcome"] == "failed"));
         }
         let total = rows.len() + usize::from(control.is_some());
         let state = match (failed, total) {
@@ -1925,12 +2118,12 @@ impl BackupRunController {
             _ => "partial",
         };
         if failed > 0 {
-            job_progress::fail_with(format!("{failed} of {total} archives failed"));
-        }
-        let mut ledger: BackupRunLedger =
-            read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
-        if options.trigger == "scheduled" {
-            ledger.last_scheduled_at = Some(started_at.clone());
+            let why = if no_room {
+                format!("{failed} of {total} archives failed: {NO_ROOM}")
+            } else {
+                format!("{failed} of {total} archives failed")
+            };
+            job_progress::fail_with(why);
         }
         let entry = serde_json::json!({
             "id": run_id,
@@ -1943,16 +2136,7 @@ impl BackupRunController {
             "control": control,
             "retention": retention,
         });
-        ledger.runs.insert(0, entry.clone());
-        ledger.runs.truncate(50);
-        if self
-            .ledger_path
-            .parent()
-            .map(|p| p.exists())
-            .unwrap_or(false)
-        {
-            atomic_write_json(&self.ledger_path, &ledger, 0o600)?;
-        }
+        self.change_ledger(|ledger| ledger.record(entry.clone()))?;
         let _ = self
             .db
             .append_audit(NewAuditEntry {
@@ -1977,13 +2161,97 @@ impl BackupRunController {
         Ok(entry)
     }
 
+    /// Makes one account's archive of a run.
+    async fn archive(
+        &self,
+        acc: &AccountRecord,
+        snapshot: &crate::ports::StateSnapshot,
+        options: &RunOptions,
+        budget: Option<LocalArchive>,
+    ) -> Result<AccountBackupArchive> {
+        let dbs: &[DatabaseRecord] = if options.include_databases {
+            &snapshot.databases
+        } else {
+            &[]
+        };
+        let mut content = ArchiveContent {
+            compression: options.compression,
+            local: budget,
+            zones: if options.include_dns {
+                account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id)
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        match self.chain_link(acc, options).await {
+            Ok(staged) => {
+                if let Some((link, level)) = &staged {
+                    content.link = link.clone();
+                    content.level = Some(level.to_string_lossy().into_owned());
+                }
+                let created = create_account_backup(
+                    &self.executor,
+                    &self.backup_root,
+                    acc,
+                    !options.include_mail,
+                    dbs,
+                    &content,
+                )
+                .await;
+                if let Some((link, level)) = staged {
+                    if let (ArchiveLink::Full, Ok(made)) = (&link, &created) {
+                        // A full whose level is not kept is still whole; the next run makes
+                        // a new full instead of a differential.
+                        let _ = keep_level(
+                            &level,
+                            &level_path(&self.backup_root, &acc.account.username, &made.file),
+                        );
+                    }
+                    let _ = self
+                        .executor
+                        .run_action(&HostAction::RemovePath {
+                            path: level.to_string_lossy().into_owned(),
+                        })
+                        .await;
+                }
+                created
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The archives each destination of an incremental run holds, `<folder>/<file>` with its size.
+    /// One whose listing cannot be read has no entry.
+    async fn held_archives(&self, options: &RunOptions) -> HeldArchives {
+        let mut held = HeldArchives::new();
+        if options.incremental.is_none() {
+            return held;
+        }
+        for dest in &options.destinations {
+            let listed = async {
+                let (_, remote) = self.open_destination(&dest.id, true).await?;
+                remote.list(&self.executor).await
+            };
+            if let Ok(listed) = listed.await {
+                let sizes = listed
+                    .iter()
+                    .map(|a| (format!("{}/{}", a.folder, a.file), a.bytes));
+                held.insert(dest.id.clone(), sizes.collect());
+            }
+        }
+        held
+    }
+
     /// Sends one archive to every destination of the run; answers each outcome and whether any
-    /// failed. The local archive stays either way.
+    /// failed. The local archive stays either way. A destination that lacks the full of a
+    /// differential, or holds a part of it, gets the full first.
     async fn send(
         &self,
         options: &RunOptions,
         folder: &str,
         local: &Path,
+        held: &HeldArchives,
     ) -> (Vec<serde_json::Value>, bool) {
         let mut rows = Vec::new();
         let mut failed = false;
@@ -1991,15 +2259,28 @@ impl BackupRunController {
             job_progress::phase("upload");
         }
         for dest in &options.destinations {
-            let sent = crate::backup_transport::upload(
-                &self.executor,
-                &self.transport_paths,
-                self.store.root_dir(),
-                dest,
-                folder,
-                local,
-            )
-            .await;
+            let upload = |path: PathBuf| async move {
+                crate::backup_transport::upload(
+                    &self.executor,
+                    &self.transport_paths,
+                    self.store.root_dir(),
+                    dest,
+                    folder,
+                    &path,
+                )
+                .await
+            };
+            let sent = match lacking_full(held.get(&dest.id), folder, local) {
+                Some(full) => upload(full).await.map_err(|e| {
+                    let message = format!("its full archive could not be sent: {}", e.message);
+                    xpanel_err(e.code, message)
+                }),
+                None => Ok(()),
+            };
+            let sent = match sent {
+                Ok(()) => upload(local.to_path_buf()).await,
+                refused => refused,
+            };
             failed |= sent.is_err();
             rows.push(serde_json::json!({
                 "destinationId": dest.id,
@@ -2011,7 +2292,8 @@ impl BackupRunController {
     }
 
     /// For an incremental run, the link of the account's next archive and the level file staged
-    /// for its tar: a differential of the full [`incremental_base`] picks, or a new full.
+    /// for its tar: a differential of the full [`incremental_base`] picks while that full is
+    /// still whole, or a new full.
     async fn chain_link(
         &self,
         acc: &AccountRecord,
@@ -2027,7 +2309,10 @@ impl BackupRunController {
             .map(|a| a.file)
             .collect();
         let ext = options.compression.ext();
-        let staged = match incremental_base(&fulls, ext, full_weekday, OffsetDateTime::now_utc()) {
+        let folder = self.backup_root.join(user);
+        let base = incremental_base(&fulls, ext, full_weekday, OffsetDateTime::now_utc());
+        let base = whole_base(&self.executor, &folder, base).await;
+        let staged = match base {
             Some(base) => (
                 ArchiveLink::Differential {
                     base: base.to_owned(),
@@ -2048,11 +2333,18 @@ impl BackupRunController {
     }
 
     /// Applies the schedule's keep counts to the account's local archives, with no day floor.
-    /// A deleted full takes its kept level file with it.
-    async fn prune(&self, acc: &AccountRecord, keep: Retention) {
+    /// A deleted full takes its kept level file and seal with it. Answers how many went.
+    async fn prune(&self, acc: &AccountRecord, keep: Retention) -> usize {
         let Ok(archives) = list_account_backups(&self.backup_root, acc) else {
-            return;
+            return 0;
         };
+        let folder = self.backup_root.join(&acc.account.username);
+        let mut damaged = BTreeSet::new();
+        for full in archives.iter().filter(|a| a.kind == "full") {
+            if full_is_whole(&self.executor, &folder.join(&full.file)).await == Some(false) {
+                damaged.insert(full.file.clone());
+            }
+        }
         let listed: Vec<RemoteArchive> = archives
             .into_iter()
             .map(|a| RemoteArchive {
@@ -2066,12 +2358,16 @@ impl BackupRunController {
             0,
             keep,
             &BTreeSet::new(),
+            &damaged,
             OffsetDateTime::now_utc(),
         );
+        let mut removed = 0;
         for row in rows.iter().filter(|r| r.action == "delete") {
+            removed += 1;
             let archive = self.backup_root.join(&row.name);
             let level = PathBuf::from(format!("{}.level", archive.display()));
-            for path in [archive, level] {
+            let seal = seal_path(&archive);
+            for path in [archive, level, seal] {
                 let _ = self
                     .executor
                     .run_action(&HostAction::RemovePath {
@@ -2080,6 +2376,7 @@ impl BackupRunController {
                     .await;
             }
         }
+        removed
     }
 
     /// The saved schedule's keep counts; seven daily archives while no schedule is saved.
@@ -2162,6 +2459,7 @@ impl BackupRunController {
             dest.retention_days,
             self.keep()?,
             &self.protected(&dest.id)?,
+            &BTreeSet::new(),
             OffsetDateTime::now_utc(),
         );
         Ok((listed, rows, digest))
@@ -2169,7 +2467,7 @@ impl BackupRunController {
 
     /// `GET /host/backups/destinations/{id}/retention`: what retention would keep and delete.
     pub async fn retention_preview(&self, id: &str) -> Result<serde_json::Value> {
-        let _guard = self.lock.lock().await;
+        // Without the run lock, which a long backup holds for hours: the digest guards the plan.
         let (dest, remote) = self.open_destination(id, true).await?;
         let (_, rows, digest) = self.retention_plan(&dest, &remote).await?;
         let keep = self.keep()?;
@@ -2190,7 +2488,13 @@ impl BackupRunController {
         id: &str,
         expected_digest: &str,
     ) -> Result<serde_json::Value> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock.try_lock().map_err(|_| {
+            xpanel_err_detail(
+                ErrorCode::Conflict,
+                "a backup is running; remove old archives when it has ended",
+                &[("stateChanged", serde_json::json!(false))],
+            )
+        })?;
         self.prune_destination(actor, id, Some(expected_digest))
             .await
     }
@@ -2260,6 +2564,206 @@ impl BackupRunController {
         Ok(serde_json::json!({ "destinationId": dest.id, "deleted": deleted, "outcome": outcome }))
     }
 
+    /// `POST /host/backups/destinations/{id}/recover`: starts a `backup.fetch` job that brings
+    /// `archive`, `<folder>/<file>` as the destination lists it, back to this server.
+    pub async fn start_fetch(
+        self: &Arc<Self>,
+        actor: &str,
+        id: &str,
+        archive: &str,
+    ) -> Result<DurableJobRecord> {
+        let wanted = archive
+            .split_once('/')
+            .and_then(|(folder, file)| crate::backup_transport::archive_in(folder, file, 0))
+            .ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "name the archive as the destination lists it",
+                )
+            })?;
+        let account_id = if wanted.folder == PANEL_BACKUP_SUBDIR {
+            None
+        } else {
+            let snapshot = self.store.live().read_snapshot()?;
+            let acc = snapshot
+                .accounts
+                .iter()
+                .find(|a| a.account.username == wanted.folder)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::NotFound,
+                        "this server has no account of that name; create or restore it first",
+                    )
+                })?;
+            assert_backup_account_target(acc)?;
+            Some(acc.account.id.clone())
+        };
+        let (dest, remote) = self.open_destination(id, true).await?;
+        let spec = JobSpec {
+            kind: "backup.fetch",
+            account_id,
+            actor: actor.to_owned(),
+            summary: format!("Fetch {archive} from {}", dest.name),
+            steps: &["fetch", "checksum"],
+            cancellable: true,
+        };
+        let (this, who) = (self.clone(), actor.to_owned());
+        self.tracked
+            .start(spec, async move {
+                let _lease = this.wait_for_lock().await;
+                let fetched = this.fetch(&remote, &wanted).await;
+                let _ = this
+                    .db
+                    .append_audit(NewAuditEntry {
+                        actor: who,
+                        action: "backups.archive.fetched".to_string(),
+                        target: format!("backup-destination:{}", dest.id),
+                        detail: [("archive".to_owned(), serde_json::json!(wanted.file))].into(),
+                        outcome: if fetched.is_ok() {
+                            AuditOutcome::Ok
+                        } else {
+                            AuditOutcome::Failed
+                        },
+                        principal_id: None,
+                        ip: None,
+                    })
+                    .await;
+                match fetched {
+                    Err(e) if is_stopped(&e) => Ok(serde_json::json!({ "archive": null })),
+                    other => other,
+                }
+            })
+            .await
+    }
+
+    /// Brings an archive of the destination here, with the full a differential needs. Each file
+    /// arrives under a temporary name and takes its own once its size and checksum are right, so
+    /// an archive that is listed is whole. One that is here already is kept, unless it is a full
+    /// known to be damaged. Callers hold the run lock.
+    async fn fetch(&self, remote: &Remote, wanted: &RemoteArchive) -> Result<serde_json::Value> {
+        let failed = |message: String| xpanel_err(ErrorCode::PreconditionFailed, message);
+        let RemoteArchive { folder, file, .. } = wanted;
+        let dir = self.backup_root.join(folder);
+        crate::backup_transport::ensure_dir(&dir)?;
+        let base = archive_link(folder, file).and_then(|link| link.base().map(str::to_owned));
+        let listed = remote.list(&self.executor).await?;
+        let mut missing = Vec::new();
+        for name in base.iter().chain([file]) {
+            let here = dir.join(name);
+            if fs::symlink_metadata(&here).is_ok()
+                && full_is_whole(&self.executor, &here).await != Some(false)
+            {
+                continue;
+            }
+            let found = listed
+                .iter()
+                .find(|a| a.folder == *folder && a.file == *name)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::NotFound,
+                        format!("the destination does not hold {name}"),
+                    )
+                })?;
+            missing.push(found);
+        }
+        if missing.is_empty() {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "the archive is already on this server",
+            ));
+        }
+        let total = missing.iter().map(|a| a.bytes).sum::<u64>();
+        check_headroom(&dir, total).map_err(|_| no_archive_room())?;
+
+        let arrive = async {
+            job_progress::phase("fetch");
+            let (mut parts, mut done) = (Vec::new(), 0);
+            for archive in &missing {
+                job_progress::item(Some(&archive.file));
+                let part = new_part(&dir)?;
+                job_progress::watch_bytes(
+                    || job_progress::file_size(&part.0).map(|size| done + size),
+                    Some(total),
+                    remote.fetch(&self.executor, folder, &archive.file, &part.0),
+                )
+                .await?;
+                if job_progress::file_size(&part.0) != Some(archive.bytes) {
+                    return Err(failed(format!("{} did not arrive whole", archive.file)));
+                }
+                done += archive.bytes;
+                parts.push(part);
+            }
+            job_progress::phase("checksum");
+            let mut proven = Vec::new();
+            for (archive, part) in missing.iter().zip(parts) {
+                job_progress::item(Some(&archive.file));
+                let sha = sha256_of(&self.executor, &part.0).await?;
+                let known = match read_seal(&dir.join(&archive.file)) {
+                    Some(seal) => Some(seal.sha256),
+                    None => self.sent_checksum(remote, archive, &dir).await,
+                };
+                if known.as_ref().is_some_and(|known| *known != sha) {
+                    return Err(failed(format!(
+                        "{} is damaged at the destination: its checksum differs",
+                        archive.file
+                    )));
+                }
+                // Without a checksum its size there says nothing: the upload may have broken off.
+                if known.is_none()
+                    && !reads_to_its_end(&self.executor, &part.0, &archive.file).await?
+                {
+                    return Err(failed(format!(
+                        "{} is damaged at the destination: it cannot be read to its end",
+                        archive.file
+                    )));
+                }
+                proven.push((archive, part, known));
+            }
+            Ok(proven)
+        };
+        let arrived = crate::cpanel_fetch::or_stopped(&true.into(), arrive).await?;
+        job_progress::finished_before_stop();
+        // The full comes first, so its differential is never here without it.
+        let mut proven = true;
+        for (archive, part, sha) in arrived {
+            let here = dir.join(&archive.file);
+            File::open(&part.0)
+                .and_then(|f| f.sync_all())
+                .and_then(|()| fs::rename(&part.0, &here))
+                .map_err(|e| failed(format!("failed saving {}: {e}", archive.file)))?;
+            proven &= sha.is_some();
+            if let (Some(sha), Some(ArchiveLink::Full)) = (sha, archive_link(folder, &archive.file))
+            {
+                seal_full(&here, sha, false)?;
+            }
+        }
+        Ok(serde_json::json!({
+            "archive": format!("{folder}/{file}"),
+            "files": missing.iter().map(|a| &a.file).collect::<Vec<_>>(),
+            "bytes": total,
+            "proven": proven,
+        }))
+    }
+
+    /// The sha256 sent beside an archive, or `None` when the destination has none to read.
+    async fn sent_checksum(
+        &self,
+        remote: &Remote,
+        archive: &RemoteArchive,
+        dir: &Path,
+    ) -> Option<String> {
+        let part = new_part(dir).ok()?;
+        let name = crate::backup_transport::checksum_name(&archive.file);
+        remote
+            .fetch(&self.executor, &archive.folder, &name, &part.0)
+            .await
+            .ok()?;
+        let mut line = String::new();
+        let sum = File::open(&part.0).ok()?;
+        sum.take(64).read_to_string(&mut line).ok()?;
+        printed_sha256(&line).ok()
+    }
+
     /// `GET /host/backups/destinations/{id}/space`: free space where a verified destination
     /// stores archives, or null when its transport cannot tell or the read fails.
     pub async fn space(&self, id: &str) -> Result<serde_json::Value> {
@@ -2267,6 +2771,31 @@ impl BackupRunController {
         let space = remote.space(&self.executor).await.ok().flatten();
         Ok(serde_json::json!({ "destinationId": dest.id, "space": space }))
     }
+}
+
+/// The start of the name a file has until it is whole: the sweep of the backup root and
+/// [`BackupController::settle_cut_run`] know it.
+const PART_PREFIX: &str = ".xpanel-tmp-";
+
+/// A new private file in a folder of the backup root, removed unless it takes another name.
+fn new_part(dir: &Path) -> Result<Removed> {
+    let part = Removed(dir.join(format!("{PART_PREFIX}{}", uuid::Uuid::new_v4())));
+    new_private_file(&part.0)?;
+    Ok(part)
+}
+
+/// The archives one destination holds, each with its size.
+type Held = std::collections::BTreeMap<String, u64>;
+/// The same by destination id.
+type HeldArchives = std::collections::BTreeMap<String, Held>;
+
+/// The full of the differential `local` when the destination is known not to hold it whole.
+fn lacking_full(held: Option<&Held>, folder: &str, local: &Path) -> Option<PathBuf> {
+    let file = local.file_name()?.to_str()?;
+    let full = archive_link(folder, file)?.base()?.to_owned();
+    let there = held?.get(&format!("{folder}/{full}"));
+    let here = local.with_file_name(full);
+    (there != Some(&fs::metadata(&here).ok()?.len())).then_some(here)
 }
 
 /// The keep counts of a saved schedule.
@@ -2334,7 +2863,16 @@ fn run_spec(actor: &str, accounts: &[AccountRecord], options: &RunOptions) -> Jo
         kind: "backup.run",
         account_id: None,
         actor: actor.to_owned(),
-        summary: format!("Back up {} accounts ({})", accounts.len(), options.trigger),
+        summary: match options.trigger {
+            "scheduled" => match accounts {
+                [only] => format!("Scheduled backup of account {}", only.account.username),
+                _ => format!("Scheduled backup of {} accounts", accounts.len()),
+            },
+            _ => match accounts {
+                [only] => format!("Back up account {}", only.account.username),
+                _ => format!("Back up {} accounts", accounts.len()),
+            },
+        },
         steps: match (options.include_control, retention) {
             (false, false) => &["accounts"],
             (true, false) => &["accounts", "control"],
@@ -2387,13 +2925,17 @@ pub struct RetentionRow {
 /// Per folder, keeps the newest archive, every protected name, the newest `keep.daily`, and the
 /// newest archive of each of the last `keep.weekly` ISO weeks and `keep.monthly` months; deletes
 /// only archives that are also older than `retention_days`. The full of every kept differential
-/// is kept (`chain_base`), so no kept archive loses what it restores over. Answers the rows and
-/// a digest the operator confirms, so an apply deletes exactly what was reviewed.
+/// is kept (`chain_base`), so no kept archive loses what it restores over. An archive that cannot
+/// be restored, being one of the `damaged` fulls or a differential whose full is damaged or not
+/// listed, takes the place of no other: it goes once `keep.daily` newer archives can be restored.
+/// Answers the rows and a digest the operator confirms, so an apply deletes exactly what was
+/// reviewed.
 pub fn plan_retention(
     archives: &[crate::backup_transport::RemoteArchive],
     retention_days: u32,
     keep: Retention,
     protected: &BTreeSet<String>,
+    damaged: &BTreeSet<String>,
     now: OffsetDateTime,
 ) -> (Vec<RetentionRow>, String) {
     let cutoff = now - time::Duration::days(i64::from(retention_days));
@@ -2419,13 +2961,26 @@ pub fn plan_retention(
     let mut rows = Vec::new();
     for (folder, mut list) in folders {
         list.sort_by(|a, b| b.0.cmp(a.0));
+        let whole: Vec<bool> = list
+            .iter()
+            .map(|(file, _, _)| {
+                let base = archive_link(folder, file).and_then(|l| l.base().map(str::to_owned));
+                !damaged.contains(*file)
+                    && base.is_none_or(|b| {
+                        !damaged.contains(&b) && list.iter().any(|(file, _, _)| *file == b)
+                    })
+            })
+            .collect();
         // The newest archive of a period represents it; the newest `count` periods are kept.
         let weeks: Vec<String> = list.iter().map(|(_, at, _)| iso_week(at)).collect();
         let months: Vec<String> = list.iter().map(|(_, at, _)| at[..7].to_owned()).collect();
         let newest_of = |periods: &[String], count: usize| -> BTreeSet<&str> {
             let mut seen: Vec<&String> = Vec::new();
             let mut out = BTreeSet::new();
-            for ((file, _, _), period) in list.iter().zip(periods) {
+            for (((file, _, _), period), whole) in list.iter().zip(periods).zip(&whole) {
+                if !whole {
+                    continue;
+                }
                 if seen.len() < count && !seen.contains(&period) {
                     seen.push(period);
                     out.insert(*file);
@@ -2436,9 +2991,11 @@ pub fn plan_retention(
         let weekly = newest_of(&weeks, keep.weekly);
         let monthly = newest_of(&months, keep.monthly);
         let mut reasons: Vec<&'static str> = Vec::with_capacity(list.len());
-        for (rank, (file, at, _)) in list.iter().enumerate() {
+        // How many newer archives can be restored.
+        let mut rank = 0;
+        for ((file, at, _), whole) in list.iter().zip(&whole) {
             let name = format!("{folder}/{file}");
-            reasons.push(if rank == 0 {
+            reasons.push(if rank == 0 && *whole {
                 "newest"
             } else if protected.contains(&name) {
                 "protected"
@@ -2453,6 +3010,7 @@ pub fn plan_retention(
             } else {
                 "expired"
             });
+            rank += usize::from(*whole);
         }
         // A kept differential restores only over its full, so its full is kept too.
         let bases: BTreeSet<String> = list
@@ -2524,7 +3082,7 @@ pub fn schedule_due(
     if !schedule.enabled {
         return false;
     }
-    let last = last_scheduled_at.and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok());
+    let last = xpanel_state::saved_time(last_scheduled_at, now);
     if let Some(cron) = &schedule.cron {
         let Some(cron) = xpanel_state::backup_cron::BackupCron::parse(cron) else {
             return false;
@@ -2542,6 +3100,39 @@ pub fn schedule_due(
         Some(last) => now - last >= period,
         None => true,
     }
+}
+
+/// Whether the last scheduled run was cut and is to be made again: once, so a run that ends the
+/// agent each time waits for its next time.
+fn cut_run_is_due(runs: &[serde_json::Value]) -> bool {
+    let mut cut = runs
+        .iter()
+        .filter(|run| run["trigger"] == "scheduled")
+        .map(|run| run["state"] == "interrupted");
+    cut.next() == Some(true) && cut.next() != Some(true)
+}
+
+/// The time every account must have a good archive from, by the saved schedule: a day after a run
+/// was due its archives are expected. Without a schedule that is on, a week and a day.
+pub fn archives_expected_since(
+    schedule: Option<&xpanel_state::BackupSchedule>,
+    now: OffsetDateTime,
+) -> OffsetDateTime {
+    let day = time::Duration::days(1);
+    let schedule = schedule.filter(|s| s.enabled);
+    if let Some(cron) = schedule.and_then(|s| s.cron.as_deref()) {
+        let cron = xpanel_state::backup_cron::BackupCron::parse(cron);
+        // The start of the last due hour; one that is due in no hour of a month counts as a month.
+        return cron
+            .and_then(|cron| {
+                (1..=31 * 24)
+                    .map(|hours| now - day - time::Duration::hours(hours))
+                    .find(|from| cron.fired_between(*from, *from + time::Duration::hours(1)))
+            })
+            .unwrap_or(now - day * 31);
+    }
+    let period = schedule.and_then(|s| schedule_period(&s.frequency));
+    now - day - period.unwrap_or(day * 7)
 }
 
 fn schedule_period(frequency: &str) -> Option<time::Duration> {
@@ -2574,7 +3165,7 @@ const STREAM_COPY_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Gives the finished private file `made` its archive name in the same folder, never replacing
 /// a same-second archive of a concurrent run.
-fn publish_archive(made: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn publish_archive(made: &Path, destination: &Path) -> Result<()> {
     let failed = |e: std::io::Error| {
         xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -2652,22 +3243,149 @@ mod schedule_tests {
         assert_eq!(opts.trigger, "local");
     }
 
-    #[tokio::test]
-    async fn local_copy_refuses_a_busy_runner_before_reading_any_state() {
+    #[test]
+    fn fifty_runs_of_360_accounts_make_a_small_list() {
+        use super::{Arc, BackupRunController, FileDesiredStateStore, LinuxHostExecutor, fs};
+        let root = crate::test_dir::TestDir::new("xpanel-run-list");
+        let controller = BackupRunController::new(
+            Arc::new(FileDesiredStateStore::new(root.join("state"))),
+            Arc::new(crate::state_store::LocalAgentDb::new(
+                std::path::Path::new(":memory:"),
+                &root,
+            )),
+            Arc::new(LinuxHostExecutor::default()),
+            root.join("archives"),
+        )
+        .with_ledger_path(root.join("runs.json"));
+        let upload = |n: u32, outcome: &str| {
+            serde_json::json!({
+                "destinationId": format!("00000000-0000-4000-8000-00000000000{n}"),
+                "outcome": outcome,
+                "error": (outcome == "failed").then_some("the storage answered HTTP 503 to the upload"),
+            })
+        };
+        // Every upload of every second run failed.
+        let runs: Vec<_> = (0..50)
+            .map(|run| {
+                let (row, sent) = [("created", "sent"), ("upload_failed", "failed")][run % 2];
+                let accounts: Vec<_> = (0..360)
+                    .map(|n| {
+                        serde_json::json!({
+                            "username": format!("account{n}"),
+                            "archive": format!("xpanel-backup-account{n}-20261225T020000Z.tar.gz"),
+                            "kind": "standalone",
+                            "base": null,
+                            "bytes": 8_300_000_000_u64,
+                            "outcome": row,
+                            "uploads": [upload(1, sent), upload(2, sent)],
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "id": format!("run-{run}"), "state": "partial", "accounts": accounts })
+            })
+            .collect();
+        let ledger = serde_json::json!({ "runs": runs }).to_string();
+        assert!(ledger.len() > 6 << 20, "{}", ledger.len());
+        fs::write(root.join("runs.json"), ledger).unwrap();
+
+        let view = controller.view().unwrap();
+        let bytes = view.to_string().len();
+        assert!(bytes < 1 << 20, "{bytes}");
+        let of = |run: usize| {
+            let run = &view["runs"][run];
+            let named = run["accounts"].as_array().unwrap().len();
+            (
+                run["accountCount"].clone(),
+                run["failedCount"].clone(),
+                named,
+            )
+        };
+        assert_eq!(of(0), (360.into(), 0.into(), 0));
+        assert_eq!(of(1), (360.into(), 360.into(), 20));
+        let whole = controller.run_record("run-0").unwrap();
+        assert_eq!(whole["accounts"].as_array().unwrap().len(), 360);
+        assert_eq!(
+            controller.run_record("run-50").unwrap_err().code,
+            xpanel_core::ErrorCode::NotFound
+        );
+    }
+
+    fn controller(root: &std::path::Path) -> std::sync::Arc<super::BackupRunController> {
         use super::{Arc, BackupRunController, FileDesiredStateStore, LinuxHostExecutor};
-        let root = std::env::temp_dir().join(format!("xpanel-local-{}", uuid::Uuid::new_v4()));
-        let controller = Arc::new(
+        Arc::new(
             BackupRunController::new(
-                Arc::new(FileDesiredStateStore::new(&root)),
+                Arc::new(FileDesiredStateStore::new(root)),
                 Arc::new(crate::state_store::LocalAgentDb::new(
                     std::path::Path::new(":memory:"),
-                    &root,
+                    root,
                 )),
                 Arc::new(LinuxHostExecutor::default()),
                 root.join("archives"),
             )
             .with_ledger_path(root.join("runs.json")),
+        )
+    }
+
+    #[test]
+    fn a_run_the_agent_did_not_finish_is_recorded_with_what_it_made() {
+        use crate::state_store::{atomic_write_json, read_json_if_exists};
+        let dir = crate::test_dir::TestDir::new("xpanel-cut-run");
+        let ledger = || -> super::BackupRunLedger {
+            read_json_if_exists(&dir.join("runs.json"))
+                .unwrap()
+                .unwrap_or_default()
+        };
+        let runs = controller(&dir);
+        runs.settle_cut_run().unwrap();
+        assert!(ledger().runs.is_empty());
+
+        let alice = dir.join("archives/alice");
+        std::fs::create_dir_all(&alice).unwrap();
+        let part = alice.join(".xpanel-tmp-5f0c4c52-3b1e-4a53-9f57-3a1f0c1f7a11");
+        std::fs::write(&part, "half").unwrap();
+        for stamp in ["20261215T020000Z", "20261216T020001Z"] {
+            std::fs::write(
+                alice.join(format!("xpanel-backup-alice-{stamp}.tar.gz")),
+                "x",
+            )
+            .unwrap();
+        }
+        let running = super::RunningRun {
+            id: "r1".into(),
+            trigger: "scheduled".into(),
+            actor: "system:scheduler".into(),
+            started_at: "2026-12-16T02:00:01.500Z".into(),
+            usernames: vec!["alice".into(), "bob".into()],
+        };
+        let open = super::BackupRunLedger {
+            running: Some(running),
+            ..Default::default()
+        };
+        atomic_write_json(&dir.join("runs.json"), &open, 0o600).unwrap();
+        runs.settle_cut_run().unwrap();
+        assert!(!part.exists(), "a cut archive gives its room back");
+        let saved = ledger();
+        assert!(saved.running.is_none());
+        assert_eq!(
+            saved.last_scheduled_at.as_deref(),
+            Some("2026-12-16T02:00:01.500Z")
         );
+        assert_eq!(saved.runs.len(), 1);
+        assert_eq!(saved.runs[0]["state"], "interrupted");
+        assert_eq!(
+            saved.runs[0]["accounts"],
+            serde_json::json!([
+                { "username": "alice", "outcome": "created",
+                  "archive": "xpanel-backup-alice-20261216T020001Z.tar.gz" },
+                { "username": "bob", "outcome": "interrupted", "archive": null },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn local_copy_refuses_a_busy_runner_before_reading_any_state() {
+        let root = std::env::temp_dir().join(format!("xpanel-local-{}", uuid::Uuid::new_v4()));
+        let controller = controller(&root);
         let _held = controller.lock.lock().await;
         for expected in [None, Some("reviewed")] {
             let err = tokio::time::timeout(
@@ -2682,84 +3400,150 @@ mod schedule_tests {
         assert!(!root.exists());
     }
 
-    #[tokio::test]
-    async fn a_panel_snapshot_neither_takes_nor_brings_back_generations() {
-        use super::{Arc, FileDesiredStateStore, LinuxHostExecutor, PANEL_BACKUP_SUBDIR, fs};
-        use xpanel_state::paths;
-        let dir = crate::test_dir::TestDir::new("xpanel-panel-snapshot");
-        let state = dir.join("state");
-        let write = |rel: &str, text: &str| {
-            let path = state.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+    #[test]
+    fn a_differential_is_sent_after_a_full_the_destination_lacks() {
+        let full = "xpanel-backup-alice-20261220T020000Z-full.tar.gz";
+        let diff = "xpanel-backup-alice-20261221T020000Z-diff-20261220T020000Z.tar.gz";
+        let here = crate::test_dir::TestDir::new("xpanel-lacking-full");
+        std::fs::write(here.join(full), "whole").unwrap();
+        let held = |bytes| [(format!("alice/{full}"), bytes)].into();
+        let lacking = |held: Option<super::Held>, file| {
+            super::lacking_full(held.as_ref(), "alice", &here.join(file))
         };
-        let resolvers = paths::server_file(paths::RESOLVERS_FILE);
-        write(&resolvers, "{}");
-        write("generations/1.json", "{}");
-        write(paths::REMOVED_ACCOUNTS_FILE, "[]");
-        let executor = Arc::new(LinuxHostExecutor::default());
-        let made = super::create_panel_backup(&executor, &dir, &state)
-            .await
-            .unwrap();
-        let archive = dir.join(PANEL_BACKUP_SUBDIR).join(&made.file);
-        let tar = |args: &[&str]| {
-            let out = std::process::Command::new("/usr/bin/tar")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-            String::from_utf8(out.stdout).unwrap()
-        };
-        let archive = archive.to_str().unwrap();
-        let held = tar(&["-tzf", archive]);
-        assert!(held.contains(&resolvers), "{held}");
-        assert!(!held.contains("generations"), "{held}");
+        let sent = Some(here.join(full));
+        assert_eq!(lacking(Some(super::Held::new()), diff), sent);
+        assert_eq!(lacking(Some(held(5)), diff), None);
+        // Its upload broke off.
+        assert_eq!(lacking(Some(held(4)), diff), sent);
+        assert_eq!(lacking(Some(super::Held::new()), full), None);
+        // A listing that could not be read says nothing.
+        assert_eq!(lacking(None, diff), None);
+    }
 
-        // An archive of an earlier release holds them; a restore leaves this host's own.
-        tar(&["-czf", archive, "-C", state.to_str().unwrap(), "."]);
-        fs::remove_file(state.join(&resolvers)).unwrap();
-        fs::remove_file(state.join("generations/1.json")).unwrap();
-        write(paths::REMOVED_ACCOUNTS_FILE, r#"["alice"]"#);
-        // An open journal stops the apply after the restore, so the test touches no host.
-        write("generations/journal/active-journal.json", "{");
-        let store = Arc::new(FileDesiredStateStore::new(&state));
-        let reconciler = crate::reconciler::HostReconciler::new(
-            store.clone(),
+    #[tokio::test]
+    async fn the_archives_of_a_destination_answer_while_a_backup_runs() {
+        use super::{Arc, BackupRunController, FileDesiredStateStore, LinuxHostExecutor};
+        use xpanel_core::ErrorCode;
+        let root = crate::test_dir::TestDir::new("xpanel-retention-lock");
+        let controller = BackupRunController::new(
+            Arc::new(FileDesiredStateStore::new(root.join("state"))),
             Arc::new(crate::state_store::LocalAgentDb::new(
                 std::path::Path::new(":memory:"),
-                &state,
+                &root.join("state"),
             )),
-            executor.clone(),
-            xpanel_os::SupportedOs {
-                family: xpanel_core::OsFamily::Debian,
-                id: xpanel_os::SupportedOsId::Ubuntu,
-                version_id: "24.04".to_owned(),
-                major: 24,
-                codename: "noble".to_owned(),
-            },
+            Arc::new(LinuxHostExecutor::default()),
+            root.join("archives"),
         );
-        let done = super::restore_panel_snapshot(
-            &executor,
-            &store,
-            &reconciler,
-            &dir,
-            &made.file,
-            true,
-            "root",
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            (&done["restored"], &done["reconcile"]),
-            (&1.into(), &"failed".into())
+        let _run = controller.lock.clone().lock_owned().await;
+        let soon = std::time::Duration::from_secs(5);
+        let id = "0b5c1d2e-3f40-4a51-8b62-7c83d94ea5f6";
+        // The list goes on to the destination, which is not here; the removal is refused at once.
+        let list = tokio::time::timeout(soon, controller.retention_preview(id)).await;
+        assert_eq!(list.unwrap().unwrap_err().code, ErrorCode::NotFound);
+        let removal = tokio::time::timeout(soon, controller.retention_apply("root", id, "x")).await;
+        let refused = removal.unwrap().unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(refused.message.contains("a backup is running"));
+    }
+
+    #[tokio::test]
+    async fn an_archive_is_fetched_with_its_full_and_only_when_it_is_whole() {
+        use super::{Arc, BackupRunController, FileDesiredStateStore, LinuxHostExecutor, fs};
+        use crate::backup_transport::{Remote, RemoteArchive, checksum_name};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use xpanel_core::ErrorCode;
+        let root = crate::test_dir::TestDir::new("xpanel-fetch");
+        let there = root.join("destination");
+        let away = there.join("alice");
+        fs::create_dir_all(&away).unwrap();
+        for dir in [&there, &away] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let full = "xpanel-backup-alice-20261220T020000Z-full.tar.gz";
+        let diff = "xpanel-backup-alice-20261221T020000Z-diff-20261220T020000Z.tar.gz";
+        let old = "xpanel-backup-alice-20261101T020000Z.tar.gz";
+        let lone = "xpanel-backup-alice-20261223T020000Z-diff-20261222T020000Z.tar.gz";
+        for file in [full, diff, old, lone] {
+            fs::write(away.join(file), file).unwrap();
+        }
+        // An archive sent by an earlier release has no checksum beside it.
+        for file in [full, diff, lone] {
+            let line = format!("{}  {file}\n", super::sha256_hex(file.as_bytes()));
+            fs::write(away.join(checksum_name(file)), line).unwrap();
+        }
+        let controller = BackupRunController::new(
+            Arc::new(FileDesiredStateStore::new(root.join("state"))),
+            Arc::new(crate::state_store::LocalAgentDb::new(
+                std::path::Path::new(":memory:"),
+                &root.join("state"),
+            )),
+            Arc::new(LinuxHostExecutor::default()),
+            root.join("archives"),
         );
-        assert!(state.join(&resolvers).is_file());
-        assert!(!state.join("generations/1.json").exists());
-        assert!(
-            xpanel_state::removed_accounts(&state)
+        // /proc is another filesystem than the temporary folder, as a separate disk would be.
+        let remote = Remote::Local {
+            owner: fs::metadata(&there).unwrap().uid(),
+            directory: there,
+            archive_root: "/proc".into(),
+        };
+        let named = |file: &str| RemoteArchive {
+            folder: "alice".into(),
+            file: file.into(),
+            bytes: 0,
+        };
+        let here = root.join("archives/alice");
+        let held = || {
+            let mut names: Vec<_> = fs::read_dir(&here)
                 .unwrap()
-                .contains("alice")
-        );
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+
+        // Other bytes than the checksum names: nothing is kept, the full included.
+        fs::write(away.join(diff), "x".repeat(diff.len())).unwrap();
+        let err = controller.fetch(&remote, &named(diff)).await.unwrap_err();
+        assert!(err.message.contains("checksum differs"), "{}", err.message);
+        assert!(held().is_empty(), "{:?}", held());
+        fs::write(away.join(diff), diff).unwrap();
+
+        let got = controller.fetch(&remote, &named(diff)).await.unwrap();
+        assert_eq!(got["proven"], true, "{got}");
+        assert_eq!(got["files"], serde_json::json!([full, diff]), "{got}");
+        let seal = format!("{full}.seal");
+        assert_eq!(held(), [full, seal.as_str(), diff]);
+        assert_eq!(fs::read_to_string(here.join(diff)).unwrap(), diff);
+        assert_eq!(fs::metadata(here.join(diff)).unwrap().mode() & 0o777, 0o600);
+        let err = controller.fetch(&remote, &named(diff)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+
+        // A full that is damaged here is replaced by the whole one.
+        fs::write(here.join(full), "damaged").unwrap();
+        let got = controller.fetch(&remote, &named(diff)).await.unwrap();
+        assert_eq!(got["files"], serde_json::json!([full]), "{got}");
+        assert_eq!(fs::read_to_string(here.join(full)).unwrap(), full);
+
+        // Without a checksum the archive itself tells whether it is whole.
+        let err = controller.fetch(&remote, &named(old)).await.unwrap_err();
+        assert!(err.message.contains("to its end"), "{}", err.message);
+        let packed = std::process::Command::new("tar")
+            .args(["--create", "--gzip", "--file"])
+            .arg(away.join(old))
+            .args(["--directory", "/etc", "hostname"])
+            .status();
+        assert!(packed.unwrap().success());
+        let got = controller.fetch(&remote, &named(old)).await.unwrap();
+        assert_eq!(got["proven"], false, "{got}");
+        let err = controller.fetch(&remote, &named(lone)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+        assert_eq!(held(), [old, full, seal.as_str(), diff]);
+
+        remote
+            .delete(&controller.executor, &named(diff))
+            .await
+            .unwrap();
+        assert!(!away.join(checksum_name(diff)).exists());
     }
 
     #[test]
@@ -2771,6 +3555,8 @@ mod schedule_tests {
             file: String::new(),
             kind: kind.into(),
             base: None,
+            problem: None,
+            changed_files: Vec::new(),
             bytes,
         };
         assert!(archive_limit(&[]).is_err());
@@ -2795,6 +3581,9 @@ mod schedule_tests {
 
     #[test]
     fn an_archive_stops_before_it_fills_the_disk() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(super::disk_reserve(4000 * GIB), 400 * GIB);
+        assert_eq!(super::disk_reserve(5 * GIB), GIB);
         let dir = crate::test_dir::TestDir::new("xpanel-archive-room");
         assert!(super::archive_room(&dir).unwrap() <= super::MAX_BACKUP_BYTES);
         std::fs::write(dir.join("data"), vec![7u8; 256 * 1024]).unwrap();
@@ -2867,6 +3656,63 @@ mod schedule_tests {
         ));
     }
 
+    #[test]
+    fn a_clock_that_ran_ahead_holds_back_no_run_and_no_full() {
+        let at = |t: &str| OffsetDateTime::parse(t, &Rfc3339).unwrap();
+        let now = at("2026-12-16T02:03:00Z");
+        let ahead = Some("2026-12-18T02:00:00Z");
+        assert!(schedule_due(&schedule(true, "daily"), ahead, now));
+        let mut cron = schedule(true, "daily");
+        cron.cron = Some("0 2 * * *".to_owned());
+        assert!(schedule_due(&cron, ahead, now));
+        // A clock set back by seconds repeats no run.
+        let just = Some("2026-12-16T02:03:05Z");
+        assert!(!schedule_due(&schedule(true, "daily"), just, now));
+        assert!(!schedule_due(&cron, just, now));
+
+        let mut fulls = vec!["xpanel-backup-alice-20261218T020000Z-full.tar.gz".to_owned()];
+        assert_eq!(super::incremental_base(&fulls, "tar.gz", 0, now), None);
+        fulls.push("xpanel-backup-alice-20261215T020000Z-full.tar.gz".to_owned());
+        assert_eq!(
+            super::incremental_base(&fulls, "tar.gz", 0, now),
+            Some(fulls[1].as_str())
+        );
+    }
+
+    #[test]
+    fn archives_are_expected_a_day_after_their_run_was_due() {
+        let at = |t: &str| OffsetDateTime::parse(t, &Rfc3339).unwrap();
+        let now = at("2026-12-16T12:00:00Z");
+        let since = |s: &xpanel_state::BackupSchedule| super::archives_expected_since(Some(s), now);
+        assert_eq!(since(&schedule(true, "daily")), at("2026-12-14T12:00:00Z"));
+        assert_eq!(since(&schedule(true, "weekly")), at("2026-12-08T12:00:00Z"));
+        assert_eq!(since(&schedule(false, "daily")), at("2026-12-08T12:00:00Z"));
+        assert_eq!(
+            super::archives_expected_since(None, now),
+            at("2026-12-08T12:00:00Z")
+        );
+        let mut monthly = schedule(true, "daily");
+        monthly.cron = Some("30 2 1 * *".to_owned());
+        assert_eq!(since(&monthly), at("2026-12-01T02:00:00Z"));
+    }
+
+    #[test]
+    fn a_cut_scheduled_run_is_made_again_once() {
+        let run = |state: &str| serde_json::json!({ "trigger": "scheduled", "state": state });
+        let manual = serde_json::json!({ "trigger": "manual", "state": "interrupted" });
+        assert!(super::cut_run_is_due(&[
+            run("interrupted"),
+            run("succeeded")
+        ]));
+        assert!(super::cut_run_is_due(&[run("interrupted")]));
+        assert!(!super::cut_run_is_due(&[
+            run("interrupted"),
+            run("interrupted")
+        ]));
+        assert!(!super::cut_run_is_due(&[manual, run("succeeded")]));
+        assert!(!super::cut_run_is_due(&[]));
+    }
+
     fn alice(days: &[&str]) -> Vec<crate::backup_transport::RemoteArchive> {
         days.iter()
             .map(|d| crate::backup_transport::RemoteArchive {
@@ -2889,7 +3735,14 @@ mod schedule_tests {
             weekly: 3,
             monthly: 2,
         };
-        let (rows, digest) = plan_retention(&files, 0, keep, &Default::default(), now);
+        let (rows, digest) = plan_retention(
+            &files,
+            0,
+            keep,
+            &Default::default(),
+            &Default::default(),
+            now,
+        );
         let kept: Vec<(&str, &str)> = rows
             .iter()
             .filter(|r| r.action == "keep")
@@ -2910,7 +3763,14 @@ mod schedule_tests {
             weekly: 0,
             monthly: 0,
         };
-        let (rows, _) = plan_retention(&files, 0, all, &Default::default(), now);
+        let (rows, _) = plan_retention(
+            &files,
+            0,
+            all,
+            &Default::default(),
+            &Default::default(),
+            now,
+        );
         assert!(rows.iter().all(|r| r.action == "keep"));
         // The day floor keeps recent archives; a protected name is kept; the digest follows.
         let one = Retention {
@@ -2919,7 +3779,7 @@ mod schedule_tests {
             monthly: 0,
         };
         let protected = ["alice/xpanel-backup-alice-20261001T020000Z.tar.gz".to_owned()].into();
-        let (rows, other) = plan_retention(&files, 20, one, &protected, now);
+        let (rows, other) = plan_retention(&files, 20, one, &protected, &Default::default(), now);
         let deleted: Vec<&str> = rows
             .iter()
             .filter(|r| r.action == "delete")
@@ -3013,6 +3873,56 @@ mod schedule_tests {
     }
 
     #[test]
+    fn archives_that_cannot_be_restored_push_no_good_archive_out() {
+        use super::{Retention, plan_retention};
+        let archives: Vec<_> = [
+            "20261129T020000Z-full",
+            "20261130T020000Z-diff-20261129T020000Z",
+            "20261206T020000Z-full",
+            "20261207T020000Z-diff-20261206T020000Z",
+            "20261208T020000Z-diff-20261206T020000Z",
+            "20261209T020000Z-full",
+            "20261210T020000Z-full",
+        ]
+        .map(|f| crate::backup_transport::RemoteArchive {
+            folder: "alice".to_owned(),
+            file: format!("xpanel-backup-alice-{f}.tar.gz"),
+            bytes: 1,
+        })
+        .into();
+        let now = OffsetDateTime::parse("2026-12-10T03:00:00Z", &Rfc3339).unwrap();
+        let keep = Retention {
+            daily: 2,
+            weekly: 0,
+            monthly: 0,
+        };
+        let damaged = ["xpanel-backup-alice-20261206T020000Z-full.tar.gz".to_owned()].into();
+        let deleted = |listed: &[crate::backup_transport::RemoteArchive],
+                       damaged: &std::collections::BTreeSet<String>|
+         -> Vec<String> {
+            plan_retention(listed, 0, keep, &Default::default(), damaged, now)
+                .0
+                .into_iter()
+                .filter(|r| r.action == "delete")
+                .map(|r| r.name[26..34].to_owned())
+                .collect()
+        };
+        // The newest archives are of the damaged full: both archives of the chain before stay.
+        assert!(deleted(&archives[..5], &damaged).is_empty());
+        // One good full more: the differential before it still counts and needs its own full.
+        assert!(deleted(&archives[..6], &damaged).is_empty());
+        // Two good archives after the damaged chain: everything before them may go.
+        assert_eq!(
+            deleted(&archives, &damaged),
+            ["20261208", "20261207", "20261206", "20261130", "20261129"]
+        );
+        // A full that is not there at all leaves its differentials as useless.
+        let mut baseless = archives[..5].to_vec();
+        baseless.remove(2);
+        assert!(deleted(&baseless, &Default::default()).is_empty());
+    }
+
+    #[test]
     fn retention_never_deletes_the_full_a_kept_differential_needs() {
         use super::{Retention, plan_retention};
         let file = |f: &str| crate::backup_transport::RemoteArchive {
@@ -3034,7 +3944,14 @@ mod schedule_tests {
             weekly: 0,
             monthly: 0,
         };
-        let (rows, _) = plan_retention(&archives, 0, keep, &Default::default(), now);
+        let (rows, _) = plan_retention(
+            &archives,
+            0,
+            keep,
+            &Default::default(),
+            &Default::default(),
+            now,
+        );
         let reason = |stem: &str| {
             rows.iter()
                 .find(|r| r.name == format!("alice/xpanel-backup-alice-{stem}.tar.gz"))
@@ -3142,10 +4059,15 @@ mod tests {
                 None,
                 &[0, 1],
                 &dir.join(file),
+                file == "summed",
             )
             .await
+            .map(|(sum, _)| sum)
         };
-        write(&home, "a").await.unwrap();
+        assert_eq!(write(&home, "a").await.unwrap(), None);
+        let sum = write(&home, "summed").await.unwrap();
+        let file_sum = super::sha256_file_hex(&dir.join("summed")).unwrap();
+        assert_eq!(sum, Some(file_sum));
         let mode = fs::metadata(dir.join("a")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         let listed = std::process::Command::new("/usr/bin/tar")
@@ -3157,6 +4079,79 @@ mod tests {
         assert!(String::from_utf8_lossy(&listed.stdout).contains("./index.html"));
         let refused = write("/nonexistent-home", "b").await.unwrap_err();
         assert!(refused.message.contains("nonexistent-home"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_full_is_followed_and_listed_as_good_only_while_it_is_the_file_that_was_made() {
+        let dir = crate::test_dir::TestDir::new("xpanel-backup-seal");
+        let folder = dir.join("alice");
+        fs::create_dir(&folder).unwrap();
+        let full = "xpanel-backup-alice-20261213T020000Z-full.tar.gz";
+        let diff = "xpanel-backup-alice-20261214T020000Z-diff-20261213T020000Z.tar.gz";
+        let path = folder.join(full);
+        fs::write(&path, vec![7u8; 4096]).unwrap();
+        fs::write(folder.join(diff), "d").unwrap();
+        let exec = super::LinuxHostExecutor::default();
+        let mut acc = crate::staging::tests::account();
+        acc.account.uid = 20_003;
+        let problems = || -> Vec<Option<String>> {
+            super::list_account_backups(&dir, &acc)
+                .unwrap()
+                .into_iter()
+                .map(|a| a.problem)
+                .collect()
+        };
+        let good: Vec<Option<String>> = vec![None, None];
+
+        // A full of an earlier release has no seal: nothing says it is whole or damaged.
+        assert_eq!(super::full_is_whole(&exec, &path).await, None);
+        assert_eq!(super::whole_base(&exec, &folder, Some(full)).await, None);
+        assert_eq!(problems(), good);
+
+        let sum = super::sha256_file_hex(&path).unwrap();
+        super::seal_full(&path, sum, false).unwrap();
+        assert_eq!(
+            super::whole_base(&exec, &folder, Some(full)).await,
+            Some(full)
+        );
+
+        // Eight other bytes in place: the same name, size and age.
+        let whole = fs::read(&path).unwrap();
+        let mut damaged = whole.clone();
+        damaged[1000..1008].fill(0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, &damaged).unwrap();
+        assert_eq!(super::whole_base(&exec, &folder, Some(full)).await, None);
+        assert_eq!(super::full_is_whole(&exec, &path).await, Some(false));
+        assert_eq!(
+            problems(),
+            [
+                Some("archive_damaged".to_owned()),
+                Some("full_damaged".to_owned())
+            ]
+        );
+
+        // The good file copied back is good again, though its times differ.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, &whole).unwrap();
+        assert_eq!(super::full_is_whole(&exec, &path).await, Some(true));
+        assert_eq!(problems(), good);
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(problems(), [Some("full_missing".to_owned())]);
+    }
+
+    #[test]
+    fn files_that_changed_while_they_were_read_are_named() {
+        let said = "/usr/bin/tar: ./public_html/a: b.log: file changed as we read it\n\
+            /usr/bin/tar: ./tmp/x: File removed before we read it\n\
+            /usr/bin/tar: ./\\331\\205.db: File shrank by 512 bytes; padding with zeros\n\
+            /usr/bin/tar: ./s: socket ignored\n";
+        assert_eq!(
+            super::changed_files(said),
+            ["public_html/a: b.log", "tmp/x", "م.db"]
+        );
+        assert!(super::changed_files("").is_empty());
     }
 
     #[test]
@@ -3270,12 +4265,30 @@ mod archive_tests {
             .args(&argv[1..])
             .output()
             .unwrap();
+        // The listings of a restore and of a transfer leave out the same parts.
+        let home_name = home.to_str().unwrap();
+        let listings = [
+            crate::backup_restore::read_home_argv(home_name),
+            crate::transfer_tasks::home_changes_argv(home_name, 0),
+        ]
+        .map(|argv| {
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap()
+        });
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        for listed in listings {
+            assert!(listed.status.success(), "{listed:?}");
+            let names = String::from_utf8_lossy(&listed.stdout).into_owned();
+            assert!(names.contains("volumes/data/_data/kept.txt"), "{names}");
+            assert!(!names.contains("storage/overlay"), "{names}");
+        }
         std::fs::write(&staging, &out.stdout).unwrap();
         let list = std::process::Command::new("/usr/bin/tar")
             .arg("--list")
@@ -3322,6 +4335,10 @@ mod archive_tests {
                 "--exclude=./.local/share/containers/storage/overlay-containers",
                 "--exclude=./.local/share/containers/storage/overlay-images",
                 "--exclude=./.local/share/containers/storage/overlay-layers",
+                "--exclude=./.local/share/containers/storage/vfs",
+                "--exclude=./.local/share/containers/storage/vfs-containers",
+                "--exclude=./.local/share/containers/storage/vfs-images",
+                "--exclude=./.local/share/containers/storage/vfs-layers",
                 "--exclude=./.local/share/containers/storage/libpod",
                 "--exclude=./.local/share/containers/storage/db.sql",
                 "--exclude=./.local/share/containers/storage/cache",

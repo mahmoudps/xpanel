@@ -169,7 +169,11 @@ function pluralErrors(locale, text) {
   return errors
 }
 
-/** EN/AR key parity, non-empty strings, ASCII 0-9 digits and placeholder parity of one catalog pair. */
+// `.po`, `/home`, `~/x`, `@name` and `-100` show their sign on the wrong side of an Arabic text.
+const TURNED_VALUE_RE = /(?<![\w/~.@#%*:>\-}\u200e])(?:[/~.@]|-(?=\d))[A-Za-z0-9{/]/
+const ISOLATED_RE = /\u2066[^\u2069]*\u2069/g
+
+/** EN/AR key parity, non-empty strings, ASCII 0-9 digits, isolated values and placeholder parity of one catalog pair. */
 export function checkCatalogPair(enFlat, arFlat) {
   const errors = []
   const enKeys = Object.keys(enFlat)
@@ -194,6 +198,9 @@ export function checkCatalogPair(enFlat, arFlat) {
       }
       if (NON_ASCII_DIGIT_RE.test(value)) {
         errors.push(`${locale} contains non-ASCII digits (must use ASCII 0-9): ${key}`)
+      }
+      if (locale === 'ar' && /[\u0600-\u06ff]/.test(value) && TURNED_VALUE_RE.test(value.replace(ISOLATED_RE, ' '))) {
+        errors.push(`ar ${key}: put the value that starts with a sign between U+2066 and U+2069`)
       }
       errors.push(...pluralErrors(locale, value).map(error => `${locale} ${key}: ${error}`))
     }

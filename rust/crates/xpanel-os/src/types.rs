@@ -323,11 +323,14 @@ pub struct XpanelOsProfile {
 
 // ---- Web / Edge / Domain / Server settings ------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostHeaderMode {
     Client,
     Upstream,
+    /// Any other saved word: the record loads, and `assert_proxy_options` refuses it.
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,12 +414,12 @@ pub struct SiteDenyRule {
     pub extensions: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteTraffic {
-    pub site_connections: Option<u32>,
-    pub ip_connections: Option<u32>,
-    pub rate_kb_per_connection: Option<u32>,
+    pub site_connections: Option<u64>,
+    pub ip_connections: Option<u64>,
+    pub rate_kb_per_connection: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,8 +434,9 @@ pub struct SiteExpiryReminder {
 pub struct SiteOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_directory: Option<String>,
+    /// PHP opens files only in the site's folder and the account's temporary folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolated: Option<bool>,
+    pub open_basedir: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visitor_log_off: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,6 +453,24 @@ pub struct SiteOptions {
     pub category: Option<String>,
 }
 
+/// What a site adds to its answers, and the pages it never answers from the cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SiteResponses {
+    pub custom_headers: BTreeMap<String, String>,
+    pub cache_bypass_paths: Vec<String>,
+}
+
+/// The folder a site serves: its run directory inside the document root, or the document root when
+/// it has none. The document root stays the project's folder for Composer, staging, backups and
+/// the disk limit.
+pub fn served_folder(doc_root: &str, site: Option<&SiteOptions>) -> String {
+    match site.and_then(|s| s.run_directory.as_deref()) {
+        Some(run) => format!("{}/{run}", doc_root.trim_end_matches('/')),
+        None => doc_root.to_owned(),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountEdgePolicyExt {
@@ -458,6 +480,9 @@ pub struct AccountEdgePolicyExt {
     pub cache_epoch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<String>,
+    /// The account is the copy a live transfer makes, closed until the switch.
+    #[serde(default)]
+    pub arriving: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,6 +499,9 @@ pub struct Domain {
     pub redirect: Option<DomainRedirect>,
     pub php: PhpSettings,
     pub wildcard: bool,
+    /// The folder `*.<name>` serves, when it is not the site's own; only with `wildcard`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wildcard_doc_root: Option<String>,
     pub certificate_id: Option<Id>,
     pub suspended: bool,
     pub expires_at: Option<String>,

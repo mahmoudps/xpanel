@@ -10,7 +10,8 @@ use xpanel_core::{ErrorCode, Principal, XpanelError};
 use xpanel_state::backup_target;
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
-    BackupDestination, BackupSchedule, ServerIpEntry, StateStore, StoredCertificate, now_iso_utc,
+    BackupDestination, BackupSchedule, MutationOptions, ServerIpEntry, StateStore,
+    StoredCertificate, now_iso_utc,
 };
 
 use crate::CallerContext;
@@ -62,7 +63,21 @@ pub(crate) fn build_accounts_preflight(
             None => None,
         },
     };
-    let (username_taken, domain_taken) = (user_holder.is_some(), domain_holder.is_some());
+    let username_taken = user_holder.is_some();
+    // A free name may still stand beside a name of another account or of the server.
+    let domain_clash = if raw_domain.is_empty() || domain_holder.is_some() {
+        None
+    } else {
+        let opts = MutationOptions {
+            by_administrator: caller.is_some_and(CallerContext::is_root),
+            ..MutationOptions::default()
+        };
+        match store.assert_names_free(&store.list_domains(None)?, None, &[&raw_domain], &opts) {
+            Err(e) if e.code == ErrorCode::Conflict => Some(e.message),
+            found => found.map(|()| None)?,
+        }
+    };
+    let domain_taken = domain_holder.is_some() || domain_clash.is_some();
     let trashed = |holder: &Option<xpanel_state::StoredAccount>| {
         holder.as_ref().is_some_and(|a| a.trash.is_some())
     };
@@ -94,6 +109,8 @@ pub(crate) fn build_accounts_preflight(
             "taken",
             json!("This domain belongs to an account in the Trash"),
         )
+    } else if let Some(clash) = domain_clash {
+        ("taken", json!(clash))
     } else if domain_taken {
         ("taken", json!("Domain already exists"))
     } else {
@@ -374,9 +391,6 @@ pub(crate) fn build_certificate_workspace(
         .iter()
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
-    let extra = store
-        .server_settings()
-        .read_or_default("tls/workspace.json", json!({}))?;
     let autossl = build_autossl_scheduler(store)?;
     let rev = store.authority()?.revision;
 
@@ -430,7 +444,6 @@ pub(crate) fn build_certificate_workspace(
         },
         "renewalScheduler": autossl,
         "path": path,
-        "settings": extra,
     }))
 }
 
@@ -641,26 +654,31 @@ pub(crate) fn build_panel_access(store: &StateStore) -> xpanel_core::Result<Valu
     }))
 }
 
+/// One backup run as the panel answers it. The agent counts the accounts of a run it lists, since
+/// it names only the first that failed; a run read by its id has them all.
+pub(crate) fn backup_run_wire(run: &Value) -> Value {
+    let rows = run["accounts"].as_array().map_or(&[][..], Vec::as_slice);
+    let failed = rows.iter().filter(|r| r["outcome"] != "created").count();
+    json!({
+        "accountCount": run["accountCount"].as_u64().unwrap_or(rows.len() as u64),
+        "failedCount": run["failedCount"].as_u64().unwrap_or(failed as u64),
+        "id": run.get("id"),
+        "trigger": run.get("trigger").and_then(Value::as_str).unwrap_or("manual"),
+        "startedAt": run.get("startedAt"),
+        "finishedAt": run.get("finishedAt"),
+        "state": run.get("state"),
+        "accounts": run.get("accounts").cloned().unwrap_or_else(|| json!([])),
+        "control": run["control"],
+        "retention": run.get("retention").cloned().unwrap_or_else(|| json!([])),
+    })
+}
+
 /// The agent's backup run view (`GET /backups/runs`) in the shape the backups page reads.
 fn backup_runs_wire(observed: &Value) -> Value {
     let runs: Vec<Value> = observed
         .get("runs")
         .and_then(Value::as_array)
-        .map(|runs| {
-            runs.iter()
-                .map(|r| {
-                    json!({
-                        "id": r.get("id"),
-                        "trigger": r.get("trigger").and_then(Value::as_str).unwrap_or("manual"),
-                        "startedAt": r.get("startedAt"),
-                        "finishedAt": r.get("finishedAt"),
-                        "state": r.get("state"),
-                        "accounts": r.get("accounts").cloned().unwrap_or_else(|| json!([])),
-                        "retention": r.get("retention").cloned().unwrap_or_else(|| json!([])),
-                    })
-                })
-                .collect()
-        })
+        .map(|runs| runs.iter().map(backup_run_wire).collect())
         .unwrap_or_default();
     json!({
         "revision": observed.get("revision"),
@@ -795,12 +813,7 @@ pub(crate) fn save_backup_destination(
             .map(str::to_owned)
     };
     let existing = match id {
-        Some(id) => Some(
-            store
-                .server_settings()
-                .get_backup_destination(id)?
-                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "destination not found"))?,
-        ),
+        Some(id) => Some(saved_backup_destination(store, id)?),
         None => None,
     };
     let name = text("name")
@@ -840,6 +853,30 @@ pub(crate) fn save_backup_destination(
     Ok(json!({ "destination": destination_row(store, &dest)? }))
 }
 
+fn saved_backup_destination(
+    store: &StateStore,
+    id: &str,
+) -> xpanel_core::Result<BackupDestination> {
+    store
+        .server_settings()
+        .get_backup_destination(id)?
+        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "destination not found"))
+}
+
+/// Removes a destination with its proof, and from the schedule that sends archives to it.
+pub(crate) fn delete_backup_destination(store: &StateStore, id: &str) -> xpanel_core::Result<()> {
+    saved_backup_destination(store, id)?;
+    let settings = store.server_settings();
+    let mut schedule = settings.get_backup_schedule()?;
+    if schedule.destination_ids.iter().any(|d| d == id) {
+        schedule.destination_ids.retain(|d| d != id);
+        schedule.updated_at = now_iso_utc();
+        settings.save_backup_schedule(&schedule)?;
+    }
+    settings.delete_backup_destination(id)?;
+    settings.remove(&format!("{}/{id}.json", backup_target::PROOF_DIR))
+}
+
 /// The `/api/backups/workspace/destinations[/{id}[/activate|revoke]]` changes.
 pub(crate) fn mutate_backup_destination(
     store: &StateStore,
@@ -849,31 +886,15 @@ pub(crate) fn mutate_backup_destination(
 ) -> xpanel_core::Result<Value> {
     check_workspace_revision(store, body)?;
     let parts: Vec<&str> = path.split('/').collect();
-    let found = |id: &str| -> xpanel_core::Result<BackupDestination> {
-        store
-            .server_settings()
-            .get_backup_destination(id)?
-            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "destination not found"))
-    };
     match (method, parts.as_slice()) {
         ("POST", ["destinations"]) => save_backup_destination(store, None, body),
         ("PATCH", ["destinations", id]) => save_backup_destination(store, Some(id), body),
         ("DELETE", ["destinations", id]) => {
-            found(id)?;
-            let mut schedule = store.server_settings().get_backup_schedule()?;
-            if schedule.destination_ids.iter().any(|d| d == id) {
-                schedule.destination_ids.retain(|d| d != id);
-                schedule.updated_at = now_iso_utc();
-                store.server_settings().save_backup_schedule(&schedule)?;
-            }
-            store.server_settings().delete_backup_destination(id)?;
-            store
-                .server_settings()
-                .remove(&format!("{}/{id}.json", backup_target::PROOF_DIR))?;
+            delete_backup_destination(store, id)?;
             Ok(json!({ "deletedId": id }))
         }
         ("POST", ["destinations", id, action @ ("activate" | "revoke")]) => {
-            let mut dest = found(id)?;
+            let mut dest = saved_backup_destination(store, id)?;
             let activate = *action == "activate";
             if activate
                 && !backup_target::proof_current(&dest, destination_proof(store, id)?.as_ref())
@@ -1077,8 +1098,15 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
         updated_at: now_iso_utc(),
     };
     store.server_settings().save_backup_schedule(&schedule)?;
+    backup_schedule_view(&store.live())
+}
+
+/// `GET /api/backups/schedule`: the schedule under the names a save takes, and its revision.
+pub(crate) fn backup_schedule_view(store: &StateStore) -> xpanel_core::Result<Value> {
+    let schedule = store.server_settings().get_backup_schedule()?;
+    let destinations = store.server_settings().list_backup_destinations()?;
     Ok(json!({
-        "schedule": backup_schedule_wire(&store.live(), &schedule)?,
+        "schedule": backup_schedule_wire(store, &schedule)?,
         "revision": backups_workspace_revision(&destinations, &schedule),
     }))
 }
@@ -1158,6 +1186,7 @@ pub(crate) fn build_backups_workspace(
                 "bytes": s["bytes"],
                 "kind": s["kind"],
                 "base": s["base"],
+                "problem": s["problem"],
                 "createdAt": crate::routes::xwhm::archive_created_at(s["file"].as_str().unwrap_or("")),
             })
         })
@@ -1383,10 +1412,7 @@ pub(crate) fn build_ips_usage(store: &StateStore, params: &Value) -> xpanel_core
 }
 
 /// Canonical payload for `/api/server/panel/developer*` & `/api/account/developer*`.
-pub(crate) fn build_developer_surface(
-    store: &StateStore,
-    surface: &str,
-) -> xpanel_core::Result<Value> {
+pub(crate) fn build_developer_surface(surface: &str) -> xpanel_core::Result<Value> {
     let command = if surface == "xwhm" {
         "xwhmapi"
     } else {
@@ -1409,7 +1435,6 @@ pub(crate) fn build_developer_surface(
         } else {
             crate::api_shell::DeveloperSurface::Account
         }),
-        "webhooks": store.server_settings().read_or_default("developer/webhooks.json", json!({ "hooks": [] }))?,
     }))
 }
 
@@ -1654,7 +1679,7 @@ pub(crate) fn build_account_cron(
     let jobs: Vec<Value> = raw_jobs
         .iter()
         .map(|j| {
-            let on_calendar = xpanel_os::systemd::cron_to_on_calendar(&j.schedule).ok();
+            let on_calendar = xpanel_core::cron::cron_to_on_calendar(&j.schedule).ok();
             json!({
                 "id": j.id,
                 "schedule": j.schedule,
@@ -1705,7 +1730,7 @@ pub(crate) fn build_account_cron(
 
 /// The calendar fields of an instant in the host's local time, the zone the cron timers'
 /// `OnCalendar=` expressions (which name no zone) are read in.
-fn host_calendar_fields(secs: i64) -> xpanel_os::systemd::CalendarFields {
+fn host_calendar_fields(secs: i64) -> xpanel_core::cron::CalendarFields {
     let t: libc::time_t = secs;
     // SAFETY: localtime_r writes only into the zeroed `tm` it is given and reads `t`.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1761,8 +1786,8 @@ pub(crate) fn cron_preview(body: &Value) -> xpanel_core::Result<Value> {
             "schedule must be a bounded 5-field cron expression",
         ));
     }
-    let fields = xpanel_os::systemd::parse_cron_schedule(schedule)?;
-    let on_calendar = xpanel_os::systemd::cron_to_on_calendar(schedule)?;
+    let fields = xpanel_core::cron::parse_cron_schedule(schedule)?;
+    let on_calendar = xpanel_core::cron::cron_to_on_calendar(schedule)?;
     let expanded = [
         fields.minute,
         fields.hour,
@@ -1773,7 +1798,7 @@ pub(crate) fn cron_preview(body: &Value) -> xpanel_core::Result<Value> {
     .join(" ");
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let runs =
-        xpanel_os::systemd::cron_next_runs(schedule, now, count as usize, host_calendar_fields)?;
+        xpanel_core::cron::cron_next_runs(schedule, now, count as usize, host_calendar_fields)?;
     Ok(json!({
         "schedule": schedule,
         "expandedSchedule": expanded,
@@ -1912,6 +1937,40 @@ mod tests {
         let saved = save_backup_schedule(&store, &body(json!({}))).unwrap();
         assert_eq!(saved["schedule"]["kind"], json!("compressed"));
         assert_eq!(saved["schedule"]["strictRetention"], json!(false));
+        // What a read answers is what a save takes.
+        let read = backup_schedule_view(&store).unwrap();
+        assert_eq!(read, saved);
+        let again = save_backup_schedule(&store, &body(read["schedule"].clone())).unwrap();
+        let mut same = read["schedule"].clone();
+        same["updatedAt"] = again["schedule"]["updatedAt"].clone();
+        assert_eq!(again["schedule"], same);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_destination_leaves_the_schedule_too() {
+        let dir = std::env::temp_dir().join(format!("xpanel-destination-{}", Uuid::new_v4()));
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.clone(),
+            state_gid: None,
+        });
+        let [gone, kept] = ["one", "two"].map(|name| {
+            let body = json!({
+                "name": name, "kind": "local", "pathPrefix": format!("/srv/{name}"),
+                "retentionDays": 30, "credentialRef": "local-disk",
+            });
+            let saved = save_backup_destination(&store, None, &body).unwrap();
+            saved["destination"]["id"].as_str().unwrap().to_owned()
+        });
+        let settings = store.server_settings();
+        let mut schedule = settings.get_backup_schedule().unwrap();
+        schedule.destination_ids = vec![gone.clone(), kept.clone()];
+        settings.save_backup_schedule(&schedule).unwrap();
+        delete_backup_destination(&store, &gone).unwrap();
+        let left = settings.get_backup_schedule().unwrap().destination_ids;
+        assert_eq!(left, [kept]);
+        let again = delete_backup_destination(&store, &gone).unwrap_err();
+        assert_eq!(again.code, ErrorCode::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

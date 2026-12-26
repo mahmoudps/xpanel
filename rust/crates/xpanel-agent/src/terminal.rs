@@ -28,6 +28,10 @@ use xpanel_core::{ErrorCode, Result, ShellAccess};
 
 pub const DEFAULT_TERMINAL_PTY_HELPER: &str = "/opt/xpanel/bin/xpanel-terminal-pty";
 pub const MAX_TERMINAL_SESSIONS: usize = 8;
+/// Of the host's sessions, those one account holds at most, one that is ending included.
+const ACCOUNT_TERMINAL_SESSIONS: usize = 2;
+/// Of the host's sessions, the places only the administrator's own terminal takes.
+const ROOT_TERMINAL_PLACES: usize = 2;
 pub const TERMINAL_MAX_INPUT_BYTES: usize = 4096;
 pub const TERMINAL_IDLE_TIMEOUT_MS: u64 = 15 * 60_000;
 pub const TERMINAL_ABSOLUTE_TIMEOUT_MS: u64 = 60 * 60_000;
@@ -80,6 +84,18 @@ struct SessionHandle {
 pub struct TerminalSessionManager {
     helper_path: Option<PathBuf>,
     sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+}
+
+/// Whether one more terminal opens beside the open ones, each named by its account (`None` for
+/// the administrator's own). An account keeps to its share and leaves the administrator's places
+/// free.
+fn has_place(open: &[Option<&str>], account: Option<&str>) -> bool {
+    let own = open.iter().filter(|o| **o == account).count();
+    let accounts = open.iter().flatten().count();
+    open.len() < MAX_TERMINAL_SESSIONS
+        && (account.is_none()
+            || (own < ACCOUNT_TERMINAL_SESSIONS
+                && accounts < MAX_TERMINAL_SESSIONS - ROOT_TERMINAL_PLACES))
 }
 
 impl TerminalSessionManager {
@@ -164,7 +180,12 @@ impl TerminalSessionManager {
                 &[("stateChanged", serde_json::json!(false))],
             ));
         }
-        if map.len() >= MAX_TERMINAL_SESSIONS {
+        let account = match &target {
+            TerminalTarget::Root => None,
+            TerminalTarget::Account { account, .. } => Some(account.account.id.as_str()),
+        };
+        let open: Vec<_> = map.values().map(|s| s.account_id.as_deref()).collect();
+        if !has_place(&open, account) {
             return Err(xpanel_err_detail(
                 ErrorCode::LimitExceeded,
                 "the host terminal session limit is reached",
@@ -745,4 +766,21 @@ async fn run_pty_session_task(
         }
     });
     let _ = out_tx.send(Bytes::from(format!("{end_line}\n"))).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_at_its_share_leaves_places_to_others_and_the_administrator() {
+        let mut open = vec![Some("a"); ACCOUNT_TERMINAL_SESSIONS];
+        assert!(!has_place(&open, Some("a")));
+        assert!(has_place(&open, Some("b")));
+        open.extend(["b", "c", "d", "e"].map(Some));
+        assert!(!has_place(&open, Some("f")));
+        assert!(has_place(&open, None));
+        open.extend([None; ROOT_TERMINAL_PLACES]);
+        assert!(!has_place(&open, None));
+    }
 }

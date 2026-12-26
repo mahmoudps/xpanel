@@ -436,6 +436,58 @@ fn cpanel_archive() -> Vec<u8> {
     gz(&tar_of(&items))
 }
 
+/// cPanel keeps the record of `*.<domain>` under that very name on the server.
+#[test]
+fn a_live_cpanel_wildcard_keeps_a_folder_of_its_own() {
+    for record in ["*.bob.example", "_wildcard_.bob.example"] {
+        let read = |root: &str| {
+            let server = cpanel_server();
+            let main = format!("{MAIN}  - '*.bob.example'\n");
+            let own = format!(
+                "---\ndocumentroot: {root}\nphpversion: ea-php74\nservername: '*.bob.example'\n"
+            );
+            server
+                .file("/var/cpanel/userdata/bob/main", main.as_bytes())
+                .file(
+                    &format!("/var/cpanel/userdata/bob/{record}"),
+                    own.as_bytes(),
+                );
+            let (_, file) = server.read(Panel::Cpanel, "bob");
+            let said: Vec<String> = file["plan"]["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["code"].as_str().unwrap().starts_with("wildcard-"))
+                .map(|w| w["code"].as_str().unwrap().to_owned())
+                .collect();
+            let site = file["plan"]["domains"][0].clone();
+            assert_eq!(
+                (&site["name"], &site["wildcard"]),
+                (&json!("bob.example"), &json!(true))
+            );
+            (site["wildcardDocRoot"].clone(), said)
+        };
+        assert_eq!(
+            read("/home/bob/public_html/wildcard"),
+            (
+                json!("public_html/wildcard"),
+                vec!["wildcard-php-version".to_owned()]
+            ),
+            "{record}"
+        );
+        assert_eq!(
+            read("/srv/wildcard").0,
+            Value::Null,
+            "a folder outside the home is not kept"
+        );
+        assert!(
+            read("/srv/wildcard")
+                .1
+                .contains(&"wildcard-docroot".to_owned())
+        );
+    }
+}
+
 #[test]
 fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     let server = cpanel_server();
@@ -517,7 +569,7 @@ fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
         account["features"]
             .as_array()
             .unwrap()
-            .contains(&json!({ "sourceName": "HASCGI", "enabled": true, "xpanelName": "cgi" }))
+            .contains(&json!({ "sourceName": "HASCGI", "enabled": true, "xpanelName": null }))
     );
     assert_eq!(plan["cronMailto"], json!(["alerts@bob.example"]));
 
@@ -1054,11 +1106,12 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     compare_home(&server, adopt, copy, expected);
 }
 
-/// DirectAdmin's records as its documentation places them: no DirectAdmin server was read.
+/// DirectAdmin's records as DirectAdmin 1.718 places them.
 #[test]
-fn a_directadmin_account_reads_live_from_the_records_its_documentation_names() {
+fn a_directadmin_account_reads_live_from_its_records() {
+    let ftp = "fred:$6$salt$hash:1010:1010:system:/home/fred:/bin/false\ndeploy@fred.example:$6$salt$hash:1010:1010:custom:/home/fred/domains/fred.example/public_html/dev:/bin/false\ndeploy@other.example:$6$salt$hash:1011:1011:custom:/home/other:/bin/false\n";
     let passwd = "info:$6$salt$hash:500:12::/home/fred/imap/fred.example/info:/bin/false\n";
-    let user_conf = "username=fred\ndomain=fred.example\nemail=fred@fred.example\npackage=bronze\nquota=1000\nbandwidth=unlimited\nnemails=20\nmysql=3\nssh=ON\ncgi=OFF\ncreator=resel\n";
+    let user_conf = "username=fred\ndomain=fred.example\nemail=fred@fred.example\npackage=bronze\nquota=1000\nbandwidth=unlimited\nnemails=20\nmysql=3\nssh=ON\nssl=OFF\ncreator=resel\n";
     let mut server = Server::new();
     server
         .file("/etc/passwd", b"fred:x:1010:1010::/home/fred:/bin/bash\n")
@@ -1081,6 +1134,14 @@ fn a_directadmin_account_reads_live_from_the_records_its_documentation_names() {
         .file(
             "/usr/local/directadmin/data/users/fred/domains/fred.example.pointers",
             b"fred.net=type=alias\n",
+        )
+        .file("/etc/proftpd.passwd", ftp.as_bytes())
+        .file("/etc/virtual/fred.example/autoresponder.conf", b"info:\n")
+        .file("/etc/virtual/fred.example/reply/info.msg", b"Thank you.")
+        .file("/etc/virtual/fred.example/reply/info.log", b"x")
+        .file(
+            "/var/named/fred.net.db",
+            b"$TTL 300\n@ IN SOA ns1.fred.net. root.fred.net. 1 7200 3600 1209600 3600\n@ IN NS ns1.fred.net.\n@ IN A 192.0.2.21\n",
         )
         .file("/etc/virtual/fred.example/passwd", passwd.as_bytes())
         .file(
@@ -1133,14 +1194,22 @@ fn a_directadmin_account_reads_live_from_the_records_its_documentation_names() {
         ]
     );
     assert_eq!(plan["mailboxes"][0]["address"], "info@fred.example");
+    assert_eq!(plan["ftpAccounts"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["ftpAccounts"][0]["login"], "deploy@fred.example");
+    assert_eq!(
+        plan["ftpAccounts"][0]["ftpDir"],
+        "domains/fred.example/public_html/dev"
+    );
+    assert_eq!(plan["autoresponders"][0]["address"], "info@fred.example");
+    assert_eq!(plan["dnsZones"][0]["zone"], "fred.net");
     assert_eq!(plan["databases"][0]["sourceName"], "fred_wp");
     assert_eq!(plan["dbUsers"][0]["sourceName"], "fred_wpu");
     assert_eq!(plan["account"]["owner"], "resel");
+    assert_eq!(plan["account"]["shell"], "/bin/bash");
     assert!(
-        plan["account"]["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({ "sourceName": "ssh", "enabled": true, "xpanelName": "shell" }))
+        plan["account"]["features"].as_array().unwrap().contains(
+            &json!({ "sourceName": "ssl", "enabled": false, "xpanelName": "ssl-install" })
+        )
     );
     assert_eq!(
         adopt["maildirs"],
@@ -1177,4 +1246,21 @@ fn a_database_whose_name_the_plan_settled_is_adopted_under_the_settled_name() {
             { "name": "bob_unplanned", "engine": "mariadb" },
         ])
     );
+}
+
+#[test]
+fn a_folder_that_is_a_link_out_of_the_home_holds_no_file_of_the_account() {
+    let server = Server::new();
+    let home = server.path(Path::new("/home/bob"));
+    std::fs::create_dir_all(home.join("kept")).unwrap();
+    std::fs::write(home.join("kept/access_log"), "GET /\n").unwrap();
+    std::os::unix::fs::symlink("kept", home.join("logs")).unwrap();
+    std::os::unix::fs::symlink("/etc", home.join("backup")).unwrap();
+    let any: super::NameTest = Box::new(|_| true);
+    let found = |dir: &str| super::found(&server, dir, &any);
+    assert_eq!(
+        found("/home/bob/logs"),
+        [serde_json::json!("/home/bob/logs/access_log")]
+    );
+    assert!(found("/home/bob/backup").is_empty());
 }

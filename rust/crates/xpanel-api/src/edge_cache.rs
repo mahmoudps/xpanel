@@ -163,29 +163,28 @@ pub fn change(store: &StateStore, aid: &str, body: &Value) -> Result<Value> {
     }
     let enabled = raw.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     let epoch = raw.get("epoch").and_then(Value::as_str);
+    if op != "purge" && enabled == (op == "enable") {
+        return Err(crate::ip_blocker::field_error(
+            "the cache already has this setting",
+            "op",
+            "unchanged",
+        ));
+    }
     let now = now_iso_utc();
-    let next = if op == "purge" {
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or_default();
-        json!({ "version": 1, "enabled": enabled, "epoch": next_epoch(ms, epoch), "purgedAt": now, "updatedAt": now })
-    } else {
-        if enabled == (op == "enable") {
-            return Err(crate::ip_blocker::field_error(
-                "the cache already has this setting",
-                "op",
-                "unchanged",
-            ));
-        }
-        json!({
-            "version": 1,
-            "enabled": op == "enable",
-            "epoch": epoch,
-            "purgedAt": raw.get("purgedAt").cloned().unwrap_or(Value::Null),
-            "updatedAt": now,
-        })
-    };
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    // Off only stops the reads: the copies stay on disk. Whatever changed meanwhile would come back
+    // old, so switching on starts from an empty cache as a purge does.
+    let empty = op != "disable";
+    let next = json!({
+        "version": 1,
+        "enabled": if op == "purge" { enabled } else { op == "enable" },
+        "epoch": if empty { json!(next_epoch(ms, epoch)) } else { json!(epoch) },
+        "purgedAt": if empty { json!(now) } else { raw.get("purgedAt").cloned().unwrap_or(Value::Null) },
+        "updatedAt": now,
+    });
     store.write_account_setting(aid, AccountSetting::EdgeCache, &next)?;
     view(store, aid)
 }

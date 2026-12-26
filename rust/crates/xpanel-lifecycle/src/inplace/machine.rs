@@ -285,15 +285,21 @@ impl Planner<'_> {
     pub fn unit_groups(&self) -> Result<UnitGroups> {
         let facts = self.facts()?;
         let mut g = UnitGroups::default();
+        // The facts leave out `.service`; the plan and the snapshot name a unit in full.
+        let full = |u: &str| match u.rsplit_once('.') {
+            Some(_) => u.to_owned(),
+            None => format!("{u}.service"),
+        };
         for u in facts.monitor_units {
-            push_unique(&mut g.monitor, u);
+            push_unique(&mut g.monitor, &full(u));
         }
         for u in facts
             .named_units()
             .chain(self.plan.retired.units.iter().map(String::as_str))
+            .map(full)
         {
-            if !g.monitor.iter().any(|m| m == u) {
-                push_unique(&mut g.panel, u);
+            if !g.monitor.contains(&u) {
+                push_unique(&mut g.panel, &u);
             }
         }
         g.panel.sort_by_key(|u| !is_trigger_unit(u));
@@ -821,6 +827,9 @@ impl<'a> Engine<'a> {
         self.step(Phase::Snapshot, "snapshot-units", &none, || {
             let states =
                 snapshot::record_units(host, dir, &planner.unit_groups()?.restore_order())?;
+            if self.run.plan.detection.panel == Panel::Cyberpanel {
+                snapshot::record_watchdogs(host, dir)?;
+            }
             Ok(Some(format!("{} units", states.len())))
         })?;
         self.step(Phase::Snapshot, "snapshot-kernel", &none, || {
@@ -944,8 +953,21 @@ impl<'a> Engine<'a> {
                 Ok(Some(format!("{} checks", checks.len())))
             }
             Act::StopUnits(units) => {
+                // First, or it starts again what stops here.
+                if self.run.plan.detection.panel == Panel::Cyberpanel {
+                    panels::cyberpanel::stop_watchdogs(host)?;
+                }
+                let monitor = self.planner().unit_groups()?.monitor;
                 for (u, disable) in units {
+                    // A stop leaves the check it is at running, which starts what stops here.
+                    let watches = monitor.contains(&u.unit) && u.running();
+                    if watches {
+                        run_ok(host, &["systemctl", "kill", "--signal=KILL", &u.unit])?;
+                    }
                     run_ok(host, &["systemctl", "stop", &u.unit])?;
+                    if watches {
+                        run(host, &["systemctl", "reset-failed", &u.unit])?;
+                    }
                     if *disable && u.is_enabled() {
                         run_ok(host, &["systemctl", "disable", &u.unit])?;
                     }
@@ -1497,7 +1519,7 @@ mod tests {
                 "database",
                 "bob_wp",
                 MappingState::Converted,
-                Some("database-renamed: names here start with the account name"),
+                Some("database-renamed: the old name could not be kept here"),
             ),
             row("limit", "MAXPOP", MappingState::Same, Some("import note")),
             row(
@@ -1519,7 +1541,7 @@ mod tests {
                 (
                     "database",
                     MappingState::Converted,
-                    Some("database-renamed: names here start with the account name")
+                    Some("database-renamed: the old name could not be kept here")
                 ),
                 ("limit", MappingState::Same, Some("read here")),
                 ("domain", MappingState::Same, None),

@@ -27,6 +27,8 @@ use crate::state_store::read_json_if_exists;
 
 pub const STATE_DIR: &str = "server/containers";
 pub const REGISTRIES_CONF: &str = "/etc/containers/registries.conf.d/90-xpanel.conf";
+/// Podman reads it as the account, so every level of it is open to all.
+pub const CONTAINERS_CONF_DIR: &str = "/etc/containers/containers.conf.d";
 const MAX_REGISTRIES: usize = 32;
 const MAX_TEMPLATES: usize = 50;
 const CATALOG_MAX_BYTES: usize = 1024 * 1024;
@@ -243,6 +245,22 @@ pub fn assert_trusted_image(policy: &CtrPolicy, image: &str) -> Result<()> {
             ("image", json!(image)),
         ],
     ))
+}
+
+/// The network program of rootless containers where Podman asks for `pasta`: AppArmor on Debian 13
+/// and Ubuntu 26.04 keeps `pasta` out of the network folder of an account, and `slirp4netns` is
+/// installed with Podman. `None` where the distribution's own choice works.
+pub fn render_network_conf(os: &xpanel_os::SupportedOs) -> Option<RenderedConfigFile> {
+    use xpanel_os::SupportedOsId::{Debian, Ubuntu};
+    matches!((os.id, os.major), (Debian, 13..) | (Ubuntu, 26..)).then(|| RenderedConfigFile {
+        path: format!("{CONTAINERS_CONF_DIR}/90-xpanel.conf"),
+        content:
+            "# Managed by xPanel.\n[network]\ndefault_rootless_network_cmd = \"slirp4netns\"\n"
+                .to_owned(),
+        mode: 0o644,
+        owner: "root".to_owned(),
+        group: "root".to_owned(),
+    })
 }
 
 /// Pull mirrors for every rootless store; `None` without a mirror, so the drop-in is removed.
@@ -677,6 +695,24 @@ mod tests {
                 .contains("location = \"mirror.example.net/cache\"\n")
         );
         assert!(render_registries_conf(&CtrPolicy::default()).is_none());
+        let network = |id, major: u16| {
+            render_network_conf(&xpanel_os::SupportedOs {
+                family: xpanel_core::OsFamily::Debian,
+                id,
+                version_id: major.to_string(),
+                major,
+                codename: String::new(),
+            })
+        };
+        use xpanel_os::SupportedOsId::{Debian, Ubuntu};
+        assert!(network(Debian, 12).is_none() && network(Ubuntu, 24).is_none());
+        assert_eq!(network(Debian, 13), network(Ubuntu, 26));
+        assert!(
+            network(Debian, 13)
+                .unwrap()
+                .content
+                .contains("= \"slirp4netns\"")
+        );
         for bad in [
             json!({ "registries": [{ "host": "Bad_Host", "namespace": null, "mirror": null }], "templates": [], "feedUrl": null }),
             json!({ "registries": [{ "host": "a.example.com", "namespace": null, "mirror": "x\"y" }], "templates": [], "feedUrl": null }),

@@ -1692,6 +1692,8 @@ fn a_folder_that_holds_web_logs_or_webmail_is_retired_after_them() {
             parent: None,
             doc_root: None,
             wildcard: false,
+            wildcard_doc_root: None,
+            suspended: false,
             php: None,
             dkim_selector: None,
         });

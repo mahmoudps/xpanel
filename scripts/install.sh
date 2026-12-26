@@ -438,6 +438,7 @@ else
     "php${PHP_COMPACT}-php-cli"
     "php${PHP_COMPACT}-php-common"
     "php${PHP_COMPACT}-php-mysqlnd"
+    "php${PHP_COMPACT}-php-pgsql"
     "php${PHP_COMPACT}-php-pdo"
     "php${PHP_COMPACT}-php-gd"
     "php${PHP_COMPACT}-php-mbstring"
@@ -1124,14 +1125,19 @@ selinux_runtime_root() {
 }
 
 configure_selinux() {
-  local port runtime_dir runtime_root
+  local port runtime_dir runtime_root log_dir
+  local -a log_skip=()
   local -a runtime_dirs=(xpanel-account-probe xpanel-webdisk xpanel-webdiskd xpanel-webdisk-state xpanel-caldav xpanel-app-proxy xpanel-apps xpanel-fpm)
   [[ "$OS_MAJOR" -ne 8 ]] || runtime_dirs+=(xpanel-unit-config)
   for port in 2078 2080 2083 2087 2096; do selinux_http_port "$port"; done
   setsebool -P httpd_can_network_connect 1 || die "SELinux refused httpd_can_network_connect."
   semanage fcontext -a -t httpd_log_t '/var/log/xpanel(/.*)?' 2> /dev/null \
     || semanage fcontext -m -t httpd_log_t '/var/log/xpanel(/.*)?' || die "SELinux refused the xPanel log context."
-  restorecon -R /var/log/xpanel
+  # An account writes in its php-fpm folder: root walks nothing there, and it takes the type of its parent.
+  for log_dir in /var/log/xpanel/accounts/*/php-fpm; do
+    [[ ! -d "$log_dir" ]] || log_skip+=(-e "$log_dir")
+  done
+  restorecon -R "${log_skip[@]}" /var/log/xpanel
   bash "$INSTALL_SOURCE_ROOT/scripts/selinux-account-homes.sh" || die "SELinux refused the account home policy."
   runtime_root="$(selinux_runtime_root /etc/selinux/targeted/contexts/files/file_contexts.subs_dist)"
   for runtime_dir in "${runtime_dirs[@]}"; do
@@ -1268,10 +1274,11 @@ dnf_command() {
 # The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
 # in the same run, already listens: the daemon fails and stays failed. Each one that is not running is kept
 # masked through the package install, so it stays stopped until the agent writes its configuration. One
-# that runs (a resumed install) is left free, so that a package upgrade restarts it.
+# that runs (a resumed install) is left free, so that a package upgrade restarts it. The server-wide Redis is
+# held the same way: accounts run their own from its program.
 package_held_daemons() {
   local unit
-  for unit in apache2.service lighttpd.service; do
+  for unit in apache2.service lighttpd.service redis-server.service; do
     systemctl is-active --quiet -- "$unit" || printf '%s\n' "$unit"
   done
 }
@@ -1741,6 +1748,9 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   for package in "${!PACKAGES[@]}"; do
     [[ " ${kept_packages[*]} " != *" ${PACKAGES[package]} "* ]] || unset "PACKAGES[package]"
   done
+  # A Redis this server had before stays as its administrator left it; only a new one is turned off.
+  new_redis=1
+  if systemctl cat -- redis-server.service &> /dev/null; then new_redis=0; fi
   mapfile -t held_daemons < <(package_held_daemons)
   if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
   # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback. A settings
@@ -1751,6 +1761,7 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
+  if ((new_redis)); then systemctl disable -- redis-server.service; fi
 else
   dnf_command install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
   for repository in "${REPOSITORY_SOURCES[@]}"; do
@@ -1765,6 +1776,9 @@ else
   dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
   include_sshd_drop_ins
 fi
+# The packages leave /var/log closed to the group of the system log, which then makes no mail.log until the
+# next boot sets the folder as the system's own list says.
+systemd-tmpfiles --create --prefix=/var/log || die "The log folder could not be given its permissions."
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
   install_el_mpm_itk

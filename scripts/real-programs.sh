@@ -1,0 +1,208 @@
+#!/bin/bash
+# The real programs of each supported system read the configuration xPanel renders.
+# Usage: scripts/real-programs.sh [image...]    needs docker, zig and cargo-zigbuild
+#
+# In a container of each system: the installer's own package and system steps; then
+# rust/crates/xpanel-agent/examples/real_programs.rs writes the configuration of a server with every
+# option set and runs the checks the agent runs before it activates a change; then the programs
+# start and answer. A container has no service manager and no disk of its own, so units run by
+# systemd, quotas, SELinux and restarts stay with a server.
+set -euo pipefail
+IMAGES=(ubuntu:22.04 ubuntu:24.04 debian:12 debian:13 almalinux:8 almalinux:9 almalinux:10)
+GLIBC_FLOOR=2.28
+TARGET=x86_64-unknown-linux-gnu
+
+outside() {
+  local root build results image name failed=()
+  root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+  build="$root/target/$TARGET/debug"
+  (cd -- "$root" && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-agent --example real_programs \
+    && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-apache-https \
+    && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-lifecycle --bin xpanel-ctl)
+  results="$(mktemp -d)"
+  for image in "${@:-${IMAGES[@]}}"; do
+    name="xpanel-real-programs-${image//[^a-z0-9]/-}"
+    echo "=== $image"
+    # Its own network namespace takes the firewall rules; nothing of this machine is mounted writable.
+    # Apache's mpm_itk keeps a set of rights that holds these two, or none at all; it then becomes the account.
+    if docker run --rm --name "$name" --cap-add NET_ADMIN --cap-add DAC_READ_SEARCH --cap-add SYS_NICE --tmpfs /run --tmpfs /tmp:exec \
+      -v "$root/scripts:/src:ro" -v "$build/examples/real_programs:/programs/real_programs:ro" \
+      -v "$build/xpanel-ctl:/programs/xpanel-ctl:ro" \
+      -v "$build/libmod_xpanel_https.so:/opt/xpanel/current/rust/bin/mod_xpanel_https.so:ro" "$image" bash /src/real-programs.sh --inside > "$results/$name.log" 2>&1; then
+      grep '^ok ' "$results/$name.log"
+    else
+      failed+=("$image")
+      tail -n 40 "$results/$name.log"
+    fi
+  done
+  if ((${#failed[@]})); then
+    echo "FAILED: ${failed[*]}; the whole output is in $results" >&2
+    exit 1
+  fi
+  rm -rf -- "$results"
+}
+
+# One part of the installer, from the line $1 to before the line $2.
+installer_part() { sed -n "/$1/,/$2/p" /src/install.sh | sed '$d'; }
+
+ok() { echo "ok $*"; }
+
+# Runs a check that must succeed and write nothing to its error output.
+quiet() {
+  local said
+  said="$("${@:2}" 2>&1 > /dev/null)" || die "$1: $said"
+  [[ -z "$said" ]] || die "$1 said: $said"
+  ok "$1"
+}
+
+# What a server has and an image leaves out, then the installer's steps up to its own programs.
+install_programs() {
+  local steps=/opt/installer
+  export DEBIAN_FRONTEND=noninteractive
+  if command -v apt-get > /dev/null; then
+    apt-get -qq update && apt-get -qq install -y --no-install-recommends openssl iproute2 procps curl ca-certificates systemd openssh-server > /dev/null
+  else
+    dnf -q -y install openssl iproute procps-ng util-linux systemd findutils tar gzip openssh-server openssh-clients > /dev/null
+  fi
+  ssh-keygen -A > /dev/null
+  install -d -m 0755 /run/sshd
+  install -d "$steps" /opt/xpanel/bin
+  install -m 0755 /programs/xpanel-ctl /opt/xpanel/bin/xpanel-ctl
+  cp /src/el-source-builds.sh "$steps/"
+  # The installer's settings and functions end where its first step begins.
+  # shellcheck disable=SC2016
+  installer_part '^#!' '^if \[\[ -n "\$EL_SOURCE_BUILD" \]\]; then$' > "$steps/functions.sh"
+  installer_part '^echo "\[1\/6\]' '^echo "\[2\/6\]' > "$steps/identities.sh"
+  installer_part '^echo "\[2\/6\]' '^assert_bootable_kernel_quota_format$' > "$steps/packages.sh"
+  # shellcheck disable=SC1091
+  source "$steps/functions.sh" --new-install --with-mail --with-dns --with-ftp --management-hostname=srv.example.com \
+    "--dns-address=$(hostname -i | cut -d' ' -f1)"
+  resolve_ctl_bin
+  # No service manager runs here. PostgreSQL's setup on Enterprise Linux 8 asks it for the data folder, from a login shell.
+  cat > /usr/local/bin/systemctl << 'STAND_IN'
+#!/bin/sh
+case "$1 $3" in
+  "show NeedDaemonReload") echo NeedDaemonReload=no ;;
+  "show Environment") grep ^Environment= "/usr/lib/systemd/system/$4" ;;
+esac
+STAND_IN
+  chmod 0755 /usr/local/bin/systemctl
+  systemctl() { /usr/local/bin/systemctl "$@"; }
+  # The statistics programs read no configuration of an account.
+  optional_el_source_build() { :; }
+  # shellcheck disable=SC1091
+  source "$steps/identities.sh"
+  # shellcheck disable=SC1091
+  source "$steps/packages.sh"
+  apply_os_configuration
+  id nginx > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin nginx
+  install -d -o root -g root -m 0755 /var/lib/xpanel/acme
+  # The product writes it when it activates a release; the Web Disk of an account includes it.
+  install -d -m 0700 /etc/nginx/xpanel-management
+  echo "proxy_set_header X-XPanel-Ingress-Secret \"$(openssl rand -hex 32)\";" > /etc/nginx/xpanel-management/ingress-secret.conf
+  install_local_mail
+  # shellcheck disable=SC2034 # read by the installer's DNS step
+  FRESH_DNS=1
+  provision_fresh_dns
+  ensure_default_certificate
+  ok "installer steps on $OS_PRETTY_NAME"
+}
+
+# One request to a site: its status, and a text its headers or its body hold.
+answers() {
+  local what="$1" status="$2" text="$3" url="$4" host got
+  host="${url#*://}" && host="${host%%/*}"
+  got="$(curl -gksS -i -m 20 --resolve "$host:80:192.0.2.10" --resolve "$host:443:192.0.2.10" "$url")" || die "$what: no answer"
+  [[ "$got" == HTTP/*" $status "* && "$got" == *"$text"* ]] || die "$what: not $status with $text: ${got:0:600}"
+  ok "$what: $status"
+}
+
+check_web() {
+  local unit="/etc/systemd/system/xpanel-php-fpm-bob-$PHP_VERSION.service" folder
+  ip address add 192.0.2.10/24 dev lo
+  install -d -o bob -g bob /home/bob/public_html
+  echo '<?php header("Cache-Control: max-age=60"); header("X-Frame-Options: ALLOWALL");
+    echo "PHP runs as " . posix_getpwuid(posix_geteuid())["name"];' > /home/bob/public_html/start.php
+  cp /home/bob/public_html/start.php /home/bob/public_html/never.php
+  chown bob:bob /home/bob/public_html/{start,never}.php
+  # As the unit starts it, without the guard of the product that systemd puts before it.
+  install -d -m 0755 /run/xpanel-fpm
+  install -d -o bob -g bob -m 0750 "/run/xpanel-fpm/bob-$PHP_VERSION"
+  # shellcheck disable=SC2046
+  runuser -u bob -- $(sed -n 's/^ExecStart=.* -- //p' "$unit") > /var/log/php-check.log 2>&1 &
+  if [[ "$OS_FAMILY" == rhel ]]; then httpd -k start; else apachectl -k start; fi
+  nginx
+  sleep 2
+  answers "a PHP site" 200 "PHP runs as bob" http://bob.example.com/
+  answers "the header of a site instead of its program's" 200 "X-Frame-Options: DENY" http://bob.example.com/
+  answers "a page from the cache" 200 "X-Cache-Status: HIT" http://bob.example.com/
+  answers "a path never answered from the cache" 200 "X-Cache-Status: BYPASS" http://bob.example.com/never.php
+  answers "a site without its folder" 403 "" http://wild.example.com/
+  folder="$(printf '/019'; printf '.~%.0s' {1..126})"
+  answers "a deny rule" 403 "" "http://alice.example.com$folder/x.0000000000000015"
+  answers "a stopped site" 503 "&#38;&#38;&#38;" http://stopped.example.com/
+  answers "a redirect" 302 "ocation: https://example.org/?''" http://moved.example.com/any
+  answers "a redirect that keeps the path" 301 "/any" http://kept.example.com/any
+  answers "a site on HTTPS only" 301 "ocation: https://secure.example.com/" http://secure.example.com/
+}
+
+check_dns() {
+  install -d -o pdns -g pdns /run/pdns
+  pdns_server --daemon=no --guardian=no > /var/log/pdns-check.log 2>&1 &
+  timeout 30 bash -c 'until pdns_control rping > /dev/null 2>&1; do sleep 0.2; done' || die "$(tail -n 5 /var/log/pdns-check.log)"
+  /programs/real_programs --disposable-host --ask
+}
+
+check_units() {
+  local said newer='^$'
+  # The systemd of Enterprise Linux 8 does not have these limits yet and leaves them out.
+  [[ "$(/usr/bin/systemctl --version)" != "systemd 239 "* ]] \
+    || newer="Unknown lvalue '(ProtectClock|ProtectHostname|ProtectKernelLogs|ProtectProc|SocketBindAllow|SocketBindDeny)'"
+  # The programs of the product are not installed here; a line of a unit it does not know is what counts.
+  said="$(systemd-analyze verify /etc/systemd/system/xpanel-* 2>&1 | grep -iE 'unknown|failed to parse|ignoring|invalid' | grep -vE "$newer" || true)"
+  [[ -z "$said" ]] || die "systemd: $said"
+  ok "units"
+}
+
+# The versions the answers above hold for.
+program_versions() {
+  local php=("/usr/sbin/php-fpm$PHP_VERSION")
+  [[ "$OS_FAMILY" != rhel ]] || php=("/opt/remi/php${PHP_VERSION/./}/root/usr/sbin/php-fpm")
+  { nginx -v; if [[ "$OS_FAMILY" == rhel ]]; then httpd -v; else apache2 -v; fi; "${php[@]}" -v; postconf mail_version
+    dovecot --version; sudo -V; nft --version; ssh -V; pdnsutil --version; /usr/bin/systemctl --version; } 2>&1 \
+    | grep -iE '^(nginx|server) version|^PHP |^mail_version|^[0-9.]+ \(|^sudo|^nftables|^openssh|^pdnsutil|^systemd ' \
+    | sed 's/^/ok version: /'
+}
+
+check_firewall() {
+  local rules=/etc/nftables.conf backend=http://127.0.0.1:8080/ user
+  [[ "$OS_FAMILY" != rhel ]] || rules=/etc/sysconfig/nftables.conf
+  nft -f "$rules"
+  [[ "$(nft list ruleset)" == *198.51.100.7* ]] || die "the loaded firewall does not hold the address of its list"
+  ok "the firewall loads and holds its list"
+  for user in root nginx; do
+    runuser -u "$user" -- curl -s -m 5 -o /dev/null "$backend" || die "$user does not reach the web backend"
+  done
+  for user in bob nobody; do
+    ! runuser -u "$user" -- curl -s -m 5 -o /dev/null "$backend" || die "$user reaches the web backend"
+  done
+  ok "only root and nginx reach the web backend"
+  answers "a PHP site behind the firewall" 200 "PHP runs as bob" http://bob.example.com/never.php
+}
+
+inside() {
+  install_programs
+  /programs/real_programs --disposable-host --configure "$PHP_VERSION"
+  quiet "postfix check" postfix check
+  quiet "postconf -n" postconf -n
+  quiet "doveconf -n" doveconf -n
+  quiet "visudo -c" visudo -c
+  quiet "sudo rules of an account" sudo -l -U alice
+  check_units
+  check_web
+  check_dns
+  check_firewall
+  program_versions
+}
+
+if [[ "${1:-}" == --inside ]]; then inside; else outside "$@"; fi

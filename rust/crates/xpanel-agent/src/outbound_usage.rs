@@ -6,7 +6,6 @@
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use xpanel_core::{AuditOutcome, ErrorCode, Result, XpanelError};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::mail_policy;
@@ -47,13 +46,8 @@ pub fn read_usage(store: &StateStore) -> Usage {
 }
 
 fn save_usage(store: &StateStore, usage: &Usage) -> Result<()> {
-    store.write_json(
-        &format!("server/{USAGE_FILE}"),
-        usage,
-        0o640,
-        &MutationOptions::default(),
-    )?;
-    Ok(())
+    // Counted each minute: a move of the revision would make every opened page old.
+    store.write_setting_json(&format!("server/{USAGE_FILE}"), usage, 0o640)
 }
 
 /// The mail policy `outbound` section for these holds.
@@ -83,8 +77,7 @@ pub fn save_section(store: &StateStore, holds: &[Hold], snapshot: &StateSnapshot
 /// The start of the window to count: the last cursor, at most an hour back; `None` when there is
 /// nothing new.
 pub fn window_start(cursor: Option<&str>, now: OffsetDateTime) -> Option<OffsetDateTime> {
-    let start = cursor
-        .and_then(|c| OffsetDateTime::parse(c, &Rfc3339).ok())
+    let start = xpanel_state::saved_time(cursor, now)
         .unwrap_or(now - time::Duration::minutes(1))
         .max(now - MAX_CATCH_UP);
     (start < now).then_some(start)
@@ -156,7 +149,13 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
         usage.unapplied = false;
         save_usage(&store, &usage)?;
     }
+    let (transport, server) = crate::alerts::host_transport(st);
+    let server_dir = st.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
     for hold in &added {
+        if applied {
+            let contact = hold_contact(&snapshot, hold);
+            crate::server_events::mail_held(&server_dir, &transport, &server, contact, hold).await;
+        }
         let _ = st
             .db
             .append_audit(NewAuditEntry {
@@ -192,6 +191,18 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
     ))
 }
 
+/// The contact address of the account a held sender belongs to.
+fn hold_contact<'a>(snapshot: &'a StateSnapshot, hold: &Hold) -> &'a str {
+    let domain = hold.key.rsplit('@').next().unwrap_or_default();
+    let owner = domain_owners(&snapshot.accounts, &snapshot.domains, &snapshot.plans)(domain);
+    let username = owner.map_or(hold.key.as_str(), |(username, _)| username);
+    snapshot
+        .accounts
+        .iter()
+        .find(|a| a.username == username)
+        .map_or("", |a| &a.contact_email)
+}
+
 /// `GET /host/security-tools/outbound-spam`: the holds and the busiest counters.
 pub fn view(store: &StateStore) -> Value {
     let usage = read_usage(store);
@@ -202,6 +213,24 @@ pub fn view(store: &StateStore) -> Value {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn a_count_leaves_the_revision_of_the_settings() {
+        let dir = crate::test_dir::TestDir::new("xpanel-outbound-usage");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let revision = || xpanel_state::DesiredStateStore::read_authority_metadata(&store);
+        let before = revision().unwrap().revision;
+        let usage = Usage {
+            cursor: Some("2026-12-16T10:00:00.000Z".to_owned()),
+            ..Usage::default()
+        };
+        save_usage(&store, &usage).unwrap();
+        assert_eq!(read_usage(&store).cursor, usage.cursor);
+        assert_eq!(revision().unwrap().revision, before);
+    }
 
     #[test]
     fn each_tick_counts_from_the_last_cursor_and_at_most_an_hour_back() {
@@ -219,5 +248,10 @@ mod tests {
             Some(datetime!(2026-12-16 9:00 UTC))
         );
         assert_eq!(window_start(Some("2026-12-16T10:00:00.000Z"), now), None);
+        // Saved while the clock ran ahead: counting goes on.
+        assert_eq!(
+            window_start(Some("2026-12-18T10:00:00.000Z"), now),
+            Some(datetime!(2026-12-16 9:59 UTC))
+        );
     }
 }

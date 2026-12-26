@@ -513,7 +513,7 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
   }
 
   if (!data) {
-    if (loading) return <Skeleton heightClass="h-40" />
+    if (loading) return hideWhenUnavailable ? null : <Skeleton heightClass="h-40" />
     return (
       <ErrorState
         message={error instanceof Error ? toAsciiDigits(error.message) : t('states.errorDefaultBody')}

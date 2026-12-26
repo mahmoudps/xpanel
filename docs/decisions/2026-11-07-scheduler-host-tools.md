@@ -13,7 +13,7 @@ Scope: server tasks, task chaining, event triggers, script library, webhooks, sa
 - **Writes that plant root commands need a signed-in panel session.** Tasks, scripts, triggers, hooks, daemons and saved commands refuse API tokens, like the root terminal. Reads and runs of saved items stay open to root tokens.
 - **Hook keys are digests.** The key is shown once and can be rotated. It travels in the `X-Hook-Key` header, never in the URL, so no access log holds it. Unknown hooks and wrong keys answer the same 403. Hooks answer on the panel entry point over verified HTTPS only, as `/nic/update` does, and accept POST only, so a link preview cannot run one. 30 calls a minute per hook.
 - **Daemons are units.** Supervisor would keep a Python process in memory to do what `Restart=` already does, so a daemon is one systemd service and the master profile holds the shared restart limits (same reasoning as decision 8).
-- **Watchdog and guardian run on the agent's minute timer.** An unset watchdog costs two small file reads. Restarts use the reviewed path with its configuration test. The budget is per service per hour, and each restart doubles the wait before the next probe.
+- **Watchdog and guardian run on the agent's minute timer.** Until root saves other settings it asks every installed service for its greeting every 2 minutes and restarts none: an open port is no answer, because the kernel still takes connections for a server that hangs. Restarts use the reviewed path with its configuration test. The budget is per service per hour, and each restart doubles the wait before the next probe.
 - **Pools answer `ping.path`, not `pm.status_path`.** The guardian needs only a live answer. A status page would list the pool's current requests, and a site can route any name to a pool through an `.htaccess` handler; under prefork the Apache user reaches every pool. A ping answers `pong` and nothing else.
 - **Log cleanup measures allocated blocks**, not file size, so the report matches what the filesystem gets back. Rotated names only, in fixed directories. Site logs are truncated in place, which keeps nginx's open file; metering already restarts its cursor on a shrunken log.
 - **`/etc/hosts` stays in the generation.** One managed block is merged into the file the hostname step renders, so no drift appears.
@@ -26,7 +26,7 @@ Scope: server tasks, task chaining, event triggers, script library, webhooks, sa
 
 ## Resource use
 
-No new daemon. A run costs one short native process. Timers, watchdog, guardian and dynamic DNS cost nothing while unset. frp costs its own process only while enabled.
+No new daemon. A run costs one short native process. Timers, guardian and dynamic DNS cost nothing while unset; the watchdog costs up to six loopback connections every 2 minutes. frp costs its own process only while enabled.
 
 ## Not built, with the reason
 

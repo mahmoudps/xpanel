@@ -26,6 +26,7 @@ use xpanel_core::{ErrorCode, Result};
 use xpanel_os::crypto::base64_encode;
 
 use super::{Removed, STEP_TIMEOUT, invalid, io_err, read_back, room};
+use crate::cpanel_import::home_list::{Home, Listed};
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::job_progress;
@@ -240,7 +241,7 @@ async fn api2(
 pub async fn certificate(body: &Value) -> Result<Value> {
     let (host, port) = host_port(body)?;
     let executor = LinuxHostExecutor::with_limits(30_000, 256 * 1024);
-    let leaf = transfer_source::presented_leaf(&executor, &host, port).await?;
+    let leaf = transfer_source::presented_leaf(&host, port).await?;
     let pem = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
         base64_encode(&leaf)
@@ -499,12 +500,12 @@ impl<W: Write> Write for Capped<W> {
 
 /// Reads cPanel's home stream (a gzip tar rooted at the home) and adds it to `out` as a gzip
 /// part whose entries are `<top>/homedir/<path>`: the archive form of a home fetched apart.
-/// With `changed_since`, files and links not changed after it are left out.
+/// With `home`, only what it lacks or holds otherwise is added.
 fn reroot_home(
     stream: impl Read,
     out: impl Write,
     top: &str,
-    changed_since: Option<u64>,
+    mut home: Option<&mut Home>,
 ) -> std::io::Result<()> {
     let mut source = tar::Archive::new(MultiGzDecoder::new(stream));
     let mut part = tar::Builder::new(GzEncoder::new(out, Compression::fast()));
@@ -524,22 +525,27 @@ fn reroot_home(
         };
         let mut header = entry.header().clone();
         let kind = header.entry_type();
-        let old = changed_since.is_some_and(|since| header.mtime().unwrap_or(u64::MAX) <= since);
-        if old && !kind.is_dir() {
-            continue;
+        let target = entry
+            .link_name_bytes()
+            .map(|t| t.into_owned())
+            .unwrap_or_default();
+        // A hard link names another entry of the same stream.
+        let target = if kind.is_hard_link() {
+            rooted(&target).unwrap_or(target)
+        } else {
+            target
+        };
+        if let Some(home) = home.as_deref_mut() {
+            let wanted = Listed::of(&header, entry.size(), &name, &target)
+                .map(|item| home.wants_entry(&item))
+                .transpose()
+                .map_err(|e| std::io::Error::other(e.message))?;
+            if wanted != Some(true) {
+                continue;
+            }
         }
         let name = Path::new(std::ffi::OsStr::from_bytes(&name));
         if kind.is_symlink() || kind.is_hard_link() {
-            let target = entry
-                .link_name_bytes()
-                .map(|t| t.into_owned())
-                .unwrap_or_default();
-            // A hard link names another entry of the same stream.
-            let target = if kind.is_hard_link() {
-                rooted(&target).unwrap_or(target)
-            } else {
-                target
-            };
             part.append_link(
                 &mut header,
                 name,
@@ -553,8 +559,8 @@ fn reroot_home(
 }
 
 /// Streams the account's home from the source into the end of `archive`.
-fn append_home(config: &str, archive: &Path, top: &str, changed_since: Option<u64>) -> Result<()> {
-    use std::process::{Command, Stdio};
+fn append_home(config: &str, archive: &Path, top: &str, home: Option<&mut Home>) -> Result<()> {
+    use std::process::Stdio;
     let failed = |what: &str| refused(format!("the home could not be streamed: {what}"));
     let room = room(archive);
     let out = std::fs::OpenOptions::new()
@@ -562,7 +568,7 @@ fn append_home(config: &str, archive: &Path, top: &str, changed_since: Option<u6
         .custom_flags(libc::O_NOFOLLOW)
         .open(archive)
         .map_err(io_err)?;
-    let mut child = Command::new(CURL)
+    let mut child = crate::executor::host_program(CURL)
         .args(["-q", "--config", "-"])
         .env_clear()
         .stdin(Stdio::piped())
@@ -586,7 +592,7 @@ fn append_home(config: &str, archive: &Path, top: &str, changed_since: Option<u6
                 max: room,
             },
             top,
-            changed_since,
+            home,
         ),
         _ => Err(std::io::Error::other("curl did not start")),
     };
@@ -602,19 +608,16 @@ fn append_home(config: &str, archive: &Path, top: &str, changed_since: Option<u6
 }
 
 /// Fetches the account's archive as `<state>/server/transfers/cpanel/<id>.tar.gz`. A sync
-/// (`changedSince`) always streams: fresh dumps and settings, and the home files changed since.
-pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
+/// always streams: fresh dumps and settings, and what `home` lacks or holds otherwise.
+pub(super) async fn fetch(
+    state_root: &Path,
+    id: &str,
+    body: &Value,
+    mut home: Option<Home>,
+) -> Result<(Value, Option<Home>)> {
     let acc = parse_account(body)?;
-    let changed_since = match &body["changedSince"] {
-        Value::Null => None,
-        v => Some(
-            v.as_u64()
-                .filter(|s| (1..=4_102_444_800).contains(s))
-                .ok_or_else(|| invalid("changedSince is a time in seconds since the epoch"))?,
-        ),
-    };
     let with_home = match body["mode"].as_str() {
-        Some("backup") => changed_since.is_none(),
+        Some("backup") => home.is_none(),
         Some("stream") => false,
         _ => return Err(invalid("mode is backup or stream")),
     };
@@ -652,9 +655,10 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         );
         let archive = part.clone();
         job_progress::phase("home");
-        job_progress::blocking(move || {
+        home = job_progress::blocking(move || {
             let top = archive_top(&archive)?;
-            append_home(&config, &archive, &top, changed_since)
+            append_home(&config, &archive, &top, home.as_mut())?;
+            Ok::<_, xpanel_core::XpanelError>(home)
         })
         .await
         .map_err(|_| refused("the home stream stopped"))??;
@@ -662,14 +666,15 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     let (bytes, sha256) = read_back(&part).await?;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
     std::mem::forget(guard);
-    Ok(json!({
+    let fetched = json!({
         "archive": id,
         "bytes": bytes,
         "sha256": sha256,
         "sourceStartedAt": started,
         // Named for the review when the source kept the file.
         "sourceLeftover": removed.is_err().then_some(file),
-    }))
+    });
+    Ok((fetched, home))
 }
 
 #[cfg(test)]
@@ -854,19 +859,46 @@ mod tests {
         // A symlink keeps its target; a hard link follows its entry into the new root.
         assert_eq!(all[3].1, "public_html");
         assert_eq!(all[4].1, format!("{top}/public_html/new.php"));
+    }
 
-        // A sync keeps the folders and what changed after the last fetch.
-        let mut delta = Vec::new();
-        reroot_home(
-            home_stream().as_slice(),
-            &mut delta,
-            "backup-1.2.2026_03-04-05_bob",
-            Some(10),
-        )
-        .unwrap();
-        let kept: Vec<String> = entries(&delta).into_iter().map(|(p, ..)| p).collect();
-        assert!(kept.contains(&format!("{top}/public_html/new.php")));
-        assert!(!kept.contains(&format!("{top}/public_html/old.php")));
+    #[tokio::test]
+    async fn a_sync_keeps_of_the_home_stream_what_this_home_lacks_whatever_its_date() {
+        let dir = crate::test_dir::TestDir::new("xpanel-reroot");
+        std::fs::create_dir_all(dir.join("public_html")).unwrap();
+        let sync = async || {
+            // The last copy was made after everything in the stream was written.
+            let mut home = Home::of_folder(&dir, 1000).await;
+            let mut delta = Vec::new();
+            let top = "backup-1.2.2026_03-04-05_bob";
+            reroot_home(home_stream().as_slice(), &mut delta, top, Some(&mut home)).unwrap();
+            let kept: Vec<String> = entries(&delta)
+                .into_iter()
+                .filter_map(|(path, ..)| Some(path.split_once("/homedir/")?.1.to_owned()))
+                .collect();
+            kept
+        };
+        let whole = [
+            "public_html",
+            "public_html/old.php",
+            "public_html/new.php",
+            "www",
+            "public_html/same.php",
+        ];
+        assert_eq!(sync().await, whole);
+        for (name, text) in [("old.php", "old"), ("new.php", "new?")] {
+            let path = dir.join("public_html").join(name);
+            std::fs::write(&path, text).unwrap();
+            let time = std::time::UNIX_EPOCH + Duration::from_secs(10);
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        std::os::unix::fs::symlink("public_html", dir.join("www")).unwrap();
+        assert_eq!(
+            sync().await,
+            ["public_html", "public_html/new.php", "public_html/same.php"]
+        );
     }
 
     #[test]

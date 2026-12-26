@@ -292,7 +292,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void reload()} />
       ) : loading && !data ? (
-        <Skeleton heightClass="h-64" />
+        <Skeleton heightClass="h-44" />
       ) : nodes.length === 0 ? (
         <EmptyState
           title={translate(locale, 'xwhmServer.common.noLinkedServers')}

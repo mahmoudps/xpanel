@@ -27,7 +27,7 @@ All services of a stack join the first service's network namespace, as a pod doe
 - Every Podman command is a reviewed argv under the account's uid, gid and slice; the executor rebuilds and compares it, so no other unit, user, path or subcommand passes.
 - Ports bind to 127.0.0.1 by default. A guard refuses connections to a published loopback port from any other hosting account, while Nginx and system users keep access for the reverse proxy. It is a separate nftables table with its own oneshot unit, so it holds with zero firewall rules, survives a reload of the operator's ruleset and leaves with the last published port.
 - Binding to 0.0.0.0 is the operator's explicit choice, and the firewall still decides whether the port is open.
-- Bind mounts stay under `~/containers/<stack>`, so quotas and account backups cover them. Named volumes live in the account store inside the home.
+- Bind mounts stay under `~/containers/<stack>`, so quotas and account backups cover them. Named volumes live in the account store inside the home. Backups and restores of an account with containers run in its user namespace, where the files of its sub-ids are readable and keep their owners.
 - A registry login runs `podman login` as the account. The password reaches it through a root-only file that systemd opens, and the credentials land in the account's own auth file. They are never shared between accounts and never reach argv, audit or a view. A stack's env values stay in the root-only registry; views carry the names only.
 - Inspect never reads a container's environment.
 

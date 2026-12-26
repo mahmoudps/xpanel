@@ -31,11 +31,6 @@
     "usernameRequired": "اسم المستخدم مطلوب."
   },
   "preferences": {
-    "topRight": "أعلى اليمين",
-    "topLeft": "أعلى اليسار",
-    "bottomRight": "أسفل اليمين",
-    "bottomLeft": "أسفل اليسار",
-    "center": "المنتصف",
     "preferencesSaved": "تم حفظ التفضيلات",
     "couldNotSavePreferences": "تعذر حفظ التفضيلات",
     "enterValidContactEmailAddress": "أدخل بريد تواصل إلكترونياً صالحاً.",
@@ -54,16 +49,10 @@
     "requiredWhenChangingSavedContact": "مطلوبة عند تغيير البريد المحفوظ.",
     "updateContactEmail": "تحديث بريد التواصل",
     "notificationsWorkspace": "الإشعارات وإعدادات العرض",
-    "toastNotificationPosition": "موضع الإشعارات",
     "timeZone": "المنطقة الزمنية",
     "browserLocalTime": "الوقت المحلي للمتصفح",
-    "diskQuotaWarnings": "تنبيهات مساحة القرص",
-    "showAlertsWhenDiskUsage": "عرض تنبيه عند اقتراب استخدام القرص من حد الخطة.",
-    "bandwidthWarnings": "تنبيهات نقل البيانات",
-    "showAlertsMonthlyBandwidthThresholds": "عرض تنبيهات عند بلوغ حدود نقل البيانات الشهرية.",
     "providerAnnouncements": "إعلانات المزوّد",
-    "displayActiveMaintenanceServiceAnnouncements": "عرض إعلانات الصيانة والخدمة النشطة في الصفحة الرئيسية.",
-    "hideOnboardingChecklist": "إخفاء قائمة البدء السريع"
+    "displayActiveMaintenanceServiceAnnouncements": "عرض إعلانات الصيانة والخدمة النشطة في الصفحة الرئيسية."
   },
   "resources": {
     "processor": "المعالج",
@@ -314,7 +303,7 @@
     "homerelativeDirectory": "المجلد النسبي في الحساب",
     "examplePublicHtml": "مثال: public_html",
     "deleteServiceUser": "حذف مستخدم الخدمة",
-    "loginEveryServiceUsesEmail": "يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk)."
+    "loginEveryServiceUsesEmail": "يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk). وإذا كان له صندوق بريد، تُحذف جميع رسائله وجهات اتصاله وتقاويمه على هذا الخادم."
   },
   "siteHealth": {
     "httpResponse": "استجابة HTTP",
@@ -379,6 +368,22 @@
     "comparesAaaaRecordsSeenSystem": "يقارن سجلات A وAAAA عبر محلل النظام بعناوين IP المحفوظة للحساب.",
     "requestsEachSiteOnceServer": "يطلب كل موقع مرة واحدة على هذا الخادم دون تعديل محتواه أو إعداداته.",
     "checksSavedCertificateCoverageExpiry": "يتحقق من تغطية الشهادة المحفوظة وتاريخ انتهائها (تحذير قبل 14 يوماً).",
-    "checksSavedPhpVersionEach": "يتحقق من أن إصدار PHP المحفوظ لكل موقع مثبّت على هذا الخادم."
+    "checksSavedPhpVersionEach": "يتحقق من أن إصدار PHP المحفوظ لكل موقع مثبّت على هذا الخادم.",
+    "domainOrService": "النطاق أو الخدمة",
+    "service": "الخدمة",
+    "serviceApp": "تطبيق",
+    "serviceContainer": "حاوية",
+    "serviceCron": "مهمة مجدولة",
+    "serviceCalendar": "التقويمات وجهات الاتصال",
+    "serviceWebDisk": "قرص الويب",
+    "servicePhp": "PHP",
+    "serviceCache": "التخزين المؤقت",
+    "serviceFolder": "مجلد",
+    "serviceSettings": "الإعدادات المحفوظة",
+    "folderBlocked": "تعذّر على الخادم استخدام هذا المجلد. أزل الملف أو الرابط الموجود مكانه، أو أفرغ مساحة على القرص، ثم احفظ الموقع من جديد.",
+    "settingsRefused": "يرفض الخادم قيمة محفوظة هنا، فبقي آخر إعداد سليم مستخدمًا. صحّح القيمة المذكورة في التفاصيل ثم احفظ من جديد.",
+    "serviceNotRunning": "لم تبدأ الخدمة على الخادم. راجع إعداداتها ثم شغّلها من جديد.",
+    "servicesUnread": "تعذر فحص خدمات الحساب",
+    "allServices": "الخدمات"
   }
 }

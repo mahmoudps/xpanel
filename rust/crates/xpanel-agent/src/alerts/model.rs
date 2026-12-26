@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use xpanel_core::Result;
 use xpanel_state::monitoring_alerts::{Category, Channel, MAX_CHANNELS, Policy, Secret, Severity};
 use xpanel_state::paths::{AlertingFile, Scope, alerting_file};
@@ -242,6 +243,21 @@ pub struct Cursors {
     pub bans_since: Option<i64>,
     pub backups_at: Option<String>,
     pub conditions_at: Option<String>,
+}
+
+impl Cursors {
+    /// Reads on from now where a clock that ran ahead left a later time.
+    pub fn not_after(&mut self, now: OffsetDateTime) {
+        let at = crate::server_health::iso_millis(now);
+        for cursor in [
+            &mut self.lockouts_at,
+            &mut self.jobs_at,
+            &mut self.backups_at,
+        ] {
+            *cursor = cursor.take().map(|c| c.min(at.clone()));
+        }
+        self.bans_since = self.bans_since.map(|b| b.min(now.unix_timestamp()));
+    }
 }
 
 /// An owner's saved channels, policy and secrets.

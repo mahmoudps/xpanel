@@ -1325,6 +1325,9 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
                 </div>
               </div>
             ))}
+            {ctrMounts.some(m => !m.readOnly) && (
+              <p className="text-[13px] text-muted">{translate(locale, 'xpanelOps.software.databaseFolderBackup')}</p>
+            )}
             {ctrMounts.length < MAX_CONTAINER_MOUNTS && (
               <Button
                 variant="secondary"

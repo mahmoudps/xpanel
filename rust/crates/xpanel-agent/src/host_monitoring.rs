@@ -9,7 +9,7 @@ use xpanel_core::progress::{Outcome, Tracker};
 
 use crate::host_jobs::job_summary;
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Result, StoredMessage};
+use xpanel_core::{AccountStatus, ErrorCode, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -1024,23 +1024,71 @@ pub async fn host_monitoring_kill_user(state: &AgentAppState, body: &Value) -> R
         return Err(xpanel_err(ErrorCode::Forbidden, "cannot signal system UID"));
     }
 
-    let procs = host_monitoring_processes(state).await?;
-    let mut signalled = 0usize;
-    if let Some(arr) = procs.get("items").and_then(Value::as_array) {
-        for p in arr {
-            if p.get("uid").and_then(Value::as_u64) == Some(acc.account.uid as u64)
-                && p.get("protection").is_none_or(Value::is_null)
-                && let Some(pid) = p.get("pid").and_then(Value::as_u64)
-                && pid > 1
-            {
-                let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-                if rc == 0 {
-                    signalled += 1;
-                }
-            }
+    let (uid, active) = (acc.account.uid, acc.account.status == AccountStatus::Active);
+    let (signalled, remaining) = tokio::task::spawn_blocking(move || end_processes(uid, active))
+        .await
+        .map_err(|e| xpanel_err(ErrorCode::EngineUnavailable, e.to_string()))?;
+    let state = if remaining == 0 {
+        "confirmed"
+    } else {
+        "attempted"
+    };
+    Ok(
+        json!({ "state": state, "username": username, "signalled": signalled, "remaining": remaining }),
+    )
+}
+
+/// The processes that run as `uid`, by real or effective user. One that has ended and waits for
+/// its parent is none, and neither is the panel's own work as the account, such as a backup.
+fn processes_of(uid: u32) -> Vec<libc::pid_t> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|pid| {
+            let read = |file: &str| fs::read_to_string(format!("/proc/{pid}/{file}"));
+            read("status").is_ok_and(|s| runs_as(&s, uid))
+                && !read("cgroup").is_ok_and(|c| c.contains("/xpanel-agent.service"))
+        })
+        .collect()
+}
+
+fn runs_as(status: &str, uid: u32) -> bool {
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name));
+    !field("State:").is_some_and(|s| s.trim_start().starts_with('Z'))
+        && field("Uid:").is_some_and(|ids| {
+            let mut ids = ids.split_whitespace().map(str::parse::<u32>);
+            ids.next() == Some(Ok(uid)) || ids.next() == Some(Ok(uid))
+        })
+}
+
+/// Asks what runs as `uid` to end and kills what is still there after five seconds; how many were
+/// asked, and how many of them are left. An active account's services start new processes, which
+/// stay; a suspended one has none, so what a process started meanwhile ends too.
+fn end_processes(uid: u32, active: bool) -> (usize, usize) {
+    let send = |pids: &[libc::pid_t], signal| {
+        for pid in pids {
+            unsafe { libc::kill(*pid, signal) };
         }
-    }
-    Ok(json!({ "state": "confirmed", "username": username, "signalled": signalled }))
+    };
+    let left_of = |asked: &[libc::pid_t], wait: Duration| {
+        let deadline = Instant::now() + wait;
+        loop {
+            let mut now = processes_of(uid);
+            now.retain(|pid| !active || asked.contains(pid));
+            if now.is_empty() || Instant::now() >= deadline {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let asked = processes_of(uid);
+    send(&asked, libc::SIGTERM);
+    let left = left_of(&asked, Duration::from_secs(5));
+    send(&left, libc::SIGKILL);
+    (asked.len(), left_of(&asked, Duration::from_secs(1)).len())
 }
 
 pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
@@ -1099,7 +1147,24 @@ pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
 
 #[cfg(test)]
 mod process_identity_tests {
-    use super::{parse_ps_rows, same_process};
+    use super::{parse_ps_rows, runs_as, same_process};
+
+    #[test]
+    fn a_process_is_the_accounts_by_its_real_or_effective_user_until_it_has_ended() {
+        let status = |state: &str, uids: &str| {
+            format!("Name:\tsleep\nState:\t{state}\nTgid:\t7\nUid:\t{uids}\nGid:\t20005\n")
+        };
+        for (state, uids, its) in [
+            ("S (sleeping)", "20005\t20005\t20005\t20005", true),
+            ("D (disk sleep)", "20005\t0\t0\t0", true),
+            ("R (running)", "0\t20005\t0\t20005", true),
+            ("Z (zombie)", "20005\t20005\t20005\t20005", false),
+            ("S (sleeping)", "200050\t0\t20005\t20005", false),
+        ] {
+            assert_eq!(runs_as(&status(state, uids), 20005), its, "{state} {uids}");
+        }
+        assert!(!runs_as("", 20005));
+    }
 
     #[test]
     fn ps_rows_carry_a_start_time_that_binds_the_signal() {

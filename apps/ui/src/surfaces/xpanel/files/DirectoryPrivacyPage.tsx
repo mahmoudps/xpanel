@@ -19,6 +19,7 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { isLimitedMember } from '../../../lib/member-role.ts'
 import { LeechProtectionSection } from '../ops/SecurityPages.tsx'
 import {
   FilesLoadError,
@@ -426,9 +427,9 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       />
 
       {loading ? (
-        <FilesTableLoading rows={5} columns={5} />
+        <FilesTableLoading rows={3} columns={5} />
       ) : loadError ? (
-        // Keep the five-row skeleton's height so the error does not pull the leech card up.
+        // Keep the three-row skeleton's height so the error does not pull the leech card up.
         <div className="min-h-[236px]">
           <FilesLoadError error={loadError} onRetry={loadDirectories} />
         </div>
@@ -469,7 +470,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
         />
       )}
 
-      <LeechProtectionSection />
+      {!isLimitedMember(principal) && <LeechProtectionSection />}
 
       {/* Protect New Directory Dialog */}
       <Dialog

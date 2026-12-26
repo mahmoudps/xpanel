@@ -12,74 +12,21 @@ use crate::ports::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
-use xpanel_core::{Account, AuditOutcome, ErrorCode, GENESIS_AUDIT_HASH, Result};
+use xpanel_core::{Account, AuditOutcome, ErrorCode, GENESIS_AUDIT_HASH, Id, Result, no_room};
 use xpanel_db::{AuditFileRecord, NewAuditEntry, OPERATIONAL_SCHEMA_VERSION};
 use xpanel_state::paths::{self, Scope, ServerRecord};
-use xpanel_state::types::GenerationIdentity;
+use xpanel_state::types::{DomainCustomConfig, GenerationIdentity};
 use xpanel_state::{
     DesiredStateStore, GenerationStatus, MutationOptions, StateAuthorityMetadata, WriterLease,
 };
-
-pub struct FileWriterLease {
-    file: File,
-    fencing_token: u64,
-    lease_id: String,
-    released: bool,
-}
-
-impl WriterLease for FileWriterLease {
-    fn fencing_token(&self) -> u64 {
-        self.fencing_token
-    }
-
-    fn lease_id(&self) -> &str {
-        &self.lease_id
-    }
-
-    fn assert_stable(&self) -> Result<()> {
-        if self.released {
-            return Err(xpanel_err(
-                ErrorCode::Conflict,
-                "writer lease has already been released",
-            ));
-        }
-        Ok(())
-    }
-
-    fn release(mut self) -> Result<()> {
-        if !self.released {
-            let rc = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
-            self.released = true;
-            if rc != 0 {
-                return Err(xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    "failed to release state writer lock",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for FileWriterLease {
-    fn drop(&mut self) {
-        if !self.released {
-            unsafe {
-                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-            }
-            self.released = true;
-        }
-    }
-}
 
 fn resolve_state_owner(path: &Path) -> Option<(u32, u32)> {
     if unsafe { libc::geteuid() } != 0 {
@@ -217,10 +164,12 @@ fn write_state_file(path: &Path, bytes: &[u8], mode: u32, state_owned: bool) -> 
             .custom_flags(libc::O_NOFOLLOW)
             .mode(mode);
         let mut f = opts.open(&tmp).map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("unable to create temp file {}: {e}", tmp.display()),
-            )
+            no_room(&e).unwrap_or_else(|| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("unable to create temp file {}: {e}", tmp.display()),
+                )
+            })
         })?;
         if let Err(e) = f
             .set_permissions(fs::Permissions::from_mode(mode))
@@ -228,10 +177,12 @@ fn write_state_file(path: &Path, bytes: &[u8], mode: u32, state_owned: bool) -> 
             .and_then(|_| f.sync_all())
         {
             let _ = fs::remove_file(&tmp);
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("failed writing temp file {}: {e}", tmp.display()),
-            ));
+            return Err(no_room(&e).unwrap_or_else(|| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("failed writing temp file {}: {e}", tmp.display()),
+                )
+            }));
         }
     }
     if state_owned && let Some(own) = target_owner {
@@ -451,60 +402,6 @@ impl FileDesiredStateStore {
         &self.root
     }
 
-    pub fn acquire_writer_lock(&self) -> Result<FileWriterLease> {
-        if self.live {
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "the view without the Trash is read-only",
-            ));
-        }
-        let owner = resolve_state_owner(&self.root);
-        ensure_state_dir_with_owner(&self.root, owner)?;
-        let lock_path = self.root.join(".writer-mutex.flock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|e| {
-                xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    format!("unable to open writer lock: {e}"),
-                )
-            })?;
-        if unsafe { libc::geteuid() } == 0
-            && let Ok(pmeta) = fs::symlink_metadata(&self.root)
-            && (pmeta.uid() != 0 || pmeta.gid() != 0)
-        {
-            lchown_path(&lock_path, (pmeta.uid(), pmeta.gid()));
-            let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o660));
-        }
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                "failed to acquire exclusive state writer lock",
-            ));
-        }
-        let meta = self
-            .read_authority_metadata()
-            .unwrap_or(StateAuthorityMetadata {
-                committed_lease_id: None,
-                revision: 0,
-                fencing_token: 0,
-                updated_at: now_iso_utc(),
-                references: BTreeMap::new(),
-                allocated_references: None,
-            });
-        Ok(FileWriterLease {
-            file,
-            fencing_token: meta.fencing_token.saturating_add(1),
-            lease_id: uuid::Uuid::new_v4().to_string(),
-            released: false,
-        })
-    }
-
     fn list_account_entries(&self) -> Result<Vec<(PathBuf, AccountRecord)>> {
         let dirs = list_subdirs(&self.root.join(xpanel_state::paths::ACCOUNTS_DIR))?;
         let mut out = Vec::with_capacity(dirs.len());
@@ -532,7 +429,9 @@ impl FileDesiredStateStore {
 
     /// The backup schedule the panel saved, if any.
     pub fn backup_schedule(&self) -> Result<Option<xpanel_state::BackupSchedule>> {
-        read_json_if_exists(&self.root.join("server/backups/schedule.json"))
+        read_json_if_exists(&self.root.join(xpanel_state::paths::server_file(
+            xpanel_state::paths::BACKUP_SCHEDULE_FILE,
+        )))
     }
 
     fn read_mail_routing(&self) -> Result<Option<serde_json::Value>> {
@@ -612,9 +511,14 @@ impl FileDesiredStateStore {
         let mut databases = Vec::new();
         let mut database_users = Vec::new();
         let mut cron_jobs = Vec::new();
+        let mut site_responses = BTreeMap::new();
 
         for (_, acc) in account_entries {
             let user = acc.account.username.clone();
+            let saved = xpanel_state::paths::account_userdata_dir(&user);
+            for site in read_collection_dir::<DomainCustomConfig>(&self.root.join(saved))? {
+                site_responses.insert(site.domain_id, site.responses);
+            }
             accounts.push(acc);
             domains.extend(read_collection_dir::<DomainRecord>(
                 &self
@@ -699,6 +603,7 @@ impl FileDesiredStateStore {
             ip_pool,
             mail_routing,
             mail_ip_config,
+            site_responses,
             runtimes,
         };
         let serialized = serde_json::to_vec(&snap).unwrap_or_default();
@@ -944,19 +849,9 @@ impl FileDesiredStateStore {
         changes: &[(String, Option<String>)],
         expected_revision: Option<u64>,
     ) -> Result<()> {
-        let _lease = self.acquire_writer_lock()?;
-        let mut meta = self
-            .read_authority_metadata()
-            .unwrap_or(StateAuthorityMetadata {
-                committed_lease_id: None,
-                revision: 0,
-                fencing_token: 0,
-                updated_at: now_iso_utc(),
-                references: BTreeMap::new(),
-                allocated_references: None,
-            });
+        let mut lease = self.full_store().acquire_writer_lease()?;
         if let Some(exp) = expected_revision
-            && meta.revision != exp
+            && lease.initial_authority().revision != exp
         {
             return Err(xpanel_err_detail(
                 ErrorCode::Conflict,
@@ -964,94 +859,51 @@ impl FileDesiredStateStore {
                 &[("stateChanged", serde_json::Value::Bool(false))],
             ));
         }
-        let entries = self.list_account_entries()?;
-        let mut by_id: BTreeMap<String, PathBuf> = entries
+        let by_id: BTreeMap<String, String> = self
+            .list_account_entries()?
             .into_iter()
-            .map(|(dir, acc)| (acc.account.id, dir.join("account.json")))
+            // The file of an account in the Trash stays as it is; its meter runs again after a restore.
+            .filter(|(_, acc)| acc.extra.trash.is_none())
+            .map(|(_, acc)| (acc.account.id, paths::account_file(&acc.account.username)))
             .collect();
-
+        let mut writes = BTreeMap::new();
         for (account_id, month) in changes {
-            if let Some(account_path) = by_id.get_mut(account_id) {
-                let Some(mut raw) = read_json_if_exists::<serde_json::Value>(account_path)? else {
-                    continue;
-                };
-                let Some(obj) = raw.as_object_mut() else {
-                    return Err(xpanel_err(
-                        ErrorCode::Validation,
-                        format!(
-                            "account state {} is not a JSON object",
-                            account_path.display()
-                        ),
-                    ));
-                };
-                match month {
-                    Some(m) => {
-                        obj.insert(
-                            "bandwidthLimitedMonth".to_string(),
-                            serde_json::Value::String(m.clone()),
-                        );
-                    }
-                    None => {
-                        obj.remove("bandwidthLimitedMonth");
-                    }
+            let Some(rel) = by_id.get(account_id) else {
+                continue;
+            };
+            let Some(mut raw) = read_json_if_exists::<serde_json::Value>(&self.root.join(rel))?
+            else {
+                continue;
+            };
+            let Some(obj) = raw.as_object_mut() else {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    format!("account state {rel} is not a JSON object"),
+                ));
+            };
+            match month {
+                Some(m) => {
+                    obj.insert(
+                        "bandwidthLimitedMonth".to_string(),
+                        serde_json::Value::String(m.clone()),
+                    );
                 }
-                atomic_write_json(account_path, &raw, 0o640)?;
+                None => {
+                    obj.remove("bandwidthLimitedMonth");
+                }
+            }
+            writes.insert(rel.as_str(), raw);
+        }
+        let rels: Vec<&str> = writes.keys().copied().collect();
+        lease.record_intent("bandwidth-limits", Vec::new(), &rels)?;
+        for (rel, raw) in &writes {
+            if let Err(e) = lease.write_state_json(&self.root.join(rel), raw, 0o640) {
+                let _ = lease.rollback_intent();
+                return Err(e);
             }
         }
-        meta.revision = meta.revision.saturating_add(1);
-        meta.updated_at = now_iso_utc();
-        atomic_write_json(&self.root.join("authority.json"), &meta, 0o640)?;
-        Ok(())
-    }
-
-    pub fn restore_state_files(&self, files: &[(PathBuf, Vec<u8>, u32)]) -> Result<()> {
-        let _lease = self.acquire_writer_lock()?;
-        let held: BTreeSet<_> = self
-            .list_account_records()?
-            .into_iter()
-            .filter(|a| a.extra.trash.is_some())
-            .map(|a| a.account.username)
-            .collect();
-        for (rel, bytes, _) in files {
-            let key = rel
-                .to_str()
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "invalid state path"))?;
-            if !held.is_empty() && key == "server/transfers/cpanel-imports.json" {
-                return Err(xpanel_err(
-                    ErrorCode::Conflict,
-                    "account trash protects retained imports",
-                ));
-            }
-            if let Some(name) = xpanel_state::paths::account_of(key)
-                && (held.contains(name)
-                    || (key == xpanel_state::paths::account_file(name)
-                        && serde_json::from_slice::<serde_json::Value>(bytes)
-                            .is_ok_and(|v| !v["trash"].is_null())))
-            {
-                return Err(xpanel_err(
-                    ErrorCode::Conflict,
-                    "restore retained accounts before a panel restore",
-                ));
-            }
-        }
-        for (rel, bytes, mode) in files {
-            let target = self.root.join(rel);
-            atomic_write_bytes(&target, bytes, *mode)?;
-        }
-        let mut meta = self
-            .read_authority_metadata()
-            .unwrap_or(StateAuthorityMetadata {
-                committed_lease_id: None,
-                revision: 0,
-                fencing_token: 0,
-                updated_at: now_iso_utc(),
-                references: BTreeMap::new(),
-                allocated_references: None,
-            });
-        meta.revision = meta.revision.saturating_add(1);
-        meta.updated_at = now_iso_utc();
-        atomic_write_json(&self.root.join("authority.json"), &meta, 0o640)?;
-        Ok(())
+        lease.commit_authority(true, None, BTreeMap::new(), BTreeMap::new())?;
+        lease.release()
     }
 }
 
@@ -1449,7 +1301,15 @@ impl AgentDbPort for LocalAgentDb {
         })
     }
 
-    fn prune_metrics_history(&self, older_than_iso: &str) -> BoxFuture<'_, Result<()>> {
+    fn keep_room(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn prune_metrics_history(
+        &self,
+        older_than_iso: &str,
+        _thin_before_iso: &str,
+    ) -> BoxFuture<'_, Result<()>> {
         let cutoff = older_than_iso.to_string();
         Box::pin(async move {
             let _lock = self.guard.lock().await;
@@ -1466,21 +1326,18 @@ impl AgentDbPort for LocalAgentDb {
 
     fn record_account_metrics(
         &self,
-        account_id: &str,
         at: &str,
-        metrics: &serde_json::Value,
+        samples: Vec<(Id, serde_json::Value)>,
     ) -> BoxFuture<'_, Result<()>> {
-        let account_id = account_id.to_string();
         let at = at.to_string();
-        let metrics = metrics.clone();
         Box::pin(async move {
             let _lock = self.guard.lock().await;
             let mut tables = self.read_tables_sync()?;
-            tables.account_metrics.push(serde_json::json!({
-                "accountId": account_id,
-                "at": at,
-                "metrics": metrics,
-            }));
+            tables
+                .account_metrics
+                .extend(samples.into_iter().map(|(account_id, metrics)| {
+                    serde_json::json!({ "accountId": account_id, "at": at, "metrics": metrics })
+                }));
             if tables.account_metrics.len() > 10_000 {
                 let drain = tables.account_metrics.len() - 10_000;
                 tables.account_metrics.drain(0..drain);

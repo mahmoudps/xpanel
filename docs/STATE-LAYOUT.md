@@ -43,6 +43,8 @@ uid-allocator.json                     every account's system UID (store-wide bo
 removed-accounts.json                  ids of accounts deleted for good that a stored generation may still hold
 .lock/, .writer-mutex.flock, .reconcile-mutex.flock   the writer lease and its write intent
 generations/<id>.json                  generation snapshots, with manifests/, journal/ and staging/ beside them
+generations/account-units.json         units and folders of single accounts the last apply went past
+generations/waiting.json               what the last apply left for later
 server/
   settings.json                        server settings (was server.json)
   firewall.json, ip-pool.json, ip-ranges.json, mail-ips.json
@@ -80,7 +82,7 @@ accounts/<username>/
   cron.json                            cron jobs
   runtime.json                         application processes, Python environments, containers (one revision)
   domains/<domain>.json                the domain with its PHP settings and certificate reference
-  userdata/<domain id>.json            the domain's custom web server directives
+  userdata/<domain id>.json            the response headers and cache paths of the domain
   users/<id>.json                      service users (mail, FTP, WebDAV logins)
   databases/mariadb/<db>.json          the account owns the names recorded here, prefixed or not
   databases/mariadb/users/<user>.json
@@ -106,6 +108,7 @@ accounts/<username>/
   edge/proxy-projects.json             standalone reverse-proxy projects
   edge/proxy-rules.json                NGINX Reverse Proxy Manager rules
   edge/moved.json                      a live transfer's mark on its source
+  edge/arriving.json                   there on the copy a live transfer makes, until the switch
   git.json                             Git repositories, releases and webhooks
   team.json                            team members and their roles
   staging.json                         staging copies of the account's sites
@@ -136,9 +139,9 @@ response shapes did not change.
   The agent saves the server settings it owns (security tools, container policy, host task registry)
   through `state_store::write_state_setting`, the same lease. Not under the lease: run records and ledgers the agent
   alone writes from its own loops (alert state and deliveries, the dynamic DNS status, the SSH sign-in alarm cursor,
-  webhook deliveries, the AutoSSL run summary, the database quota locks, the mail marketing run), and the root-only
-  secrets the agent creates (`ddns.json`, the webhook signing key, the unsubscribe key), whose write-intent pre-image
-  would copy the secret into the lease journal.
+  webhook deliveries, the cursors of the server events, the AutoSSL run summary, the database quota locks, the mail
+  marketing run), and the root-only secrets the agent creates (`ddns.json`, the webhook signing key, the unsubscribe
+  key), whose write-intent pre-image would copy the secret into the lease journal.
 - A mutation holds the state writer lock (`flock`, fencing token) and records a write intent before it touches a file:
   the pre-image of every file it changes and the list of files it creates (`lock.rs`, `record_intent`). A failed write
   replays the intent; a crash leaves the intent, and the next lock holder replays it before anything else runs. Account
@@ -288,6 +291,10 @@ Apache gives a request with an unbound host name to the first virtual host of th
 (`LoadCredential`), application and container units (`EnvironmentFile`) and the PHP-FPM configuration tests name the
 files in the tree. A pool restarts only when its own master, pool or unit file changes.
 
+A PHP-FPM unit sees nothing of `/etc/xpanel`, `/var/lib/xpanel` and `/var/log/xpanel` but its account's own `php-fpm`
+folders, the settings read-only, and nothing of a folder of homes but its own home. The units name each `/homeN` that
+holds an account, so every pool restarts when the first account comes to such a folder or the last one leaves it.
+
 Moving a file is a change of the rendered path: the old path drops out of the generation manifest and is removed in the
 same generation. When a generation removes an account, its folder goes after its files; a service folder the account
 no longer uses goes the same way.
@@ -370,9 +377,13 @@ lock before opening its store. One transaction archives changed records in the s
 Retired choices without an enforceable permission survive only in that archive. The next
 startup leaves already converted lists and the state revision alone.
 
+The same start renames a site's saved option `isolated` to `openBasedir`. The limit then takes effect, which it did not
+before: PHP of such a site opens files only in the site's folder and the account's temporary folder.
+
 `GET /api/auth/me` for xPanel returns `disabledFeatures` and `disabledPages`. The API checks
 the current plan independently on each protected operation. A missing policy returns a
-null feature list and hides all gated pages.
+null feature list and hides all gated pages. For a team member, `disabledPages` also holds the
+pages outside its roles, and `principal.username` is the hosting account's name.
 
 An open xPanel session updates navigation, search and shortcuts in either theme.
 Hosting users need a readable, matching, active account at WebSocket admission, on

@@ -1963,6 +1963,12 @@
                               "standalone"
                             ],
                             "type": "string"
+                          },
+                          "problem": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -9217,6 +9223,12 @@
                               "standalone"
                             ],
                             "type": "string"
+                          },
+                          "problem": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "reason": {
                             "type": [
@@ -21571,6 +21583,66 @@
                       ],
                       "type": "object"
                     },
+                    "services": {
+                      "properties": {
+                        "failing": {
+                          "items": {
+                            "properties": {
+                              "fix": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "examples": [
+                                  "app",
+                                  "cache",
+                                  "calendar",
+                                  "container",
+                                  "cron",
+                                  "folder",
+                                  "php",
+                                  "settings",
+                                  "webDisk"
+                                ],
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "fix",
+                              "kind",
+                              "message",
+                              "name",
+                              "unit"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "state": {
+                          "examples": [
+                            "read",
+                            "unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "failing",
+                        "state"
+                      ],
+                      "type": "object"
+                    },
                     "total": {
                       "type": "number"
                     },
@@ -21583,6 +21655,7 @@
                     "context",
                     "domains",
                     "scope",
+                    "services",
                     "total",
                     "truncated"
                   ],
@@ -26920,6 +26993,42 @@
                         "null"
                       ]
                     },
+                    "recoveries": {
+                      "items": {
+                        "properties": {
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "databases": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "folders": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "bytes",
+                          "createdAt",
+                          "databases",
+                          "folders",
+                          "id"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "selected": {
                       "properties": {
                         "backups": {
@@ -26993,6 +27102,7 @@
                     "domains",
                     "job",
                     "reason",
+                    "recoveries",
                     "selected"
                   ],
                   "type": "object"
@@ -27070,7 +27180,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "domainId",
                   "op"
                 ]
               }
@@ -27561,6 +27670,12 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "diskLimitsEnforced": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
                     },
                     "revision": {
                       "type": "number"
@@ -29883,7 +29998,7 @@
             ]
           }
         ],
-        "summary": "Backups: schedule get",
+        "summary": "Show the backup schedule",
         "tags": [
           "backups"
         ],
@@ -29936,7 +30051,7 @@
             ]
           }
         ],
-        "summary": "Backups: schedule update",
+        "summary": "Change the backup schedule, as enabled:=true frequency=daily kind=incremental selectedAccounts:=[\"alice\"]",
         "tags": [
           "backups"
         ],
@@ -33426,7 +33541,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -33493,6 +33608,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -33866,7 +33984,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -33933,6 +34051,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -34066,7 +34187,7 @@
             ]
           }
         ],
-        "summary": "Add a domain to an account; give account=, and kind=addon|subdomain|alias",
+        "summary": "Add a domain to an account; give account= and kind=addon, or kind=subdomain|alias with parent=<domain>",
         "tags": [
           "domains"
         ],
@@ -34334,7 +34455,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -34401,6 +34522,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -36083,7 +36207,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -36150,6 +36274,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -36799,7 +36926,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -36866,6 +36993,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -37108,6 +37238,83 @@
                       },
                       {}
                     ]
+                  },
+                  "site": {
+                    "properties": {
+                      "category": {
+                        "type": "string"
+                      },
+                      "denyRules": {
+                        "items": {
+                          "properties": {
+                            "directory": {
+                              "type": "string"
+                            },
+                            "extensions": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "expiryReminder": {
+                        "properties": {
+                          "address": {
+                            "type": "string"
+                          },
+                          "days": {
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "openBasedir": {
+                        "type": "boolean"
+                      },
+                      "runDirectory": {
+                        "type": "string"
+                      },
+                      "stoppedByOwner": {
+                        "type": "boolean"
+                      },
+                      "stoppedMessage": {
+                        "type": "string"
+                      },
+                      "traffic": {
+                        "properties": {
+                          "ipConnections": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "rateKbPerConnection": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "siteConnections": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "visitorLogOff": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
                   }
                 },
                 "type": "object",
@@ -37326,7 +37533,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -37393,6 +37600,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -37683,9 +37893,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "apacheInclude": {
-                    "type": "string"
-                  },
                   "cacheBypassPaths": {
                     "items": {
                       "type": "string"
@@ -37694,21 +37901,12 @@
                   },
                   "customHeaders": {
                     "type": "object"
-                  },
-                  "nginxInclude": {
-                    "type": "string"
-                  },
-                  "userIni": {
-                    "type": "object"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "apacheInclude",
                   "cacheBypassPaths",
-                  "customHeaders",
-                  "nginxInclude",
-                  "userIni"
+                  "customHeaders"
                 ]
               }
             }
@@ -37721,12 +37919,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "config": {
+                    "customConfig": {
                       "properties": {
                         "accountId": {
-                          "type": "string"
-                        },
-                        "apacheInclude": {
                           "type": "string"
                         },
                         "cacheBypassPaths": {
@@ -37744,36 +37939,27 @@
                         "domainName": {
                           "type": "string"
                         },
-                        "nginxInclude": {
-                          "type": "string"
-                        },
                         "updatedAt": {
                           "type": "string"
                         },
                         "updatedBy": {
                           "type": "string"
-                        },
-                        "userIni": {
-                          "type": "object"
                         }
                       },
                       "required": [
                         "accountId",
-                        "apacheInclude",
                         "cacheBypassPaths",
                         "customHeaders",
                         "domainId",
                         "domainName",
-                        "nginxInclude",
                         "updatedAt",
-                        "updatedBy",
-                        "userIni"
+                        "updatedBy"
                       ],
                       "type": "object"
                     }
                   },
                   "required": [
-                    "config"
+                    "customConfig"
                   ],
                   "type": "object"
                 }
@@ -37838,9 +38024,6 @@
                         "accountId": {
                           "type": "string"
                         },
-                        "apacheInclude": {
-                          "type": "string"
-                        },
                         "cacheBypassPaths": {
                           "items": {
                             "type": "string"
@@ -37856,30 +38039,21 @@
                         "domainName": {
                           "type": "string"
                         },
-                        "nginxInclude": {
-                          "type": "string"
-                        },
                         "updatedAt": {
                           "type": "string"
                         },
                         "updatedBy": {
                           "type": "string"
-                        },
-                        "userIni": {
-                          "type": "object"
                         }
                       },
                       "required": [
                         "accountId",
-                        "apacheInclude",
                         "cacheBypassPaths",
                         "customHeaders",
                         "domainId",
                         "domainName",
-                        "nginxInclude",
                         "updatedAt",
-                        "updatedBy",
-                        "userIni"
+                        "updatedBy"
                       ],
                       "type": "object"
                     },
@@ -38028,7 +38202,7 @@
                         },
                         "type": "object"
                       },
-                      "isolated": {
+                      "openBasedir": {
                         "type": "boolean"
                       },
                       "runDirectory": {
@@ -38071,6 +38245,12 @@
                   },
                   "suspended": {
                     "type": "boolean"
+                  },
+                  "wildcardDocRoot": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "type": "object",
@@ -38289,7 +38469,7 @@
                                 ],
                                 "type": "object"
                               },
-                              "isolated": {
+                              "openBasedir": {
                                 "type": "boolean"
                               },
                               "runDirectory": {
@@ -38356,6 +38536,9 @@
                           },
                           "wildcard": {
                             "type": "boolean"
+                          },
+                          "wildcardDocRoot": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -40769,9 +40952,6 @@
                           "address": {
                             "type": "string"
                           },
-                          "archiveEnabled": {
-                            "type": "boolean"
-                          },
                           "createdAt": {
                             "type": "string"
                           },
@@ -40809,7 +40989,6 @@
                         "required": [
                           "accountId",
                           "address",
-                          "archiveEnabled",
                           "createdAt",
                           "domain",
                           "id",
@@ -40867,9 +41046,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "archiveEnabled": {
-                    "type": "boolean"
-                  },
                   "domain": {
                     "type": "string"
                   },
@@ -40900,7 +41076,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "archiveEnabled",
                   "domain",
                   "members",
                   "moderation",
@@ -42167,6 +42342,12 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "ftpFolderFollowsLinks": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
                     "serviceUsers": {
                       "items": {
                         "properties": {
@@ -42220,6 +42401,7 @@
                     }
                   },
                   "required": [
+                    "ftpFolderFollowsLinks",
                     "serviceUsers"
                   ],
                   "type": "object"

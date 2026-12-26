@@ -61,11 +61,19 @@ struct Meta {
     contact: Option<String>,
     /// The owner's stored panel password.
     password: Option<String>,
-    children: Vec<(String, Option<String>, Option<String>)>,
+    children: Vec<Child>,
     aliases: Vec<String>,
     databases: DbUsers,
     records: Vec<(String, String, String, Option<u16>)>,
     emails: Vec<(String, Option<String>)>,
+}
+
+struct Child {
+    domain: String,
+    php: Option<String>,
+    path: Option<String>,
+    /// Switched off on its own.
+    suspended: bool,
 }
 
 fn parse_meta(xml: &str) -> Result<Meta> {
@@ -92,11 +100,12 @@ fn parse_meta(xml: &str) -> Result<Meta> {
     let children = all(root, "ChildDomains", "domain")
         .into_iter()
         .filter_map(|d| {
-            Some((
-                text(d, "domain")?.to_ascii_lowercase(),
-                text(d, "phpSelection"),
-                text(d, "path"),
-            ))
+            Some(Child {
+                domain: text(d, "domain")?.to_ascii_lowercase(),
+                php: text(d, "phpSelection"),
+                path: text(d, "path"),
+                suspended: text(d, "state").as_deref() == Some("0"),
+            })
         })
         .collect();
     let aliases = all(root, "Aliases", "alias")
@@ -220,7 +229,7 @@ fn mailbox_of<'a>(path: &'a str, m: &Meta) -> Option<(String, String, &'a str)> 
         None => {
             let (domain, rest) = under(path, "child-vmail")?.split_once('/')?;
             let domain = domain.to_ascii_lowercase();
-            (m.children.iter().any(|(c, _, _)| *c == domain)).then_some((domain, rest))?
+            (m.children.iter().any(|c| c.domain == domain)).then_some((domain, rest))?
         }
     };
     let (user, inner) = rest.split_once('/').unwrap_or((rest, ""));
@@ -586,9 +595,15 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         .first()
         .map(|d| d.doc_root.clone())
         .unwrap_or_default();
-    let mut children = m.children.clone();
-    children.sort_by_key(|(d, _, _)| (d.matches('.').count(), d.clone()));
-    for (name, php, path) in &children {
+    let mut children: Vec<&Child> = m.children.iter().collect();
+    children.sort_by_key(|c| (c.domain.matches('.').count(), &c.domain));
+    for Child {
+        domain: name,
+        php,
+        path,
+        ..
+    } in children
+    {
         // A path outside the old home stays as it is, so the review names it.
         let root = path
             .as_deref()
@@ -621,6 +636,13 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
     }
     if domains.is_empty() {
         return Err(invalid("the archive has no valid main domain"));
+    }
+    // CyberPanel switches a suspended site off with its child domains; its mail goes on, so the
+    // account itself is not suspended. An alias follows its site.
+    let site_off = stream.as_ref().is_some_and(|x| x.suspended);
+    for d in domains.iter_mut().filter(|d| d.kind != "alias") {
+        let child_off = |c: &Child| c.suspended && c.domain == d.name;
+        d.suspended = site_off || m.children.iter().any(child_off);
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     // CyberPanel's own administrator owns every site no reseller made.
@@ -770,13 +792,6 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
             let new_home = s.new_home();
             let cron = rehome(&x.cron, &s.old_homes, &new_home);
             s.cron = Some(cron.unwrap_or_else(|| x.cron.clone()));
-            if x.suspended {
-                s.warn(
-                    "site-suspended",
-                    "the site is suspended at the source; suspend the account here after the import",
-                    None,
-                );
-            }
             let ftp = ftp_accounts(s, &m, &own, &mut mailboxes, x);
             let mail = mail_routing(s, &own, &mailboxes, x);
             (ftp, mail)
@@ -1318,6 +1333,31 @@ pub(super) mod tests {
         assert!(
             message(plan, "forwarder-unsafe").starts_with("robot@shop.example delivers to a pipe")
         );
+
+        // CyberPanel switches the site off with its child domains; the account keeps its mail.
+        let off = |plan: &Value| -> Vec<String> {
+            let domains = plan["domains"].as_array().unwrap().iter();
+            domains
+                .filter(|d| d["suspended"] == true)
+                .map(|d| d["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            off(plan),
+            ["shop.example", "other.example", "blog.shop.example"]
+        );
+        assert_eq!(plan["account"]["suspended"], false);
+        assert!(message(plan, "site-suspended").contains("arrive suspended"));
+        // A child domain can be off alone, which every backup says.
+        let child_off = META.replace("<state>1</state>", "<state>0</state>");
+        assert_ne!(child_off, META);
+        let alone = plan_of(&gz(&tar_of(&[
+            Item::File("./meta.xml", child_off.as_bytes()),
+            Item::File("./vhost.conf", b"x"),
+        ])))
+        .unwrap()
+        .plan;
+        assert_eq!(off(&alone), ["blog.shop.example"]);
 
         // A job names its files in the new home.
         assert_eq!(

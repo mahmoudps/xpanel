@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use xpanel_core::i18n::{Locale, msgid, translator};
 use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
@@ -17,16 +17,21 @@ use xpanel_db::repos::{
         PanelHandoffIssuer, PanelHandoffIssuerEntryPoint, PanelHandoffLanding, PanelHandoffRecord,
         PanelHandoffTarget, consume_panel_handoff, issue_panel_handoff,
     },
-    principals::{PrincipalKind, PrincipalRecord, find_principal_by_username, get_principal},
+    principals::{
+        PrincipalKind, PrincipalRecord, find_principal_by_username, get_principal,
+        mailbox_principal,
+    },
     sessions::{
         AuthenticatedSessionInput, NewSession, SessionImpersonator, create_authenticated_session,
     },
 };
 
+use xpanel_state::{PanelTemporaryLogin, PanelTemporaryLogins};
+
 use crate::AppState;
 use crate::auth::random_token_b64url;
 use crate::ingress_gate::issue_gate_cookie_for_xwhm;
-use crate::routes::{ApiError, AuditScope, CallerContext, json_status};
+use crate::routes::{ApiError, AuditScope, CallerContext, json_status, reader_locale};
 use crate::session::{
     HANDOFF_SESSION_TTL_MS, format_ms_iso, format_session_cookie, now_ms, parse_iso_ms,
     session_token_hash,
@@ -35,26 +40,6 @@ use crate::session::{
 pub const HANDOFF_FORM_MAX_BYTES: usize = 4096;
 const TEMP_MARK: &str = "temporary:";
 const DOCUMENT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemporaryLoginRecord {
-    pub id: String,
-    pub token_hash: String,
-    pub note: String,
-    pub issuer_id: String,
-    pub issuer: String,
-    pub created_at: String,
-    pub expires_at: String,
-    pub used_at: Option<String>,
-    pub revoked_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TemporaryLoginsPolicy {
-    pub logins: Vec<TemporaryLoginRecord>,
-}
 
 pub fn is_temporary_login(login: Option<&str>) -> bool {
     login.map(|s| s.starts_with(TEMP_MARK)).unwrap_or(false)
@@ -662,18 +647,7 @@ pub async fn consume_panel_handoff_login(
                 let db = db.clone();
                 let aid = account_id.clone();
                 move || {
-                    if let Some(existing) = find_principal_by_username(&db, &mbx_username)? {
-                        return Ok(existing);
-                    }
-                    xpanel_db::repos::principals::create_user_principal(
-                        &db,
-                        None,
-                        &mbx_username,
-                        crate::auth::DUMMY_PASSWORD_HASH,
-                        &aid,
-                        Some(false),
-                        false,
-                    )
+                    mailbox_principal(&db, &mbx_username, crate::auth::DUMMY_PASSWORD_HASH, &aid)
                 }
             })
             .await
@@ -902,27 +876,85 @@ async fn resells_account(state: &AppState, issuer: &PrincipalRecord, owner: Opti
         && (issuer.kind == PrincipalKind::Reseller || state.resells(issuer).await.unwrap_or(false))
 }
 
-pub async fn temporary_login_active(state: &AppState, login: &str) -> bool {
-    let id = &login[TEMP_MARK.len()..];
-    let Ok(Some(raw)) = state
-        .read_state_json("server/sec-panel-temporary-logins.json")
+async fn read_temporary_logins(state: &AppState) -> Result<PanelTemporaryLogins, ApiError> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.get_panel_temporary_logins())
         .await
-    else {
-        return false;
-    };
-    let Ok(policy) =
-        serde_json::from_value::<TemporaryLoginsPolicy>(raw.get("policy").cloned().unwrap_or(raw))
-    else {
-        return false;
-    };
-    let now = now_ms();
-    policy.logins.iter().any(|l| {
-        l.id == id
-            && l.revoked_at.is_none()
-            && parse_iso_ms(&l.expires_at)
-                .map(|ms| ms > now)
-                .unwrap_or(false)
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "state read failed"))?
+        .map_err(ApiError::from_xpanel)
+}
+
+async fn temporary_login_active(state: &AppState, login: &str) -> bool {
+    let id = &login[TEMP_MARK.len()..];
+    let now = format_ms_iso(now_ms());
+    read_temporary_logins(state).await.is_ok_and(|saved| {
+        let mut links = saved.logins.iter();
+        links.any(|l| l.id == id && l.revoked_at.is_none() && l.expires_at > now)
     })
+}
+
+/// The link of a token while it still opens a session, or why it does not.
+fn unused_link<'a>(
+    saved: &'a mut PanelTemporaryLogins,
+    token_hash: &str,
+    now: &str,
+) -> Result<&'a mut PanelTemporaryLogin, LinkRefused> {
+    let link = saved
+        .logins
+        .iter_mut()
+        .find(|l| l.token_hash == token_hash)
+        .ok_or(LINK_UNKNOWN)?;
+    let ended = |why| Err((StatusCode::UNAUTHORIZED, why));
+    if link.revoked_at.is_some() {
+        ended(msgid("This sign-in link was revoked. Ask for a new one."))
+    } else if link.used_at.is_some() {
+        ended(msgid(
+            "This sign-in link was already used. Ask for a new one.",
+        ))
+    } else if link.expires_at.as_str() <= now {
+        ended(msgid("This sign-in link has expired. Ask for a new one."))
+    } else {
+        Ok(link)
+    }
+}
+
+type LinkRefused = (StatusCode, &'static str);
+
+const LINK_UNKNOWN: LinkRefused = (
+    StatusCode::NOT_FOUND,
+    msgid("This sign-in link does not exist. Check that the whole address was copied."),
+);
+
+/// The page of a link in the reader's language, with the button that opens the session when it can.
+fn link_page(headers: &HeaderMap, (status, text): LinkRefused) -> Response {
+    let locale = reader_locale(headers);
+    let words = translator(locale);
+    let button = if status == StatusCode::OK {
+        format!(
+            "<form method=\"post\"><button type=\"submit\">{}</button></form>",
+            words.t(msgid("Open the session"))
+        )
+    } else {
+        String::new()
+    };
+    let html = format!(
+        "<!doctype html><html lang=\"{}\" dir=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>xWHM</title></head><body style=\"font-family:sans-serif;max-inline-size:32rem;margin:32px auto;padding-inline:16px\"><p>{}</p>{button}</body></html>",
+        locale.as_str(),
+        if locale == Locale::Ar { "rtl" } else { "ltr" },
+        words.t(text),
+    );
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "same-origin"),
+            (header::CONTENT_SECURITY_POLICY, DOCUMENT_CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        html,
+    )
+        .into_response()
 }
 
 pub async fn handle_temporary_login(
@@ -942,82 +974,19 @@ pub async fn handle_temporary_login(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Ok((StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response());
+        return Ok(link_page(headers, LINK_UNKNOWN));
     }
-
-    let raw = state
-        .read_state_json("server/sec-panel-temporary-logins.json")
-        .await?
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "temporary link not found"))?;
-    let mut policy: TemporaryLoginsPolicy = serde_json::from_value(
-        raw.get("policy").cloned().unwrap_or_else(|| raw.clone()),
-    )
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::PreconditionFailed,
-            "saved temporary links require review",
-        )
-    })?;
 
     let hash = temporary_login_token_hash(token);
     let now = now_ms();
-    let Some(idx) = policy.logins.iter().position(|l| l.token_hash == hash) else {
-        return Ok((StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response());
+    let link = match unused_link(
+        &mut read_temporary_logins(state).await?,
+        &hash,
+        &format_ms_iso(now),
+    ) {
+        Ok(link) => link.clone(),
+        Err(why) => return Ok(link_page(headers, why)),
     };
-    let link = policy.logins[idx].clone();
-    let expired = parse_iso_ms(&link.expires_at)
-        .map(|ms| ms <= now)
-        .unwrap_or(true);
-    let refuse_code = if link.revoked_at.is_some() {
-        Some("LINK_REVOKED")
-    } else if link.used_at.is_some() {
-        Some("LINK_USED")
-    } else if expired {
-        Some("LINK_EXPIRED")
-    } else {
-        None
-    };
-    if let Some(code) = refuse_code {
-        let mut resp = json_status(
-            json!({
-                "type": "about:blank",
-                "title": code,
-                "status": 401,
-                "code": code,
-                "detail": code,
-                "instance": "/login/temporary",
-            }),
-            StatusCode::UNAUTHORIZED,
-        );
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return Ok(resp);
-    }
-
-    if !is_post {
-        let html = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><body style=\"font-family:sans-serif;max-inline-size:32rem;margin:32px auto;padding-inline:16px\"><p>This link opens a read-only session of xWHM for a limited time.</p><form method=\"post\"><button type=\"submit\">Open the session</button></form></body>";
-        return Ok((
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-store"),
-                (header::REFERRER_POLICY, "same-origin"),
-                (header::CONTENT_SECURITY_POLICY, DOCUMENT_CSP),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            html,
-        )
-            .into_response());
-    }
-
-    if let Some(public_origin) = state.public_origin() {
-        let origin = headers.get("origin").and_then(|v| v.to_str().ok());
-        if origin != Some(public_origin) {
-            return Ok(
-                (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response(),
-            );
-        }
-    }
 
     let db = state.require_db()?;
     let issuer_id = link.issuer_id.clone();
@@ -1031,23 +1000,49 @@ pub async fn handle_temporary_login(
     let Some(issuer) =
         issuer.filter(|p| p.kind == PrincipalKind::Root && !p.disabled && !p.force_password_change)
     else {
-        return Ok((StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response());
+        let why = msgid(
+            "This sign-in link does not work: its administrator is disabled or must set a new password first.",
+        );
+        return Ok(link_page(headers, (StatusCode::FORBIDDEN, why)));
     };
 
-    policy.logins[idx].used_at = Some(format_ms_iso(now));
-    let next_val = if raw.get("policy").is_some() {
-        let mut obj = raw.as_object().cloned().unwrap_or_default();
-        obj.insert(
-            "policy".to_owned(),
-            serde_json::to_value(&policy).unwrap_or(Value::Null),
-        );
-        Value::Object(obj)
-    } else {
-        serde_json::to_value(&policy).unwrap_or(Value::Null)
-    };
-    state
-        .write_state_json("server/sec-panel-temporary-logins.json", &next_val)
-        .await?;
+    if !is_post {
+        let what = msgid("This link opens a read-only session of xWHM for a limited time.");
+        return Ok(link_page(headers, (StatusCode::OK, what)));
+    }
+
+    if let Some(public_origin) = state.public_origin() {
+        let origin = headers.get("origin").and_then(|v| v.to_str().ok());
+        if origin != Some(public_origin) {
+            let why = msgid("Open this sign-in link at the address it was sent with.");
+            return Ok(link_page(headers, (StatusCode::FORBIDDEN, why)));
+        }
+    }
+
+    // One step decides which of two uses opens the session.
+    let store = state.store.clone();
+    let refused = tokio::task::spawn_blocking(move || {
+        let used_at = format_ms_iso(now_ms());
+        let mut refused = None;
+        store
+            .change_panel_temporary_logins(|saved| match unused_link(saved, &hash, &used_at) {
+                Ok(link) => {
+                    link.used_at = Some(used_at.clone());
+                    Some(())
+                }
+                Err(why) => {
+                    refused = Some(why);
+                    None
+                }
+            })
+            .map(|_| refused)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "state write failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    if let Some(why) = refused {
+        return Ok(link_page(headers, why));
+    }
 
     let raw_token = random_token_b64url(32);
     let ip = state.extract_client_ip(headers);

@@ -1,6 +1,6 @@
 # Evidence surfaces and qualification boundaries
 
-Status: tooling and governance documentation. Prelaunch; NO-GO. Nothing in this directory establishes product acceptance by itself. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` five-profile single-server catalog baseline (`516/537` in-scope tools, `21` `researched`), while live host admission and Pure-Rust `0.1.83` target qualification remain separated per release artifact.
+Status: tooling and governance documentation. Prelaunch; NO-GO. Nothing in this directory establishes product acceptance by itself. `rust/crates/xpanel-core/src/catalog_manifest.json` lists all `538` in-scope tools as `researched`: no release has published acceptance evidence yet. Evidence and live host admission are bound to one release artifact.
 
 ## Trust model
 
@@ -14,9 +14,9 @@ Build, backup, acquisition, rotation, upgrade, cutover, and postflight records, 
 
 Any future catalog update to `rust/crates/xpanel-core/src/catalog_manifest.json` requires complete detached evidence bound to the exact candidate source and release artifact across all declared profiles, reviewed separately from runtime code changes.
 
-## Remaining real evidence required for `0.1.83` Pure-Rust qualification
+## Real evidence a release still needs
 
 1. A built and signed Pure-Rust + static-SPA release artifact (`rust/bin/*` + `apps/ui/dist/`) plus a reviewed `VerificationTarget` for the exact candidate source.
 2. Real per-profile acceptance on all five declared profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`), with the actual installed artifact and real browser and external observations. Synthetic Chromium fixtures (`scripts/test-browser.mjs`, `tests/ui/playwright-spa-smoke.mjs --rust`) use disposable test directories without systemd/TLS/real host daemons and cannot be relabeled as host/external qualification.
 
-What is not verified by this document: no `0.1.83` Stage deployment, host, browser, external, per-profile qualification, upgrade, or recovery proof is established here, and no production readiness claim follows.
+What is not verified by this document: no deployment, host, browser, external, per-profile qualification, upgrade, or recovery proof of any release is established here, and no production readiness claim follows. [Project status](../STATUS.md) lists what was tried on real servers.

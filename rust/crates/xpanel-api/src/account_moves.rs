@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use xpanel_core::{Account, ErrorCode, Result, ShellAccess, XpanelError};
 use xpanel_db::repos::principals::{
     create_user_principal, delete_principal, find_principal_by_account_id,
-    find_principal_by_username,
+    find_principal_by_username, move_mailbox_principals,
 };
 use xpanel_state::account_moves::{AddonConversion, IpChange, addon_subtree};
 use xpanel_state::validate::{default_doc_root, validate_username};
@@ -353,13 +353,20 @@ fn review(store: &StateStore, input: &ConvertInput) -> Result<Review> {
         conflict("docroot-outside-home", &addon.doc_root);
     } else if staying
         .iter()
-        .any(|d| inside(&d.doc_root, &addon.doc_root) || inside(&addon.doc_root, &d.doc_root))
+        .flat_map(|d| std::iter::once(&d.doc_root).chain(&d.wildcard_doc_root))
+        .any(|root| inside(root, &addon.doc_root) || inside(&addon.doc_root, root))
     {
         conflict("docroot-shared", &addon.doc_root);
     }
     for d in &moved {
         if !inside(&d.doc_root, &addon.doc_root) {
             conflict("subdomain-docroot-outside", &d.name);
+        }
+        if d.wildcard_doc_root
+            .as_ref()
+            .is_some_and(|root| !inside(root, &addon.doc_root))
+        {
+            conflict("subdomain-docroot-outside", &format!("*.{}", d.name));
         }
     }
     let users: Vec<_> = store
@@ -642,7 +649,7 @@ pub(crate) async fn apply(
             &conversion,
             &MutationOptions {
                 expected_revision: Some(revision),
-                fencing_token: None,
+                ..MutationOptions::default()
             },
         )
     })
@@ -661,6 +668,11 @@ pub(crate) async fn apply(
         }
     };
     let account = moved.account.clone();
+    let mailboxes: Vec<String> = moved
+        .service_users
+        .iter()
+        .map(|login| crate::session::mailbox_principal_username(login))
+        .collect();
     entry
         .save(
             state,
@@ -671,10 +683,11 @@ pub(crate) async fn apply(
     let roll_back = async |entry: &mut Entry, reason: &str, host_applied: bool| -> ApiError {
         let store = state.store.clone();
         let db = state.db.clone();
-        let (aid, sid, originals) = (
+        let (aid, sid, originals, mailboxes) = (
             account.id.clone(),
             source_id.clone(),
             review.originals.clone(),
+            mailboxes.clone(),
         );
         let reverted = blocking(move || {
             if let Some(db) = &db
@@ -682,7 +695,11 @@ pub(crate) async fn apply(
             {
                 delete_principal(db, &p.id)?;
             }
-            store.revert_addon_conversion(&aid, &sid, &originals, &MutationOptions::default())
+            store.revert_addon_conversion(&aid, &sid, &originals, &MutationOptions::default())?;
+            match &db {
+                Some(db) => move_mailbox_principals(db, &mailboxes, &sid),
+                None => Ok(()),
+            }
         })
         .await;
         let reapplied = match (&reverted, host_applied) {
@@ -729,6 +746,7 @@ pub(crate) async fn apply(
     let identity = match state.db.clone() {
         Some(db) => {
             let (name, aid, hash) = (account.username.clone(), account.id.clone(), password_hash);
+            let mailboxes = mailboxes.clone();
             blocking(move || {
                 if find_principal_by_username(&db, &name)?.is_some() {
                     return Err(XpanelError::new(
@@ -736,7 +754,8 @@ pub(crate) async fn apply(
                         "the sign-in name is already taken",
                     ));
                 }
-                create_user_principal(&db, None, &name, &hash, &aid, Some(true), false).map(|_| ())
+                create_user_principal(&db, None, &name, &hash, &aid, Some(true), false)?;
+                move_mailbox_principals(&db, &mailboxes, &aid)
             })
             .await
         }

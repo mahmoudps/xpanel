@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::Panel;
 use xpanel_lifecycle::inplace::system::{quarantine_target, set_aside};
+use xpanel_lifecycle::safe_path;
 
 use super::{
     Action, Content, Ctx, MaildirPlan, Meta, Move, Notes, broken, make_parents, plain_absolute,
@@ -85,9 +86,8 @@ fn inbox_part(name: &str, m: &Meta) -> bool {
 /// The others are named once and stay where they are.
 fn entries(ctx: &Ctx<'_>, dir: &Path, notes: &mut Notes) -> Result<Vec<(String, Meta)>> {
     let mut out = Vec::new();
-    for entry in fs::read_dir(ctx.full(dir)).map_err(|e| unreadable(dir, &e))? {
-        let entry = entry.map_err(|e| unreadable(dir, &e))?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+    for name in safe_path::names(&ctx.full(dir)).map_err(|e| unreadable(dir, &e))? {
+        let Ok(name) = name.into_string() else {
             notes.warn(
                 "mail-folder-name-unreadable",
                 "a name in this Maildir is not UTF-8; it keeps its name and Dovecot may not list it",
@@ -335,7 +335,8 @@ fn moves(ctx: &Ctx<'_>, maildir: &Path, inbox: Option<&Path>, notes: &mut Notes)
         && m.is_file()
         && m.size <= SUBSCRIPTIONS_CAP
     {
-        let bytes = fs::read(ctx.full(&now)).map_err(|e| unreadable(&now, &e))?;
+        let bytes = safe_path::read(&ctx.full(&now), SUBSCRIPTIONS_CAP)
+            .map_err(|e| unreadable(&now, &e))?;
         if let Ok(text) = std::str::from_utf8(&bytes)
             && subscribed_on_disk(text) != text
         {

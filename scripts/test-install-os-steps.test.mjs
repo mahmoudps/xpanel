@@ -38,14 +38,27 @@ function heldDaemons(active) {
   return out.stdout.trim().split('\n').filter(Boolean)
 }
 
-test('the package install holds back the port-80 daemons that do not run yet', { skip: process.platform !== 'linux' }, () => {
+test('the package install holds back the daemons that do not run yet', { skip: process.platform !== 'linux' }, () => {
   assert.ok(held, 'package_held_daemons is missing from install.sh')
   // A fresh install: apache2 would start on port 80, which nginx already holds, and stay failed.
-  assert.deepEqual(heldDaemons([]), ['apache2.service', 'lighttpd.service'])
+  assert.deepEqual(heldDaemons([]), ['apache2.service', 'lighttpd.service', 'redis-server.service'])
   // A resumed install: the running apache2 stays free, so a package upgrade restarts it.
-  assert.deepEqual(heldDaemons(['apache2.service']), ['lighttpd.service'])
+  assert.deepEqual(heldDaemons(['apache2.service', 'redis-server.service']), ['lighttpd.service'])
   // The mask is lifted before a failed install stops the script.
   assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*apt_get install -y --no-install-recommends (?:-o Dpkg::Options::=--force-conf(?:def|old|miss) ){3}\\\n\s*"\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
+})
+
+test('a new server-wide Redis stays off, and one the server had before stays as it was', { skip: process.platform !== 'linux' }, () => {
+  const before = source.match(/^ {2}new_redis=1\n.*\n/m)?.[0]
+  const after = source.match(/^ {2}if \(\(new_redis\)\); then .*\n/m)?.[0]
+  assert.ok(before && after, 'install.sh does not look at the server-wide Redis')
+  assert.ok(source.indexOf(before) < source.indexOf('mapfile -t held_daemons') && source.indexOf(after) > source.indexOf('((package_status == 0))'))
+  const calls = (known) => {
+    const stub = `systemctl() { if [[ "$1" == cat ]]; then return ${known ? 0 : 1}; fi; echo "$*"; }`
+    return spawnSync('bash', ['-c', `set -e\n${stub}\n${before}${after}`], { encoding: 'utf8' }).stdout.trim()
+  }
+  assert.equal(calls(false), 'disable -- redis-server.service')
+  assert.equal(calls(true), '')
 })
 
 const bootstrap = readFileSync(fileURLToPath(new URL('./xpanel-install.sh', import.meta.url)), 'utf8')
@@ -157,6 +170,12 @@ restore_server_settings`
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('the log folder has the permissions of a boot once the packages are in', () => {
+  const set = source.indexOf('\nsystemd-tmpfiles --create --prefix=/var/log || die ')
+  assert.ok(set > source.lastIndexOf('dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"'))
+  assert.ok(set > source.indexOf('--no-install-recommends -o Dpkg::Options::=--force-confdef'))
 })
 
 test('the package install leaves out what is held at its version, and gives Pure-FTPd the program its scripts call', () => {

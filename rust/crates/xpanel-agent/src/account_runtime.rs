@@ -19,6 +19,7 @@ use xpanel_os::XpanelOsProfile;
 use xpanel_os::account_config::{self, Part};
 use xpanel_os::web::AppRoute;
 
+use crate::account_parts::PartFailures;
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::HostAction;
@@ -38,6 +39,8 @@ const RESERVED_ENV: [&str; 3] = ["PORT", "BUNDLE_GEMFILE", "BUNDLE_PATH"];
 pub const APPS_FEATURE: &str = "application-manager";
 pub const CONTAINERS_FEATURE: &str = "account-containers";
 pub const MAX_CONTAINERS: usize = 5;
+/// How long a container may take to start, the download of its image included.
+pub const CONTAINER_START_SECS: u64 = 300;
 const MAX_MOUNTS: usize = 8;
 /// Registries a container image may come from; the reference must name a tag or a digest.
 pub const CONTAINER_REGISTRIES: [&str; 3] = ["docker.io", "quay.io", "ghcr.io"];
@@ -1196,17 +1199,12 @@ pub fn container_namespace_unit(user: &str) -> String {
 }
 
 /// The sandbox every rootless Podman unit of the account shares; the containers join the
-/// namespace unit's mounts through its pause process, so both must see the same tree.
+/// namespace unit's mounts through its pause process, so both must see the same tree. No line
+/// here may add a system call filter (ProtectKernelModules, ProtectClock, RestrictRealtime,
+/// LockPersonality): systemd 252 then sets no-new-privileges for a unit with `User=`, and
+/// newuidmap has no rights. The kernel refuses an account those calls without them.
 fn container_sandbox_lines(home: &str) -> String {
-    format!(
-        "PrivateTmp=yes\n\
-ProtectHome=tmpfs\n\
-BindPaths={home}\n\
-ProtectKernelModules=yes\n\
-ProtectClock=yes\n\
-RestrictRealtime=yes\n\
-LockPersonality=yes\n"
-    )
+    format!("PrivateTmp=yes\nProtectHome=tmpfs\nBindPaths={home}\n")
 }
 
 /// The account's rootless Podman pause process lives in this unit's cgroup. Inside a container
@@ -1430,9 +1428,12 @@ pub fn render_container_unit(
         "--name",
         name,
         "--cgroups=split",
-        "--log-driver=passthrough",
+        "--log-driver=journald",
         "--security-opt=no-new-privileges",
         "--pull=missing",
+        // Podman runs the check of an image from a timer of the user's own systemd, which no
+        // account has: such an image would not start.
+        "--no-healthcheck",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -1519,7 +1520,7 @@ ExecStop={PODMAN} --cgroup-manager=cgroupfs stop --ignore --time 10 {cid_arg}\n\
 ExecStopPost=-{PODMAN} --cgroup-manager=cgroupfs rm --force --ignore {cid_arg}\n\
 SuccessExitStatus=143\n\
 KillMode=mixed\n\
-TimeoutStartSec=300\n\
+TimeoutStartSec={CONTAINER_START_SECS}\n\
 TimeoutStopSec=30\n\
 Restart={}\n\
 RestartSec=10s\n\
@@ -1574,6 +1575,7 @@ fn push_container_files(
 /// ports, for the account's loopback proxy rules. A disabled container renders only the account's
 /// namespace unit; an account that is not active and a system uid render nothing, so the
 /// generation diff stops and removes the units.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_account_containers(
     acc: &AccountRecord,
     reg: &RuntimeRegistry,
@@ -1582,6 +1584,7 @@ pub fn compile_account_containers(
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
+    failures: &mut PartFailures,
 ) -> BTreeMap<u16, String> {
     let mut sockets = BTreeMap::new();
     if acc.account.status != AccountStatus::Active || acc.account.uid < MIN_ACCOUNT_ID {
@@ -1637,7 +1640,13 @@ pub fn compile_account_containers(
     }
     // An enabled stack: one unit per service, dependencies first; its ports publish directly.
     for st in reg.stacks.iter().filter(|s| s.enabled) {
-        let Ok(specs) = stack_specs(&acc.account.home, st) else {
+        let services = format!("{}-", st.name);
+        let part = vec![
+            format!("{UNIT_DIR}/xpanel-ctr-{user}-{services}"),
+            account_config::runtime_file(user, &format!("ctr-{services}")),
+        ];
+        let specs = stack_specs(&acc.account.home, st);
+        let Some(specs) = failures.rendered(&acc.account, part, specs) else {
             continue;
         };
         ensure_config_dirs(user, pre_actions);
@@ -2309,14 +2318,24 @@ pub struct PodmanFacts {
     pub subgid: String,
 }
 
-/// `/etc/subuid` or `/etc/subgid` gives the account (by name or uid) at least 65536 ids.
-fn has_subordinate_ids(text: &str, user: &str, uid: u32) -> bool {
-    text.lines().any(|line| {
+/// What `/etc/subuid` or `/etc/subgid` gives the account (by name or uid): first id and count.
+pub(crate) fn subordinate_ids(
+    text: &str,
+    user: &str,
+    uid: u32,
+) -> impl Iterator<Item = (u64, u64)> {
+    text.lines().filter_map(move |line| {
         let mut parts = line.trim().split(':');
-        let owner = parts.next().unwrap_or("");
-        let count = parts.nth(1).and_then(|c| c.parse::<u64>().ok());
-        (owner == user || owner == uid.to_string()) && count.is_some_and(|c| c >= 65536)
+        let owner = parts.next()?;
+        let mut number = || parts.next()?.parse::<u64>().ok();
+        let range = (number()?, number()?);
+        (owner == user || owner == uid.to_string()).then_some(range)
     })
+}
+
+/// At least the 65536 ids an image may use.
+fn has_subordinate_ids(text: &str, user: &str, uid: u32) -> bool {
+    subordinate_ids(text, user, uid).any(|(_, count)| count >= 65536)
 }
 
 impl HostFacts {
@@ -3810,9 +3829,35 @@ pub(crate) fn used_ports(
     Ok(ports)
 }
 
-async fn systemctl(state: &AgentAppState, verb: &str, unit: &str) -> Result<()> {
+/// Clears the failed state of `units` and with it the count of their starts: a unit that crashed
+/// until systemd gave up refuses every start for ten minutes more, also one a person asks for.
+pub(crate) async fn reset_failed(state: &AgentAppState, units: &[String]) {
+    let mut argv = [SYSTEMCTL, "reset-failed", "--"]
+        .map(str::to_owned)
+        .to_vec();
+    argv.extend(units.iter().cloned());
+    let _ = state.executor.run_command(&argv).await;
+}
+
+/// The unit a person asks to run with `op`; a static application has none.
+fn started_unit(op: &RuntimeOp, reg: &RuntimeRegistry, user: &str) -> Option<String> {
+    match op {
+        RuntimeOp::Start(name) | RuntimeOp::WebappDeploy { name, .. } => reg
+            .apps
+            .iter()
+            .any(|a| &a.name == name && serving_runtime(a).is_some())
+            .then(|| app_unit(user, name)),
+        RuntimeOp::ContainerStart(name) => Some(container_unit(user, name)),
+        _ => None,
+    }
+}
+
+/// Starts or restarts `unit` because a person asked for it.
+pub(crate) async fn systemctl(state: &AgentAppState, verb: &str, unit: &str) -> Result<()> {
+    reset_failed(state, &[unit.to_owned()]).await;
     let r = state
         .executor
+        .for_unit_job()
         .run_command(&[
             SYSTEMCTL.to_owned(),
             verb.to_owned(),
@@ -3906,7 +3951,16 @@ pub async fn mutate(
     };
     let next = apply_op(&op, &before, &input)?;
     let changed = next != before;
+    if let RuntimeOp::ContainerRun(c) = &op {
+        crate::ctr_workspace::pull_missing(state, current, std::slice::from_ref(&c.image)).await?;
+    }
+    let started = started_unit(&op, &next, &acc.account.username);
+    if let Some(unit) = &started {
+        reset_failed(state, std::slice::from_ref(unit)).await;
+    }
     if changed {
+        let held = state.reconciler.hold_applies().await;
+        let since = time::OffsetDateTime::now_utc().unix_timestamp();
         write_registry(&root, &acc.account.username, &next)?;
         let scope = LiveEventScope {
             account_id: Some(acc.account.id.clone()),
@@ -3914,22 +3968,16 @@ pub async fn mutate(
         };
         let applied = state
             .reconciler
-            .reconcile_async(false, actor, scope.clone())
+            .reconcile_held(&held, actor, scope.clone())
             .await;
         if applied.is_err() {
+            let user = &acc.account.username;
+            let reason = crate::ctr_workspace::podman_error(state, user, since).await;
             // Restore the saved state so one bad entry can never block every later apply.
             write_registry(&root, &acc.account.username, &before)?;
+            drop(held);
             let restored = state.reconciler.reconcile_async(false, actor, scope).await;
-            let clean = restored.is_ok();
-            let mut pairs = vec![("stateChanged", json!(!clean))];
-            if !clean {
-                pairs.push(("verificationRequired", json!(true)));
-            }
-            return Err(xpanel_err_detail(
-                ErrorCode::ConfigTestFailed,
-                "the change did not pass the server configuration tests and was undone",
-                &pairs,
-            ));
+            return Err(crate::ctr_workspace::undone(restored.is_ok(), reason));
         }
     }
     let user = &acc.account.username;
@@ -3951,7 +3999,7 @@ pub async fn mutate(
         let argv = image_cleanup_argv(current, image.as_deref())?;
         let unit = image_cleanup_unit(user);
         // A finished cleanup keeps its unit for the view; clear it so a new one can start.
-        clear_oneshot(state, &unit).await;
+        clear_unit(state, &unit).await;
         let started = state.executor.run_command(&argv).await;
         if !matches!(&started, Ok(r) if r.ok) {
             return Err(xpanel_err_detail(
@@ -3965,6 +4013,12 @@ pub async fn mutate(
         }
     }
     match &op {
+        // It is on already, so the apply had nothing to do: what crashed for good runs again.
+        RuntimeOp::Start(_) | RuntimeOp::ContainerStart(_) if !changed => {
+            if let Some(unit) = &started {
+                systemctl(state, "start", unit).await?;
+            }
+        }
         RuntimeOp::Restart(name) => systemctl(state, "restart", &app_unit(user, name)).await?,
         RuntimeOp::CacheFlush(service) => {
             systemctl(state, "restart", &cache_unit(user, *service)).await?;
@@ -3989,7 +4043,7 @@ pub async fn mutate(
                 web_apps::stage_unit(user, name),
                 web_apps::deploy_unit(user, name),
             ] {
-                clear_oneshot(state, &unit).await;
+                clear_unit(state, &unit).await;
             }
         }
         RuntimeOp::Deps(name) => {
@@ -4082,10 +4136,8 @@ pub async fn mutate(
     Ok((status, out))
 }
 
-/// Starts a background oneshot as the account. A finished run keeps its unit for the view; it is
-/// cleared first so the new one can start.
-/// Stops a transient oneshot and drops its kept result; an unknown unit is not an error.
-async fn clear_oneshot(state: &AgentAppState, unit: &str) {
+/// Stops a unit and drops its kept result; an unknown unit is not an error.
+pub(crate) async fn clear_unit(state: &AgentAppState, unit: &str) {
     for verb in ["stop", "reset-failed"] {
         let _ = state
             .executor
@@ -4099,6 +4151,8 @@ async fn clear_oneshot(state: &AgentAppState, unit: &str) {
     }
 }
 
+/// Starts a background oneshot as the account. A finished run keeps its unit for the view; it is
+/// cleared first so the new one can start.
 async fn start_oneshot(
     state: &AgentAppState,
     unit: &str,
@@ -4106,7 +4160,7 @@ async fn start_oneshot(
     what: &str,
     changed: bool,
 ) -> Result<()> {
-    clear_oneshot(state, unit).await;
+    clear_unit(state, unit).await;
     let started = state.executor.run_command(argv).await;
     if !matches!(&started, Ok(r) if r.ok) {
         return Err(xpanel_err_detail(
@@ -4437,6 +4491,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_start_by_a_person_names_the_unit_whose_failed_state_is_cleared() {
+        let reg = run(&[app_save("node", json!({ "name": "shop" }))], false).unwrap();
+        let unit = |op: RuntimeOp| started_unit(&op, &reg, "alice");
+        assert_eq!(
+            unit(RuntimeOp::Start("shop".into())),
+            Some(app_unit("alice", "shop"))
+        );
+        assert_eq!(
+            unit(RuntimeOp::ContainerStart("web".into())),
+            Some(container_unit("alice", "web"))
+        );
+        assert_eq!(unit(RuntimeOp::Stop("shop".into())), None);
+    }
+
+    #[test]
     fn a_static_web_app_starts_only_after_its_deployment_and_serves_the_build_output() {
         let stage = json!({ "op": "webapp.stage", "app": { "name": "shop",
             "source": { "kind": "git", "url": "https://git.example.test/shop.git", "branch": null },
@@ -4475,6 +4544,8 @@ pub(crate) mod tests {
         let w = reg.apps[0].webapp.as_ref().unwrap();
         assert_eq!(w.deployed_at.as_deref(), Some("2026-12-16T00:00:00Z"));
         assert!(reg.apps[0].enabled);
+        let start = RuntimeOp::Start("shop".into());
+        assert_eq!(started_unit(&start, &reg, "alice"), None, "it has no unit");
         let (mut files, mut pre, mut post) = (Vec::new(), Vec::new(), Vec::new());
         let out = compile_account_runtime(
             &account(),
@@ -5034,6 +5105,7 @@ pub(crate) mod tests {
             &mut files,
             &mut pre,
             &mut post,
+            &mut PartFailures::default(),
         );
         let unit = |name: &str| {
             files
@@ -5044,7 +5116,7 @@ pub(crate) mod tests {
                 .clone()
         };
         let (db, web) = (unit("shop-db"), unit("shop-web"));
-        assert!(db.contains("ExecStart=/usr/bin/podman --cgroup-manager=cgroupfs run --rm --replace --detach --sdnotify=conmon --init --cidfile=/run/xpanel-ctr/alice/ctr-shop-db.cid --name shop-db --cgroups=split --log-driver=passthrough --security-opt=no-new-privileges --pull=missing --memory=256m --cpus=1.50 --pids-limit=200 --network=front --add-host=db:127.0.0.1 --add-host=web:127.0.0.1 --publish=127.0.0.1:20080:80/tcp --publish=0.0.0.0:20053:53/udp \"--volume=/home/alice/containers/shop/db:/var/lib/mysql:Z\" \"--volume=shop_cache:/cache:Z\" --env MARIADB_PASSWORD \"docker.io/library/mariadb:11\"\n"), "{db}");
+        assert!(db.contains("ExecStart=/usr/bin/podman --cgroup-manager=cgroupfs run --rm --replace --detach --sdnotify=conmon --init --cidfile=/run/xpanel-ctr/alice/ctr-shop-db.cid --name shop-db --cgroups=split --log-driver=journald --security-opt=no-new-privileges --pull=missing --no-healthcheck --memory=256m --cpus=1.50 --pids-limit=200 --network=front --add-host=db:127.0.0.1 --add-host=web:127.0.0.1 --publish=127.0.0.1:20080:80/tcp --publish=0.0.0.0:20053:53/udp \"--volume=/home/alice/containers/shop/db:/var/lib/mysql:Z\" \"--volume=shop_cache:/cache:Z\" --env MARIADB_PASSWORD \"docker.io/library/mariadb:11\"\n"), "{db}");
         assert!(db.contains("ExecStartPre=/usr/bin/mkdir -p -m 0700 \"/home/alice/tmp\" \"/home/alice/containers/shop/db\"\n"), "{db}");
         assert!(web.contains("--network=container:shop-db \"docker.io/library/wordpress:6\" \"apache2-foreground\"\n"), "{web}");
         assert!(web.contains(
@@ -5072,6 +5144,17 @@ pub(crate) mod tests {
             "ProtectHome=tmpfs\nBindPaths=/home/alice\n",
         ] {
             assert!(ns.content.contains(line), "{line}\n{}", ns.content);
+        }
+        for unit in [&ns.content, &db, &web] {
+            for filter in [
+                "ProtectKernelModules",
+                "ProtectClock",
+                "RestrictRealtime",
+                "LockPersonality",
+                "SystemCallFilter",
+            ] {
+                assert!(!unit.contains(filter), "{filter}\n{unit}");
+            }
         }
         let starts: Vec<&str> = post
             .iter()
@@ -5123,6 +5206,7 @@ pub(crate) mod tests {
             &mut files,
             &mut pre,
             &mut post,
+            &mut PartFailures::default(),
         );
         let unit = files
             .iter()
@@ -5139,7 +5223,7 @@ pub(crate) mod tests {
             "BindPaths=/home/alice\n",
             "EnvironmentFile=/etc/xpanel/accounts/alice/runtime/ctr-web.env\n",
             "ExecStartPre=/usr/bin/mkdir -p -m 0700 \"/home/alice/tmp\" \"/home/alice/containers/web/html\"\n",
-            "ExecStart=/usr/bin/podman --cgroup-manager=cgroupfs run --rm --replace --detach --sdnotify=conmon --init --cidfile=/run/xpanel-ctr/alice/ctr-web.cid --name web --cgroups=split --log-driver=passthrough --security-opt=no-new-privileges --pull=missing --memory=512m --cpus=1.50 --pids-limit=200 --publish=127.0.0.1:20001:80/tcp \"--volume=/home/alice/containers/web/html:/usr/share/nginx/html:ro,Z\" --env API_KEY \"docker.io/library/nginx:1.27-alpine\"\n",
+            "ExecStart=/usr/bin/podman --cgroup-manager=cgroupfs run --rm --replace --detach --sdnotify=conmon --init --cidfile=/run/xpanel-ctr/alice/ctr-web.cid --name web --cgroups=split --log-driver=journald --security-opt=no-new-privileges --pull=missing --no-healthcheck --memory=512m --cpus=1.50 --pids-limit=200 --publish=127.0.0.1:20001:80/tcp \"--volume=/home/alice/containers/web/html:/usr/share/nginx/html:ro,Z\" --env API_KEY \"docker.io/library/nginx:1.27-alpine\"\n",
         ] {
             assert!(unit.content.contains(line), "{line}\n{}", unit.content);
         }
@@ -5228,7 +5312,8 @@ pub(crate) mod tests {
                 &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
                 &mut none,
                 &mut pre,
-                &mut post
+                &mut post,
+                &mut PartFailures::default()
             )
             .is_empty()
         );
@@ -5317,7 +5402,8 @@ pub(crate) mod tests {
                 &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
                 &mut files,
                 &mut pre,
-                &mut post
+                &mut post,
+                &mut PartFailures::default()
             )
             .is_empty()
         );

@@ -53,11 +53,7 @@ pub fn rules_in_force(root: &Path) -> Option<Vec<AlertRule>> {
 
 fn conditions_due(cursors: &Cursors, now: OffsetDateTime) -> bool {
     let every = Duration::minutes(CONDITION_EVERY_MINUTES as i64) - Duration::seconds(10);
-    cursors
-        .conditions_at
-        .as_deref()
-        .and_then(|t| OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok())
-        .is_none_or(|t| t + every <= now)
+    xpanel_state::saved_time(cursors.conditions_at.as_deref(), now).is_none_or(|t| t + every <= now)
 }
 
 /// Readings of the account rules: disk once per filesystem, bandwidth and certificates from state.
@@ -106,6 +102,48 @@ async fn account_readings(
     out
 }
 
+/// Whether every account has a good archive as young as the schedule makes them, and whether the
+/// archives agree with the clock. A schedule for chosen accounts is asked about those only.
+fn archive_readings(
+    st: &AgentAppState,
+    snapshot: &StateSnapshot,
+    now: OffsetDateTime,
+) -> Vec<Reading> {
+    use crate::backups::{archive_made_at, archives_expected_since, list_account_backups};
+    let Ok(schedule) = st.store.backup_schedule() else {
+        return vec![];
+    };
+    let schedule = schedule.filter(|s| s.enabled);
+    let chosen = schedule
+        .as_ref()
+        .map_or(&[][..], |s| &s.selected_account_ids);
+    let latest = now + xpanel_state::CLOCK_SLACK;
+    let parse =
+        |t: &str| OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok();
+    let (mut accounts, mut ahead) = (Vec::new(), Vec::new());
+    for acc in &snapshot.accounts {
+        let a = &acc.account;
+        let (Ok(archives), Some(created)) = (
+            list_account_backups(&st.backup_root, acc),
+            parse(&a.created_at),
+        ) else {
+            continue;
+        };
+        let mut newest = None;
+        for archive in archives.iter().filter(|a| a.problem.is_none()) {
+            match archive_made_at(&archive.file) {
+                Some(at) if at > latest => ahead.push(archive.file.clone()),
+                made => newest = newest.max(made),
+            }
+        }
+        if chosen.is_empty() || chosen.contains(&a.id) {
+            accounts.push((a.username.clone(), created, newest));
+        }
+    }
+    let since = archives_expected_since(schedule.as_ref(), now);
+    sources::archive_readings(&accounts, since, ahead)
+}
+
 /// What the event and condition sources found, with the cursors to save after it is recorded.
 async fn read_sources(
     st: &AgentAppState,
@@ -116,6 +154,7 @@ async fn read_sources(
     now: OffsetDateTime,
 ) -> (Vec<Reading>, Option<String>) {
     let at = iso_millis(now);
+    cursors.not_after(now);
     let mut readings = Vec::new();
     let server_dir = st.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
     let ssh_on = book.enabled("ssh-login");
@@ -142,7 +181,8 @@ async fn read_sources(
         )
         .await
     {
-        Ok(signals) => {
+        Ok(mut signals) => {
+            signals.lockouts.retain(|l| l.created_at <= at);
             readings.extend(sources::audit_readings(&signals.audit));
             if cursors.lockouts_at.is_some() {
                 readings.extend(sources::lockout_readings(&signals.lockouts));
@@ -166,7 +206,8 @@ async fn read_sources(
     let bans = crate::host_security_tools::read_tool_state(st, "ssh-autoban-bans");
     match (bans, cursors.bans_since) {
         (Ok(ledger), Some(after)) => {
-            let (found, newest) = sources::ban_readings(&ledger.unwrap_or(Value::Null), after);
+            let ledger = ledger.unwrap_or(Value::Null);
+            let (found, newest) = sources::ban_readings(&ledger, after, now.unix_timestamp());
             readings.extend(found);
             cursors.bans_since = Some(newest);
         }
@@ -177,7 +218,8 @@ async fn read_sources(
         read_json_if_exists(Path::new(crate::backups::BACKUP_RUN_LEDGER_PATH));
     match (backups, cursors.backups_at.clone()) {
         (Ok(ledger), Some(after)) => {
-            let (found, newest) = sources::backup_readings(&ledger.unwrap_or(Value::Null), &after);
+            let ledger = ledger.unwrap_or(Value::Null);
+            let (found, newest) = sources::backup_readings(&ledger, &after, &at);
             readings.extend(found);
             cursors.backups_at = Some(newest);
         }
@@ -193,7 +235,7 @@ async fn read_sources(
         (Ok(mut jobs), Ok(scans), Some(after)) => {
             jobs.extend(scans);
             let accounts = snapshot.map(sources::accounts_by_id).unwrap_or_default();
-            let (found, newest) = sources::job_readings(&jobs, &after, &accounts);
+            let (found, newest) = sources::job_readings(&jobs, &after, &at, &accounts);
             readings.extend(found);
             cursors.jobs_at = Some(newest);
         }
@@ -203,11 +245,20 @@ async fn read_sources(
     if conditions {
         let report = crate::server_health::evaluate(st).await;
         readings.extend(sources::health_readings(&report, book));
+        if book.enabled("mail-queue")
+            && let Ok(queue) = crate::mail_queue::listing(&st.executor).await
+        {
+            let threshold = book.threshold("mail-queue");
+            readings.extend(sources::mail_queue_reading(&queue, threshold));
+        }
         let updater: std::result::Result<Option<crate::updater::UpdaterLedger>, _> =
             read_json_if_exists(Path::new(crate::updater::UPDATER_LEDGER));
         readings.extend(sources::update_readings(updater.ok().flatten().as_ref()));
         if let Some(snapshot) = snapshot {
             readings.extend(account_readings(st, snapshot, book, now).await);
+            if book.enabled("backup-failed") {
+                readings.extend(archive_readings(st, snapshot, now));
+            }
         }
         cursors.conditions_at = Some(at);
     }
@@ -356,4 +407,32 @@ pub async fn run<T: AlertTransport>(
     }
     send_and_record(&root, jobs, t, now).await?;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cursor_saved_while_the_clock_ran_ahead_holds_nothing_back() {
+        let now = time::macros::datetime!(2026-12-26 3:00 UTC);
+        let ahead = Some("2026-12-28T02:00:57.000Z".to_owned());
+        let mut cursors = Cursors {
+            jobs_at: ahead.clone(),
+            backups_at: Some("2026-12-26T02:00:00.000Z".to_owned()),
+            bans_since: Some(now.unix_timestamp() + 172_800),
+            conditions_at: ahead,
+            ..Default::default()
+        };
+        assert!(conditions_due(&cursors, now));
+        cursors.not_after(now);
+        assert_eq!(cursors.jobs_at.as_deref(), Some("2026-12-26T03:00:00.000Z"));
+        assert_eq!(
+            cursors.backups_at.as_deref(),
+            Some("2026-12-26T02:00:00.000Z")
+        );
+        assert_eq!(cursors.bans_since, Some(now.unix_timestamp()));
+        cursors.conditions_at = Some("2026-12-26T02:59:00.000Z".to_owned());
+        assert!(!conditions_due(&cursors, now));
+    }
 }

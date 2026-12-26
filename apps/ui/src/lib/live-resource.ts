@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import { ApiError } from './api-client.ts'
 import { DEFAULT_LIVE_TOPICS, LiveRefreshController, type LiveTopic } from './live-refresh.ts'
+import { PageReadsContext } from './page-reads.ts'
 import { liveWsClient } from './ws-client.ts'
 
 export interface LiveResourceOptions {
@@ -24,8 +25,17 @@ export interface LiveResource<T> {
   readonly apply: (change: (current: T) => T) => void
 }
 
+const isRefusal = (err: unknown) => err instanceof ApiError && err.status >= 400 && err.status < 500
+
 const RETRY_MS = 3_000
 const RETRY_MAX_MS = 60_000
+
+/**
+ * How long to wait before a failed read is tried again. A read lost to a restarting service heals by itself; a refused
+ * one does not change by asking again.
+ */
+export const retryDelay = (err: unknown, failures: number): number | null =>
+  isRefusal(err) ? null : Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** failures)
 
 /**
  * Which answers a view shows when its reads overlap: each one as it comes, also while a newer read
@@ -91,11 +101,9 @@ export function useLiveResource<T>(
         setLoading(false)
       } else {
         setStale(true)
-        // A read lost to a restarting service heals by itself; a refused one does not change by asking again.
-        if (!(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
-          retry.current = window.setTimeout(() => void fetchOnce(false), Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** failures.current++))
-        }
       }
+      const delay = retryDelay(err, failures.current++)
+      if (delay !== null) retry.current = window.setTimeout(() => void fetchOnce(false), delay)
     } finally {
       controllers.current.delete(controller)
     }
@@ -106,6 +114,7 @@ export function useLiveResource<T>(
     setLoading(true)
     setError(null)
     setStale(false)
+    failures.current = 0
     void fetchOnce(true)
     const active = controllers.current
     return () => {
@@ -125,6 +134,14 @@ export function useLiveResource<T>(
     })
     return controller.start()
   }, [fetchOnce, topicsKey])
+
+  const id = useId()
+  const report = useContext(PageReadsContext)?.report
+  const fails = stale || (error !== null && !isRefusal(error))
+  useEffect(() => {
+    report?.(id, fails)
+    return () => report?.(id, false)
+  }, [report, id, fails])
 
   const reload = useCallback(() => fetchOnce(false), [fetchOnce])
   const apply = useCallback((change: (current: T) => T) => {

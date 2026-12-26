@@ -6,8 +6,16 @@
 //! The module answers three questions Apache asks its modules: is this connection TLS, what is
 //! the scheme, and what is the scheme's port. The layouts are those of Apache 2.4 (module magic
 //! 20120211), which every 2.4 release keeps; Apache refuses the module when its own differ.
+//!
+//! It also gives a request the file rights of the site's account before Apache looks for its file.
+//! mpm-itk becomes the account only after that walk, which reads each `.htaccess` on the way and
+//! would read it with a right to every file.
 
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+mod account;
+
+use std::ffi::{CStr, OsStr, c_char, c_int, c_uint, c_ulong, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +68,13 @@ unsafe extern "C" {
         after: Names,
         order: c_int,
     );
+    fn ap_hook_map_to_storage(
+        f: unsafe extern "C" fn(*mut Request) -> c_int,
+        before: Names,
+        after: Names,
+        order: c_int,
+    );
+    fn ap_document_root(request: *mut Request) -> *const c_char;
     fn apr_dynamic_fn_register(
         name: *const c_char,
         f: unsafe extern "C" fn(*mut Connection) -> c_int,
@@ -123,6 +138,8 @@ static QUESTION: OnceLock<Question> = OnceLock::new();
 static HTTPS: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" fn register_hooks(pool: *mut Pool) {
+    // SAFETY: as below.
+    unsafe { ap_hook_map_to_storage(take_account_rights, null(), null(), FIRST) };
     let mut expression = Expression {
         root: null_mut(),
         filename: c"mod_xpanel_https".as_ptr(),
@@ -159,6 +176,48 @@ unsafe extern "C" fn note_request(request: *mut Request) -> c_int {
         unsafe { ap_expr_exec(request, &raw const q.0, &raw mut error) == 1 }
     });
     HTTPS.store(https, Ordering::Relaxed);
+    DECLINED
+}
+
+/// Takes the right to read every file, which mpm-itk leaves its processes, from this one.
+fn give_up_reading_every_file() {
+    const VERSION_3: u32 = 0x2008_0522;
+    const CAP_DAC_READ_SEARCH: u32 = 1 << 2;
+    let mut head = [VERSION_3, 0];
+    // Effective, permitted and inheritable rights, the low half of each first.
+    let mut rights = [0u32; 6];
+    // SAFETY: both arrays have the layout and the length version 3 of the call asks for.
+    unsafe {
+        if libc::syscall(libc::SYS_capget, head.as_mut_ptr(), rights.as_mut_ptr()) == 0 {
+            rights[0] &= !CAP_DAC_READ_SEARCH;
+            rights[1] &= !CAP_DAC_READ_SEARCH;
+            libc::syscall(libc::SYS_capset, head.as_mut_ptr(), rights.as_ptr());
+        }
+    }
+}
+
+/// The process serves one connection and then ends. It keeps these rights until mpm-itk makes it the
+/// account; the next request of the connection takes those of its own site. Once it is an account
+/// the calls change nothing, and mpm-itk ends the connection at a request for another one.
+unsafe extern "C" fn take_account_rights(request: *mut Request) -> c_int {
+    give_up_reading_every_file();
+    // SAFETY: Apache passes the live request; its document root is a string of the configuration.
+    let root = unsafe { ap_document_root(request) };
+    if root.is_null() {
+        return DECLINED;
+    }
+    // SAFETY: not null, and it ends in a zero byte.
+    let root = unsafe { CStr::from_ptr(root) };
+    if let Some(uid) = account::owner(Path::new(OsStr::from_bytes(root.to_bytes()))) {
+        // SAFETY: the process has one thread, so nothing else uses the static entry.
+        unsafe {
+            let user = libc::getpwuid(uid);
+            if !user.is_null() {
+                libc::setfsgid((*user).pw_gid);
+            }
+            libc::setfsuid(uid);
+        }
+    }
     DECLINED
 }
 

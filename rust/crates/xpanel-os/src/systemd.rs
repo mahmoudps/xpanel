@@ -2,26 +2,21 @@
 //! WebDisk/CalDAV units, Pure-FTPd passwd, SSHD hardening & fail2ban decisions, nftables firewall,
 //! and account provisioning/termination/host-config actions.
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use xpanel_core::cron::cron_to_on_calendar;
 use xpanel_core::{Account, Limit, OsFamily, ResourceLimits, Result};
 
 use crate::RenderedFile;
 use crate::account_config;
 use crate::types::{AccountRef, HostAction, SystemdVerb};
 use crate::validate::{
-    assert_abs_path, assert_account, assert_id, assert_line, format_ip, invalid, parse_ip,
-    to_systemd_io_device, validate_home, validate_username, validation_err,
+    assert_abs_path, assert_account, assert_id, assert_line, invalid, to_systemd_io_device,
+    validate_home, validate_username, validation_err,
 };
 
 pub const ACCOUNT_SLICE_PREFIX: &str = "xpanel-";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
-pub const DAV_NGINX_DIR: &str = "/etc/nginx/xpanel-dav";
-pub const PURE_FTPD_PASSWD_PATH: &str = "/etc/pure-ftpd/pureftpd.passwd";
-pub const SSHD_DROPIN_PATH: &str = "/etc/ssh/sshd_config.d/00-xpanel.conf";
-pub const NFTABLES_CONF_PATH: &str = "/etc/nftables.d/xpanel.nft";
 pub const CONTAINER_GUARD_PATH: &str = "/etc/nftables.d/xpanel-container-guard.nft";
 pub const FORWARDING_SYSCTL_PATH: &str = "/etc/sysctl.d/99-xpanel-forwarding.conf";
 
@@ -343,220 +338,6 @@ WantedBy=multi-user.target\n",
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CronSchedule {
-    pub minute: String,
-    pub hour: String,
-    pub dom: String,
-    pub month: String,
-    pub dow: String,
-}
-
-pub fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
-    let trimmed = expr.trim();
-    match trimmed {
-        "@hourly" => {
-            return Ok(CronSchedule {
-                minute: "0".into(),
-                hour: "*".into(),
-                dom: "*".into(),
-                month: "*".into(),
-                dow: "*".into(),
-            });
-        }
-        "@daily" | "@midnight" => {
-            return Ok(CronSchedule {
-                minute: "0".into(),
-                hour: "0".into(),
-                dom: "*".into(),
-                month: "*".into(),
-                dow: "*".into(),
-            });
-        }
-        "@weekly" => {
-            return Ok(CronSchedule {
-                minute: "0".into(),
-                hour: "0".into(),
-                dom: "*".into(),
-                month: "*".into(),
-                dow: "0".into(),
-            });
-        }
-        "@monthly" => {
-            return Ok(CronSchedule {
-                minute: "0".into(),
-                hour: "0".into(),
-                dom: "1".into(),
-                month: "*".into(),
-                dow: "*".into(),
-            });
-        }
-        "@yearly" | "@annually" => {
-            return Ok(CronSchedule {
-                minute: "0".into(),
-                hour: "0".into(),
-                dom: "1".into(),
-                month: "1".into(),
-                dow: "*".into(),
-            });
-        }
-        _ => {}
-    }
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    if parts.len() != 5 {
-        return Err(invalid(
-            "cron schedule",
-            expr,
-            "expected 5-field cron expression or @macro",
-        ));
-    }
-    for f in &parts {
-        if f.is_empty()
-            || !f
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'*' | b'/' | b'-' | b','))
-        {
-            return Err(invalid("cron field", f, "invalid cron field characters"));
-        }
-    }
-    Ok(CronSchedule {
-        minute: parts[0].to_string(),
-        hour: parts[1].to_string(),
-        dom: parts[2].to_string(),
-        month: parts[3].to_string(),
-        dow: parts[4].to_string(),
-    })
-}
-
-fn cron_field_to_calendar(f: &str) -> String {
-    if f == "*" {
-        return "*".to_string();
-    }
-    if let Some(step) = f.strip_prefix("*/") {
-        return format!("0/{step}");
-    }
-    f.to_string()
-}
-
-fn cron_dow_to_calendar(dow: &str) -> Result<Option<String>> {
-    if dow == "*" {
-        return Ok(None);
-    }
-    let map_day = |t: &str| -> Result<&'static str> {
-        match t {
-            "0" | "7" => Ok("Sun"),
-            "1" => Ok("Mon"),
-            "2" => Ok("Tue"),
-            "3" => Ok("Wed"),
-            "4" => Ok("Thu"),
-            "5" => Ok("Fri"),
-            "6" => Ok("Sat"),
-            _ => Err(invalid("cron day-of-week", t, "expected 0..=7")),
-        }
-    };
-    let mut parts = Vec::new();
-    for item in dow.split(',') {
-        if let Some((a, b)) = item.split_once('-') {
-            parts.push(format!("{}..{}", map_day(a)?, map_day(b)?));
-        } else {
-            parts.push(map_day(item)?.to_string());
-        }
-    }
-    Ok(Some(parts.join(",")))
-}
-
-pub fn cron_to_on_calendar(expr: &str) -> Result<String> {
-    let s = parse_cron_schedule(expr)?;
-    let month = cron_field_to_calendar(&s.month);
-    let dom = cron_field_to_calendar(&s.dom);
-    let hour = cron_field_to_calendar(&s.hour);
-    let minute = cron_field_to_calendar(&s.minute);
-    let prefix = match cron_dow_to_calendar(&s.dow)? {
-        Some(dow) => format!("{dow} "),
-        None => String::new(),
-    };
-    Ok(format!("{prefix}*-{month}-{dom} {hour}:{minute}:00"))
-}
-
-/// One cron field as the values it allows: `*`, `a`, `a-b`, each with an optional `/step`.
-fn expand_cron_field(field: &str, min: u32, max: u32) -> Result<Vec<bool>> {
-    let mut on = vec![false; max as usize + 1];
-    for item in field.split(',') {
-        let (range, step) = match item.split_once('/') {
-            Some((r, s)) => (r, Some(s)),
-            None => (item, None),
-        };
-        let num = |v: &str| {
-            v.parse::<u32>()
-                .ok()
-                .filter(|n| (min..=max).contains(n))
-                .ok_or_else(|| invalid("cron field", field, "value out of range"))
-        };
-        let step = match step {
-            Some(s) => s
-                .parse::<u32>()
-                .ok()
-                .filter(|n| *n >= 1)
-                .ok_or_else(|| invalid("cron field", field, "step must be 1 or more"))?,
-            None => 1,
-        };
-        let (lo, hi) = match range.split_once('-') {
-            _ if range == "*" => (min, max),
-            Some((a, b)) => (num(a)?, num(b)?),
-            None if step > 1 => (num(range)?, max),
-            None => (num(range)?, num(range)?),
-        };
-        if lo > hi {
-            return Err(invalid("cron field", field, "range runs backwards"));
-        }
-        for v in (lo..=hi).step_by(step as usize) {
-            on[v as usize] = true;
-        }
-    }
-    Ok(on)
-}
-
-/// Local calendar fields of one instant: year, month 1-12, day 1-31, weekday 0-6 from Sunday,
-/// hour and minute.
-pub type CalendarFields = (i32, u32, u32, u32, u32, u32);
-
-/// The next `count` starts (Unix seconds) of a cron schedule after `from`, as its timer runs them:
-/// `local` gives the timer's calendar fields of an instant, and every field must match, as in the
-/// single `OnCalendar=` expression `cron_to_on_calendar` renders.
-pub fn cron_next_runs(
-    expr: &str,
-    from: i64,
-    count: usize,
-    local: impl Fn(i64) -> CalendarFields,
-) -> Result<Vec<i64>> {
-    let s = parse_cron_schedule(expr)?;
-    let minutes = expand_cron_field(&s.minute, 0, 59)?;
-    let hours = expand_cron_field(&s.hour, 0, 23)?;
-    let days = expand_cron_field(&s.dom, 1, 31)?;
-    let months = expand_cron_field(&s.month, 1, 12)?;
-    let mut weekdays = expand_cron_field(&s.dow, 0, 7)?;
-    weekdays[0] |= weekdays[7];
-    let mut out = Vec::new();
-    let mut t = (from.div_euclid(60) + 1) * 60;
-    let limit = t + 4 * 366 * 86_400;
-    while t <= limit && out.len() < count {
-        let (_, month, day, weekday, hour, minute) = local(t);
-        let (hour, minute) = (i64::from(hour), i64::from(minute));
-        if !months[month as usize] || !days[day as usize] || !weekdays[weekday as usize] {
-            t += ((24 - hour) * 60 - minute) * 60;
-        } else if !hours[hour as usize] {
-            t += (60 - minute) * 60;
-        } else {
-            if minutes[minute as usize] {
-                out.push(t);
-            }
-            t += 60;
-        }
-    }
-    Ok(out)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CronUnitNames {
     pub service: String,
     pub timer: String,
@@ -581,6 +362,8 @@ pub enum CronMail {
     Always,
 }
 
+/// The account's runtime file with the address its jobs report to.
+pub const CRON_MAIL_FILE: &str = "cron-mail.conf";
 pub const CRON_NOTIFY_SCRIPT: &str = "/etc/xpanel/runtime/cron-notify.sh";
 
 /// The unit and the script that mail one finished run. The instance is `<username>:<job id>`; the
@@ -638,7 +421,7 @@ Result: %s (exit %s)
 "#
     .replace(
         "{CONF}",
-        &account_config::runtime_file("$user", "cron-mail.conf"),
+        &account_config::runtime_file("$user", CRON_MAIL_FILE),
     );
     vec![
         RenderedFile {
@@ -680,6 +463,10 @@ fn default_cron_enabled() -> bool {
 /// `systemd_is_current` says whether systemd has `OnSuccess=`. The
 /// command stays out of the unit: any user can read a unit, and systemd would expand its `%` and
 /// `$`.
+/// How long a run may take to end when its account is closed. systemd's own 90 seconds are longer
+/// than a change waits for a step.
+const CRON_STOP_SECS: u32 = 10;
+
 pub fn render_cron_units(
     account: &Account,
     job: &CronJobInput,
@@ -730,6 +517,7 @@ Description=xPanel cron {id} ({user})\n\
 Type=oneshot\n\
 WorkingDirectory={home}\n\
 ExecStart={guard} /bin/sh -l {command_file}\n\
+TimeoutStopSec={CRON_STOP_SECS}s\n\
 {after}{timeout}{isolation}\n",
         user = account.username,
         id = job.id,
@@ -810,59 +598,6 @@ pub fn sshd_apply_actions(service_name: Option<&str>) -> Vec<HostAction> {
         verb: SystemdVerb::Reload,
         unit: service_name.unwrap_or("sshd").to_string(),
     }]
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthFailureEvent {
-    pub ip: String,
-    pub service: String,
-}
-
-pub fn parse_auth_failures(log_text: &str) -> Vec<AuthFailureEvent> {
-    static IP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = IP_RE.get_or_init(|| {
-        Regex::new(r"(?:from |rhost=|client=)([0-9a-fA-F:.]+)").expect("valid ip regex")
-    });
-    let mut events = Vec::new();
-    for line in log_text.lines() {
-        let is_fail = line.contains("Failed password")
-            || line.contains("Invalid user")
-            || line.contains("authentication failure")
-            || line.contains("auth failed");
-        if !is_fail {
-            continue;
-        }
-        if let Some(cap) = re.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            let raw = m.as_str();
-            if let Some(parsed) = parse_ip(raw) {
-                let svc = if line.contains("sshd") {
-                    "sshd"
-                } else if line.contains("dovecot") {
-                    "dovecot"
-                } else if line.contains("postfix") {
-                    "postfix"
-                } else {
-                    "auth"
-                };
-                events.push(AuthFailureEvent {
-                    ip: format_ip(parsed),
-                    service: svc.to_string(),
-                });
-            }
-        }
-    }
-    events
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BanDecision {
-    pub ip: String,
-    pub failures: usize,
-    pub reason: String,
 }
 
 pub fn render_container_guard(bridge_iface: &str) -> Result<RenderedFile> {
@@ -1107,6 +842,9 @@ pub struct HostTaskStep {
     pub argv: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The folder the program opens for this step and puts in place of `{folder}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1347,12 +1085,15 @@ fn task_tar_steps(task: &HostTask, directory: &str, backup_dir: &str) -> Result<
         assert_line("host task exclude", line, 256)?;
         argv.push(format!("--exclude={line}"));
     }
-    argv.push(format!("--directory={directory}"));
+    // The account of a folder decides what its name leads to: the program opens it without
+    // following a link out of the account.
+    argv.push("--directory={folder}".to_string());
     argv.push("--".to_string());
     argv.push(".".to_string());
     Ok(vec![HostTaskStep {
         argv: Some(argv),
         url: None,
+        folder: Some(directory.to_string()),
     }])
 }
 
@@ -1367,6 +1108,7 @@ fn build_task_steps(
             vec![HostTaskStep {
                 argv: Some(assert_host_command_argv(&task.command)?),
                 url: None,
+                folder: None,
             }],
             None,
         )),
@@ -1378,6 +1120,7 @@ fn build_task_steps(
                 vec![HostTaskStep {
                     argv: Some(argv.clone()),
                     url: None,
+                    folder: None,
                 }],
                 None,
             ))
@@ -1386,6 +1129,7 @@ fn build_task_steps(
             vec![HostTaskStep {
                 argv: None,
                 url: Some(assert_task_http_url(&task.target)?),
+                folder: None,
             }],
             None,
         )),
@@ -1397,6 +1141,7 @@ fn build_task_steps(
                     "/etc/logrotate.d/xpanel".to_string(),
                 ]),
                 url: None,
+                folder: None,
             }],
             None,
         )),
@@ -1405,6 +1150,7 @@ fn build_task_steps(
                 HostTaskStep {
                     argv: Some(vec!["/usr/bin/sync".to_string()]),
                     url: None,
+                    folder: None,
                 },
                 HostTaskStep {
                     argv: Some(vec![
@@ -1413,6 +1159,7 @@ fn build_task_steps(
                         "vm.drop_caches=3".to_string(),
                     ]),
                     url: None,
+                    folder: None,
                 },
             ],
             None,
@@ -1431,6 +1178,7 @@ fn build_task_steps(
                 vec![HostTaskStep {
                     argv: Some(argv),
                     url: None,
+                    folder: None,
                 }],
                 None,
             ))
@@ -1459,15 +1207,20 @@ fn build_task_steps(
             Ok((
                 vec![
                     HostTaskStep {
-                        argv: Some(vec![
-                            "/usr/bin/mariadb-dump".to_string(),
-                            "--single-transaction".to_string(),
-                            "--quick".to_string(),
-                            format!("--result-file={backup_dir}/{{stamp}}.sql"),
-                            "--databases".to_string(),
-                            task.target.clone(),
-                        ]),
+                        argv: Some(
+                            [
+                                vec!["/usr/bin/mariadb-dump".to_string()],
+                                crate::db::DUMP_OPTIONS.map(str::to_string).to_vec(),
+                                vec![
+                                    format!("--result-file={backup_dir}/{{stamp}}.sql"),
+                                    "--databases".to_string(),
+                                    task.target.clone(),
+                                ],
+                            ]
+                            .concat(),
+                        ),
                         url: None,
+                        folder: None,
                     },
                     HostTaskStep {
                         argv: Some(vec![
@@ -1477,6 +1230,7 @@ fn build_task_steps(
                             format!("{backup_dir}/{{stamp}}.sql"),
                         ]),
                         url: None,
+                        folder: None,
                     },
                 ],
                 None,
@@ -1532,6 +1286,7 @@ pub fn render_host_tasks(
             steps: vec![HostTaskStep {
                 argv: Some(argv),
                 url: None,
+                folder: None,
             }],
             stamped: false,
             returns: item.returns,
@@ -1559,6 +1314,7 @@ pub fn render_host_tasks(
             steps: vec![HostTaskStep {
                 argv: Some(argv),
                 url: None,
+                folder: None,
             }],
             stamped: false,
             returns: script.returns,
@@ -1627,75 +1383,6 @@ pub fn render_host_tasks(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn utc(secs: i64) -> CalendarFields {
-        let days = secs.div_euclid(86_400);
-        let (y, m, d) = crate::time_util::civil_from_days(days);
-        let rem = secs.rem_euclid(86_400);
-        let weekday = (days + 4).rem_euclid(7) as u32;
-        (
-            y,
-            u32::from(m),
-            u32::from(d),
-            weekday,
-            (rem / 3600) as u32,
-            (rem % 3600 / 60) as u32,
-        )
-    }
-
-    fn at(y: i32, mo: u8, d: u8, h: u8, mi: u8) -> i64 {
-        crate::time_util::utc_ymdhms_to_epoch_secs(y, mo, d, h, mi, 0).unwrap()
-    }
-
-    #[test]
-    fn cron_next_runs_follow_the_timer_calendar() {
-        // 2026-12-16 is a Wednesday.
-        let from = at(2026, 12, 16, 10, 7);
-        let runs = cron_next_runs("*/15 * * * *", from, 3, utc).unwrap();
-        assert_eq!(
-            runs,
-            [
-                at(2026, 12, 16, 10, 15),
-                at(2026, 12, 16, 10, 30),
-                at(2026, 12, 16, 10, 45)
-            ]
-        );
-        let runs = cron_next_runs("30 2 * * 1-5", from, 3, utc).unwrap();
-        assert_eq!(
-            runs,
-            [
-                at(2026, 12, 17, 2, 30),
-                at(2026, 12, 18, 2, 30),
-                at(2026, 12, 21, 2, 30)
-            ]
-        );
-        let runs = cron_next_runs("@monthly", from, 2, utc).unwrap();
-        assert_eq!(runs, [at(2027, 1, 1, 0, 0), at(2027, 2, 1, 0, 0)]);
-        // Sunday is 0 or 7; a run exactly at `from` is not "next".
-        let sunday = cron_next_runs("0 0 * * 7", at(2026, 12, 20, 0, 0), 1, utc).unwrap();
-        assert_eq!(sunday, [at(2026, 12, 27, 0, 0)]);
-        // Both day fields set: the rendered calendar needs both, as the timer does.
-        assert_eq!(
-            cron_to_on_calendar("0 0 13 * 5").unwrap(),
-            "Fri *-*-13 0:0:00"
-        );
-        let runs = cron_next_runs("0 0 13 * 5", from, 1, utc).unwrap();
-        assert_eq!(runs, [at(2027, 8, 13, 0, 0)]);
-        assert!(
-            cron_next_runs("0 0 30 2 *", from, 1, utc)
-                .unwrap()
-                .is_empty()
-        );
-        for bad in [
-            "61 * * * *",
-            "* * * * 8",
-            "5-1 * * * *",
-            "*/0 * * * *",
-            "* * *",
-        ] {
-            assert!(cron_next_runs(bad, from, 1, utc).is_err(), "{bad}");
-        }
-    }
 
     fn sample_command_task(id: &str, cycle: HostTaskCycle, enabled: bool) -> HostTask {
         HostTask {
@@ -1825,6 +1512,39 @@ mod tests {
         let missing_json: serde_json::Value =
             serde_json::from_str(missing_spec.content.trim()).unwrap();
         assert_eq!(missing_json["refuse"], serde_json::json!("site_not_found"));
+    }
+
+    #[test]
+    fn a_folder_backup_names_the_folder_its_program_opens() {
+        let task = HostTask {
+            task_type: HostTaskType::DirectoryBackup,
+            target: "/home/alice/site".to_string(),
+            ..sample_command_task("task00000003", HostTaskCycle::Daily, true)
+        };
+        let input = HostTasksRenderInput {
+            family: OsFamily::Debian,
+            domains: BTreeMap::new(),
+        };
+        let (steps, _) = build_task_steps(&task, &input, &BTreeMap::new()).unwrap();
+        assert_eq!(steps[0].folder.as_deref(), Some("/home/alice/site"));
+        let argv = steps[0].argv.as_ref().unwrap();
+        assert!(argv.contains(&"--directory={folder}".to_string()));
+        assert!(!argv.iter().any(|a| a.contains("/home/alice")));
+    }
+
+    #[test]
+    fn a_database_backup_takes_its_routines_and_events_too() {
+        let mut task = sample_command_task("task00000004", HostTaskCycle::Daily, true);
+        task.task_type = HostTaskType::DatabaseBackup;
+        task.target = "alice_shop".to_string();
+        let input = HostTasksRenderInput {
+            family: OsFamily::Debian,
+            domains: BTreeMap::new(),
+        };
+        let (steps, _) = build_task_steps(&task, &input, &BTreeMap::new()).unwrap();
+        let dump = steps[0].argv.as_ref().unwrap();
+        assert_eq!(dump[1..8], crate::db::DUMP_OPTIONS);
+        assert_eq!(dump[9..], ["--databases", "alice_shop"]);
     }
 
     #[test]

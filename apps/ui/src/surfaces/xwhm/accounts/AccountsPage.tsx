@@ -1,6 +1,6 @@
 import { ExternalLink, FolderInput, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import {
   ActionMenu,
   Bdi,
@@ -64,6 +64,8 @@ interface AccountsResponse {
   readonly revision: number
   readonly accounts: readonly AccountRecord[]
   readonly accountUsage?: Readonly<Record<string, AccountUsageEntry>>
+  /** Whether the filesystem of the homes holds an account to its disk limit; null when unread. */
+  readonly diskLimitsEnforced?: boolean | null
 }
 
 export default function AccountsPage({ surface, section, page }: WorkspacePageProps) {
@@ -96,6 +98,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         revision: accRes.revision,
         accounts: accRes.accounts ?? [],
         usageById: accRes.accountUsage ?? {},
+        diskLimitsOff: accRes.diskLimitsEnforced === false,
         plans: planRes.plans ?? [],
         resellers: resellerRes.resellers ?? [],
       }
@@ -104,6 +107,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   )
   const accounts: readonly AccountRecord[] = data?.accounts ?? []
   const usageById: Readonly<Record<string, AccountUsageEntry>> = data?.usageById ?? {}
+  const diskLimitsOff = data?.diskLimitsOff === true
   const plans: readonly PlanRecord[] = data?.plans ?? []
   const resellers: readonly ResellerRecord[] = data?.resellers ?? []
   const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
@@ -418,6 +422,11 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               percent={computeQuotaPercent(diskBytes, diskLimit)}
               locale={locale}
             />
+            {diskLimitsOff && typeof diskLimit === 'number' && (
+              <Link to="/whm/server/setup" className="block text-[12px] leading-[18px] text-warn underline">
+                {translate(locale, 'xwhmAccounts.accounts.diskLimitNotInForce')}
+              </Link>
+            )}
             <div className="text-[12px] leading-[18px] text-muted tabular-nums">
               {translate(locale, 'xwhmAccounts.accounts.bw')}:{' '}
               <Bdi>{bwBytes !== null ? formatBytes(bwBytes, locale) : '—'}</Bdi> / <Bdi>{formatMibLimit(bwLimit, locale)}</Bdi>
@@ -443,7 +452,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         />
       ),
     },
-  ], [locale, t, plansById, resellersById, usageById, openEditor])
+  ], [locale, t, plansById, resellersById, usageById, diskLimitsOff, openEditor])
 
   const rowActions = useMemo<RowAction<AccountRecord>[]>(() => [
     {

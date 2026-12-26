@@ -378,6 +378,8 @@ pub fn take_due(
 ) -> Vec<Job> {
     let at = iso_millis(now);
     let lease = iso_millis(now + Duration::seconds(LEASE_SECS));
+    // The longest wait between two tries: a later time was saved while the clock ran ahead.
+    let latest = now + Duration::seconds(LEASE_SECS.max(BACKOFF_SECS[BACKOFF_SECS.len() - 1]));
     let mut added = Vec::new();
     let mut jobs = Vec::new();
     let queue = std::mem::take(&mut d.outbox);
@@ -397,7 +399,7 @@ pub fn take_due(
             ));
             continue;
         }
-        let due = at_of(&o.next_at).is_none_or(|t| t <= now);
+        let due = at_of(&o.next_at).is_none_or(|t| t <= now || t > latest);
         if !due || jobs.len() == SENDS_PER_PASS {
             d.outbox.push(o);
             continue;

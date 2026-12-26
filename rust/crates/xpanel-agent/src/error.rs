@@ -110,7 +110,7 @@ impl AgentProblem {
 
     pub fn lifecycle_fenced() -> Response {
         let payload = serde_json::json!({
-            "error": "Lifecycle maintenance requires attention before this request can run."
+            "error": xpanel_core::protocol::PANEL_CLOSED
         });
         let mut resp = (StatusCode::SERVICE_UNAVAILABLE, payload.to_string()).into_response();
         let headers = resp.headers_mut();

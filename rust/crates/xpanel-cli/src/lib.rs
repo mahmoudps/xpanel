@@ -386,7 +386,8 @@ where
     }
     if is_secret_key(key) {
         return Err(CliUsageError::new(format!(
-            "{key} must not appear on the command line; pass it as {key}=@- on standard input"
+            "{key} must not appear on the command line; pass it as {key}{}=@- on standard input",
+            if typed { ":" } else { "" }
         )));
     }
     if !typed {
@@ -857,6 +858,51 @@ where
                     params.insert(sent.to_string(), value.clone());
                 }
             }
+            Take::Saved { from, pointer } => {
+                let answer = read(CliApiMethod::Get, from, &params).await?;
+                let saved = answer
+                    .pointer(pointer)
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| CliUsageError::new(format!("{from} has no {pointer} now")))?;
+                let names = || {
+                    saved
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                if params
+                    .entries
+                    .iter()
+                    .all(|(key, _)| key == "expectedRevision")
+                {
+                    return Err(CliUsageError::new(format!(
+                        "{} {} changes one or more of {}",
+                        command.noun,
+                        command.verb,
+                        names()
+                    ))
+                    .into());
+                }
+                if let Some((other, _)) = params
+                    .entries
+                    .iter()
+                    .find(|(key, _)| key != "expectedRevision" && !saved.contains_key(key))
+                {
+                    return Err(CliUsageError::new(format!(
+                        "{} {} has no setting {other}; it has {}",
+                        command.noun,
+                        command.verb,
+                        names()
+                    ))
+                    .into());
+                }
+                for (key, value) in saved {
+                    if !params.has(key) {
+                        params.insert(key.clone(), value.clone());
+                    }
+                }
+            }
         }
     }
     Ok(fill_call(call, params, io)?)
@@ -1108,7 +1154,7 @@ where
         }
         Err(Stopped::Transport(err)) => {
             io.write_stderr(&format!(
-                "{}: the xPanel API service is unreachable: {}\n",
+                "{}: the xPanel API service is unreachable: {}; xpanel-ctl doctor, run as root, says why\n",
                 command.as_str(),
                 err.message
             ));
@@ -1568,6 +1614,7 @@ mod tests {
             started(),
             away(),
             Ok((503, json!({}))),
+            Ok((429, json!({}))),
             job("running"),
             job("succeeded"),
         ])
@@ -1667,6 +1714,77 @@ mod tests {
         assert!(parse_call(CliApiCommand::Xuapi, &["alert-rule", "save"], None).is_err());
     }
 
+    /// The help of `alert-channel create` names a call the panel accepts, for every type.
+    #[test]
+    fn the_alert_channel_help_describes_calls_the_panel_accepts() {
+        for (command, path, account) in [
+            (CliApiCommand::Xwhmapi, "/api/alerting/channels", false),
+            (CliApiCommand::Xuapi, "/api/account/alerting/channels", true),
+        ] {
+            let help = commands_for(command)
+                .iter()
+                .find(|c| (c.noun, c.verb) == ("alert-channel", "create"))
+                .unwrap()
+                .summary;
+            let (call, types) = help.split_once("by type: ").unwrap();
+            let categories = call
+                .split(' ')
+                .find(|word| word.starts_with("categories:="))
+                .unwrap();
+            let mut seen = Vec::new();
+            for example in types.split("; ") {
+                let (kind, rest) = example.split_once(' ').unwrap();
+                let (settings, secret) = rest.split_once(" and ").unwrap();
+                let settings = settings.replace("<sid>", &format!("AC{}", "0".repeat(32)));
+                let secret = secret
+                    .replace("<token>", &format!("123456:{}", "A".repeat(35)))
+                    .replace(
+                        "<url>",
+                        match kind {
+                            "slack" => "https://hooks.slack.com/services/T0/B0/abc",
+                            _ => "https://discord.com/api/webhooks/123456/abc",
+                        },
+                    );
+                let argv = [
+                    "alert-channel".to_owned(),
+                    "create".to_owned(),
+                    format!("type={kind}"),
+                    "name=Ops".to_owned(),
+                    "enabled:=true".to_owned(),
+                    "minSeverity=warning".to_owned(),
+                    categories.to_owned(),
+                    format!("settings:={settings}"),
+                    "secret:=@-".to_owned(),
+                ];
+                let given = if secret == "none" { 8 } else { 9 };
+                let argv: Vec<&str> = argv[..given].iter().map(String::as_str).collect();
+                let made = parse_call(command, &argv, Some(&secret)).unwrap();
+                assert_eq!(made.path, path);
+                let body = Value::Object(made.body.unwrap());
+                let channel = xpanel_state::monitoring_alerts::parse_channel(
+                    &body, None, account, "ch_1", "root", "now",
+                );
+                let (channel, sent) =
+                    channel.unwrap_or_else(|e| panic!("{example}: {}", e.message));
+                let takes = channel.kind.secret_field().filter(|f| *f != "signingKey");
+                assert_eq!(sent.is_some(), takes.is_some(), "{example}");
+                seen.push(kind);
+            }
+            assert_eq!(
+                seen,
+                [
+                    "email", "telegram", "sms", "sms", "webhook", "slack", "discord"
+                ]
+            );
+        }
+        let typed = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["alert-channel", "create", r#"secret:={"botToken":"x"}"#],
+            None,
+        );
+        assert!(typed.unwrap_err().to_string().contains("secret:=@-"));
+    }
+
     /// A command by name reads the id and the revision first, then makes its one call.
     #[tokio::test]
     async fn a_command_looks_up_names_and_the_revision() {
@@ -1731,6 +1849,30 @@ mod tests {
             assert!(io.stderr.contains(why), "{}", io.stderr);
         }
 
+        let argv = ["root", "set-password", "password=@-"];
+        let (exit, _, sent) = run(&argv, Some("own-pass-1\n"), vec![ok()]).await;
+        assert_eq!(exit, EXIT_OK);
+        let body = json!({ "newPassword": "own-pass-1" });
+        let path = "POST /api/auth/change-password".to_string();
+        assert_eq!(sent, [(path, Some(body))]);
+        let argv = ["root", "set-password", "password=own-pass-1"];
+        let (exit, io, sent) = run(&argv, None, vec![]).await;
+        assert_eq!((exit, sent.len()), (EXIT_USAGE, 0));
+        assert!(!io.stderr.contains("own-pass-1"), "{}", io.stderr);
+
+        let domains = json!({ "domains": [{ "id": "m1", "name": "alice.test" }] });
+        let argv = [
+            "domain",
+            "create",
+            "shop.alice.test",
+            "account=alice",
+            "kind=subdomain",
+            "parent=alice.test",
+        ];
+        let (_, _, sent) = run(&argv, None, vec![(200, domains), ok()]).await;
+        assert_eq!(sent[0].0, "GET /api/domains");
+        assert_eq!(sent[1].1.as_ref().unwrap()["parentId"], "m1");
+
         let databases = (
             200,
             json!({ "databases": [{ "id": "d1", "name": "alice_shop" }] }),
@@ -1743,7 +1885,7 @@ mod tests {
         let imports = (
             200,
             json!({ "cpanelImports": [{ "id": "i1", "revision": 3, "filename": "a.tar.gz",
-            "plan": { "account": { "username": "alice" } } }] }),
+            "targetUsername": "alice" }] }),
         );
         let argv = ["import", "start", "alice", "planFromSource:=true"];
         let (_, _, sent) = run(&argv, None, vec![imports, ok()]).await;
@@ -1814,6 +1956,54 @@ mod tests {
         assert!(
             io.stderr.contains("unknown command php upgrade")
                 && io.stderr.contains("php set-default")
+        );
+    }
+
+    /// A change of the schedule sends the settings that were not given as they are saved.
+    #[tokio::test]
+    async fn a_schedule_change_keeps_the_other_settings_and_takes_no_unknown_name() {
+        let run = async |argv: &[&str]| {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let transport = |call: CliCall| {
+                let line = format!("{} {}", call.method.as_str(), call.path);
+                sent.lock()
+                    .unwrap()
+                    .push((line, call.body.map(Value::Object)));
+                std::future::ready(Ok(CliResponse {
+                    status: 200,
+                    content_type: "application/json".to_string(),
+                    body: json!({ "revision": "r4", "schedule": {
+                        "enabled": false, "frequency": "weekly", "cron": null, "selectedAccounts": ["bob"] } })
+                    .to_string()
+                    .into_bytes(),
+                }))
+            };
+            let mut io = MockIo::new(None, None);
+            let exit = run_cli_api(CliApiCommand::Xwhmapi, &s(argv), &mut io, transport).await;
+            (exit, io.stderr, std::mem::take(&mut *sent.lock().unwrap()))
+        };
+        let (exit, _, sent) = run(&["backup-schedule", "set", "enabled:=true"]).await;
+        assert_eq!(exit, EXIT_OK);
+        let read = || ("GET /api/backups/schedule".to_string(), None);
+        let body = json!({ "enabled": true, "frequency": "weekly", "cron": null,
+            "selectedAccounts": ["bob"], "expectedRevision": "r4" });
+        let save = ("PUT /api/backups/schedule".to_string(), Some(body));
+        assert_eq!(sent, [read(), read(), save]);
+
+        let wrong = r#"selectedAccountIds:=["a1"]"#;
+        let (exit, said, sent) = run(&["backup-schedule", "set", wrong]).await;
+        assert_ne!(exit, EXIT_OK);
+        assert!(said.contains("no setting selectedAccountIds"), "{said}");
+        assert_eq!(sent, [read(), read()]);
+
+        // Without a setting nothing is saved; the names of the settings are said.
+        let (exit, said, sent) = run(&["backup-schedule", "set"]).await;
+        assert_ne!(exit, EXIT_OK);
+        let names = "changes one or more of cron, enabled, frequency, selectedAccounts";
+        assert!(said.contains(names), "{said}");
+        assert!(
+            sent.iter().all(|(line, _)| line.starts_with("GET ")),
+            "{sent:?}"
         );
     }
 

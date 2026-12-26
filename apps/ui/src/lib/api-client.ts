@@ -1,3 +1,7 @@
+import type { HostWarning } from './host-warnings.ts'
+import { translate } from './i18n.tsx'
+import type { LocaleCode } from './types.ts'
+
 export interface ApiFieldError {
   readonly field: string
   readonly code?: string
@@ -61,18 +65,24 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | null = null
-let readerLocale: string | null = null
+let readerLocale: LocaleCode | null = null
 let unauthorizedListener: (() => void) | null = null
 let listenerMismatchListener: ((message: string) => void) | null = null
 let changeListener: (() => void) | null = null
+let hostWarningListener: ((warnings: readonly HostWarning[]) => void) | null = null
 
 export function setCsrfToken(token: string | null): void {
   csrfToken = token
 }
 
 /** The interface language, sent as `Accept-Language` so the server answers text in it. */
-export function setReaderLocale(locale: string | null): void {
+export function setReaderLocale(locale: LocaleCode | null): void {
   readerLocale = locale
+}
+
+/** The interface language outside a component, for the text an error carries. */
+export function readerLanguage(): LocaleCode {
+  return readerLocale ?? 'en'
 }
 
 export function onUnauthorizedSession(listener: () => void): () => void {
@@ -97,6 +107,14 @@ export function onChangeSent(listener: () => void): () => void {
   }
 }
 
+/** Calls `listener` with what the server left out of a change that it saved. */
+export function onHostWarnings(listener: (warnings: readonly HostWarning[]) => void): () => void {
+  hostWarningListener = listener
+  return () => {
+    if (hostWarningListener === listener) hostWarningListener = null
+  }
+}
+
 export interface ApiRequestOptions {
   readonly method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   readonly body?: unknown
@@ -108,20 +126,24 @@ export interface ApiRequestOptions {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-async function parseErrorBody(response: Response): Promise<ApiErrorDetail> {
+/** What the reader is told when no words came from the panel itself: a change may have been made. */
+function unanswered(isMutation: boolean): string {
+  const locale = readerLanguage()
+  return isMutation ? translate(locale, 'states.unknownOutcomeBody') : translate(locale, 'states.noAnswer')
+}
+
+/** The panel's own account of a failure; null when something on the way answered in its place. */
+async function parseErrorBody(response: Response): Promise<ApiErrorDetail | null> {
   const contentType = response.headers.get('content-type') ?? ''
   if (!contentType.includes('application/json') && !contentType.includes('application/problem+json')) {
-    return {}
+    return null
   }
   try {
     const data: unknown = await response.json()
-    if (data && typeof data === 'object' && !Array.isArray(data)) {
-      return data as ApiErrorDetail
-    }
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null
   } catch {
-    return {}
+    return null
   }
-  return {}
 }
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
@@ -162,7 +184,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error
     }
-    throw new ApiError(0, 'Network connection interrupted before verification completed.', {
+    throw new ApiError(0, unanswered(isMutation), {
       code: 'NETWORK_ERROR',
       unknownOutcome: isMutation,
       verificationRequired: isMutation,
@@ -170,8 +192,13 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   }
 
   if (!response.ok) {
-    const detail = await parseErrorBody(response)
-    const message = detail.message || response.statusText || `Request failed (${response.status})`
+    const body = await parseErrorBody(response)
+    // The web server answers these itself when the panel is slow or away.
+    const cutOff = !body && [502, 503, 504].includes(response.status)
+    const detail = body ?? {}
+    const locale = readerLanguage()
+    const message = detail.message
+      || (cutOff ? unanswered(isMutation) : translate(locale, 'states.requestRefused', { status: response.status }))
 
     if (response.status === 401 && !options.silentAuth) {
       unauthorizedListener?.()
@@ -180,9 +207,10 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       listenerMismatchListener?.(message)
     }
 
-    // A 503 leaves a change's outcome unknown unless the server says nothing changed; a read changes nothing.
-    const unknownOutcome =
-      detail.unknownOutcome === true || (isMutation && response.status === 503 && detail.stateChanged !== false)
+    // A 503, or an answer cut off on its way, leaves a change's outcome unknown unless the server says nothing
+    // changed; a read changes nothing.
+    const unknownOutcome = detail.unknownOutcome === true
+      || (isMutation && (cutOff || response.status === 503) && detail.stateChanged !== false)
     throw new ApiError(response.status, message, { ...detail, unknownOutcome })
   }
 
@@ -201,6 +229,9 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     if (typeof nextToken === 'string' && nextToken.length > 0) {
       csrfToken = nextToken
     }
+  }
+  if (isMutation && payload && typeof payload === 'object' && 'hostWarnings' in payload) {
+    hostWarningListener?.((payload as { readonly hostWarnings: readonly HostWarning[] }).hostWarnings)
   }
   return payload
 }

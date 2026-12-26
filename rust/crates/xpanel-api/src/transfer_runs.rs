@@ -191,7 +191,7 @@ fn progressed(state: &AppState, caller: &CallerContext, id: &str) {
 
 /// Ends job row `job` with `outcome`: its last meter is `last` (the saved one when `None`), and
 /// `extra` goes into its detail.
-fn end_job(
+pub(crate) fn end_job(
     db: &Db,
     job: &str,
     last: Option<progress::Progress>,
@@ -247,17 +247,22 @@ fn finish_run_job(db: &Db, s: &Session) -> Result<()> {
     let meter = job_meter(s, row.started_at.as_deref().unwrap_or(&row.created_at));
     let error =
         (outcome == Outcome::Failed).then(|| s.error.as_deref().unwrap_or("the transfer failed"));
-    end_job(
-        db,
-        job,
-        Some(meter),
-        outcome,
-        error,
-        &[
-            ("result", result),
-            ("cancelRequested", json!(s.stop_requested_at.is_some())),
-        ],
-    )
+    let mut detail = vec![
+        ("result", result),
+        ("cancelRequested", json!(s.stop_requested_at.is_some())),
+    ];
+    if error.is_some() {
+        let why: BTreeMap<&str, &str> = s
+            .progress
+            .iter()
+            .filter_map(|(name, p)| Some((name.as_str(), p.error.as_deref()?)))
+            .collect();
+        detail.push((
+            "failure",
+            json!({ "code": ErrorCode::PreconditionFailed, "message": error, "detail": { "accounts": why } }),
+        ));
+    }
+    end_job(db, job, Some(meter), outcome, error, &detail)
 }
 
 /// A job of a run this process does not drive was left running by a restart: it ends failed with
@@ -440,10 +445,15 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
         .cron_jobs
         .iter()
         .filter(|j| own(&j.account_id))
-        .map(|j| json!({ "schedule": j.schedule, "command": j.command, "comment": j.comment, "enabled": j.enabled, "maxRuntimeSec": j.max_runtime_sec }))
+        .map(|j| json!({ "id": j.id, "schedule": j.schedule, "command": j.command, "comment": j.comment, "enabled": j.enabled, "maxRuntimeSec": j.max_runtime_sec }))
         .collect();
     let mut routing = snap.mail_routing.clone().unwrap_or_default();
     keep_mail(&mut routing, |record, domain| {
+        // What was saved for an earlier mailbox of the same address stays behind.
+        let holder = record["ownerAuthority"]["serviceUserId"].as_str();
+        if holder.is_some_and(|id| !snap.service_users.iter().any(|m| m.id == id)) {
+            return false;
+        }
         match record["accountId"].as_str() {
             Some(id) => own(id),
             None => domain.is_some_and(|d| names.values().any(|n| *n == d)),
@@ -595,8 +605,9 @@ pub(crate) fn verify_manifest(
 
 // ---- Destination: the account built from a bundle -------------------------------------------
 
-/// `source_x` -> `target_x` for databases and database users when the account is renamed. A
-/// name outside the source's prefix came to the source as it was written, and stays so.
+/// `source_x` -> `target_x` for databases and database users when the account is renamed. It is
+/// renamed only when `source` is another account's name here or a reserved one, so no name under
+/// it has room; the review lists the new names. A name outside that prefix stays as it is.
 pub(crate) fn rename_prefixed(
     name: &str,
     source: &str,
@@ -655,7 +666,7 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
         )));
     }
     let plan_name = params["plan"].as_str().unwrap_or_default();
-    let opts = MutationOptions::default();
+    let opts = MutationOptions::by_administrator();
     // The plan and feature list made here, taken back when the account is not saved.
     let mut made = crate::cpanel_imports::Made::default();
     let plan_id = match store
@@ -718,15 +729,7 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
             &opts,
         )
         .inspect_err(|_| made.undo(store, &opts))?;
-    let summary = match build(
-        store,
-        &account,
-        b,
-        source,
-        &dropped,
-        &params["_observedPhp"],
-        &params["_mariadbNames"],
-    ) {
+    let summary = match build(store, &account, params, source, &dropped) {
         Ok(s) => s,
         Err(mut e) => {
             // Nothing reached the host yet: taking the saved account back, and what was made for
@@ -771,6 +774,20 @@ pub(crate) fn bind_certificates(store: &StateStore, params: &Value) -> Result<Va
     Ok(json!({ "_accountId": aid }))
 }
 
+/// `transfers.accounts.tasks`: the named scheduled tasks of a live copy run here, or no longer.
+pub(crate) fn switch_tasks(
+    store: &StateStore,
+    params: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let enabled = params["enabled"] == json!(true);
+    for id in params["jobs"].as_array().into_iter().flatten() {
+        let id = id.as_str().unwrap_or_default();
+        store.update_cron_job(id, None, None, None, Some(enabled), None, opts)?;
+    }
+    Ok(json!({ "_accountId": params["accountId"] }))
+}
+
 /// A moved site's PHP settings: its own on the version it ran, or on the nearest installed
 /// one when this host lacks that version. Settings that do not parse, or a version nothing
 /// here can stand in for, give the server default.
@@ -790,13 +807,20 @@ fn moved_php(source: &Value, observed_php: &Value, fallback: &PhpSettings) -> Ph
 fn build(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
-    b: &Value,
+    params: &Value,
     source: &str,
     dropped: &BTreeSet<String>,
-    observed_php: &Value,
-    held: &Value,
 ) -> Result<Value> {
-    let opts = MutationOptions::default();
+    let (b, observed_php, held) = (
+        &params["bundle"],
+        &params["_observedPhp"],
+        &params["_mariadbNames"],
+    );
+    let live = params["live"] == true;
+    if live {
+        crate::live_transfer::hold_copy(store, &account.id)?;
+    }
+    let opts = MutationOptions::by_administrator();
     let own_limits = serde_json::from_value(b["account"]["limits"].clone())
         .map_err(|_| precondition("the source account limits cannot be read here"))?;
     let account = &crate::cpanel_imports::with_own_limits(store, account, own_limits, &opts)?;
@@ -819,10 +843,11 @@ fn build(
     )?;
     let fallback = default_php_settings(store);
     let php = |v: &Value| -> PhpSettings { moved_php(v, observed_php, &fallback) };
-    let doc_root = |d: &Value| -> Result<String> {
-        let rel = relative_to_home(d["docRoot"].as_str().unwrap_or_default(), source_home)?;
-        xpanel_os::validate::validate_doc_root(&home, &rel)
+    let rebased = |root: &str| -> Result<String> {
+        xpanel_os::validate::validate_doc_root(&home, &relative_to_home(root, source_home)?)
     };
+    let doc_root = |d: &Value| rebased(d["docRoot"].as_str().unwrap_or_default());
+    let wildcard_doc_root = |d: &Value| d["wildcardDocRoot"].as_str().map(rebased).transpose();
     let mut domains: std::collections::HashMap<String, (String, String)> = store
         .list_domains(Some(&aid))?
         .into_iter()
@@ -848,6 +873,7 @@ fn build(
                 redirect: Some(serde_json::from_value(p["redirect"].clone()).ok().flatten()),
                 php: Some(settings),
                 wildcard: Some(p["wildcard"] == true),
+                wildcard_doc_root: Some(wildcard_doc_root(p)?),
                 index_files: Some(
                     serde_json::from_value(p["indexFiles"].clone())
                         .ok()
@@ -880,6 +906,7 @@ fn build(
             ),
         );
         raw.insert("docRoot".into(), json!(doc_root(&d)?));
+        raw.insert("wildcardDocRoot".into(), json!(wildcard_doc_root(&d)?));
         raw.insert("php".into(), json!(settings));
         raw.insert("certificateId".into(), Value::Null);
         raw.insert("suspended".into(), json!(false));
@@ -979,8 +1006,9 @@ fn build(
                 .is_some_and(|(_, d)| domains.contains_key(d))
         })
         .collect();
+    let mut mailbox_ids = BTreeMap::new();
     for m in &mailboxes {
-        store.create_service_user(
+        let made = store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
@@ -995,6 +1023,7 @@ fn build(
             },
             &opts,
         )?;
+        mailbox_ids.insert(made.login.to_ascii_lowercase(), made.id);
     }
     // Forwarders, default addresses, filters, replies, lists and spam settings of what moved. A
     // source of an earlier version does not name them.
@@ -1002,12 +1031,24 @@ fn build(
         serde_json::from_value::<Option<_>>(b["mailRouting"].clone())
             .map_err(|_| precondition("the source mail routing cannot be read here"))?
             .unwrap_or_default();
-    keep_mail(&mut routing, |_, domain| {
+    let mailbox_of = |record: &Value| {
+        let mailbox = record["mailbox"].as_str().unwrap_or_default();
+        mailbox_ids.get(&mailbox.to_ascii_lowercase())
+    };
+    keep_mail(&mut routing, |record, domain| {
         domain.is_none_or(|d| domains.contains_key(d))
+            && (record.get("ownerAuthority").is_none() || mailbox_of(record).is_some())
     })?;
     let mut mail_rules = 0;
     for record in routing.lists_mut().flatten() {
-        record["accountId"] = json!(aid);
+        if record.get("ownerAuthority").is_some() {
+            // The reply and the spam preferences of a mailbox belong to the mailbox made here.
+            record["ownerAuthority"] =
+                json!({ "accountId": aid, "serviceUserId": mailbox_of(record) });
+        }
+        if record.get("accountId").is_some() {
+            record["accountId"] = json!(aid);
+        }
         mail_rules += 1;
     }
     if mail_rules > 0 {
@@ -1043,22 +1084,28 @@ fn build(
         ));
     }
     let cron = list(&b["cron"]);
+    // Until the switch the source runs them; a task running on both servers does its work twice.
+    let mut waiting = Vec::new();
     for job in &cron {
         let command = job["command"]
             .as_str()
             .unwrap_or_default()
             .replace(&format!("{source_home}/"), &format!("{home}/"));
-        store.create_cron_job(
+        let enabled = job["enabled"] == true;
+        let saved = store.create_cron_job(
             &aid,
             job["schedule"].as_str().unwrap_or_default(),
             &command,
             job["comment"].as_str().unwrap_or_default(),
-            job["enabled"] == true,
+            enabled && !live,
             job["maxRuntimeSec"]
                 .as_u64()
                 .and_then(|s| u32::try_from(s).ok()),
             &opts,
         )?;
+        if enabled && live {
+            waiting.push(json!({ "id": saved.id, "source": job["id"] }));
+        }
     }
     let mut names: Vec<&String> = domains.keys().collect();
     names.sort();
@@ -1071,6 +1118,7 @@ fn build(
         "mailRules": mail_rules,
         "zones": zones,
         "cronJobs": cron.len(),
+        "cronWaiting": waiting,
         "php": versions,
         "passwordResetRequired": true,
     }))
@@ -1290,12 +1338,20 @@ pub(crate) async fn resume_interrupted(state: AppState) {
         settle_jobs(db, store);
     }
     for id in ids {
-        let Some((session, caller)) = resume_caller(&state, &id).await else {
+        let Ok(session) = sessions::get(store, &id) else {
             continue;
         };
+        // Its sites are closed at the source, whoever started the move.
+        if sessions::requires_recovery(&session) {
+            tokio::spawn(reopen_at_source(state.clone(), session));
+            continue;
+        }
         if !sessions::resumable(&session) {
             continue;
         }
+        let Some(caller) = crate::token_access::root_caller(&state, &session.actor).await else {
+            continue;
+        };
         let digest = session.review_digest.clone();
         let logged = change(store, &id, |s| {
             log(s, "resume", "after a restart");
@@ -1322,41 +1378,25 @@ pub(crate) async fn resume_interrupted(state: AppState) {
 
 const RESUME_TRIES: usize = 10;
 
-/// The session and the root sign-in that started it; `None` when that sign-in is gone.
-async fn resume_caller(state: &AppState, id: &str) -> Option<(sessions::Session, CallerContext)> {
-    let session = sessions::get(&state.store, id).ok()?;
-    let db = state.db.clone()?;
-    let actor = session.actor.clone();
-    let root = tokio::task::spawn_blocking(move || {
-        xpanel_db::repos::principals::find_principal_by_username(&db, &actor)
-    })
-    .await
-    .ok()?
-    .ok()??;
-    if root.disabled || root.kind != xpanel_db::repos::principals::PrincipalKind::Root {
-        return None;
-    }
-    let caller = CallerContext {
-        principal: xpanel_core::Principal::Root {
-            id: root.id,
-            username: root.username,
-        },
-        team: None,
-        session_id: None,
-        api_token_id: None,
-        scopes: vec!["*".to_owned()],
-        token_accounts: Vec::new(),
-        token_domains: Vec::new(),
-        mailbox_user_id: None,
-        mfa_verified: true,
-        force_password_change: false,
-        totp_enabled: false,
-        is_mailbox: false,
-        mailbox: None,
-        impersonator: None,
-        cli_peer: false,
+/// The sites of an account whose move a restart ended before its switch stay closed at the source
+/// until it hears so: this asks as a failure of the run itself does.
+async fn reopen_at_source(state: AppState, session: sessions::Session) {
+    let Ok(node) = crate::live_transfer::source_node(&state.store, &session.auth.url) else {
+        return;
     };
-    Some((session, caller))
+    for source in sessions::stopped_before_switch(&session) {
+        if crate::live_transfer::take_back(&state, &node, source, &session.id)
+            .await
+            .is_none()
+        {
+            continue;
+        }
+        let _ = change(&state.store, &session.id, |s| {
+            sessions::returned(s, source);
+            log(s, "returned", format!("The source opened {source} again"));
+            Ok(())
+        });
+    }
 }
 
 /// `stop`: the running transfer ends after its current account.
@@ -1886,7 +1926,7 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
         match &outcome {
             _ if sessions::requires_recovery(s) => {
                 s.state = "failed".to_owned();
-                s.error = Some(sessions::LIVE_REVIEW.to_owned());
+                s.error = Some(sessions::review_text(s).to_owned());
             }
             Ok(()) if failed > 0 => {
                 s.state = "failed".to_owned();
@@ -2045,7 +2085,7 @@ async fn run_account(
                 "transfers.accounts.import",
                 json!({ "source": source, "target": account.target, "plan": account.plan, "createPlan": create_plan,
                         "dedicatedIpv4": account.dedicated_ipv4,
-                        "droppedDomains": account.dropped_domains, "bundle": manifest["bundle"] }),
+                        "droppedDomains": account.dropped_domains, "live": review.live, "bundle": manifest["bundle"] }),
             )
             .await;
         // A refused host apply may leave the saved account behind: it is this run's to remove.
@@ -2082,6 +2122,7 @@ async fn run_account(
                 .await?;
         }
         let mut result = imported["result"].clone();
+        let waiting = result.as_object_mut().and_then(|r| r.remove("cronWaiting"));
         let left = list(&restored["certificatesLeft"]);
         let _ = change(store, id, |s| {
             for c in &left {
@@ -2114,7 +2155,7 @@ async fn run_account(
                         caller,
                         "accounts.suspend",
                         json!({ "caller": caller, "accountId": acc.id,
-                                "body": { "reason": "suspended at the source server" } }),
+                                "body": { "reason": "suspended at the source server" }, "moved": true }),
                     )
                     .await?;
             }
@@ -2127,7 +2168,9 @@ async fn run_account(
             Some(json!({"createdAccountId":acc.id, "recoveryRequired":true}))).await.map_err(api)?;
         // From this request on the source may be frozen. A failure requests a reversal.
         frozen = Some(node.clone());
-        crate::live_transfer::step(state, &node, source, "freeze", json!({ "session": id })).await?;
+        let closed =
+            crate::live_transfer::step(state, &node, source, "freeze", json!({ "session": id }))
+                .await?;
         set_phase(state, caller, id, source, "syncing", None, None).await.map_err(api)?;
         let delta = json!({ "live": true, "base": pid });
         let last = package_on_source(state, caller, src, source, Some(&delta), &mut packages[1]).await?;
@@ -2146,6 +2189,8 @@ async fn run_account(
         )
         .await?;
         fetches.clear();
+        // Nothing overwrites the copy from here on, so it opens with the same apply.
+        crate::live_transfer::open_copy(store, &acc.id).map_err(api)?;
         // The final sync set the home to the source's: what this server keeps in it comes back.
         let outcome = state
             .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
@@ -2167,6 +2212,8 @@ async fn run_account(
             .collect();
         set_phase(state, caller, id, source, "cutting-over", None, None).await.map_err(api)?;
         cutover_requested = true;
+        // From here on what arrives may arrive on this server: the return counts it.
+        let cutover_at = crate::session::now_iso_utc();
         let cut = crate::live_transfer::step(
             state,
             &node,
@@ -2176,11 +2223,47 @@ async fn run_account(
         )
         .await?;
         result["live"] = json!({
-            "cutoverAt": crate::session::now_iso_utc(),
+            "cutoverAt": cutover_at,
             "zones": cut["zones"],
             "revertedAt": null,
             "zoneSerials": serials,
         });
+        let waiting = waiting.unwrap_or_default();
+        let tasks: Vec<(&str, &str)> = waiting
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| (t["id"].as_str().unwrap_or_default(), t["source"].as_str().unwrap_or_default()))
+            .collect();
+        let ran = &closed["tasksRan"];
+        if ran.is_object() {
+            result["live"]["tasks"] = tasks.iter().copied().collect();
+        }
+        let switched = async {
+            if tasks.is_empty() {
+                return Ok(());
+            }
+            if ran.is_object() {
+                let here = crate::live_transfer::times_there(ran, tasks.iter().map(|(h, s)| (*s, *h)));
+                crate::live_transfer::save_task_times(state, caller, &acc.username, here).await?;
+            }
+            let jobs: Vec<&str> = tasks.iter().map(|(here, _)| *here).collect();
+            let named = json!({ "accountId": acc.id, "jobs": jobs, "enabled": true });
+            state
+                .store_mutate(caller, "transfers.accounts.tasks", named)
+                .await
+                .map(|_| ())
+        };
+        if let Err(e) = switched.await {
+            // The switch is done: nothing after it may ask the source to take the account back.
+            let _ = change(store, id, |s| {
+                log(s, "tasks", format!(
+                    "The scheduled tasks of {} could not be switched on here: {}. Switch them on in its scheduled tasks",
+                    account.target, e.message
+                ));
+                Ok(())
+            });
+        }
         Ok(result)
     }
     .await;
@@ -2190,15 +2273,7 @@ async fn run_account(
             let why: String = e.message.chars().take(300).collect();
             let reverted = match &frozen {
                 None => None,
-                Some(node) => crate::live_transfer::step(
-                    state,
-                    node,
-                    source,
-                    "revert",
-                    json!({ "session": id }),
-                )
-                .await
-                .ok(),
+                Some(node) => crate::live_transfer::take_back(state, node, source, id).await,
             };
             let preserve = frozen.is_some()
                 && (cutover_requested || reverted.as_ref().is_none_or(|r| r["stage"] != "frozen"));
@@ -2209,7 +2284,13 @@ async fn run_account(
             };
             let (message, rolled_back, rollback_failed) = match &created {
                 Some(_) if preserve => (
-                    format!("{why}. {}{released}", sessions::LIVE_REVIEW),
+                    format!(
+                        "{why}. {}",
+                        match reverted {
+                            Some(_) => sessions::LIVE_RETURNED,
+                            None => sessions::LIVE_REVIEW,
+                        }
+                    ),
                     false,
                     false,
                 ),
@@ -2583,6 +2664,60 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn the_tasks_of_a_live_copy_wait_for_the_switch() {
+        let (_dir, store, _db) = scratch();
+        ready_for_accounts(&store);
+        let job = |command: &str, enabled: bool| json!({ "id": command, "schedule": "*/5 * * * *", "command": command, "comment": "", "enabled": enabled });
+        let runs = |user: &str, live: bool| {
+            let made = import_account(
+                &store,
+                &json!({ "source": user, "target": user, "plan": "moved", "createPlan": true, "dedicatedIpv4": false,
+                         "live": live, "bundle": { "account": { "primaryDomain": format!("{user}.example.test") },
+                         "plan": source_plan(), "cron": [job("queue", true), job("off", false)] } }),
+            )
+            .unwrap();
+            let aid = made["account"]["id"].as_str().unwrap().to_owned();
+            let enabled = || {
+                let jobs = store.list_cron_jobs(Some(&aid)).unwrap();
+                ["queue", "off"].map(|c| jobs.iter().any(|j| j.command == c && j.enabled))
+            };
+            let before = enabled();
+            let waiting = made["result"]["cronWaiting"].as_array().unwrap();
+            assert!(waiting.iter().all(|t| t["source"] == "queue"));
+            let jobs: Vec<&Value> = waiting.iter().map(|t| &t["id"]).collect();
+            let start = json!({ "accountId": aid, "jobs": jobs, "enabled": true });
+            switch_tasks(&store, &start, &MutationOptions::default()).unwrap();
+            (before, enabled())
+        };
+        assert_eq!(runs("wp1", true), ([false, false], [true, false]));
+        assert_eq!(runs("wp2", false), ([true, false], [true, false]));
+    }
+
+    #[test]
+    fn a_kept_database_name_stops_a_later_account_of_that_name_at_its_review() {
+        let (_dir, store, _db) = scratch();
+        ready_for_accounts(&store);
+        let made = import_account(
+            &store,
+            &json!({ "source": "wp1", "target": "wp1", "plan": "moved", "createPlan": true, "dedicatedIpv4": false,
+                     "_mariadbNames": { "databases": [], "users": [] },
+                     "bundle": { "account": { "primaryDomain": "one.example.test" }, "plan": source_plan(),
+                                 "databases": [{ "name": "pwp1_wp" }] } }),
+        )
+        .unwrap();
+        assert_eq!(made["result"]["databases"], json!(["pwp1_wp"]));
+        let conflicts = |user: &str| {
+            let plan = json!({ "account": { "username": user }, "domains": [] });
+            crate::cpanel_imports::conflicts(&store, "x", &plan).unwrap()
+        };
+        assert_eq!(
+            conflicts("pwp1"),
+            [json!({ "kind": "database", "value": "pwp1_wp" })]
+        );
+        assert!(conflicts("pwp2").is_empty());
+    }
+
     fn source_plan() -> Value {
         serde_json::to_value(NewPlan {
             name: String::new(),
@@ -2701,7 +2836,8 @@ mod tests {
                     "account": { "home": "/home/shop", "primaryDomain": "shop.example.test", "limits": { "caps": { "addonDomains": 2 } } },
                     "plan": source_plan(),
                     "domains": [
-                        { "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary" },
+                        { "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary",
+                          "wildcard": true, "wildcardDocRoot": "/home/shop/wild" },
                         { "name": "more.example.test", "docRoot": "/home/shop/more", "kind": "addon", "siteType": "php",
                           "wildcard": false, "pathQuotaMb": xpanel_core::Limit::Unlimited },
                     ],
@@ -2718,6 +2854,54 @@ mod tests {
             }
             routing.autoresponders = Some(vec![json!({
                 "accountId": aid, "address": "info@shop.example.test", "enabled": true, "body": "Away",
+            })]);
+            Ok(())
+        })
+        .unwrap();
+        let mailbox = |login: &str| {
+            let made = old.create_service_user(
+                &NewServiceUser {
+                    id: None,
+                    account_id: aid.clone(),
+                    login: login.to_owned(),
+                    password_hash: format!("{{SHA512-CRYPT}}$6$salt${}", "a".repeat(86)),
+                    services: serde_json::from_value(
+                        json!({ "email": true, "ftp": false, "webdisk": false }),
+                    )
+                    .unwrap(),
+                    mailbox_quota_mb: xpanel_core::Limit::Unlimited,
+                    ftp_dir: String::new(),
+                    webdisk_read_only: None,
+                },
+                &opts,
+            );
+            made.unwrap().id
+        };
+        let (desk, away) = (
+            mailbox("desk@shop.example.test"),
+            mailbox("away@more.example.test"),
+        );
+        // The last reply was saved for a mailbox that was deleted since.
+        old.update_mail_routing(&opts, |routing| {
+            for (login, id) in [
+                ("desk@shop.example.test", desk.as_str()),
+                ("away@more.example.test", away.as_str()),
+                (
+                    "left@shop.example.test",
+                    "11111111-1111-4111-8111-111111111111",
+                ),
+            ] {
+                routing.vacations.push(json!({
+                    "mailbox": login, "enabled": true, "body": "Away",
+                    "ownerAuthority": { "accountId": aid, "serviceUserId": id },
+                }));
+            }
+            routing.spam_policies = Some(vec![json!({
+                "scope": "mailbox", "mailbox": "desk@shop.example.test",
+                "ownerAuthority": { "accountId": aid, "serviceUserId": desk },
+                "updatedAt": "2026-12-26T10:00:00.000Z", "inherit": false, "enabled": true,
+                "addHeaderScore": 6, "spamBoxEnabled": true, "autoDeleteScore": null,
+                "allowlist": [], "blocklist": ["bad@example.org"],
             })]);
             Ok(())
         })
@@ -2749,8 +2933,11 @@ mod tests {
         let (_dir, new, _db) = scratch();
         ready_for_accounts(&new);
         let out = import_account(&new, &moved("shop2", &["more.example.test"], &bundle)).unwrap();
-        assert_eq!(out["result"]["mailRules"], 2);
+        assert_eq!(out["result"]["mailRules"], 4);
         let here = new.get_account("shop2").unwrap().unwrap();
+        let site = new.get_domain("shop.example.test").unwrap().unwrap();
+        let wild = site.wildcard_doc_root.as_deref();
+        assert_eq!(wild, Some("/home/shop2/wild"));
         assert_eq!(json!(here.limits), json!({ "caps": { "addonDomains": 2 } }));
         let routing = new.get_mail_routing().unwrap().unwrap();
         assert_eq!(routing.forwarders.len(), 1);
@@ -2759,6 +2946,14 @@ mod tests {
             routing.autoresponders.unwrap()[0]["address"],
             "info@shop.example.test"
         );
+        // The reply and the spam preferences of a mailbox belong to the mailbox made here.
+        let moved = new.list_service_users(Some(&here.id)).unwrap();
+        assert_eq!(moved.len(), 1);
+        let owner = json!({ "accountId": here.id, "serviceUserId": moved[0].id });
+        assert_ne!(moved[0].id, desk);
+        assert_eq!(routing.vacations.len(), 1);
+        assert_eq!(routing.vacations[0]["ownerAuthority"], owner);
+        assert_eq!(routing.spam_policies.unwrap()[0]["ownerAuthority"], owner);
     }
 
     #[test]
@@ -2854,6 +3049,7 @@ mod tests {
                 .get_mut("carol")
                 .unwrap()
                 .enter("failed", None, false);
+            ended.progress.get_mut("carol").unwrap().error = Some("no space left".to_owned());
             ended.state = state.to_owned();
             ended.error = error.map(str::to_owned);
             save(&store, &ended);
@@ -2865,6 +3061,11 @@ mod tests {
                 .unwrap();
             assert_eq!(row.status, status, "{state}");
             assert_eq!(row.error.as_deref(), error, "{state}");
+            let why = error.map(|_| "no space left");
+            assert_eq!(
+                json!(row.detail.get("failure"))["detail"]["accounts"]["carol"],
+                json!(why)
+            );
             assert_eq!(
                 row.detail["result"],
                 json!({ "state": state, "moved": 1, "failed": 1, "accounts": 2,

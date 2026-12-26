@@ -223,16 +223,15 @@ pub fn plan(
         JobStep::new(
             "backup",
             StoredMessage::new("Back up all databases", json!({})),
-            vec![
-                "/usr/bin/mariadb-dump".into(),
-                format!("--defaults-extra-file={ADMIN_DEFAULTS}"),
-                "--all-databases".into(),
-                "--single-transaction".into(),
-                "--routines".into(),
-                "--events".into(),
-                "--triggers".into(),
-                format!("--result-file={backup}"),
-            ],
+            [
+                vec![
+                    "/usr/bin/mariadb-dump".into(),
+                    format!("--defaults-extra-file={ADMIN_DEFAULTS}"),
+                ],
+                xpanel_os::db::DUMP_OPTIONS.map(str::to_owned).to_vec(),
+                vec!["--all-databases".into(), format!("--result-file={backup}")],
+            ]
+            .concat(),
             3600,
         ),
         JobStep::new(

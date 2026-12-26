@@ -1,4 +1,5 @@
 //! What a removed account leaves on the host: its units, databases, system user, home and logs.
+//! Its backup archives stay, out of its name.
 //! The account is gone from the saved state before any of it runs, so its names are free again as
 //! soon as [`release`] ends; the files of its home are removed after that, under another name.
 
@@ -187,7 +188,7 @@ async fn remove_old_homes(state: &AgentAppState, base: &Path) -> Result<()> {
 }
 
 /// Frees the account's names: stops its units, drops its databases and removes its system user,
-/// group and logs, and sets its home aside. No generation applies meanwhile, so a new account of
+/// group and logs, and sets its home and archives aside. No generation applies meanwhile, so a new account of
 /// the same name is created only on a host without the old one. Every step is idempotent, so a
 /// failed cleanup is reported and can be run again.
 async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String> {
@@ -219,11 +220,18 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
             }
         }
     }
+    // Sockets first: a visitor would start the service of an open one again.
+    units.sort_by_key(|u| !u.ends_with(".socket"));
     for unit in &units {
         for verb in ["stop", "disable"] {
             let argv = ["/usr/bin/systemctl", verb, "--", unit].map(str::to_owned);
             let _ = state.executor.run_command(&argv).await;
         }
+    }
+    // An FTP session runs in no unit of the account, and userdel refuses a user with processes.
+    if account.has_user && account.uid >= MIN_MANAGED_ACCOUNT_UID {
+        let argv = ["/usr/bin/kill", "-KILL", "--", "-1"].map(str::to_owned);
+        let _ = state.executor.run_command_as(&argv, Some(username)).await;
     }
 
     let (statements, users) = match state.store.read_snapshot() {
@@ -305,6 +313,9 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
         if let Err(e) = state.executor.remove_path(&dir).await {
             failures.push(format!("{label}: {}", e.message));
         }
+    }
+    if let Err(e) = crate::removed_backups::set_aside(&state.backup_root, username) {
+        failures.push(format!("backup archives: {e}"));
     }
     failures
 }

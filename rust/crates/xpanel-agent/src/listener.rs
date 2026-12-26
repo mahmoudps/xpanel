@@ -298,7 +298,9 @@ mod tests {
         let _listener = UnixListener::bind(&sock_path).unwrap();
         let euid = unsafe { libc::geteuid() };
         let egid = unsafe { libc::getegid() };
-        if euid != 0 {
+        if euid == 0 {
+            xpanel_core::testing::skip("root owns every socket it makes");
+        } else {
             let err = apply_and_verify_socket_security(&sock_path, egid, euid, false).unwrap_err();
             assert_eq!(err.code, ErrorCode::PreconditionFailed);
 
@@ -309,19 +311,20 @@ mod tests {
     #[tokio::test]
     async fn a_request_runs_to_its_end_when_the_caller_hangs_up() {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::io::AsyncWriteExt;
+        use tokio::sync::Notify;
         // SAFETY: no other test in this crate reads or writes this variable concurrently.
         unsafe { std::env::set_var("XPANEL_ALLOW_DEV_OS", "1") };
         let dir = crate::test_dir::TestDir::new("xpanel-sock-test");
         let sock = dir.join("agent.sock");
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = done.clone();
+        let [began, gate, done] = [(); 3].map(|()| Arc::new(Notify::new()));
+        let (begins, open, ends) = (began.clone(), gate.clone(), done.clone());
         let router = axum::Router::new().route(
             "/slow",
             axum::routing::post(move || async move {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                flag.store(true, Ordering::SeqCst);
+                begins.notify_one();
+                open.notified().await;
+                ends.notify_one();
                 "ok"
             }),
         );
@@ -339,13 +342,14 @@ mod tests {
             .write_all(b"POST /slow HTTP/1.1\r\nHost: agent\r\nContent-Length: 0\r\n\r\n")
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        began.notified().await;
         drop(client);
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        assert!(
-            done.load(Ordering::SeqCst),
-            "the handler was cut off with the connection"
-        );
+        // Time for the server to see the closed connection before the handler goes on.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        gate.notify_one();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), done.notified());
+        let cut_off = "the handler was cut off with the connection";
+        ended.await.expect(cut_off);
         tx.send(true).unwrap();
         let _ = server.await;
     }

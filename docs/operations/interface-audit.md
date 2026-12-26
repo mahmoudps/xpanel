@@ -49,7 +49,9 @@ node tests/ui/interface-audit.mjs --surfaces=xwhm --routes=/whm/dns/more,/whm/pa
 
 The local server is nearly empty. Add a data mode to measure the pages with
 records: `--data=long` completes every read with lists of forty, `short` with
-two, `empty` with none (`server`, the default, changes nothing). The replies
+two, `empty` with none. `server`, the default, replaces only the readings of the
+machine (server health, load, memory, disks, services): every run reports one
+fixed server, so a full disk beside the audit adds no warning to a page. The replies
 come from the declared schemas in `reply_bodies.json`
 (`tests/ui/fixtures/reply-data.mjs`): what the server answered stays, a list
 the server filled stays whole, a service this machine lacks reads as present,

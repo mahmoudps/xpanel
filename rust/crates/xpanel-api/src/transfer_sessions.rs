@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use xpanel_core::domain_names::{NameClash, name_clash};
 use xpanel_core::{AccountStatus, ErrorCode, XpanelError};
 use xpanel_state::StateStore;
 use xpanel_state::validate::panel_config_revision;
@@ -109,6 +110,16 @@ pub(crate) struct LocalInventory {
     pub domains: Vec<String>,
     pub uids: Vec<u64>,
     pub plans: Vec<String>,
+}
+
+impl LocalInventory {
+    /// The plan here that `name` is: that name, or one that differs in capitals only, as the
+    /// store keeps no two of those.
+    fn plan(&self, name: &str) -> Option<&String> {
+        let same = |p: &&String| p.eq_ignore_ascii_case(name);
+        let exact = self.plans.iter().find(|p| *p == name);
+        exact.or_else(|| self.plans.iter().find(same))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -282,6 +293,9 @@ pub(crate) struct ReviewAccount {
     pub domains: Vec<String>,
     pub dropped_domains: Vec<String>,
     pub databases: Vec<String>,
+    /// The databases whose name starts with the source account's, which is another account's
+    /// here: the account's new name takes its place, and the site's configuration must follow.
+    pub renamed_databases: Vec<RenamedDatabase>,
     pub mailboxes: u64,
     pub disk_bytes: u64,
     /// Imports always allocate a fresh uid, slice and vhosts here.
@@ -293,6 +307,12 @@ pub(crate) struct ReviewAccount {
     pub primary_zone_ttl: Option<u32>,
     /// Kinds of settings to make again here by hand.
     pub left_behind: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct RenamedDatabase {
+    pub source: String,
+    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -389,22 +409,15 @@ fn is_version(v: &str) -> bool {
 /// Why `name` may not be created next to the local domains: taken, the www twin of a local
 /// name, or above or below one, which would let one tenant take over another's zone.
 fn domain_clash(name: &str, local: &[String]) -> Option<String> {
-    for existing in local {
-        if existing == name {
-            return Some(format!("domain {name} already exists"));
-        }
-        if *existing == format!("www.{name}") || format!("www.{existing}") == name {
-            return Some(format!(
-                "domain {name} collides with the www name of {existing}"
-            ));
-        }
-        if name.ends_with(&format!(".{existing}")) || existing.ends_with(&format!(".{name}")) {
-            return Some(format!(
-                "domain {name} overlaps {existing}, which belongs to another account"
-            ));
-        }
-    }
-    None
+    local.iter().find_map(|held| {
+        Some(match name_clash(name, held)? {
+            NameClash::Same => format!("domain {name} already exists"),
+            NameClash::Www => format!("domain {name} collides with the www name of {held}"),
+            NameClash::Below | NameClash::Above => {
+                format!("domain {name} overlaps {held}, which belongs to another account")
+            }
+        })
+    })
 }
 
 // ---- Inventory --------------------------------------------------------------------------------
@@ -584,7 +597,7 @@ pub(crate) fn detect_conflicts(
                 ));
             }
         }
-        if !plans.contains(&a.plan) && !local.plans.contains(&a.plan) {
+        if !plans.contains(&a.plan) && local.plan(&a.plan).is_none() {
             out.push(conflict(
                 format!("plan-missing:{}", a.username),
                 "plan",
@@ -596,7 +609,7 @@ pub(crate) fn detect_conflicts(
         }
     }
     for p in plans {
-        if local.plans.contains(p) {
+        if local.plan(p).is_some() {
             out.push(conflict(
                 format!("plan:{p}"),
                 "plan",
@@ -673,7 +686,8 @@ fn validate_resolution(s: &Session, c: &Conflict, r: &Resolution) -> Result<()> 
             if !is_plan_name(to) {
                 return Err(invalid("invalid plan name"));
             }
-            if local.plans.contains(to) || s.selection.plans.contains(to) {
+            let chosen = |p: &String| p.eq_ignore_ascii_case(to);
+            if local.plan(to).is_some() || s.selection.plans.iter().any(chosen) {
                 return Err(fail(
                     ErrorCode::Conflict,
                     format!("plan {to} already exists"),
@@ -681,7 +695,7 @@ fn validate_resolution(s: &Session, c: &Conflict, r: &Resolution) -> Result<()> 
             }
         }
         Resolution::MapPlan { to }
-            if !local.plans.contains(to) && !s.selection.plans.contains(to) =>
+            if local.plan(to).is_none() && !s.selection.plans.contains(to) =>
         {
             return Err(invalid(format!("plan {} does not exist", short(to, 64))));
         }
@@ -693,9 +707,14 @@ fn validate_resolution(s: &Session, c: &Conflict, r: &Resolution) -> Result<()> 
 /// The dry run of the selection with its resolutions.
 pub(crate) fn build_review(s: &Session) -> Review {
     let skipped = skipped_accounts(s);
+    // A plan that is here already goes by its name here.
+    let here = |p: &str| {
+        let plan = s.local.as_ref().and_then(|l| l.plan(p));
+        plan.cloned().unwrap_or_else(|| p.to_owned())
+    };
     let plan_target = |p: &str| match s.resolutions.get(&format!("plan:{p}")) {
-        Some(Resolution::MapPlan { to } | Resolution::Rename { to }) => to.clone(),
-        _ => p.to_owned(),
+        Some(Resolution::MapPlan { to } | Resolution::Rename { to }) => here(to),
+        _ => here(p),
     };
     let accounts = s
         .inventory
@@ -713,12 +732,29 @@ pub(crate) fn build_review(s: &Session) -> Review {
                 .cloned()
                 .collect();
             let plan = match s.resolutions.get(&format!("plan-missing:{}", a.username)) {
-                Some(Resolution::MapPlan { to }) => to.clone(),
+                Some(Resolution::MapPlan { to }) => here(to),
                 _ => plan_target(&a.plan),
             };
+            let target = target_username(s, &a.username);
             ReviewAccount {
                 source: a.username.clone(),
-                target: target_username(s, &a.username),
+                renamed_databases: a
+                    .databases
+                    .iter()
+                    .filter_map(|d| {
+                        let here = crate::transfer_runs::rename_prefixed(
+                            d,
+                            &a.username,
+                            &target,
+                            xpanel_core::rules::DB_NAME_MAX,
+                        );
+                        here.ok().filter(|t| t != d).map(|target| RenamedDatabase {
+                            source: d.clone(),
+                            target,
+                        })
+                    })
+                    .collect(),
+                target,
                 plan,
                 domains: a
                     .domains
@@ -1169,7 +1205,45 @@ pub(crate) fn project(s: &Session) -> Value {
 pub(crate) const INTERRUPTED: &str =
     "the transfer was interrupted by a restart; review the accounts it reached";
 
-pub(crate) const LIVE_REVIEW: &str = "Live transfer unconfirmed. The destination was kept. Check DNS, mail and new writes on both servers before starting a new transfer.";
+pub(crate) const LIVE_REVIEW: &str = "Live transfer unconfirmed. The destination was kept with its scheduled tasks off. If the account is still suspended on the source, unsuspend it there to open it again. Check DNS, mail and new writes on both servers before starting a new transfer. If the sites of the copy still say that they are being moved, its last sync did not finish; to use it as it is, suspend and unsuspend it here.";
+
+/// The same check when the source confirmed that it took the account back.
+pub(crate) const LIVE_RETURNED: &str = "Live transfer undone. The source opened the account again, and its sites, mail and scheduled tasks run there. The destination was kept with its scheduled tasks off. Check DNS, mail and new writes on both servers before you delete it and start a new transfer.";
+
+/// The accounts a restart left between the freeze of the source and the switch. After the switch
+/// was asked for, the sites may be served here already, and a person decides.
+pub(crate) fn stopped_before_switch(s: &Session) -> impl Iterator<Item = &str> {
+    s.progress.iter().filter_map(|(name, p)| {
+        let last = p.history.iter().rev().find(|h| h.phase != "failed")?;
+        let closed = matches!(last.phase.as_str(), "freezing" | "syncing" | "verifying");
+        (closed && s.results.get(name)?["recoveryRequired"] == true).then_some(name.as_str())
+    })
+}
+
+/// Records that the source took back `account` of a run that a restart ended.
+pub(crate) fn returned(s: &mut Session, account: &str) {
+    if let Some(result) = s.results.get_mut(account) {
+        result["sourceRevertConfirmed"] = json!(true);
+    }
+    if let Some(p) = s.progress.get_mut(account) {
+        p.error = Some(LIVE_RETURNED.to_owned());
+        if let Some(last) = p.history.last_mut() {
+            last.error = p.error.clone();
+        }
+    }
+    s.error = Some(review_text(s).to_owned());
+}
+
+/// What a person has to know of a live run that needs a review: the source opened every account
+/// again, or one of them is not known to be open.
+pub(crate) fn review_text(s: &Session) -> &'static str {
+    let open = |r: &Value| r["recoveryRequired"] != true || r["sourceRevertConfirmed"] == true;
+    if s.results.values().all(open) {
+        LIVE_RETURNED
+    } else {
+        LIVE_REVIEW
+    }
+}
 
 pub(crate) fn requires_recovery(s: &Session) -> bool {
     s.live && s.results.values().any(|r| r["recoveryRequired"] == true)
@@ -1242,7 +1316,7 @@ fn settle(sessions: &mut [Session]) -> Vec<String> {
         s.state = "failed".to_owned();
         fail_unfinished(s);
         s.error = Some(if requires_recovery(s) {
-            LIVE_REVIEW.to_owned()
+            review_text(s).to_owned()
         } else if s.live {
             "the transfer was interrupted by a restart; review the accounts it reached, here and on the source, where one may stay suspended for its move".to_owned()
         } else {
@@ -1934,14 +2008,12 @@ mod tests {
             session
                 .results
                 .insert("alice".into(), json!({"createdAccountId":"copy"}));
-            session.progress.insert(
-                "alice".into(),
-                Progress {
-                    target_username: "alice".into(),
-                    phase: phase.into(),
-                    ..Progress::default()
-                },
-            );
+            let mut progress = Progress {
+                target_username: "alice".into(),
+                ..Progress::default()
+            };
+            progress.enter(phase, None, live);
+            session.progress.insert("alice".into(), progress);
             fail_unfinished(&mut session);
             assert_eq!(session.progress["alice"].phase, "failed");
             let last = session.progress["alice"].history.last().unwrap();
@@ -1950,6 +2022,33 @@ mod tests {
                 ("failed", &session.progress["alice"].error)
             );
             assert_eq!(requires_recovery(&session), blocked);
+            let asked: Vec<&str> = stopped_before_switch(&session).collect();
+            let closed = blocked && phase != "cutting-over";
+            assert_eq!(
+                asked,
+                if closed { vec!["alice"] } else { vec![] },
+                "{phase}"
+            );
+            if closed {
+                let mut opened = session.clone();
+                returned(&mut opened, "alice");
+                assert_eq!(opened.results["alice"]["sourceRevertConfirmed"], true);
+                let p = &opened.progress["alice"];
+                assert_eq!(p.error.as_deref(), Some(LIVE_RETURNED));
+                assert_eq!(p.history.last().unwrap().error, p.error);
+                assert_eq!(opened.error.as_deref(), Some(LIVE_RETURNED));
+                // One account that is not known to be open keeps the whole run unconfirmed.
+                opened.results.insert(
+                    "bob".into(),
+                    json!({ "recoveryRequired": true, "sourceRevertConfirmed": false }),
+                );
+                returned(&mut opened, "alice");
+                assert_eq!(opened.error.as_deref(), Some(LIVE_REVIEW));
+                assert!(
+                    requires_recovery(&opened),
+                    "the copy is still to be reviewed"
+                );
+            }
             session.state = "failed".into();
             assert_eq!(resumable(&session), !blocked);
             session.stop_requested_at = Some("2026-01-01T00:00:00.000Z".into());
@@ -2053,6 +2152,7 @@ mod tests {
             Some(review_digest(&r).as_str())
         );
         assert_eq!(r.accounts[0].target, "bob");
+        assert!(r.accounts[0].renamed_databases.is_empty());
         assert_eq!(r.accounts[0].php_fallback, ["5.3"]);
         assert_eq!(r.plans[0].action, "create");
         let cancelled = transition(&reviewed, Event::Cancel, NOW).unwrap();
@@ -2132,10 +2232,47 @@ mod tests {
         let r = build_review(&s);
         assert_eq!(r.accounts.len(), 1);
         assert_eq!(r.accounts[0].target, "alice2");
+        assert_eq!(
+            serde_json::to_value(&r.accounts[0].renamed_databases).unwrap(),
+            json!([{ "source": "alice_wp", "target": "alice2_wp" }])
+        );
         assert_eq!(r.accounts[0].domains, ["alice.example.org"]);
         assert_eq!(r.accounts[0].dropped_domains, ["blog.example.com"]);
         assert_eq!(r.skipped, ["carol"]);
         assert_eq!(r.plans[0].action, "map");
+    }
+
+    #[test]
+    fn a_plan_that_differs_in_capitals_only_is_the_plan_here() {
+        let choose = |plans: Vec<String>| {
+            transition(
+                &inventoried(),
+                Event::Select {
+                    accounts: vec!["bob".into()],
+                    plans,
+                    local: LocalInventory {
+                        plans: vec!["pro".into()],
+                        ..local()
+                    },
+                },
+                NOW,
+            )
+            .unwrap()
+        };
+        // Not chosen for a copy: the account lands on the plan here, under its name here.
+        let s = choose(Vec::new());
+        assert!(s.conflicts.is_empty(), "{:?}", s.conflicts);
+        let s = transition(&s, Event::Review, NOW).unwrap();
+        assert_eq!(build_review(&s).accounts[0].plan, "pro");
+        // Chosen for a copy: the same conflict as an exact name.
+        let s = choose(vec!["Pro".into()]);
+        assert_eq!(s.conflicts[0].id, "plan:Pro");
+        let rename = Event::Resolve {
+            conflict_id: "plan:Pro".into(),
+            resolution: Resolution::Rename { to: "PRO".into() },
+        };
+        let refused = transition(&s, rename, NOW).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
     }
 
     #[test]

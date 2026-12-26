@@ -124,6 +124,7 @@ export type ServerHealthCheckId =
   | 'certificates'
   | 'reboot'
   | 'bandwidth'
+  | 'separation'
 
 /** What was measured, by name: sizes end in `Bytes`, shares in `Percent`. */
 export type ServerHealthFacts = Readonly<Record<string, string | number | boolean | null>>

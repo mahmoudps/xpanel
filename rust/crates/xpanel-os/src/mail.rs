@@ -94,6 +94,13 @@ pub fn moved_domain_transport(domain: &str, ipv4: &str) -> String {
     format!("{domain}\tsmtp:[{ipv4}]:25")
 }
 
+/// The `transport_maps` entry that keeps the mail of an account in the queue while a live transfer
+/// takes its last changes. It holds what a program of this server sends, which no check of a
+/// recipient sees.
+pub fn waiting_domain_transport(domain: &str) -> String {
+    format!("{domain}\tretry:4.2.1 the account is being moved")
+}
+
 pub fn render_dovecot_auth_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
     let syntax = os.dovecot_syntax();
     let cleartext = match syntax {

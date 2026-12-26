@@ -424,7 +424,6 @@ pub fn lists_create(
             "address",
             "members",
             "moderation",
-            "archiveEnabled",
             "selfSubscription",
         ],
     )?;
@@ -484,12 +483,6 @@ fn list_record(
             }
         }
     };
-    let archive = match body.get("archiveEnabled") {
-        None => true,
-        Some(v) => v
-            .as_bool()
-            .ok_or_else(|| err(ErrorCode::Validation, "archiveEnabled must be a boolean"))?,
-    };
     let rec = json!({
         "id": uuid::Uuid::new_v4().to_string(),
         "accountId": account,
@@ -498,7 +491,6 @@ fn list_record(
         "address": addr.address,
         "members": list_members(body)?,
         "moderation": one_of(body, "moderation", &["open", "members", "moderated"], "members")?,
-        "archiveEnabled": archive,
         "selfSubscription": one_of(body, "selfSubscription", &["open", "closed"], "closed")?,
         "createdAt": now_iso_utc(),
     });
@@ -1046,7 +1038,7 @@ fn mailbox_lists(
         "context": { "mailbox": mailbox },
         "revision": xpanel_state::server_settings::revision_of(&json!({ "authority": authority, "rows": rows })),
         "lists": rows,
-        "capabilities": { "moderation": false, "archive": false, "delivery": "routed" },
+        "capabilities": { "moderation": false, "delivery": "routed" },
         "application": { "status": "applied", "nativeApplied": true },
     }))
 }

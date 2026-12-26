@@ -107,7 +107,7 @@ pub fn select<'a>(
 
 /// Whether the schedule fired within the start window and the updater has not run since.
 pub fn due(schedule: &BackupCron, last_run_at: Option<&str>, now: OffsetDateTime) -> bool {
-    let last = last_run_at.and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok());
+    let last = crate::saved_time(last_run_at, now);
     let from = last.map_or(now - START_WINDOW, |l| l.max(now - START_WINDOW));
     schedule.fired_between(from, now)
 }

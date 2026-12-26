@@ -33,8 +33,8 @@ use xpanel_state::lifecycle_admission::{
 
 use crate::account_files::{AccountFileRunner, RawFileBody, list_envelope_key, parse_file_request};
 use crate::backups::{
-    BackupRunController, backup_media_type, create_account_backup, create_panel_backup,
-    handle_panel_backup_upload, list_account_backups, list_panel_backups, restore_panel_snapshot,
+    BackupRunController, backup_media_type, create_account_backup, handle_panel_backup_upload,
+    list_account_backups, list_panel_backups,
 };
 use crate::bandwidth::BandwidthMeterService;
 use crate::dns_host;
@@ -51,13 +51,13 @@ use crate::host_info::{
 };
 use crate::host_ops::{
     account_cron_action, account_ssh_keys, delete_panel_backup, host_configuration_health,
-    host_security_ssh, panel_backup_path, read_backup_bytes, whmcs_module_metadata,
-    whmcs_provision,
+    host_security_ssh, panel_backup_path,
 };
 use crate::lifecycle_client::LifecycleClient;
 use crate::mail_ops::{
     dispatch_mailbox_op, render_autoconfig_xml, render_mobileconfig_xml, resolve_mailbox_context,
 };
+use crate::panel_snapshots::{create_panel_backup, restore_panel_snapshot};
 use crate::peer_auth::{
     AgentCallerIdentity, CallerRole, VerifiedRequestPeer, assert_account_caller,
     assert_root_caller, assert_socket_peer_authorized, authenticate_caller,
@@ -75,7 +75,7 @@ use crate::terminal::{TerminalSessionManager, TerminalTarget};
 pub const MAX_AGENT_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_AGENT_INFLIGHT_REQUESTS: usize = 32;
 pub const DEFAULT_ROUTE_TIMEOUT_MS: u64 = 15_000;
-pub const RECONCILE_ROUTE_TIMEOUT_MS: u64 = 180_000;
+pub const RECONCILE_ROUTE_TIMEOUT_MS: u64 = xpanel_core::protocol::APPLY_WAIT_SECS * 1000;
 pub const MIN_MANAGED_ACCOUNT_UID: u32 = 20_000;
 
 #[derive(Clone)]
@@ -98,6 +98,8 @@ pub struct AgentAppState {
     pub fenced: Arc<AtomicBool>,
     pub jobs: Arc<crate::host_jobs::HostJobRunner>,
     pub inflight_semaphore: Arc<Semaphore>,
+    /// The work that takes minutes: applies and jobs, running or waiting for their turn.
+    pub long_work_semaphore: Arc<Semaphore>,
     pub route_timeout_ms: u64,
 }
 
@@ -174,6 +176,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/host/error-reporting/test",
             post(host_error_reporting_test_handler),
+        )
+        .route(
+            "/host/server-events/account",
+            post(host_account_event_handler),
         )
         .route("/host/resellers/email", post(host_reseller_email_handler))
         .route(
@@ -364,6 +370,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(host_accounts_repair_run_handler),
         )
         .route(
+            "/host/accounts/{username}/task-times",
+            get(host_account_task_times_handler).post(host_account_task_times_save_handler),
+        )
+        .route(
             "/host/accounts/{username}/rearrange",
             get(host_account_rearrange_handler)
                 .post(host_account_rearrange_handler)
@@ -516,6 +526,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
                 .post(host_backup_destination_retention_handler),
         )
         .route(
+            "/host/backups/destinations/{id}/recover",
+            post(host_backup_destination_recover_handler),
+        )
+        .route(
             "/host/backups/destinations/{id}/space",
             get(host_backup_destination_space_handler),
         )
@@ -584,10 +598,16 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/backups/runs",
             get(backup_runs_view_handler).post(backup_runs_start_handler),
         )
+        .route("/host/backups/runs/{id}", get(backup_run_handler))
+        .route("/host/backups/archives", get(backup_archives_handler))
         .route("/host/backups/verify", post(verify_backup_handler))
         .route(
             "/host/backups/local",
             get(local_backup_handler).post(local_backup_handler),
+        )
+        .route(
+            "/host/backups/removed",
+            get(removed_backups_handler).post(give_back_backups_handler),
         )
         .route("/host/ops/health", get(ops_health_handler))
         .route("/host/ops/https", get(ops_https_handler))
@@ -616,6 +636,11 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(account_job_cancel_handler),
         )
         .route("/accounts/{username}/files", post(account_files_handler))
+        .route(
+            "/accounts/{username}/shared-file",
+            post(account_shared_file_handler),
+        )
+        .route("/files/share/{token}", get(share_download_handler))
         .route(
             "/accounts/{username}/directory-privacy",
             post(account_directory_privacy_handler),
@@ -663,10 +688,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/accounts/{username}/ssl", get(account_ssl_root_handler))
         .route(
             "/accounts/{username}/databases/drop",
-            post(account_databases_drop_handler),
-        )
-        .route(
-            "/accounts/{username}/databases/rename-leftover",
             post(account_databases_drop_handler),
         )
         .route(
@@ -834,7 +855,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(account_postgresql_handler),
         )
         .route(
-            "/accounts/{username}/databases/copy",
+            "/accounts/{username}/databases/rename",
             post(account_databases_maintenance_handler),
         )
         .route(
@@ -969,11 +990,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         // Mail & collaboration operations (`xpanel-api::mailbox_op`)
         .route("/mail/op/{op}", post(mail_op_handler))
         // Integrations, webhooks, DynDNS, server packages & transfers
-        .route("/integrations/whmcs/module", get(whmcs_module_handler))
-        .route(
-            "/integrations/whmcs/provision",
-            post(whmcs_provision_handler),
-        )
         .route("/nic/update", post(nic_update_handler))
         .route(
             "/mail/unsubscribe",
@@ -1088,24 +1104,37 @@ pub(crate) async fn acquire_inflight(
     state: &AgentAppState,
     uri: &Uri,
 ) -> RouteResult<tokio::sync::OwnedSemaphorePermit> {
-    state
-        .inflight_semaphore
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            RouteError::from_err(
-                xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    "Agent is saturated; retry shortly",
-                ),
-                uri,
-            )
-        })
+    take_permit(&state.inflight_semaphore, uri)
 }
 
-/// Starts `spec` as a job of this agent and answers `202 {"job": …}`. The job keeps the request's
-/// in-flight permit until it ends, so running work counts against the agent's load as the
-/// request did.
+/// Exchanges the permit of a request for one of the work that takes minutes, so however much of it
+/// waits for its turn, the panel still answers reads.
+pub(crate) fn long_work_permit(
+    state: &AgentAppState,
+    request: tokio::sync::OwnedSemaphorePermit,
+    uri: &Uri,
+) -> RouteResult<tokio::sync::OwnedSemaphorePermit> {
+    drop(request);
+    take_permit(&state.long_work_semaphore, uri)
+}
+
+fn take_permit(
+    permits: &Arc<Semaphore>,
+    uri: &Uri,
+) -> RouteResult<tokio::sync::OwnedSemaphorePermit> {
+    permits.clone().try_acquire_owned().map_err(|_| {
+        RouteError::from_err(
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "Agent is saturated; retry shortly",
+            ),
+            uri,
+        )
+    })
+}
+
+/// Starts `spec` as a job of this agent and answers `202 {"job": …}`. The job counts as long work
+/// until it ends; the request's own permit is free again.
 async fn start_job<F>(
     state: &AgentAppState,
     permit: tokio::sync::OwnedSemaphorePermit,
@@ -1116,6 +1145,7 @@ async fn start_job<F>(
 where
     F: std::future::Future<Output = xpanel_core::Result<serde_json::Value>> + Send + 'static,
 {
+    let permit = long_work_permit(state, permit, uri)?;
     let job = state
         .backups
         .tracked()
@@ -1249,6 +1279,21 @@ pub(crate) async fn require_root(
         .await
         .map_err(|e| RouteError::from_err(e, uri))?;
     Ok(caller)
+}
+
+/// Root, or the API itself: a call that names no caller carries the API's own authority.
+async fn require_root_or_api(
+    state: &AgentAppState,
+    peer: Option<&VerifiedRequestPeer>,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> RouteResult<()> {
+    if headers.contains_key("x-xpanel-principal-id") {
+        require_root(state, peer, headers, uri).await?;
+    } else {
+        verify_service(state, peer, headers, uri).await?;
+    }
+    Ok(())
 }
 
 async fn require_account_by_username_or_root(
@@ -1544,7 +1589,7 @@ async fn reconcile_handler(
     uri: Uri,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -1555,10 +1600,12 @@ async fn reconcile_handler(
         reseller_id: parsed.reseller_id,
     });
     let scope_account = scope.account_id.clone();
+    let permit = long_work_permit(&state, permit, &uri)?;
     with_route_timeout(
         state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
         uri.path().to_string(),
         async move {
+            let _permit = permit;
             let outcome = state
                 .reconciler
                 .reconcile_async(parsed.force, &caller.actor, scope)
@@ -1580,7 +1627,7 @@ async fn state_apply_handler(
     uri: Uri,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -1602,10 +1649,12 @@ async fn state_apply_handler(
         reseller_id: parsed.reseller_id,
     });
     let scope_account = scope.account_id.clone();
+    let permit = long_work_permit(&state, permit, &uri)?;
     with_route_timeout(
         state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
         uri.path().to_string(),
         async move {
+            let _permit = permit;
             let outcome = state
                 .reconciler
                 .apply_with_restore(false, &caller.actor, scope, parsed.restore.as_ref())
@@ -1663,7 +1712,7 @@ async fn host_drift_handler(
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = state
             .reconciler
-            .check_drift()
+            .settled_drift()
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_response(StatusCode::OK, &report))
@@ -2283,7 +2332,7 @@ async fn host_quota_handler(
     Query(q): Query<QuotaUsageQuery>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    require_root_or_api(&state, peer.as_deref(), &headers, &uri).await?;
     let home = q.home.unwrap_or_else(|| "/home".to_string());
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = read_quota_usage(&state.executor, &home).await;
@@ -2385,12 +2434,19 @@ async fn host_quota_initialize_handler(
         let report = observe_user_quota(&state.executor, &home)
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
+        // The limits of the plans take effect now, not with the next change.
+        let snapshot = state
+            .store
+            .live()
+            .read_snapshot()
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let gaps = crate::disk_limits::apply(&state.executor, &snapshot).await;
         Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({
-                "initialized": true,
                 "filesystem": fs_path,
                 "quota": report,
+                "diskLimitGaps": gaps,
                 "observedAt": now_iso_millis_utc(),
             }),
         ))
@@ -2405,7 +2461,7 @@ async fn host_monitoring_bandwidth_handler(
     uri: Uri,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    require_root_or_api(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = state
             .bandwidth
@@ -4160,32 +4216,6 @@ async fn account_databases_drop_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
-    if uri.path().ends_with("/rename-leftover") {
-        // A rename moved the saved record first, so its other copy is in no account's state.
-        let field = |k: &str| payload[k].as_str().unwrap_or_default();
-        let leftover = field("leftover");
-        let stmts = state
-            .store
-            .read_snapshot()
-            .and_then(|snap| {
-                crate::mariadb_ops::rename_leftover(
-                    &acc,
-                    &snap.databases,
-                    field("database"),
-                    leftover,
-                )
-            })
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        state
-            .executor
-            .run_mariadb(&stmts.join("\n"))
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({ "dropped": { "databases": [leftover], "users": [] } }),
-        ));
-    }
     let names = |key: &str| -> Vec<String> {
         payload
             .get(key)
@@ -4685,6 +4715,7 @@ async fn account_backup_restore_handler(
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let parsed: AccountBackupRestoreBody = parse_json_body(&body, &uri)?;
+    let disk_limit = account_disk_limit(&state, &acc);
     let spec = account_job(
         "restore.home",
         &acc,
@@ -4694,16 +4725,35 @@ async fn account_backup_restore_handler(
         true,
     );
     let work = {
-        let state = state.clone();
+        let (state, actor) = (state.clone(), caller.actor.clone());
         async move {
-            let outcome = crate::backup_restore::restore_home(
+            let restored = crate::backup_restore::restore_home(
                 &state.executor,
                 &state.backup_root,
                 &acc,
+                disk_limit,
                 &backup,
                 &parsed.expected_revision,
             )
-            .await?;
+            .await;
+            // An archive with nothing the home lacks leaves it as it should be too.
+            let whole = restored.as_ref().map_or_else(
+                |e| {
+                    e.detail
+                        .get("reason")
+                        .is_some_and(|r| r == crate::backup_restore::NOTHING_TO_RESTORE)
+                },
+                |_| true,
+            );
+            let store = xpanel_state::StateStore::from_root(state.store.root_dir());
+            if whole && store.release_tasks(&acc.account.username)? {
+                let scope = Default::default();
+                let applied = state.reconciler.reconcile_async(false, &actor, scope).await;
+                if let Err(e) = applied {
+                    tracing::warn!(error = %e.message, "the scheduled tasks of a restored account start with the next change");
+                }
+            }
+            let outcome = restored?;
             Ok(serde_json::json!({ "backup": outcome }))
         }
     };
@@ -4750,7 +4800,7 @@ async fn account_backup_components_handler(
         "parts" => Some((
             "restore.databases",
             "Restore databases of",
-            &["databases"][..],
+            &["recovery", "databases"][..],
             true,
         )),
         // Mail is extracted in one archive run (two for a differential), so it cannot stop part way.
@@ -4821,7 +4871,8 @@ async fn account_backup_files_handler(
         // Archives are listed by name and size; nothing re-reads them here.
         let rows: Vec<serde_json::Value> = archives
             .into_iter()
-            .map(|a| serde_json::json!({ "file": a.file, "bytes": a.bytes, "kind": a.kind, "base": a.base, "integrity": "unverified" }))
+            .rev()
+            .map(|a| serde_json::json!({ "file": a.file, "bytes": a.bytes, "kind": a.kind, "base": a.base, "integrity": if a.problem.is_some() { "rejected" } else { "unverified" }, "reason": a.problem }))
             .collect();
         return Ok(json_response(
             StatusCode::OK,
@@ -4914,8 +4965,8 @@ async fn account_file_restoration_handler(
                 "bytes": a.bytes,
                 "kind": a.kind,
                 "base": a.base,
-                "integrity": "unverified",
-                "reason": null,
+                "integrity": if a.problem.is_some() { "rejected" } else { "unverified" },
+                "reason": a.problem,
             })
         })
         .collect();
@@ -5020,6 +5071,50 @@ async fn account_website_backups_handler(
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &payload))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedFileBody {
+    path: String,
+}
+
+/// The size and the inode of a file an account may share.
+async fn account_shared_file_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_by_username_or_root(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "files.share",
+    )
+    .await?;
+    let asked: SharedFileBody = parse_json_body(&body, &uri)?;
+    let file = crate::share_links::shared_file(&acc, &asked.path)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &file))
+}
+
+/// The file of a share link; its token is the only credential.
+async fn share_download_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(token): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    crate::share_links::download(&state.store, &token).map_err(|e| RouteError::from_err(e, &uri))
 }
 
 async fn account_website_backup_download_handler(
@@ -5819,7 +5914,7 @@ async fn host_monitoring_kill_user_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    require_root_or_api(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let out = crate::host_monitoring::host_monitoring_kill_user(&state, &parsed)
@@ -5901,7 +5996,7 @@ async fn host_repair_handler(
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let fail = |e| RouteError::from_err(e, &uri);
     let family = state.os.family;
-    let drift = state.reconciler.check_drift().await.ok();
+    let drift = state.reconciler.settled_drift().await.ok();
     let report =
         crate::repair_center::diagnostics(state.executor.as_ref(), family, drift.as_ref()).await;
     match (method.as_str(), action.as_str()) {
@@ -5964,6 +6059,67 @@ async fn host_accounts_health_handler(
         Ok(json_no_store(StatusCode::OK, &report))
     })
     .await
+}
+
+/// The scheduled tasks of a saved account, for the times of their last runs.
+fn account_tasks(state: &AgentAppState, username: &str, uri: &Uri) -> RouteResult<Vec<String>> {
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    let Some(acc) = snap
+        .accounts
+        .iter()
+        .find(|a| a.account.username == username)
+    else {
+        let e = xpanel_err(ErrorCode::NotFound, "account not found");
+        return Err(RouteError::from_err(e, uri));
+    };
+    let own = snap
+        .cron_jobs
+        .iter()
+        .filter(|job| job.account_id == acc.account.id);
+    Ok(own.map(|job| job.id.clone()).collect())
+}
+
+async fn host_account_task_times_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let jobs = account_tasks(&state, &username, &uri)?;
+    let stamps = std::path::Path::new(crate::host_ops::TIMER_STAMPS);
+    let out = crate::host_ops::task_times(stamps, &username, &jobs)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn host_account_task_times_save_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let times = parse_json_value(&body, &uri)?;
+    let jobs = account_tasks(&state, &username, &uri)?;
+    let stamps = std::path::Path::new(crate::host_ops::TIMER_STAMPS);
+    crate::host_ops::set_task_times(stamps, &username, &jobs, &times)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "saved": true }),
+    ))
 }
 
 async fn host_accounts_repair_preview_handler(
@@ -6096,11 +6252,7 @@ async fn host_account_cleanup_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    if headers.contains_key("x-xpanel-principal-id") {
-        let _caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    } else {
-        let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    }
+    require_root_or_api(&state, peer.as_deref(), &headers, &uri).await?;
     let fail = |e| RouteError::from_err(e, &uri);
     let listed = parse_json_value(&body, &uri)?;
     let account =
@@ -6758,15 +6910,33 @@ async fn panel_backups_create_handler(
     headers: HeaderMap,
     uri: Uri,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let archive = create_panel_backup(&state.executor, &state.backup_root, state.store.root_dir())
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::CREATED, &archive))
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let spec = crate::job_progress::JobSpec {
+        kind: "backup.panel",
+        account_id: None,
+        actor: caller.actor,
+        summary: "Create a panel snapshot".to_owned(),
+        steps: &[],
+        cancellable: false,
+    };
+    let work = {
+        let state = state.clone();
+        async move {
+            let made = create_panel_backup(
+                &state.executor,
+                &*state.db,
+                &state.backup_root,
+                state.store.root_dir(),
+            )
+            .await?;
+            Ok(serde_json::json!({ "file": made.file, "bytes": made.bytes }))
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -6817,9 +6987,16 @@ async fn panel_backup_download_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let (path, media) =
         panel_backup_path(&state.backup_root, &file).map_err(|e| RouteError::from_err(e, &uri))?;
-    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+    let archive = crate::peer_auth::open_nofollow_readonly(&path)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(StatusCode::OK, media, bytes))
+    let len = archive
+        .metadata()
+        .map_err(|_| {
+            let gone = xpanel_err(ErrorCode::NotFound, "backup archive not found");
+            RouteError::from_err(gone, &uri)
+        })?
+        .len();
+    stream_file(archive, len, media, &file).map_err(|e| RouteError::from_err(e, &uri))
 }
 
 async fn panel_backup_delete_handler(
@@ -6873,7 +7050,7 @@ async fn panel_backup_restore_handler(
         async move {
             restore_panel_snapshot(
                 &state.executor,
-                &state.store,
+                state.store.root_dir(),
                 &state.reconciler,
                 &state.backup_root,
                 &file,
@@ -6939,6 +7116,49 @@ async fn verify_backup_handler(
 #[serde(deny_unknown_fields)]
 struct EmptySelection {}
 
+/// The archives of accounts that were deleted for good.
+async fn removed_backups_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let removed = crate::removed_backups::list(&state.backup_root);
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "removed": removed }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GiveBackBackups {
+    folder: String,
+}
+
+/// Gives the archives of a removed account to the account that has its name now.
+async fn give_back_backups_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let asked: GiveBackBackups = parse_json_body(&body, &uri)?;
+    let given = crate::removed_backups::give_back(&state.backup_root, &asked.folder, |name| {
+        matches!(state.store.get_account_by_username(name), Ok(Some(_)))
+    })
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &given))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalBackup {
@@ -6982,9 +7202,45 @@ async fn backup_runs_view_handler(
     let view = state
         .backups
         .view()
-        .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &view))
+}
+
+async fn backup_run_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let run = state
+        .backups
+        .run_record(&id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "run": run }),
+    ))
+}
+
+async fn backup_archives_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let archives = state
+        .backups
+        .archives()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "archives": archives }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -7474,6 +7730,38 @@ async fn host_backup_destination_retention_handler(
     }
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoverArchiveBody {
+    archive: String,
+}
+
+/// `/host/backups/destinations/{id}/recover`: starts the job that brings an archive back.
+async fn host_backup_destination_recover_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: RecoverArchiveBody = parse_json_body(&body, &uri)?;
+    let job = state
+        .backups
+        .start_fetch(&caller.actor, &id, &parsed.archive)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "job": job }),
+    ))
 }
 
 /// `/host/backups/destinations/{id}/space`: free and total bytes at a verified destination.
@@ -8289,7 +8577,8 @@ fn job_log_reply(
             })
         })
     };
-    let text = state.jobs.log_text(job);
+    let locale = xpanel_core::i18n::negotiate_locale(query.get("locale").map(String::as_str), None);
+    let text = state.jobs.log_text(job, locale);
     let total = text.len();
     let mut offset = number("offset", 0)?.min(total);
     while !text.is_char_boundary(offset) {
@@ -8388,12 +8677,12 @@ async fn database_dump_handler(
             &uri,
         ));
     }
-    let dump_bin = if db_rec.engine.eq_ignore_ascii_case("postgres")
+    let (dump_bin, options): (_, &[&str]) = if db_rec.engine.eq_ignore_ascii_case("postgres")
         || db_rec.engine.eq_ignore_ascii_case("postgresql")
     {
-        "/usr/bin/pg_dump"
+        ("/usr/bin/pg_dump", &[])
     } else {
-        "/usr/bin/mariadb-dump"
+        ("/usr/bin/mariadb-dump", &xpanel_os::db::DUMP_OPTIONS)
     };
     if !std::path::Path::new(dump_bin).exists() {
         return Err(RouteError::from_err(
@@ -8406,7 +8695,13 @@ async fn database_dump_handler(
     }
     let res = state
         .executor
-        .run_command(&[dump_bin.to_string(), db_rec.name.clone()])
+        .run_command(
+            &[&[dump_bin], options, &[&db_rec.name]]
+                .concat()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        )
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     if !res.ok {
@@ -9038,16 +9333,7 @@ async fn account_logs_archive_download_handler(
         "logs.download",
     )
     .await?;
-    if archive.contains("..") || archive.contains('/') || archive.contains('\\') {
-        return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::Validation, "Invalid log archive name"),
-            &uri,
-        ));
-    }
-    let path = std::path::PathBuf::from(&acc.account.home)
-        .join("logs")
-        .join(&archive);
-    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+    let bytes = crate::log_rotation::read_account_archive(&acc, &archive, MAX_AGENT_BODY_BYTES)
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(raw_response(
         StatusCode::OK,
@@ -9233,16 +9519,16 @@ async fn account_databases_maintenance_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
-    // A copy's new name is asked of every account's databases; each step finds its own source
+    // A rename asks every account's databases for the new name; each step finds its own database
     // among the account's.
-    let dbs = if uri.path().ends_with("/copy") {
+    let dbs = if uri.path().ends_with("/rename") {
         state.store.read_snapshot().map(|snap| snap.databases)
     } else {
         state.store.list_databases(&acc.account.id)
     }
     .map_err(|e| RouteError::from_err(e, &uri))?;
     let path = uri.path().to_string();
-    // REPAIR TABLE, copies and imports outlast the default route timeout; the 280 s transfer
+    // REPAIR TABLE, renames and imports outlast the default route timeout; the 280 s transfer
     // budget in mariadb_ops ends first, so the caller gets its error rather than a cut-off.
     with_route_timeout(state.route_timeout_ms.max(290_000), path, async move {
         let field = |k: &str| {
@@ -9252,15 +9538,8 @@ async fn account_databases_maintenance_handler(
                 .unwrap_or_default()
                 .to_owned()
         };
-        let report = if uri.path().ends_with("/copy") {
-            crate::mariadb_ops::copy_database(
-                &state.executor,
-                &acc,
-                &dbs,
-                &field("from"),
-                &field("to"),
-            )
-            .await
+        let report = if uri.path().ends_with("/rename") {
+            crate::mariadb_ops::rename_database(&acc, &dbs, &field("from"), &field("to")).await
         } else if uri.path().ends_with("/import") {
             crate::mariadb_ops::import_dump(
                 &state.executor,
@@ -10445,6 +10724,14 @@ async fn mail_op_handler(
             return Ok(fenced);
         }
         save_boxtrapper(&state, &payload).await
+    } else if op == "mailbox.forget" {
+        match state.file_runner.as_deref() {
+            Some(runner) => crate::mail_ops::forget_mailbox(runner, &state.store, &payload).await,
+            None => Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "Confined account file helper is unavailable on this host",
+            )),
+        }
     } else {
         dispatch_mailbox_op(&state.executor, &state.store, &op, &payload).await
     }
@@ -10504,39 +10791,6 @@ async fn save_boxtrapper(
     }
     apply().await?;
     Err(failure)
-}
-
-async fn whmcs_module_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &whmcs_module_metadata(&state.store),
-    ))
-}
-
-async fn whmcs_provision_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    body: Bytes,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    if let Some(fenced) = check_lifecycle_fence(&state) {
-        return Ok(fenced);
-    }
-    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    let payload = parse_json_value(&body, &uri)?;
-    let out = whmcs_provision(&state.store, &state.reconciler, state.db.as_ref(), &payload)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
 }
 
 /// The dyndns2 update the API forwards: its credentials, query and client address as JSON.
@@ -11950,6 +12204,34 @@ async fn host_error_reporting_test_handler(
     .await
 }
 
+/// An account change the API applied: its webhooks, and the notice of its customer. The API tells it
+/// after it answered its own caller.
+async fn host_account_event_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root_or_api(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let (transport, server) = crate::alerts::host_transport(&state);
+        let out = crate::server_events::account_changed(
+            &state.store.root_dir().join(xpanel_state::paths::SERVER_DIR),
+            &transport,
+            &server,
+            &body,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
+}
+
 async fn host_reseller_email_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -12058,12 +12340,11 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_route_timeout_ends_the_wait_not_the_work() {
         use super::*;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = done.clone();
+        let [gate, done] = [(); 2].map(|()| Arc::new(tokio::sync::Notify::new()));
+        let (open, ends) = (gate.clone(), done.clone());
         let err = with_route_timeout(20, "/slow".to_owned(), async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            flag.store(true, Ordering::SeqCst);
+            open.notified().await;
+            ends.notify_one();
             Ok(StatusCode::OK.into_response())
         })
         .await
@@ -12073,11 +12354,9 @@ pub(crate) mod tests {
             err.err.detail["verificationRequired"],
             serde_json::json!(true)
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            done.load(Ordering::SeqCst),
-            "the work was cut off with the wait"
-        );
+        gate.notify_one();
+        let ended = tokio::time::timeout(Duration::from_secs(20), done.notified());
+        ended.await.expect("the work was cut off with the wait");
     }
 
     #[test]
@@ -12212,10 +12491,8 @@ pub(crate) mod tests {
             root.join("operator.sock"),
             root.join("pub"),
             root.join("releases"),
-            store.clone(),
             db.clone(),
             executor.clone(),
-            backups.clone(),
         ));
         let admission = Arc::new(LifecycleAdmissionController::new());
         let db_for_jobs = db.clone();
@@ -12245,9 +12522,95 @@ pub(crate) mod tests {
                 Arc::new(|| false),
             ),
             inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
+            long_work_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
             route_timeout_ms: 5_000,
         });
         (state, raw_db)
+    }
+
+    #[tokio::test]
+    async fn waiting_applies_and_jobs_leave_the_panel_room_for_reads() {
+        use super::*;
+        let dir = crate::test_dir::TestDir::new("xpanel-long-work");
+        let (state, _) = test_state(&dir);
+        let uri: Uri = "/state/apply".parse().unwrap();
+        let mut waiting = Vec::new();
+        for _ in 0..MAX_AGENT_INFLIGHT_REQUESTS {
+            let request = acquire_inflight(&state, &uri).await.ok().unwrap();
+            waiting.push(long_work_permit(&state, request, &uri).ok().unwrap());
+        }
+        let read = acquire_inflight(&state, &uri).await.ok().unwrap();
+        // One more change is refused, and its request does not keep its place.
+        assert!(long_work_permit(&state, read, &uri).is_err());
+        assert_eq!(
+            state.inflight_semaphore.available_permits(),
+            MAX_AGENT_INFLIGHT_REQUESTS
+        );
+    }
+
+    #[test]
+    fn an_answer_waits_for_the_longest_activation() {
+        use super::*;
+        let activation = crate::reconciler::ACTIVATION_DEADLINE.as_millis();
+        assert!(u128::from(RECONCILE_ROUTE_TIMEOUT_MS) > activation);
+    }
+
+    /// Gives the account alice of [`test_state`] these sites, and both accounts a plan.
+    pub(crate) fn test_domains(root: &std::path::Path, names: &[String]) {
+        const PLAN: &str = "22222222-2222-4222-8222-222222222222";
+        let write = |rel: &str, record: serde_json::Value| {
+            let file = root.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, record.to_string()).unwrap();
+        };
+        write(
+            &xpanel_state::paths::plan(xpanel_state::paths::Scope::Server, PLAN),
+            serde_json::json!({
+                "id": PLAN, "name": "Starter", "ownerId": null, "featureListId": PLAN,
+                "resources": {
+                    "diskMb": 10240, "bandwidthMbMonth": 102400, "ioReadBps": 50000000,
+                    "ioWriteBps": 50000000, "ioReadIops": 2000, "ioWriteIops": 2000,
+                    "memoryMb": 1024, "maxProcesses": 64, "cpuPercent": 200
+                },
+                "caps": {
+                    "addonDomains": "unlimited", "aliasDomains": 5, "subdomains": 10,
+                    "mailboxes": 10, "forwarders": 20, "mailingLists": 2, "ftpAccounts": 5,
+                    "databases": 10, "phpWorkers": 4
+                },
+                "dedicatedIp": false, "enforceBandwidth": true, "shell": "none",
+                "defaultMailboxQuotaMb": 512
+            }),
+        );
+        for user in ["alice", "bob"] {
+            let file = root.join(format!("accounts/{user}/account.json"));
+            let account = std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("\"p1\"", &format!("\"{PLAN}\""))
+                .replace("id\":100", "id\":2000");
+            std::fs::write(file, account).unwrap();
+        }
+        for (n, name) in names.iter().enumerate() {
+            let id = format!("77777777-7777-4777-8777-{n:012}");
+            write(
+                &format!("accounts/alice/domains/{id}.json"),
+                serde_json::json!({
+                    "id": id, "accountId": "11111111-1111-4111-8111-111111111111", "name": name,
+                    "kind": if n == 0 { "primary" } else { "addon" }, "parentId": null,
+                    "docRoot": format!("/home/alice/{name}"), "siteType": "static",
+                    "upstream": null, "redirect": null,
+                    "php": {
+                        "version": "8.4", "handler": "fpm", "ini": {},
+                        "fpm": {
+                            "mode": "ondemand", "maxChildren": 4, "startServers": 2,
+                            "minSpareServers": 1, "maxSpareServers": 3, "maxRequests": 500,
+                            "processIdleTimeoutSec": 10
+                        }
+                    },
+                    "wildcard": false, "certificateId": null, "suspended": false,
+                    "expiresAt": null, "pathQuotaMb": "unlimited"
+                }),
+            );
+        }
     }
 
     /// On xWHM the login of an account is the reseller root made of it, or nobody.
@@ -12376,6 +12739,54 @@ pub(crate) mod tests {
             panic!("cross-account database dump must fail closed");
         };
         assert_eq!(dump_err.err.code, ErrorCode::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn the_apis_own_calls_name_no_caller() {
+        use tower::ServiceExt;
+        let dir = crate::test_dir::TestDir::new("xpanel-own-calls-test");
+        let (state, _db) = test_state(&dir);
+        let uid = unsafe { libc::geteuid() };
+        let peer = VerifiedRequestPeer {
+            peer: KernelPeerCredentials {
+                pid: 1,
+                uid,
+                gid: unsafe { libc::getegid() },
+            },
+            allowed_uids: BTreeSet::from([uid]),
+        };
+        let app = super::build_router(state).layer(Extension(peer));
+        let event = r#"{"event":"account.suspended","username":"alice","domain":"a.test"}"#;
+        // The stand-in agent of the API's own tests refuses such a call to any other route.
+        for call in include_str!("../tests/api_own_calls.txt").lines() {
+            let (method, path) = call.split_once(' ').unwrap();
+            let body = match path {
+                "/host/server-events/account" => event,
+                // An account that is still here: the cleanup goes no further.
+                "/host/accounts/*/cleanup" => r#"{"uid":20050,"home":"/home/alice"}"#,
+                _ if method == "GET" => "",
+                _ => "{}",
+            };
+            for (token, let_in) in [("test-svc-token", true), ("another-token", false)] {
+                let request = axum::http::Request::builder()
+                    .method(method)
+                    .uri(path.replace('*', "alice"))
+                    .header("x-xpanel-agent-token", token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap();
+                let reply = app.clone().oneshot(request).await.unwrap();
+                let status = reply.status();
+                let said = axum::body::to_bytes(reply.into_body(), 64 * 1024).await;
+                let said = String::from_utf8_lossy(&said.unwrap()).into_owned();
+                assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{call}");
+                if let_in {
+                    assert!(!said.contains("principal is required"), "{call}: {said}");
+                } else {
+                    assert_eq!(status, StatusCode::UNAUTHORIZED, "{call}: {said}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

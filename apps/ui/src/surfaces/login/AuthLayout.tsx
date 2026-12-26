@@ -1,4 +1,4 @@
-import { Globe, Mail, Moon, Sun } from 'lucide-react'
+import { Globe, LifeBuoy, Mail, Moon, Sun } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Bdi } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
@@ -18,7 +18,7 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
   const { locale, offeredLocales, t } = useI18n()
   const { surface, context, theme, setTheme, setLanguage } = useAuth()
   const surfaceName = useSurfaceName()
-  const { branding, supportEmail } = context
+  const { branding, supportEmail, supportUrl } = context
   const Icon = surfaceIcon[surface]
   const nextLocale = locale === 'en' ? 'ar' : 'en'
   const language = offeredLocales.find(item => item.tag === nextLocale)
@@ -78,13 +78,20 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
           </Card>
         </main>
 
-        {(branding.footerText || supportEmail) && (
+        {(branding.footerText || supportEmail || supportUrl) && (
           <div className="text-center text-[13px] leading-(--ds-lh-13) text-muted">
             {branding.footerText && <p dir="auto">{branding.footerText}</p>}
             {supportEmail && (
               <a href={`mailto:${supportEmail}`} className="inline-flex max-w-full min-h-11 items-center gap-2 text-accent underline underline-offset-4">
                 <Mail className="size-4 shrink-0" aria-hidden="true" />
                 <Bdi className="min-w-0">{supportEmail}</Bdi>
+              </a>
+            )}
+            {supportUrl && (
+              <a href={supportUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full min-h-11 items-center gap-2 text-accent underline underline-offset-4">
+                <LifeBuoy className="size-4 shrink-0" aria-hidden="true" />
+                <Bdi className="min-w-0 break-all">{supportUrl.replace(/^https:\/\//, '')}</Bdi>
+                <span className="sr-only">{t('shell.opensInNewTab')}</span>
               </a>
             )}
           </div>

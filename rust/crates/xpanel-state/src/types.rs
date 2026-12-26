@@ -847,77 +847,11 @@ pub struct PhpSettings {
     pub ini: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DomainRedirect {
-    pub to: String,
-    pub code: u16,
-    /// The path and query of the request are added to `to`, as `Redirect` and
-    /// `return … $request_uri` add them; otherwise every request goes to `to` itself.
-    #[serde(default)]
-    pub keep_path: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProxyHeader {
-    pub name: String,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProxyOptions {
-    pub websocket: bool,
-    pub host_header: String,
-    pub headers: Vec<ProxyHeader>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SiteDenyRule {
-    pub name: String,
-    pub directory: String,
-    pub extensions: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SiteTraffic {
-    pub site_connections: Option<u64>,
-    pub ip_connections: Option<u64>,
-    pub rate_kb_per_connection: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SiteExpiryReminder {
-    pub address: String,
-    pub days: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SiteOptions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_directory: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolated: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visitor_log_off: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deny_rules: Option<Vec<SiteDenyRule>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub traffic: Option<SiteTraffic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped_message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped_by_owner: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expiry_reminder: Option<SiteExpiryReminder>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-}
+/// What a site serves with, as the web configuration takes it.
+pub use xpanel_os::types::{
+    DomainRedirect, ProxyHeader, ProxyOptions, SiteDenyRule, SiteExpiryReminder, SiteOptions,
+    SiteResponses, SiteTraffic,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -933,6 +867,9 @@ pub struct Domain {
     pub redirect: Option<DomainRedirect>,
     pub php: PhpSettings,
     pub wildcard: bool,
+    /// The folder `*.<name>` serves, when it is not the site's own; only with `wildcard`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wildcard_doc_root: Option<String>,
     pub certificate_id: Option<Id>,
     pub suspended: bool,
     pub expires_at: Option<String>,
@@ -964,6 +901,8 @@ pub struct NewDomain {
     pub redirect: Option<DomainRedirect>,
     pub php: PhpSettings,
     pub wildcard: bool,
+    #[serde(default)]
+    pub wildcard_doc_root: Option<String>,
     pub certificate_id: Option<Id>,
     pub suspended: bool,
     pub expires_at: Option<String>,
@@ -991,6 +930,9 @@ pub struct DomainPatch {
     pub redirect: Option<Option<DomainRedirect>>,
     pub php: Option<PhpSettings>,
     pub wildcard: Option<bool>,
+    /// `Some(None)` (JSON `null`): the wildcard serves the site's folder; `None` (absent) leaves unchanged.
+    #[serde(default, deserialize_with = "present")]
+    pub wildcard_doc_root: Option<Option<String>>,
     pub certificate_id: Option<Option<Id>>,
     pub suspended: Option<bool>,
     pub expires_at: Option<Option<String>>,
@@ -1009,11 +951,8 @@ pub struct DomainCustomConfig {
     pub domain_id: Id,
     pub account_id: Id,
     pub domain_name: String,
-    pub nginx_include: String,
-    pub apache_include: String,
-    pub user_ini: BTreeMap<String, String>,
-    pub custom_headers: BTreeMap<String, String>,
-    pub cache_bypass_paths: Vec<String>,
+    #[serde(flatten)]
+    pub responses: SiteResponses,
     pub updated_at: String,
     pub updated_by: String,
 }
@@ -1026,16 +965,8 @@ pub struct NewDomainCustomConfig {
     pub account_id: Option<Id>,
     #[serde(default)]
     pub domain_name: Option<String>,
-    #[serde(default)]
-    pub nginx_include: String,
-    #[serde(default)]
-    pub apache_include: String,
-    #[serde(default)]
-    pub user_ini: BTreeMap<String, String>,
-    #[serde(default)]
-    pub custom_headers: BTreeMap<String, String>,
-    #[serde(default)]
-    pub cache_bypass_paths: Vec<String>,
+    #[serde(flatten)]
+    pub responses: SiteResponses,
     #[serde(default)]
     pub updated_by: Option<String>,
     #[serde(default)]
@@ -1710,8 +1641,6 @@ pub struct PanelBrandingFields {
     pub product_name: String,
     pub footer_text: String,
     pub hide_powered_by: bool,
-    pub primary_color: String,
-    pub accent_color: String,
     pub support_url: String,
     pub support_email: String,
     pub default_theme: String,
@@ -1725,8 +1654,6 @@ impl Default for PanelBrandingFields {
             product_name: String::new(),
             footer_text: String::new(),
             hide_powered_by: false,
-            primary_color: String::new(),
-            accent_color: String::new(),
             support_url: String::new(),
             support_email: String::new(),
             default_theme: "light".to_owned(),
@@ -1742,8 +1669,6 @@ pub struct PanelBrandingValue {
     pub product_name: String,
     pub footer_text: String,
     pub hide_powered_by: bool,
-    pub primary_color: String,
-    pub accent_color: String,
     pub support_url: String,
     pub support_email: String,
     pub default_theme: String,
@@ -1759,8 +1684,6 @@ impl Default for PanelBrandingValue {
             product_name: String::new(),
             footer_text: String::new(),
             hide_powered_by: false,
-            primary_color: String::new(),
-            accent_color: String::new(),
             support_url: String::new(),
             support_email: String::new(),
             default_theme: "light".to_owned(),
@@ -1779,8 +1702,6 @@ pub struct PanelBrandingRecord {
     pub product_name: String,
     pub footer_text: String,
     pub hide_powered_by: bool,
-    pub primary_color: String,
-    pub accent_color: String,
     pub support_url: String,
     pub support_email: String,
     pub default_theme: String,

@@ -784,15 +784,17 @@ pub(super) fn spam(
     Ok(())
 }
 
-/// Where the account's cron jobs mail their output (`cronMailto`, the crontab's `MAILTO`): an
-/// address mails every run's output, as cron does; an empty one mails nothing.
+/// Where the account's cron jobs mail their output (`cronMailto`, the `MAILTO` lines of the
+/// crontab): an address mails every run's output, as cron does; an empty one mails nothing. The
+/// last line counts: an account has one address here.
 pub(super) fn cron_mailto(
     store: &StateStore,
     account_id: &str,
     plan: &Value,
     report: &mut Report,
 ) -> xpanel_core::Result<()> {
-    let Some(raw) = plan["cronMailto"].as_str() else {
+    let last = plan["cronMailto"].as_array().and_then(|lines| lines.last());
+    let Some(raw) = last.and_then(Value::as_str) else {
         return Ok(());
     };
     let mailto = match crate::cron_mailto_value(Some(&json!(raw))) {

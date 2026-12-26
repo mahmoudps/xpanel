@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use xpanel_core::{AccountStatus, ErrorCode, Result};
+use xpanel_lifecycle::safe_path;
 use xpanel_os::account_logs::{self, Part, part_dir_in};
 use xpanel_state::AccountLogSettings;
 
@@ -541,6 +542,40 @@ pub fn list_account_archives(acc: &AccountRecord) -> Option<Vec<(String, String,
     Some(out)
 }
 
+/// The bytes of the archive `name` in `~/logs`: only a file of the account's own, never one that a
+/// link leads to.
+pub fn read_account_archive(acc: &AccountRecord, name: &str, max: usize) -> Result<Vec<u8>> {
+    let missing = || xpanel_err(ErrorCode::NotFound, "log archive not found");
+    if parse_archive_name(name).is_none() {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "Invalid log archive name",
+        ));
+    }
+    let path = Path::new(&acc.account.home).join("logs").join(name);
+    let (_dir, entry) = safe_path::entry(&path, false).map_err(|_| missing())?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(entry)
+        .map_err(|_| missing())?;
+    let m = file.metadata().map_err(|_| missing())?;
+    if !m.is_file() || m.uid() != acc.account.uid || m.nlink() != 1 {
+        return Err(missing());
+    }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| missing())?;
+    if bytes.len() > max {
+        return Err(xpanel_err(
+            ErrorCode::LimitExceeded,
+            "the log archive is larger than the download limit; get it over FTP or the file manager",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The undelivered archives of one account, for its Raw Access page; `None` when none wait.
 pub fn held_pending(paths: &RotationPaths, username: &str) -> Option<Value> {
     let held: Vec<HeldLog> = list_held(&paths.logs)
@@ -980,6 +1015,34 @@ mod tests {
             account_id: "acc1".to_owned(),
             cursor_identity: cursor,
         }]
+    }
+
+    #[test]
+    fn an_archive_is_read_only_as_a_file_of_the_account() {
+        use std::os::unix::fs::symlink;
+        let home = crate::test_dir::TestDir::new("xpanel-archive");
+        let mut acc = snapshot(true).accounts.remove(0);
+        acc.account.home = home.to_string_lossy().into_owned();
+        acc.account.uid = fs::metadata(&home).unwrap().uid();
+        let read = |name: &str| read_account_archive(&acc, name, 8);
+        let name = "a.test-2026-12-15.gz";
+        fs::create_dir_all(home.join("logs")).unwrap();
+        fs::write(home.join("logs").join(name), b"zipped").unwrap();
+        assert_eq!(read(name).unwrap(), b"zipped");
+        fs::write(home.join("logs/b.test-2026-12-15.gz"), b"too large").unwrap();
+        assert_eq!(
+            read("b.test-2026-12-15.gz").unwrap_err().code,
+            ErrorCode::LimitExceeded
+        );
+        for invalid in ["passwd", "../logs/a.test-2026-12-15.gz", "plain?a.gz"] {
+            assert_eq!(read(invalid).unwrap_err().code, ErrorCode::Validation);
+        }
+        let linked = "c.test-2026-12-15.gz";
+        symlink(name, home.join("logs").join(linked)).unwrap();
+        assert_eq!(read(linked).unwrap_err().code, ErrorCode::NotFound);
+        fs::remove_dir_all(home.join("logs")).unwrap();
+        symlink("/etc", home.join("logs")).unwrap();
+        assert_eq!(read(name).unwrap_err().code, ErrorCode::NotFound);
     }
 
     #[test]

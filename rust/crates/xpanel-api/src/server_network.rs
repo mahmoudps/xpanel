@@ -35,7 +35,7 @@ pub(crate) const MAINTENANCE: &str = update_policy::SCHEDULE_FILE;
 const TRUSTED: &str = "trusted-proxies.json";
 /// The applied trusted-proxy policy the generation renders; the saved one is a draft until then.
 const TRUSTED_ACTIVE: &str = "trusted-proxies-active.json";
-const BACKUP_SCHEDULE: &str = "backups/schedule.json";
+const BACKUP_SCHEDULE: &str = xpanel_state::paths::BACKUP_SCHEDULE_FILE;
 /// Roles whose daemons the generation starts and stops; the others are saved for the profile.
 const HOST_SWITCHED_ROLES: [&str; 2] = ["dns", "ftp"];
 

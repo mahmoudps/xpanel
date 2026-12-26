@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use xpanel_core::{Account, ErrorCode, Limit, Result, ShellAccess};
+use xpanel_core::{Account, ErrorCode, Id, Limit, Result, ShellAccess};
 use xpanel_db::client::Db;
 use xpanel_db::repos::audit::{AuditWriteOptions, append_audit, verify_audit_log_status};
 use xpanel_db::repos::generations;
@@ -273,6 +273,30 @@ where
     })
 }
 
+/// The row of an account's sample; `None` for one without its counters.
+fn account_sample(
+    at: &str,
+    account_id: Id,
+    sample: &serde_json::Value,
+) -> Option<metrics::NewMetricsSample> {
+    let decimal = |key: &str| sample[key].as_f64().unwrap_or(0.0);
+    let whole = |key: &str| sample[key].as_i64().unwrap_or(0);
+    // AccountSliceMetrics holds instantaneous cgroup counters, not rates.
+    Some(metrics::NewMetricsSample {
+        at: Some(at.to_string()),
+        scope: metrics::MetricsScope::Account,
+        account_id: Some(account_id),
+        cpu_percent: decimal("cpuPercent"),
+        memory_mb: sample["memoryCurrentBytes"].as_u64()? as f64 / 1_048_576.0,
+        disk_mb: decimal("diskMb"),
+        bandwidth_bytes: whole("bandwidthBytes"),
+        io_read_bps: whole("ioReadBps"),
+        io_write_bps: whole("ioWriteBps"),
+        processes: sample["pidsCurrent"].as_i64().filter(|n| *n >= 0)?,
+        load1: decimal("load1"),
+    })
+}
+
 impl AgentDbPort for SqliteAgentDb {
     fn get_principal(&self, id: &str) -> BoxFuture<'_, Result<Option<PrincipalRecord>>> {
         let db = self.db.clone();
@@ -473,62 +497,40 @@ impl AgentDbPort for SqliteAgentDb {
         })
     }
 
-    fn prune_metrics_history(&self, older_than_iso: &str) -> BoxFuture<'_, Result<()>> {
+    fn keep_room(&self) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        self.run_write(move || db.keep_room())
+    }
+
+    fn prune_metrics_history(
+        &self,
+        older_than_iso: &str,
+        thin_before_iso: &str,
+    ) -> BoxFuture<'_, Result<()>> {
         let db = self.db.clone();
         let cutoff = older_than_iso.to_string();
+        let thin_before = thin_before_iso.to_string();
         self.run_write(move || {
-            let _ = metrics::prune_metrics_history(&db, &cutoff, None)?;
+            metrics::prune_metrics_history(&db, &cutoff, None)?;
+            metrics::thin_account_samples(&db, &thin_before)?;
             Ok(())
         })
     }
 
     fn record_account_metrics(
         &self,
-        account_id: &str,
         at: &str,
-        sample: &serde_json::Value,
+        samples: Vec<(Id, serde_json::Value)>,
     ) -> BoxFuture<'_, Result<()>> {
-        // AccountSliceMetrics holds instantaneous cgroup counters, not rates.
-        let Some((bytes, processes)) = sample["memoryCurrentBytes"]
-            .as_u64()
-            .zip(sample["pidsCurrent"].as_i64().filter(|n| *n >= 0))
-        else {
-            return Box::pin(async {
-                Err(xpanel_err(
-                    ErrorCode::Validation,
-                    "invalid account usage sample",
-                ))
-            });
-        };
+        let rows: Option<Vec<_>> = samples
+            .into_iter()
+            .map(|(account_id, sample)| account_sample(at, account_id, &sample))
+            .collect();
         let db = self.db.clone();
-        let input = metrics::NewMetricsSample {
-            at: Some(at.to_string()),
-            scope: metrics::MetricsScope::Account,
-            account_id: Some(account_id.to_string()),
-            cpu_percent: sample
-                .get("cpuPercent")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0),
-            memory_mb: bytes as f64 / 1_048_576.0,
-            disk_mb: sample.get("diskMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            bandwidth_bytes: sample
-                .get("bandwidthBytes")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
-            io_read_bps: sample
-                .get("ioReadBps")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
-            io_write_bps: sample
-                .get("ioWriteBps")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
-            processes,
-            load1: sample.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        };
         self.run_write(move || {
-            let _ = metrics::record_metrics_sample(&db, &input)?;
-            Ok(())
+            let rows = rows
+                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "invalid account usage sample"))?;
+            metrics::record_metrics_samples(&db, &rows)
         })
     }
 
@@ -548,6 +550,17 @@ impl AgentDbPort for SqliteAgentDb {
         let actor = actor.to_owned();
         self.run_write(move || {
             jobs::cancel_unstarted_upgrade(&db, &id, &actor).map(map_durable_job)
+        })
+    }
+
+    fn copy_database(&self, to: PathBuf) -> BoxFuture<'_, Result<()>> {
+        let from = self.db_path.clone();
+        run_blocking(move || {
+            let bytes = fs::metadata(&from).map_or(0, |m| m.len());
+            if bytes >= crate::backups::archive_room(to.parent().unwrap_or(&to))? {
+                return Err(crate::backups::no_archive_room());
+            }
+            xpanel_db::copy_database(&from, &to)
         })
     }
 
@@ -868,12 +881,12 @@ mod tests {
         })
         .unwrap();
         adapter
-            .record_account_metrics(&id, at, &sample)
+            .record_account_metrics(at, vec![(id.clone(), sample)])
             .await
             .unwrap();
         assert!(
             adapter
-                .record_account_metrics(&id, at, &serde_json::json!({}))
+                .record_account_metrics(at, vec![(id.clone(), serde_json::json!({}))])
                 .await
                 .is_err()
         );

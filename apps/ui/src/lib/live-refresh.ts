@@ -7,6 +7,7 @@ import type { LiveEventMessage, WsConnectionStatus } from './ws-client.ts'
  * - `host:<facet>`: a sampled host fact (`host.changed`), e.g. `host:metrics`, `host:services`,
  *   `host:ssh`, `host:mailQueue`;
  * - any other string: that exact event type (e.g. `mail.received`, `audit.entry`).
+ * Every view refetches when the agent stops answering and when it answers again (`agent.changed`).
  */
 export type LiveTopic = 'state' | 'job' | `host:${string}` | (string & {})
 
@@ -15,7 +16,7 @@ export const LIVE_DEBOUNCE_MS = 400
 export const LIVE_OFFLINE_INTERVAL_MS = 30_000
 
 export function matchesLiveTopics(event: LiveEventMessage, topics: readonly LiveTopic[]): boolean {
-  return topics.some((topic) => {
+  return event.type === 'agent.changed' || topics.some((topic) => {
     if (topic === 'state') return event.type === 'state.changed' || event.type === 'reconcile.applied'
     if (topic === 'job') return event.type === 'job.changed'
     if (topic.startsWith('host:')) {

@@ -1,7 +1,8 @@
 import { ChevronRight } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useI18n } from '../lib/i18n.tsx'
+import { HeaderReadFails, PageReadsContext } from '../lib/page-reads.ts'
 import { ActionMenu, type ActionMenuItem } from './ActionMenu.tsx'
 import { Button } from './Button.tsx'
 
@@ -35,6 +36,7 @@ export function PageHeader({
   className = '',
 }: PageHeaderProps) {
   const { t } = useI18n()
+  const readFails = useContext(PageReadsContext)?.fails ?? false
   const soleCrumb = breadcrumbs.length === 1 ? breadcrumbs[0] : undefined
   const repeatsTitle = soleCrumb?.label === title && !soleCrumb?.to
 
@@ -66,7 +68,7 @@ export function PageHeader({
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-x-3">
           <h1 className="ds-page-head__title min-w-0">{title}</h1>
-          {statusPill}
+          <HeaderReadFails value={readFails ? t('states.unavailable') : null}>{statusPill}</HeaderReadFails>
         </div>
         {subtitle && <div className="mt-1 text-pretty text-[13px] leading-(--ds-lh-13) text-text-2">{subtitle}</div>}
       </div>

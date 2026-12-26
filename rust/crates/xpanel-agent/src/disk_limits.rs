@@ -1,11 +1,12 @@
 //! The disk limit of every account: the user quota on the filesystem that holds its home. The
-//! kernel is read first, so a limit is written only where it differs, and a filesystem whose
-//! quotas are off is left alone and reported as unmeasured.
+//! kernel is read first, so a limit is written only where it differs. A filesystem whose quotas
+//! are off is left alone: a limit there is not in force, and the change that set it says so.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use xpanel_core::{AccountStatus, Limit, Result};
+use serde::{Deserialize, Serialize};
+use xpanel_core::{AccountStatus, Limit};
 
 use crate::executor::LinuxHostExecutor;
 use crate::host_info::observe_user_quota;
@@ -18,8 +19,37 @@ pub struct DiskQuota {
     pub hard_kb: u64,
 }
 
+/// Why an account's disk limit is not in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskLimitGap {
+    pub username: String,
+    /// `quota_off`: the filesystem enforces no quota, or its state could not be read.
+    /// `quota_not_set`: `setquota` refused the limit, for the reason in `message`.
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+fn gap(user: &str, reason: &str, message: Option<String>) -> DiskLimitGap {
+    DiskLimitGap {
+        username: user.to_owned(),
+        reason: reason.to_owned(),
+        message,
+    }
+}
+
+/// The accounts with a limit no filesystem can hold.
+fn unheld(accounts: &[(&str, Limit)], quotas: &BTreeMap<String, DiskQuota>) -> Vec<DiskLimitGap> {
+    accounts
+        .iter()
+        .filter(|(user, limit)| *limit != Limit::Unlimited && !quotas.contains_key(*user))
+        .map(|(user, _)| gap(user, "quota_off", None))
+        .collect()
+}
+
 /// User to used and hard-limit KiB. `None` when the report is not `repquota`'s plain table.
-fn parse_repquota(stdout: &str) -> Option<BTreeMap<String, (u64, u64)>> {
+pub(crate) fn parse_repquota(stdout: &str) -> Option<BTreeMap<String, (u64, u64)>> {
     let lower = stdout.to_ascii_lowercase();
     if !lower.contains("block limits")
         || ["(mb)", "(gb)", "(mib)", "(gib)", "mbytes", "gbytes"]
@@ -109,8 +139,9 @@ fn changes<'a>(
         .collect()
 }
 
-/// Writes the plans' disk limits where the kernel holds another value.
-pub async fn apply(executor: &LinuxHostExecutor, snapshot: &StateSnapshot) -> Result<()> {
+/// Writes the plans' disk limits where the kernel holds another value, and names every limit that
+/// is not in force afterwards.
+pub async fn apply(executor: &LinuxHostExecutor, snapshot: &StateSnapshot) -> Vec<DiskLimitGap> {
     let accounts: Vec<&AccountRecord> = snapshot
         .accounts
         .iter()
@@ -127,6 +158,7 @@ pub async fn apply(executor: &LinuxHostExecutor, snapshot: &StateSnapshot) -> Re
         })
         .collect();
     let quotas = read(executor, &accounts).await;
+    let mut gaps = unheld(&limits, &quotas);
     for (user, filesystem, kb) in changes(&limits, &quotas) {
         let kb = kb.to_string();
         let res = executor
@@ -143,14 +175,19 @@ pub async fn apply(executor: &LinuxHostExecutor, snapshot: &StateSnapshot) -> Re
                 ]
                 .map(str::to_owned),
             )
-            .await?;
-        if res.ok {
-            tracing::info!(user, kb, "disk limit applied");
-        } else {
-            tracing::warn!(user, error = %res.stderr.trim(), "the disk limit was not applied");
-        }
+            .await;
+        let refused = match res {
+            Ok(res) if res.ok => {
+                tracing::info!(user, kb, "disk limit applied");
+                continue;
+            }
+            Ok(res) => res.stderr.trim().to_owned(),
+            Err(e) => e.message,
+        };
+        tracing::warn!(user, error = %refused, "the disk limit was not applied");
+        gaps.push(gap(user, "quota_not_set", Some(refused)));
     }
-    Ok(())
+    gaps
 }
 
 #[cfg(test)]
@@ -205,5 +242,11 @@ bob       +-    2048    1024    1024  6days      19     0     0       \n";
                 ("free", "/home", 0),
             ]
         );
+        // A limit there is not in force; an account without a limit loses nothing.
+        assert_eq!(
+            unheld(&limits, &quotas),
+            [gap("elsewhere", "quota_off", None)]
+        );
+        assert!(unheld(&[("elsewhere", Limit::Unlimited)], &quotas).is_empty());
     }
 }

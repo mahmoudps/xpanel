@@ -57,6 +57,19 @@ pub struct MutationOptions {
     pub expected_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fencing_token: Option<u64>,
+    /// The server administrator asks for this change, so a site may stand on a name of the
+    /// server, or above or below a name of another account.
+    #[serde(default)]
+    pub by_administrator: bool,
+}
+
+impl MutationOptions {
+    pub fn by_administrator() -> Self {
+        Self {
+            by_administrator: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,19 +123,22 @@ pub mod lock;
 pub mod mail_marketing;
 pub mod mail_outbound;
 pub mod monitoring_alerts;
+pub mod notification_templates;
 pub mod paths;
 pub mod server_settings;
+mod state_copy;
+pub mod state_keys;
 pub mod store;
 pub mod types;
 pub mod update_policy;
 pub mod validate;
 
 pub use atomic::{
-    atomic_remove, atomic_remove_checked, atomic_write_bytes, atomic_write_json,
+    CLOCK_SLACK, atomic_remove, atomic_remove_checked, atomic_write_bytes, atomic_write_json,
     atomic_write_json_checked, claim_state_ownership, confined_state_path, ensure_state_dir,
     epoch_iso_utc, format_iso_utc, fsync_dir, list_json_files, list_subdirs, lookup_passwd_owner,
     now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
-    read_text_if_exists, sha256_hex,
+    read_text_if_exists, saved_time, sha256_hex,
 };
 pub use generation::{
     compute_generation_desired_state, detect_config_drift, kept_generations, list_generation_ids,
@@ -135,5 +151,6 @@ pub use lock::{
     FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,
 };
 pub use server_settings::ServerSettingsStore;
+pub use state_copy::{StateFile, read_copy};
 pub use store::StateStore;
 pub use types::*;

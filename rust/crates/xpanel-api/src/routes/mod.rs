@@ -359,21 +359,30 @@ pub fn label_audit_entries(view: &mut Value, locale: Locale) {
     }
 }
 
-/// Puts each `keys` text of `view`, at any depth, into the reader's language where the catalog
+/// Puts each `keys` text of `view`, or list of texts, at any depth, into the reader's language where the catalog
 /// has it; text it does not know, such as a name a user typed, stays as written.
 pub fn translate_texts(view: &mut Value, keys: &[&str], locale: Locale) {
     if locale == Locale::En {
         return;
     }
     let t = xpanel_core::translator(locale);
+    fn put(text: &mut String, t: &xpanel_core::Translator<'_>) {
+        if let Some(translated) = t.translation(text) {
+            *text = translated;
+        }
+    }
     fn walk(v: &mut Value, keys: &[&str], t: &xpanel_core::Translator<'_>) {
         match v {
             Value::Object(map) => {
                 for (key, value) in map.iter_mut() {
                     match value {
-                        Value::String(text) if keys.contains(&key.as_str()) => {
-                            if let Some(translated) = t.translation(text) {
-                                *text = translated;
+                        Value::String(text) if keys.contains(&key.as_str()) => put(text, t),
+                        Value::Array(items) if keys.contains(&key.as_str()) => {
+                            for item in items {
+                                match item {
+                                    Value::String(text) => put(text, t),
+                                    _ => walk(item, keys, t),
+                                }
                             }
                         }
                         _ => walk(value, keys, t),
@@ -417,7 +426,7 @@ pub async fn started_job(
 }
 
 /// How often a request that waits on an agent's job reads its row.
-const JOB_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const JOB_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Waits for the job an agent reply started (`{"job": {"id": …}}`) to end and answers its result,
 /// or the error its request would have answered. A job still running after `limit`, or one that
@@ -444,7 +453,9 @@ pub async fn job_outcome(
             .db_op(Some(caller), "jobs.get", json!({ "id": id }))
             .await?;
         let job = read["job"].take();
-        match job["status"].as_str() {
+        // The panel ends an import's job: its row says how the host's part ended.
+        let ended = job.pointer("/detail/ended").unwrap_or(&job["status"]);
+        match ended.as_str() {
             Some("succeeded") => return Ok(job["result"].clone()),
             Some("cancelled") if job["failure"].is_null() => {
                 return Err(ApiError::new(
@@ -564,10 +575,11 @@ pub fn reject_unknown_keys(
     what: &str,
 ) -> Result<(), ApiError> {
     if map.keys().any(|k| !allowed.contains(&k.as_str())) {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            format!("{what} accepts only {}", allowed.join(", ")),
-        ));
+        let message = match allowed {
+            [] => format!("{what} takes no fields"),
+            _ => format!("{what} accepts only {}", allowed.join(", ")),
+        };
+        return Err(ApiError::unchanged(ErrorCode::Validation, message));
     }
     Ok(())
 }
@@ -595,17 +607,23 @@ pub fn ensure_no_query(raw_query: Option<&str>, message: &str) -> Result<(), Api
     Ok(())
 }
 
-/// The part of a job's log a request asks for, as the agent's query string.
-pub fn job_log_query(raw_query: Option<&str>) -> Result<String, ApiError> {
-    let query = ensure_allowed_single_query(
+/// The part of a job's log a request asks for and the reader's language, as the agent's query
+/// string.
+pub fn job_log_query(raw_query: Option<&str>, headers: &HeaderMap) -> Result<String, ApiError> {
+    let mut asked = ensure_allowed_single_query(
         raw_query,
         &["offset", "limit"],
         "the job log takes offset and limit",
-    )?
-    .iter()
-    .map(|(k, v)| format!("{k}={}", crate::session::urlencoding_encode(v)))
-    .collect::<Vec<_>>()
-    .join("&");
+    )?;
+    let locale = reader_locale(headers);
+    if locale != Locale::En {
+        asked.insert("locale".to_owned(), locale.as_str().to_owned());
+    }
+    let query = asked
+        .iter()
+        .map(|(k, v)| format!("{k}={}", crate::session::urlencoding_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
     Ok(if query.is_empty() {
         query
     } else {

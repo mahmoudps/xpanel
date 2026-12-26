@@ -67,10 +67,14 @@ pub(crate) async fn relabel(executor: &LinuxHostExecutor, user: &str, path: &str
     }
     executor
         .run_action(&HostAction::Exec {
-            argv: [RESTORECON, "-RF", "--", path].map(str::to_owned).to_vec(),
+            argv: relabel_argv(path),
             run_as_user: Some(user.to_owned()),
         })
         .await
+}
+
+pub(crate) fn relabel_argv(path: &str) -> Vec<String> {
+    [RESTORECON, "-RF", "--", path].map(str::to_owned).to_vec()
 }
 
 fn in_range(port: &str, from: &str, to: &str) -> bool {

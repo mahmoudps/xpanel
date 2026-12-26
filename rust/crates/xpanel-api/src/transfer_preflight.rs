@@ -49,7 +49,7 @@ fn problem(code: &str, message: String, fix: &str) -> Value {
     json!({ "code": code, "message": message, "fix": fix })
 }
 
-fn gib(bytes: u64) -> String {
+pub(crate) fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
 }
 

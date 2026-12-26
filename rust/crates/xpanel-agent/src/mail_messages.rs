@@ -248,12 +248,21 @@ fn parse_status(row: &Map<String, Value>) -> Option<Status> {
     })
 }
 
-/// The messages Dovecot serves to `address`, in all its folders.
+/// The messages Dovecot serves to `address`, in all its folders. An index that was copied with a
+/// mailbox in use can be older or newer than its messages, and a status is answered from the index
+/// alone, so Dovecot reads the folders first.
 pub(crate) async fn count(executor: &LinuxHostExecutor, address: &str) -> Result<u64> {
     let mailbox = Dovecot {
         executor,
         user: address.to_owned(),
     };
+    let read = mailbox.argv(false, &["force-resync"], &["*"]);
+    if !mailbox.succeeded(&read, None).await? {
+        return Err(unchanged(
+            ErrorCode::ServiceUnavailable,
+            "the mail server did not answer the mailbox request",
+        ));
+    }
     Ok(mailbox
         .statuses()
         .await?

@@ -142,7 +142,7 @@ impl Data {
         let scopes = operations().map(|op| &op.scope).collect::<BTreeSet<_>>();
         let allow = operations()
             .filter(|op| automatic(op))
-            .map(|op| json!({"id":op.id,"summary":op.summary,"scope":op.scope}))
+            .map(|op| json!({"id":op.id,"summary":AUTOMATIC_SUMMARY,"scope":op.scope}))
             .collect::<Vec<_>>();
         json!({"settings":settings, "providers":providers, "keyConfigured":self.settings.key_sealed.is_some(),
             "spend":self.spend.clone().on(&day()), "history":history, "reviews":self.reviews, "revision":self.revision(), "scopes":scopes,"allowList":allow})
@@ -375,6 +375,9 @@ fn operations() -> impl Iterator<Item = &'static Operation> {
                 )
         })
 }
+
+/// What the one operation [`automatic`] admits does, for the page where it is allowed.
+const AUTOMATIC_SUMMARY: &str = xpanel_core::msgid("Rebuild the panel search index");
 
 fn automatic(op: &Operation) -> bool {
     op.path == "/api/server/search-index/rebuild"
@@ -1380,6 +1383,10 @@ mod tests {
         assert_eq!(view["keyConfigured"], true);
         assert!(!view.to_string().contains("fixture"));
         assert!(!view["scopes"].as_array().unwrap().is_empty());
+        assert_eq!(view["allowList"].as_array().unwrap().len(), 1);
+        let ar = xpanel_core::translator(xpanel_core::Locale::Ar);
+        let summary = view["allowList"][0]["summary"].as_str().unwrap();
+        assert!(ar.translation(summary).is_some());
         assert_eq!(view["allowList"].as_array().unwrap().len(), 1);
     }
     #[test]

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use xpanel_core::{ErrorCode, XpanelError};
+use xpanel_core::{ErrorCode, XpanelError, no_room};
 
 const PREFIX_CODES: &[(&str, ErrorCode)] = &[
     ("FORBIDDEN:", ErrorCode::Forbidden),
@@ -107,6 +107,12 @@ pub fn to_xpanel_error(err: rusqlite::Error) -> XpanelError {
                     "concurrent change, retry (sqlite_busy)",
                     detail,
                 );
+            }
+
+            if ffi_err.code == rusqlite::ErrorCode::DiskFull
+                && let Some(full) = no_room(&std::io::ErrorKind::StorageFull.into())
+            {
+                return full;
             }
 
             let mut detail = BTreeMap::new();

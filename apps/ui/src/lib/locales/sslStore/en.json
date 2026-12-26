@@ -25,5 +25,30 @@
   "copiedClipboard": "Copied to clipboard",
   "copyPem": "Copy PEM",
   "sslFileDeletedStoreCannot": "This SSL file is deleted from the store.",
-  "deleted": "Deleted"
+  "deleted": "Deleted",
+  "deletePrivateKey": "Delete private key",
+  "deleteCsr": "Delete CSR",
+  "deleteCertificate": "Delete certificate",
+  "run": {
+    "validUntil": "Certificate issued, valid until {time}.",
+    "leftOut": "Issued without {names}, which does not point to this server: its visitors get a browser warning. Point it to {expected}, then request the certificate again.",
+    "issuedFor": "Issued for {names}.",
+    "suspended": "The account or the domain is suspended. Reactivate it to get a certificate.",
+    "excluded": "Excluded in the AutoSSL settings. Remove it from the excluded list to get a certificate.",
+    "uploadKept": "Its uploaded certificate stays, as the AutoSSL settings say. Upload a new one before it expires.",
+    "dnsNotPointingHere": "The domain points to {found}. Point it to {expected}; the next run requests the certificate.",
+    "dnsNoAddress": "The domain has no address in DNS. Point it to {expected}; the next run requests the certificate.",
+    "dnsNoAnswer": "The name servers of the domain do not answer. Correct its DNS; the next run tries again.",
+    "requestRefused": "The certificate authority refused the domain and said: {said}. Correct what it names; the next run tries again.",
+    "requestTimeout": "The certificate authority did not finish the request in 5 minutes. The next run tries again.",
+    "rateLimited": "The certificate authority takes no more requests from this server for now. The next run goes on with the rest; you have nothing to do.",
+    "resolverSilent": "The DNS resolver of this server does not answer. Correct it on the Networking page; the next run tries again.",
+    "failed": "This server could not install the certificate: {said}. The next run tries again.",
+    "done": "AutoSSL finished: {counts}",
+    "counts": "{issued} issued, {refused} refused, {notReached} not reached",
+    "refusedNames": "Refused: {names}. The renewal log has the reason and the next step for each.",
+    "notServed": "The web server did not take the new certificates: {said}. Correct what it names, then run AutoSSL again.",
+    "lastRun": "Last run",
+    "nextRun": "Next run: {time}"
+  }
 }

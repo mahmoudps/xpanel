@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { relocateProblem, type FileEntry } from '../surfaces/xpanel/files/FileManagerPage.tsx'
-import { checkFolder, folderAccepted, folderSuggestions, scopedPath, scopedValue, withoutHome } from '../surfaces/xpanel/files/FolderPathField.tsx'
+import { checkFolder, folderAccepted, folderSuggestions, ftpFolderHint, scopedPath, scopedValue, withoutHome } from '../surfaces/xpanel/files/FolderPathField.tsx'
 
 const entry = (path: string, kind: FileEntry['kind'] = 'directory'): FileEntry =>
   ({ name: path.split('/').at(-1)!, path, kind, sizeBytes: 0, mode: 0o750, mtime: '2026-01-01T00:00:00Z' })
@@ -75,5 +75,13 @@ describe('account folder path', () => {
     expect(relocateProblem('en', 'move', [entry('public_html')], await check('public_html/assets'))).toBe('A folder cannot move into itself')
     expect(relocateProblem('en', 'move', [entry('public_html')], await check('public_html2'))).toBeNull()
     expect(relocateProblem('ar', 'move', [entry('public')], root)).toBeNull()
+  })
+})
+
+describe('ftpFolderHint', () => {
+  it('says what the server does with links, and nothing about them when it is not known', () => {
+    expect(ftpFolderHint('en', false)).toContain('do not open over FTP')
+    expect(ftpFolderHint('en', true)).toContain('FTP follows links')
+    expect(ftpFolderHint('en', null)).toBe('Relative to account home.')
   })
 })

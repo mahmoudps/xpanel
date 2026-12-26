@@ -61,7 +61,8 @@
       "seconds": "{count}s"
     },
     "largestUpload": "Largest upload to a site",
-    "changeOnWebServer": "Change in Web server"
+    "changeOnWebServer": "Change in Web server",
+    "failedItems": "Failed: {count} ({names})"
   },
   "shell": {
     "technologyBy": "Technology by",
@@ -187,7 +188,13 @@
     "actionFailed": "Could not complete “{action}”",
     "actionFailedTitle": "Could not complete this action",
     "renderFailedTitle": "Could not show this section",
-    "renderFailedBody": "It stopped with an unexpected error. The rest of the panel keeps working."
+    "renderFailedBody": "It stopped with an unexpected error. The rest of the panel keeps working.",
+    "noAnswer": "The server did not answer. Check your connection, then try again.",
+    "requestRefused": "The request could not be completed (HTTP {status}).",
+    "partNotApplied": "Saved, but a part of the account does not work",
+    "diskLimitNotInForce": "Saved, but the disk limit is not in force",
+    "diskQuotaOff": "Disk quotas are off on this server, so nothing stops these accounts at their limit: {names}. An administrator turns quotas on in xWHM under Server > Set up this server",
+    "diskQuotaNotSet": "The server refused the disk limit of {names}: {reason}"
   },
   "table": {
     "jumpToPage": "Go to page",
@@ -685,6 +692,7 @@
       "restore_files": "File restore",
       "restore_mail": "Mail restore",
       "restore_databases": "Database restore",
+      "backup_panel": "Panel snapshot",
       "restore_panel": "Panel settings restore",
       "transfer_run": "Server transfer",
       "backup_website": "Website backup",
@@ -702,7 +710,8 @@
       "application_update": "Application update",
       "application_rollback": "Application rollback",
       "application_remove": "Application removal",
-      "account_delete": "Permanent account deletion"
+      "account_delete": "Permanent account deletion",
+      "backup_fetch": "Archive fetch from a destination"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -732,6 +741,7 @@
       "certificates": "Installing the archive certificates",
       "dkim": "Mail signing keys",
       "mail": "Reading and counting the mail",
+      "finishing": "Finishing and checking the sites",
       "cleanup": "Moving the cleared items to the trash",
       "names": "Checking the names point here",
       "order": "Ordering and validating with the certificate authority",
@@ -744,7 +754,9 @@
       "commit": "Committing the change",
       "recover": "Restoring the previous files",
       "removal": "Deleting files",
-      "retire": "Removing databases and system users"
+      "retire": "Removing databases and system users",
+      "fetch": "Fetching from the destination",
+      "checksum": "Proving the archive"
     },
     "step": {
       "pending": "not started",
@@ -777,7 +789,9 @@
     "stopFailed": "The job could not be stopped",
     "log": "Log",
     "logEmpty": "The job has written no log yet.",
-    "logFailed": "The log could not be read."
+    "logFailed": "The log could not be read.",
+    "stoppedEarly": "The job was stopped before it finished.",
+    "noReason": "The job failed and gave no reason."
   },
   "alerting": {
     "evaluate": "Evaluate now",
@@ -851,7 +865,7 @@
       "swap": "Swap use",
       "disk-space": "Disk space per filesystem",
       "disk-inodes": "Inodes per filesystem",
-      "services": "Failed services",
+      "services": "Services not working",
       "drift": "Configuration drift",
       "certificates": "Certificates expiring",
       "reboot": "Reboot required",
@@ -862,10 +876,11 @@
       "two-factor-disabled": "Two-factor sign-in turned off",
       "ssh-ban": "SSH address banned",
       "malware-found": "Malware found",
-      "backup-failed": "Backup failed",
+      "backup-failed": "Backup failed or missing",
       "config-apply-failed": "Configuration change failed",
       "upgrade-failed": "Panel upgrade failed",
       "job-failed": "Background job failed",
+      "mail-queue": "Mail queue growing",
       "update-available": "Panel update available",
       "account-disk": "Account disk space",
       "account-bandwidth": "Account bandwidth limit reached",
@@ -889,10 +904,11 @@
       "two-factor-disabled": "Someone turned off two-factor sign-in for a user.",
       "ssh-ban": "The firewall banned an address after failed SSH sign-ins.",
       "malware-found": "A virus scan found infected files.",
-      "backup-failed": "A backup run ended with an error.",
+      "backup-failed": "A backup run failed or was cut, an account has had no good backup for longer than the schedule allows, or a backup is dated later than the server's clock.",
       "config-apply-failed": "A saved change could not be applied to the server.",
       "upgrade-failed": "A panel upgrade did not finish.",
       "job-failed": "A long-running job ended with an error.",
+      "mail-queue": "More messages than the limit wait to go out. Open Mail queue to see who sends them.",
       "update-available": "A newer panel release can be installed.",
       "account-disk": "An account uses more of its disk quota than the limit.",
       "account-bandwidth": "An account reached its monthly bandwidth and its sites show the limit page.",

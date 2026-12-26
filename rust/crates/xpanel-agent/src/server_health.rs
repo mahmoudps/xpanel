@@ -3,12 +3,18 @@
 //! Every host read is independent; a read that fails is `unavailable`, never `ok`. The check ids,
 //! reasons and evidence are the ones the panel's Server Health and Alerts pages read.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
+use std::sync::OnceLock;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use xpanel_core::domain_names::overlaps;
 
+use crate::executor::LinuxHostExecutor;
 use crate::host_info::HostServiceStatus;
-use crate::ports::CertificateRecord;
+use crate::ports::{CertificateRecord, StateSnapshot};
 use crate::reconciler::DriftReport;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,7 +52,7 @@ pub const BANDWIDTH_USED_PERCENT: Levels = Levels {
     warning: 80.0,
     problem: 100.0,
 };
-pub const CHECK_IDS: [&str; 10] = [
+pub const CHECK_IDS: [&str; 11] = [
     "load",
     "memory",
     "swap",
@@ -57,6 +63,7 @@ pub const CHECK_IDS: [&str; 10] = [
     "certificates",
     "reboot",
     "bandwidth",
+    "separation",
 ];
 const MAX_ITEMS: usize = 25;
 /// Pseudo and read-only image filesystems are full by design; they are counted, not graded.
@@ -86,7 +93,7 @@ impl HealthState {
 
 /// Every reason a check or an item gives. The Server Health page has words for each one in both
 /// languages (`monitoringLabels.healthReasons`).
-pub const REASONS: [&str; 54] = [
+pub const REASONS: [&str; 67] = [
     "load_ok",
     "load_high",
     "load_overloaded",
@@ -117,9 +124,15 @@ pub const REASONS: [&str; 54] = [
     "services_partial",
     "services_unread",
     "service_failed",
+    "service_stopped",
+    "service_unanswered",
     "service_unchecked",
+    "service_port_held",
+    "pool_socket_missing",
+    "databases_waiting",
     "drift_none",
     "drift_found",
+    "change_not_applied",
     "drift_unread",
     "no_generation",
     "manifest_missing",
@@ -133,6 +146,7 @@ pub const REASONS: [&str; 54] = [
     "certificates_unread",
     "cert_expiring",
     "cert_expired",
+    "cert_lost",
     "cert_unread",
     "reboot_required",
     "reboot_not_required",
@@ -141,6 +155,12 @@ pub const REASONS: [&str; 54] = [
     "bandwidth_warning",
     "bandwidth_problem",
     "bandwidth_unread",
+    "separation_ok",
+    "separation_warning",
+    "separation_unread",
+    "name_of_account",
+    "name_of_server",
+    "service_open",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -552,7 +572,171 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
     [disk, inode]
 }
 
-pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
+/// How long a service is down before it counts as stopped: a change, a package update or a restart
+/// takes one down for less.
+pub(crate) const STOPPED_AFTER_SECS: u64 = 120;
+
+/// The units in this `systemctl show` answer that the server starts at boot and that have been down
+/// for [`STOPPED_AFTER_SECS`], each with the units that start it on demand. One systemd starts again
+/// and again without success is down; one that starts, stops or was disabled is not. One that has
+/// not run since the server started, as one just installed, counts from `watched_since`.
+fn down_units(shown: &str, now_secs: u64, watched_since: u64) -> Vec<Vec<&str>> {
+    shown
+        .trim()
+        .split("\n\n")
+        .filter_map(|block| {
+            let value = |key: &str| {
+                block
+                    .lines()
+                    .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                    .unwrap_or("")
+            };
+            let at_boot = match value("UnitFileState") {
+                // The second is an instance the server makes and starts at each boot.
+                "enabled" | "enabled-runtime" => true,
+                "generated" => !value("WantedBy").is_empty(),
+                _ => false,
+            };
+            let down_since = match value("ActiveState") {
+                "inactive" => "InactiveEnterTimestampMonotonic",
+                "activating" if value("NRestarts") != "0" => "ActiveExitTimestampMonotonic",
+                _ => return None,
+            };
+            let since = match value(down_since).parse::<u64>().ok()? / 1_000_000 {
+                0 => watched_since,
+                since => since,
+            };
+            (value("LoadState") == "loaded"
+                && at_boot
+                && now_secs.saturating_sub(since) >= STOPPED_AFTER_SECS)
+                .then(|| value("TriggeredBy").split_whitespace().collect())
+        })
+        .collect()
+}
+
+/// The seconds of the clock systemd stamps its units with.
+pub(crate) fn monotonic_secs() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid timespec the call writes to.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    u64::try_from(now.tv_sec).unwrap_or(0)
+}
+
+/// The ids of the services that should run and do not: a unit started at boot that is down, unless
+/// a socket or timer that starts it on demand is active.
+async fn stopped_services(
+    executor: &LinuxHostExecutor,
+    rows: &[HostServiceStatus],
+) -> BTreeSet<String> {
+    static WATCHED_SINCE: OnceLock<u64> = OnceLock::new();
+    let watched_since = *WATCHED_SINCE.get_or_init(monotonic_secs);
+    let mut stopped = BTreeSet::new();
+    for row in rows.iter().filter(|r| r.state == "inactive") {
+        let Some(unit) = &row.unit else { continue };
+        let show = [
+            "/usr/bin/systemctl",
+            "show",
+            "--property=LoadState,ActiveState,UnitFileState,WantedBy,TriggeredBy,NRestarts,\
+             InactiveEnterTimestampMonotonic,ActiveExitTimestampMonotonic",
+            "--",
+            unit,
+        ]
+        .map(str::to_owned);
+        let Ok(shown) = executor.run_command(&show).await else {
+            continue;
+        };
+        for triggers in down_units(&shown.stdout, monotonic_secs(), watched_since) {
+            let mut on_demand = false;
+            if !triggers.is_empty() {
+                let argv: Vec<String> = ["/usr/bin/systemctl", "is-active", "--quiet", "--"]
+                    .iter()
+                    .chain(&triggers)
+                    .map(|a| (*a).to_owned())
+                    .collect();
+                on_demand = executor.run_command(&argv).await.is_ok_and(|r| r.ok);
+            }
+            if !on_demand {
+                stopped.insert(row.id.clone());
+                break;
+            }
+        }
+    }
+    stopped
+}
+
+/// The program that listens on `port`, from the output of `ss -H -l -t -n -p`: its name and process.
+fn port_holder(shown: &str, port: u16) -> Option<(String, u32)> {
+    shown.lines().find_map(|line| {
+        let local = line.split_whitespace().nth(3)?;
+        if local.rsplit_once(':')?.1.parse() != Ok(port) {
+            return None;
+        }
+        let (name, rest) = line.split_once("users:((\"")?.1.split_once("\",pid=")?;
+        let pid = rest.split(',').next()?.parse().ok()?;
+        Some((name.to_owned(), pid))
+    })
+}
+
+/// The services of `rows` that do not run while another program listens on their port, with who
+/// that is.
+async fn held_ports(
+    executor: &LinuxHostExecutor,
+    rows: &[HostServiceStatus],
+    stopped: &BTreeSet<String>,
+) -> BTreeMap<String, Value> {
+    let down: Vec<_> = crate::host_watch::WATCHED_SERVICES
+        .iter()
+        .filter(|(id, ..)| {
+            rows.iter()
+                .any(|r| r.id == *id && (r.state == "failed" || stopped.contains(&r.id)))
+        })
+        .collect();
+    if down.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut argv = crate::panel_binding::ss_argv();
+    argv.push("-p".to_owned());
+    let Ok(shown) = executor.run_command(&argv).await else {
+        return BTreeMap::new();
+    };
+    down.into_iter()
+        .filter_map(|(id, _, port)| {
+            let (name, pid) = port_holder(&shown.stdout, *port)?;
+            let owner = std::fs::metadata(format!("/proc/{pid}"))
+                .ok()
+                .and_then(|m| nix::unistd::User::from_uid(m.uid().into()).ok().flatten())
+                .map_or_else(|| "-".to_owned(), |u| u.name);
+            Some((
+                (*id).to_owned(),
+                json!({ "port": port, "program": name, "user": owner, "process": pid }),
+            ))
+        })
+        .collect()
+}
+
+/// What is known of the services beside the state of their units.
+#[derive(Default)]
+pub struct ServiceFindings<'a> {
+    /// The ids of those that should run and do not.
+    pub stopped: BTreeSet<String>,
+    /// The ids of those that give no answer.
+    pub unanswered: Vec<&'a str>,
+    /// What listens on the port of one that does not run, by its id.
+    pub held: BTreeMap<String, Value>,
+    /// The PHP pools whose socket is gone, as (account, version).
+    pub socketless: Vec<(String, String)>,
+    /// Why MariaDB did not take the saved databases, while they wait for it.
+    pub untaken: Option<&'a str>,
+}
+
+/// Grades the services: one that failed and each of the findings is a problem.
+pub fn services_check(
+    rows: Option<&[HostServiceStatus]>,
+    found: &ServiceFindings<'_>,
+) -> HealthCheck {
     let Some(rows) = rows else {
         return check(
             "services",
@@ -587,9 +771,20 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
             &evidence,
         );
     }
-    let items: Vec<HealthItem> = rows
+    let mut items: Vec<HealthItem> = rows
         .iter()
         .filter_map(|r| match r.state.as_str() {
+            "failed" | "inactive" if found.held.contains_key(&r.id) => Some(item(
+                &r.label,
+                HealthState::Problem,
+                "service_port_held",
+                found.held[&r.id].clone(),
+                &format!(
+                    "unit={} does not run and its port is in use",
+                    r.unit.as_deref().unwrap_or("-")
+                ),
+                None,
+            )),
             "failed" => Some(item(
                 &r.label,
                 HealthState::Problem,
@@ -599,6 +794,25 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
                     "unit={} ActiveState=failed",
                     r.unit.as_deref().unwrap_or("-")
                 ),
+                None,
+            )),
+            "inactive" if found.stopped.contains(&r.id) => Some(item(
+                &r.label,
+                HealthState::Problem,
+                "service_stopped",
+                json!({ "unit": r.unit }),
+                &format!(
+                    "unit={} starts at boot and does not run",
+                    r.unit.as_deref().unwrap_or("-")
+                ),
+                None,
+            )),
+            "active" if found.unanswered.contains(&r.id.as_str()) => Some(item(
+                &r.label,
+                HealthState::Problem,
+                "service_unanswered",
+                json!({ "unit": r.unit }),
+                "it runs and does not answer the watchdog",
                 None,
             )),
             "unchecked" => Some(item(
@@ -612,6 +826,27 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
             _ => None,
         })
         .collect();
+    items.extend(found.socketless.iter().map(|(user, version)| {
+        item(
+            &format!("PHP {version} ({user})"),
+            HealthState::Problem,
+            "pool_socket_missing",
+            json!({}),
+            "the web server finds no socket of this pool",
+            None,
+        )
+    }));
+    let failed = items.iter().any(|i| i.state == HealthState::Problem);
+    items.extend(found.untaken.map(|why| {
+        item(
+            "MariaDB",
+            HealthState::Problem,
+            "databases_waiting",
+            json!({}),
+            why,
+            None,
+        )
+    }));
     if items.is_empty() {
         return listed(check(
             "services",
@@ -623,7 +858,8 @@ pub fn services_check(rows: Option<&[HostServiceStatus]>) -> HealthCheck {
     }
     aggregate("services", items, facts, &evidence, |state| {
         match state {
-            HealthState::Problem => "services_failed",
+            HealthState::Problem if failed => "services_failed",
+            HealthState::Problem => "databases_waiting",
             _ => "services_partial",
         }
         .to_owned()
@@ -663,6 +899,17 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
         r.items.len()
     );
     let facts = json!({ "generation": generation, "files": r.items.len() });
+    if r.items.is_empty()
+        && let Some(why) = &r.not_applied
+    {
+        return listed(check(
+            "drift",
+            HealthState::Problem,
+            "change_not_applied",
+            facts,
+            why,
+        ));
+    }
     if r.items.is_empty() {
         return listed(check(
             "drift",
@@ -696,7 +943,11 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
     })
 }
 
-pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> HealthCheck {
+pub fn certificates_check(
+    certs: &[CertificateRecord],
+    now: OffsetDateTime,
+    on_disk: &dyn Fn(&str) -> bool,
+) -> HealthCheck {
     let window = (CERTIFICATE_EXPIRY_DAYS * 86_400) as f64;
     let items: Vec<HealthItem> = certs
         .iter()
@@ -721,6 +972,16 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
                 "notAfter": c.not_after, "source": source,
                 "autoRenew": c.auto_renew.unwrap_or(false), "names": c.names.join(", "),
             });
+            if !on_disk(&c.id) {
+                return Some(item(
+                    name,
+                    HealthState::Problem,
+                    "cert_lost",
+                    facts,
+                    &evidence,
+                    None,
+                ));
+            }
             let Ok(not_after) =
                 OffsetDateTime::parse(&c.not_after, &time::format_description::well_known::Rfc3339)
             else {
@@ -758,16 +1019,15 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
             }
         })
         .collect();
-    let n = |s| items.iter().filter(|i| i.state == s).count();
+    let n = |reason| items.iter().filter(|i| i.reason == reason).count();
+    let (expiring, expired, lost) = (n("cert_expiring"), n("cert_expired"), n("cert_lost"));
     let facts = json!({
-        "saved": certs.len(), "expiring": n(HealthState::Warning),
-        "expired": n(HealthState::Problem), "days": CERTIFICATE_EXPIRY_DAYS,
+        "saved": certs.len(), "expiring": expiring, "expired": expired, "lost": lost,
+        "days": CERTIFICATE_EXPIRY_DAYS,
     });
     let evidence = format!(
-        "{} saved certificates; {} expire within {CERTIFICATE_EXPIRY_DAYS} days; {} expired",
+        "{} saved certificates; {expiring} expire within {CERTIFICATE_EXPIRY_DAYS} days; {expired} expired; {lost} without files",
         certs.len(),
-        n(HealthState::Warning),
-        n(HealthState::Problem)
     );
     if certs.is_empty() {
         return listed(check(
@@ -895,6 +1155,94 @@ pub fn bandwidth_check(report: Option<&Value>) -> HealthCheck {
     aggregate("bandwidth", items, facts, &evidence, by_state("bandwidth"))
 }
 
+/// What one account shares with another: the sites that stand on, below or above a name of another
+/// account or of the server, and the server-wide Redis where it answers every account. Each keeps
+/// working; the page names it, so that the administrator can decide.
+pub fn separation_check(
+    snapshot: Option<&StateSnapshot>,
+    server: &[String],
+    shared_redis: Option<&str>,
+) -> HealthCheck {
+    let Some(state) = snapshot else {
+        return check(
+            "separation",
+            HealthState::Unavailable,
+            "separation_unread",
+            json!({}),
+            "the saved accounts could not be read",
+        );
+    };
+    let username = |id: &str| {
+        state
+            .accounts
+            .iter()
+            .find(|a| a.account.id == id)
+            .map_or("-", |a| a.account.username.as_str())
+    };
+    let sites: Vec<(&str, &str, bool)> = state
+        .domains
+        .iter()
+        .map(|d| (d.name.as_str(), d.account_id.as_str(), d.wildcard))
+        .collect();
+    let mut items: Vec<HealthItem> = overlaps(&sites, server)
+        .iter()
+        .map(|o| {
+            let account = username(&o.account_id);
+            let (reason, facts, evidence) = match &o.holder {
+                Some(holder) => {
+                    let holder = username(holder);
+                    (
+                        "name_of_account",
+                        json!({ "account": account, "held": o.held, "holder": holder }),
+                        format!("site of {account}; {} belongs to {holder}", o.held),
+                    )
+                }
+                None => (
+                    "name_of_server",
+                    json!({ "account": account, "held": o.held }),
+                    format!("site of {account}; {} is a name of this server", o.held),
+                ),
+            };
+            item(
+                &o.name,
+                HealthState::Warning,
+                reason,
+                facts,
+                &evidence,
+                None,
+            )
+        })
+        .collect();
+    let names = items.len();
+    if let Some(address) = shared_redis {
+        items.push(item(
+            "Redis",
+            HealthState::Warning,
+            "service_open",
+            json!({ "address": address }),
+            &format!("{address} answers without a password"),
+            None,
+        ));
+    }
+    let services = items.len() - names;
+    let facts = json!({ "names": names, "services": services });
+    let evidence = format!(
+        "{names} sites stand on a name of another holder, {services} services answer every account"
+    );
+    if items.is_empty() {
+        return listed(check(
+            "separation",
+            HealthState::Ok,
+            "separation_ok",
+            facts,
+            &evidence,
+        ));
+    }
+    aggregate("separation", items, facts, &evidence, |_| {
+        "separation_warning".to_owned()
+    })
+}
+
 /// `YYYY-MM-DDTHH:MM:SS.sssZ`, the form the panel's records use.
 pub fn iso_millis(at: OffsetDateTime) -> String {
     at.to_offset(time::UtcOffset::UTC)
@@ -963,14 +1311,33 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
     let services = crate::host_info::read_host_services(&st.executor)
         .await
         .ok();
-    let drift = st.reconciler.check_drift().await.ok();
-    let certificates = st.store.live().read_snapshot().map(|s| s.certificates).ok();
+    let rows = services.as_deref().unwrap_or_default();
+    let stopped = stopped_services(&st.executor, rows).await;
+    let held = held_ports(&st.executor, rows, &stopped).await;
+    let unanswered = crate::host_watch::unanswered_now(
+        st.store.root_dir(),
+        std::path::Path::new(crate::host_watch::HOST_WATCH_STATE),
+        crate::host_watch::now_ms(),
+    )
+    .await;
+    let waiting = st.reconciler.waiting.get();
+    let socketless = crate::host_watch::pools_without_socket(st, &waiting.pools).await;
+    let drift = st.reconciler.settled_drift().await.ok();
+    let snapshot = st.store.live().read_snapshot().ok();
+    let server_names = crate::compiler::server_names(
+        snapshot
+            .as_ref()
+            .and_then(|s| s.server.as_ref())
+            .map(|s| &s.settings.hostname),
+        Some(st.store.root_dir()),
+    );
+    let shared_redis = crate::db_redis::open_to_accounts(st).await;
     let bandwidth = st.bandwidth.report().await.ok();
     let reboot = crate::system_updates::reboot_required(&st.executor, st.os.family).await;
     let [memory, swap] = memory_checks(meminfo.as_deref());
     let [disk, inode] = disk_checks(space.as_deref(), inodes.as_deref());
-    let certs = match certificates {
-        Some(c) => certificates_check(&c, observed),
+    let certs = match &snapshot {
+        Some(s) => certificates_check(&s.certificates, observed, &crate::autossl::pair_on_disk),
         None => check(
             "certificates",
             HealthState::Unavailable,
@@ -987,11 +1354,25 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
             swap,
             disk,
             inode,
-            services_check(services.as_deref()),
+            services_check(
+                services.as_deref(),
+                &ServiceFindings {
+                    stopped,
+                    unanswered,
+                    held,
+                    socketless,
+                    untaken: waiting.databases.as_ref().map(|w| w.message.as_str()),
+                },
+            ),
             drift_check(drift.as_ref()),
             certs,
             reboot_check(reboot),
             bandwidth_check(bandwidth.as_ref()),
+            separation_check(
+                snapshot.as_ref().filter(|_| server_names.is_ok()),
+                server_names.as_deref().unwrap_or_default(),
+                shared_redis.as_deref(),
+            ),
         ],
     )
 }
@@ -1002,24 +1383,252 @@ mod tests {
     use time::macros::datetime;
 
     #[test]
-    fn a_certificate_past_its_end_is_reported_expired() {
+    fn a_service_that_should_run_and_does_not_is_a_problem() {
+        let row = |id: &str, state: &str| HostServiceStatus {
+            id: id.into(),
+            label: id.into(),
+            unit: Some(format!("{id}.service")),
+            state: state.into(),
+            fpm: None,
+        };
+        let rows = [
+            row("nginx", "active"),
+            row("mariadb", "inactive"),
+            row("redis", "inactive"),
+            row("postfix", "active"),
+            row("pdns", "inactive"),
+        ];
+        let findings = ServiceFindings {
+            stopped: BTreeSet::from(["mariadb".to_owned(), "pdns".to_owned()]),
+            unanswered: vec!["postfix"],
+            held: BTreeMap::from([("pdns".to_owned(), json!({ "port": 53 }))]),
+            socketless: vec![("alice".to_owned(), "8.3".to_owned())],
+            untaken: None,
+        };
+        let found = services_check(Some(&rows), &findings);
+        assert_eq!(
+            (found.state, found.reason.as_str()),
+            (HealthState::Problem, "services_failed")
+        );
+        let seen: Vec<_> = found
+            .items
+            .iter()
+            .flatten()
+            .map(|i| (i.name.as_str(), i.reason.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("PHP 8.3 (alice)", "pool_socket_missing"),
+                ("mariadb", "service_stopped"),
+                ("pdns", "service_port_held"),
+                ("postfix", "service_unanswered"),
+            ]
+        );
+        let findings = ServiceFindings {
+            socketless: Vec::new(),
+            ..findings
+        };
+        for fine in [&rows[..1], &rows[2..3]] {
+            let check = services_check(Some(fine), &findings);
+            assert_eq!(check.state, HealthState::Ok);
+        }
+    }
+
+    #[test]
+    fn the_program_on_a_port_is_named() {
+        let shown = "LISTEN 0 5 0.0.0.0:2525 0.0.0.0:* users:((\"other\",pid=7,fd=3))\n\
+                     LISTEN 0 5 0.0.0.0:25 0.0.0.0:* users:((\"python3\",pid=4242,fd=3))\n\
+                     LISTEN 0 5 [::]:53 [::]:*\n";
+        assert_eq!(port_holder(shown, 25), Some(("python3".to_owned(), 4242)));
+        assert_eq!(port_holder(shown, 53), None);
+        assert_eq!(port_holder(shown, 21), None);
+    }
+
+    #[test]
+    fn only_a_unit_started_at_boot_that_stays_down_is_stopped() {
+        let unit = |active: &str, file: &str, wanted: &str, trigger: &str, since: u64| {
+            format!(
+                "TriggeredBy={trigger}\nWantedBy={wanted}\nLoadState=loaded\nActiveState={active}\n\
+                 UnitFileState={file}\nNRestarts=0\nInactiveEnterTimestampMonotonic={}\n\n",
+                since * 1_000_000
+            )
+        };
+        let looping = |last_ran: u64| {
+            format!(
+                "WantedBy=multi-user.target\nLoadState=loaded\nActiveState=activating\n\
+                 UnitFileState=enabled\nNRestarts=981\nInactiveEnterTimestampMonotonic=9998000000\n\
+                 ActiveExitTimestampMonotonic={}\n\n",
+                last_ran * 1_000_000
+            )
+        };
+        let boot = "multi-user.target";
+        let down = |shown: &str| down_units(shown, 10_000, 9_000).len();
+        let just_installed = unit("inactive", "enabled", boot, "", 0);
+        assert!(down_units(&just_installed, 10_000, 9_950).is_empty());
+        assert_eq!(down(&unit("inactive", "enabled", boot, "", 9_000)), 1);
+        assert_eq!(down(&unit("inactive", "enabled", boot, "", 0)), 1);
+        assert_eq!(down(&unit("inactive", "generated", boot, "", 9_000)), 1);
+        assert_eq!(
+            down(&unit("inactive", "enabled-runtime", boot, "", 9_000)),
+            1
+        );
+        assert_eq!(down(&looping(9_000)), 1);
+        assert_eq!(down(&looping(9_950)), 0);
+        for fine in [
+            // An update or a change has just taken it down, or is about to start it.
+            unit("inactive", "enabled", boot, "", 9_950),
+            unit("activating", "enabled", boot, "", 9_000),
+            unit("deactivating", "enabled", boot, "", 9_000),
+            // Stopped and disabled by the administrator, or never set to start.
+            unit("inactive", "disabled", "", "", 9_000),
+            unit("inactive", "generated", "", "", 9_000),
+            unit("active", "enabled", boot, "", 9_000),
+        ] {
+            assert_eq!(down(&fine), 0, "{fine}");
+        }
+        let two = unit("active", "enabled", boot, "", 1)
+            + &unit("inactive", "enabled", boot, "docker.socket", 9_000);
+        assert_eq!(down_units(&two, 10_000, 9_000), [["docker.socket"]]);
+    }
+
+    #[test]
+    fn a_certificate_past_its_end_or_without_its_files_is_reported() {
         let cert = |end: &str| -> CertificateRecord {
             serde_json::from_value(json!({
                 "id": "c1", "names": ["blog.example.test"], "source": "upload", "notAfter": end,
             }))
             .unwrap()
         };
-        let check = certificates_check(
-            &[
-                cert("2025-12-01T00:00:00.000Z"),
-                cert("2027-06-01T00:00:00.000Z"),
-            ],
-            datetime!(2026-12-23 0:00 UTC),
+        let certs = [
+            cert("2025-12-01T00:00:00.000Z"),
+            cert("2027-06-01T00:00:00.000Z"),
+        ];
+        let now = datetime!(2026-12-23 0:00 UTC);
+        let reasons = |on_disk: bool| -> Vec<String> {
+            let check = certificates_check(&certs, now, &|_| on_disk);
+            assert_eq!(check.state, HealthState::Problem);
+            let items = check.items.unwrap();
+            items.into_iter().map(|i| i.reason).collect()
+        };
+        assert_eq!(reasons(true), ["cert_expired"]);
+        assert_eq!(reasons(false), ["cert_lost", "cert_lost"]);
+    }
+
+    #[test]
+    fn a_saved_change_the_server_refused_is_shown_until_it_is_applied() {
+        let shown = |not_applied: Option<&str>| {
+            let check = drift_check(Some(&DriftReport {
+                has_drift: false,
+                manifest_missing: false,
+                generation_id: Some(7),
+                managed_files: 3,
+                items: Vec::new(),
+                not_applied: not_applied.map(str::to_owned),
+            }));
+            (check.state, check.reason)
+        };
+        assert_eq!(shown(None), (HealthState::Ok, "drift_none".to_owned()));
+        assert_eq!(
+            shown(Some("a unit did not stop")),
+            (HealthState::Problem, "change_not_applied".to_owned())
         );
-        assert_eq!(check.state, HealthState::Problem);
-        let items = check.items.unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].reason, "cert_expired");
+    }
+
+    #[test]
+    fn databases_that_wait_are_shown_with_the_services() {
+        let rows = |state: &str| {
+            [HostServiceStatus {
+                id: "mariadb".to_owned(),
+                label: "MariaDB".to_owned(),
+                unit: Some("mariadb.service".to_owned()),
+                state: state.to_owned(),
+                fpm: None,
+            }]
+        };
+        let shown = |state: &str, untaken| {
+            let check = services_check(
+                Some(&rows(state)),
+                &ServiceFindings {
+                    untaken,
+                    ..Default::default()
+                },
+            );
+            let items = check.items.unwrap().len();
+            (check.state, check.reason, items)
+        };
+        let (ok, problem) = (HealthState::Ok, HealthState::Problem);
+        assert_eq!(shown("active", None), (ok, "services_ok".to_owned(), 0));
+        assert_eq!(
+            shown("active", Some("hangs")),
+            (problem, "databases_waiting".to_owned(), 1)
+        );
+        assert_eq!(
+            shown("failed", Some("down")),
+            (problem, "services_failed".to_owned(), 2)
+        );
+    }
+
+    #[test]
+    fn what_an_account_shares_with_another_is_listed_by_name() {
+        let (a, b) = ("a".repeat(8), "b".repeat(8));
+        let site = |account: &str, name: &str| json!({ "id": name, "accountId": account, "name": name, "kind": "primary", "siteType": "php", "docRoot": "/home/x/public_html" });
+        let account = |id: &str, name: &str| {
+            json!({
+                "id": id, "username": name, "uid": 2001, "gid": 2001, "home": format!("/home/{name}"),
+                "primaryDomain": format!("{name}.test"), "planId": "p", "ownerId": null,
+                "status": "active", "suspendReason": null, "contactEmail": "a@a.test",
+                "ipv4": "192.0.2.1", "shell": "none", "createdAt": "2026-12-01T00:00:00Z",
+            })
+        };
+        let state: StateSnapshot = serde_json::from_value(json!({
+            "accounts": [account(&a, "alice"), account(&b, "bob")],
+            "domains": [
+                site(&a, "alice.test"), site(&b, "shop.alice.test"), site(&b, "panel.test"),
+            ],
+        }))
+        .unwrap();
+        let check = separation_check(
+            Some(&state),
+            &["panel.test".to_owned()],
+            Some("127.0.0.1:6379"),
+        );
+        assert_eq!(
+            (check.state, check.reason.as_str()),
+            (HealthState::Warning, "separation_warning")
+        );
+        let items: Vec<_> = check
+            .items
+            .iter()
+            .flatten()
+            .map(|i| (i.name.as_str(), i.reason.as_str(), &i.facts))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (
+                    "Redis",
+                    "service_open",
+                    &json!({ "address": "127.0.0.1:6379" })
+                ),
+                (
+                    "panel.test",
+                    "name_of_server",
+                    &json!({ "account": "bob", "held": "panel.test" })
+                ),
+                (
+                    "shop.alice.test",
+                    "name_of_account",
+                    &json!({ "account": "bob", "held": "alice.test", "holder": "alice" })
+                ),
+            ]
+        );
+        assert_eq!(
+            separation_check(None, &[], None).reason,
+            "separation_unread"
+        );
+        let none = separation_check(Some(&StateSnapshot::default()), &[], None);
+        assert_eq!(none.reason, "separation_ok");
     }
 
     #[test]

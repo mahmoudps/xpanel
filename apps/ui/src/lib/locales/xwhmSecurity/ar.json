@@ -736,7 +736,6 @@
   },
   "services": {
     "serviceInventoryRevisionUnavailable": "مراجعة قائمة الخدمات غير متوفرة.",
-    "serviceActionSubmitted": "تم إرسال إجراء الخدمة",
     "couldNotEnableService": "تعذر تفعيل الخدمة",
     "serviceRestarted": "تمت إعادة تشغيل الخدمة",
     "serverRebootRequested": "تم طلب إعادة تشغيل الخادم",
@@ -762,7 +761,7 @@
     "searchCoreServices": "ابحث في الخدمات الأساسية...",
     "filterState": "تصفية حسب الحالة",
     "allStates": "جميع الحالات",
-    "systemdUnitsCount": "وحدات النظام ({count})",
+    "systemdUnits": "وحدات النظام",
     "observed": "آخر رصد:",
     "bootTime": "وقت الإقلاع:",
     "searchSystemdUnits": "ابحث في وحدات النظام...",
@@ -772,7 +771,9 @@
     "watchdog": "المراقبة",
     "start": "تشغيل",
     "serviceStarted": "تم تشغيل الخدمة",
-    "couldNotStartService": "تعذّر تشغيل الخدمة"
+    "couldNotStartService": "تعذّر تشغيل الخدمة",
+    "serviceStartsBoot": "تبدأ الخدمة مع الإقلاع",
+    "serviceNoLongerStartsBoot": "لم تعد الخدمة تبدأ مع الإقلاع"
   },
   "nginxProxy": {
     "failedLoadDomainProxyRules": "تعذر تحميل قواعد الوكيل للنطاق",

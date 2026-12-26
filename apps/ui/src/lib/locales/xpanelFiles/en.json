@@ -88,6 +88,8 @@
     "password": "Password",
     "minimum8Characters": "Minimum 8 characters.",
     "relativeAccountHome": "Relative to account home.",
+    "ftpFolderRefusesLinks": "Relative to account home. Links inside this folder do not open over FTP.",
+    "ftpFolderFollowsLinks": "Relative to account home. On this server FTP follows links: if this folder is a link, the login opens what it points to.",
     "accountUsernameUnavailable": "Account username is unavailable.",
     "download": "Download",
     "imageTools": "Image tools",
@@ -331,8 +333,17 @@
     "change": "Change",
     "selectArchiveCompare": "Select an archive to compare.",
     "restoreHomeFilesArchive": "Restore home files from archive?",
-    "filesArchiveReplaceCurrentHome": "The files in the archive replace your current home files. An archive of the current files is made first, and you can restore it to go back.",
-    "restoreHomeFilesConfirmlabel": "Restore home files"
+    "filesArchiveReplaceCurrentHome": "The files in the archive replace your current home files. Mail and databases are not restored. An archive of the current files is made first, and you can restore it to go back. Containers that run stop until the files are back.",
+    "restoreHomeFilesConfirmlabel": "Restore home files",
+    "restoreDidNotFinish": "A restore did not finish. What it was replacing is kept here.",
+    "putBack": "Put back",
+    "putBackWhatRestoreReplaced": "Put back what the restore replaced?",
+    "currentContentReplaced": "The listed folders and databases are replaced with their content from before the restore. What changed in them since then is lost.",
+    "deleteRecoveryCopy": "Delete this kept copy?",
+    "recoveryCopyDeleted": "It is the only copy of what the restore was replacing. The live site and databases do not change.",
+    "differsFromArchive": "Not the same as in the archive; check it",
+    "notAttempted": "Not tried yet",
+    "reason": "Reason"
   },
   "shared": {
     "copied": "Copied"

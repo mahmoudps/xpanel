@@ -25,10 +25,11 @@ use crate::types::{
     StoredServiceUser,
 };
 use crate::validate::{
-    ParsedIp, default_doc_root, effective_plan, format_ip, parse_cidr_str, validate_account_file,
-    validate_certificate_file, validate_dns_zone_file, validate_domain_file, validate_home,
-    validate_ip_pool, validate_mail_ip_config, validate_service_user_file,
-    validate_stored_reseller, validate_username,
+    ParsedIp, assert_domain_in_plan, assert_service_user_in_plan, default_doc_root, effective_plan,
+    format_ip, parse_cidr_str, validate_account_file, validate_certificate_file,
+    validate_dns_zone_file, validate_domain_file, validate_home, validate_ip_pool,
+    validate_mail_ip_config, validate_service_user_file, validate_stored_reseller,
+    validate_username,
 };
 
 /// One state file of a file set: its path under the state root, its JSON and its mode.
@@ -494,7 +495,43 @@ struct IpState {
     resellers: Vec<StoredReseller>,
     zones: Vec<DnsZoneState>,
     pool: Vec<ServerIpEntry>,
-    reserved_ports: BTreeSet<u16>,
+}
+
+/// A record with the addresses it names put through `moved`: those of an A or AAAA record and of
+/// a sender policy (SPF).
+pub fn record_moved(
+    record: &crate::types::DnsRecord,
+    moved: impl Fn(&str) -> String,
+) -> crate::types::DnsRecord {
+    let content = match record.r#type {
+        DnsRecordType::A | DnsRecordType::Aaaa => moved(&record.content),
+        DnsRecordType::Txt => sender_policy_moved(&record.content, moved),
+        _ => record.content.clone(),
+    };
+    crate::types::DnsRecord {
+        content,
+        ..record.clone()
+    }
+}
+
+/// A sender policy (SPF) with each address it names put through `moved`; any other text as it is.
+pub fn sender_policy_moved(content: &str, moved: impl Fn(&str) -> String) -> String {
+    if !content.trim_start_matches('"').starts_with("v=spf1 ") {
+        return content.to_owned();
+    }
+    content
+        .split(' ')
+        .map(|term| {
+            let bare = term.trim_end_matches('"');
+            for tag in ["ip4:", "ip6:"] {
+                if let Some((qualifier, ip)) = bare.split_once(tag) {
+                    return format!("{qualifier}{tag}{}{}", moved(ip), &term[bare.len()..]);
+                }
+            }
+            term.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl IpState {
@@ -557,7 +594,12 @@ impl IpState {
         {
             let mut records = Vec::with_capacity(zone.records.len());
             for record in &zone.records {
-                if !matches!(record.r#type, DnsRecordType::A | DnsRecordType::Aaaa) {
+                if record.r#type == DnsRecordType::Txt && scope.is_none() {
+                    // One account's move leaves the server's sending address where it is.
+                    records.push(record_moved(record, |ip| {
+                        swap(ip).unwrap_or_else(|| ip.to_owned())
+                    }));
+                } else if !matches!(record.r#type, DnsRecordType::A | DnsRecordType::Aaaa) {
                     records.push(record.clone());
                 } else if let Some(content) = swap(&record.content) {
                     records.push(crate::types::DnsRecord {
@@ -610,18 +652,9 @@ impl IpState {
             let account = owners
                 .get(&domain.account_id)
                 .ok_or_else(|| refused(ErrorCode::NotFound, "domain owner not found", None))?;
-            let plan = effective_plan(
-                self.plans
-                    .iter()
-                    .find(|p| p.id == account.plan_id)
-                    .ok_or_else(|| {
-                        refused(ErrorCode::NotFound, "referenced plan not found", None)
-                    })?,
-                account,
-            );
             domain.ipv4 = ipv4;
             domain.ipv6 = ipv6;
-            *domain = validate_domain_file(domain, account, &plan, &self.reserved_ports)?;
+            *domain = validate_domain_file(domain, account)?;
             files.insert(
                 crate::paths::account_domain(&account.username, &domain.name),
                 (to_json(&*domain)?, 0o600),
@@ -875,7 +908,7 @@ impl StateStore {
                 Some(rev) => Some(rev),
                 None => Some(self.authority()?.revision),
             },
-            fencing_token: opts.fencing_token,
+            ..opts.clone()
         })
     }
 
@@ -888,9 +921,6 @@ impl StateStore {
             resellers: self.list_stored_resellers()?,
             zones: self.list_zones(None)?,
             pool: self.get_ip_pool()?,
-            reserved_ports: Self::reserved_loopback_ports_from_server(
-                self.get_server_settings()?.as_ref(),
-            ),
         })
     }
 
@@ -1072,8 +1102,16 @@ impl StateStore {
         if arrived {
             account.home = home_move.to;
             for mut domain in self.list_domains(Some(id))? {
-                if let Some(rest) = domain.doc_root.strip_prefix(&from) {
-                    domain.doc_root = format!("{}/{rest}", account.home);
+                let mut moved = false;
+                for root in
+                    std::iter::once(&mut domain.doc_root).chain(domain.wildcard_doc_root.as_mut())
+                {
+                    if let Some(rest) = root.strip_prefix(&from) {
+                        *root = format!("{}/{rest}", account.home);
+                        moved = true;
+                    }
+                }
+                if moved {
                     let rel = crate::paths::account_domain(&account.username, &domain.name);
                     files.insert(rel, (to_json(&domain)?, 0o600));
                 }
@@ -1171,7 +1209,8 @@ impl StateStore {
     /// IP Migration Wizard: every reference to each old address (accounts, domain and mail
     /// overrides, all zones' A/AAAA records, reseller delegations and shared IPs) moves to its new
     /// address, which takes over the old entry's role, owner and default flag. An old dedicated
-    /// address an account used is held until the host has moved off it.
+    /// address an account used is held until the host has moved off it. An old address that only
+    /// zones still name, as after a zone was put back from an archive, gives up those records alone.
     pub fn migrate_ips(
         &self,
         mappings: &[(String, String)],
@@ -1232,9 +1271,8 @@ impl StateStore {
                 None,
             ));
         }
-        for (_, target) in &pairs {
-            let address = target.address.as_str();
-            let used = st.accounts.iter().any(|a| {
+        let in_use = |address: &str| {
+            st.accounts.iter().any(|a| {
                 account_addresses(a)
                     .into_iter()
                     .any(|r| is(Some(r), address))
@@ -1252,14 +1290,22 @@ impl StateStore {
                         || m.domain_overrides.iter().any(|o| {
                             is(o.ipv4.as_deref(), address) || is(o.ipv6.as_deref(), address)
                         })
-                });
-            if used {
+                })
+        };
+        let mut records_only = BTreeSet::new();
+        for (source, target) in &pairs {
+            let address = target.address.as_str();
+            if !in_use(address) {
+                continue;
+            }
+            if source.is_primary || in_use(&source.address) {
                 return Err(refused(
                     ErrorCode::Conflict,
                     format!("IP {address} is already in use"),
                     Some("ip_in_use"),
                 ));
             }
+            records_only.insert(source.id.clone());
         }
         let map: BTreeMap<String, Option<String>> = pairs
             .iter()
@@ -1275,6 +1321,12 @@ impl StateStore {
         let mut held = Vec::new();
         let mut pool = st.pool.clone();
         for entry in &mut pool {
+            let pair = pairs
+                .iter()
+                .find(|(s, t)| s.id == entry.id || t.id == entry.id);
+            if pair.is_some_and(|(s, _)| records_only.contains(&s.id)) {
+                continue;
+            }
             if let Some((source, _)) = pairs.iter().find(|(_, t)| t.id == entry.id) {
                 entry.role = source.role;
                 entry.owner_kind = source.owner_kind;
@@ -1527,31 +1579,34 @@ impl StateStore {
             home_move: None,
         })?;
         let mut next_domains = Vec::with_capacity(moved.len());
-        for d in &moved {
-            let root = if d.doc_root == addon.doc_root {
-                doc_root.clone()
-            } else if let Some(rest) = d.doc_root.strip_prefix(&format!("{}/", addon.doc_root)) {
-                format!("{doc_root}/{rest}")
-            } else {
-                return Err(refused(
+        let rebased = |root: &str| {
+            if root == addon.doc_root {
+                return Ok(doc_root.clone());
+            }
+            match root.strip_prefix(&format!("{}/", addon.doc_root)) {
+                Some(rest) => Ok(format!("{doc_root}/{rest}")),
+                None => Err(refused(
                     ErrorCode::PreconditionFailed,
                     "a subdomain of the addon has its document root outside the addon document root",
                     None,
-                ));
-            };
+                )),
+            }
+        };
+        for d in &moved {
             let primary = d.id == addon.id;
-            next_domains.push(validate_domain_file(
+            let next = validate_domain_file(
                 &Domain {
                     account_id: account_id.clone(),
                     kind: if primary { DomainKind::Primary } else { d.kind },
                     parent_id: if primary { None } else { d.parent_id.clone() },
-                    doc_root: root,
+                    doc_root: rebased(&d.doc_root)?,
+                    wildcard_doc_root: d.wildcard_doc_root.as_deref().map(rebased).transpose()?,
                     ..(*d).clone()
                 },
                 &account,
-                &plan,
-                &st.reserved_ports,
-            )?);
+            )?;
+            assert_domain_in_plan(None, &next, &plan)?;
+            next_domains.push(next);
         }
         let by_id: BTreeMap<Id, Domain> = next_domains
             .iter()
@@ -1560,15 +1615,16 @@ impl StateStore {
         let next_users = users
             .iter()
             .map(|u| {
-                validate_service_user_file(
+                let next = validate_service_user_file(
                     &StoredServiceUser {
                         account_id: account_id.clone(),
                         ..u.clone()
                     },
                     &account,
-                    &plan,
                     &by_id,
-                )
+                )?;
+                assert_service_user_in_plan(&next, &plan)?;
+                Ok(next)
             })
             .collect::<Result<Vec<_>>>()?;
         let zones: Vec<DnsZoneState> = st
@@ -1663,12 +1719,6 @@ impl StateStore {
         let source = self
             .get_account_by_id(source_account_id)?
             .ok_or_else(|| refused(ErrorCode::NotFound, "account not found", None))?;
-        let plan = effective_plan(
-            &self
-                .get_plan(&source.plan_id)?
-                .ok_or_else(|| refused(ErrorCode::NotFound, "referenced plan not found", None))?,
-            &source,
-        );
         let current = self.list_domains(Some(&target.id))?;
         let ids: BTreeSet<&str> = originals.iter().map(|d| d.id.as_str()).collect();
         if current.len() != ids.len() || current.iter().any(|d| !ids.contains(d.id.as_str())) {
@@ -1688,8 +1738,6 @@ impl StateStore {
                 None,
             ));
         }
-        let reserved =
-            Self::reserved_loopback_ports_from_server(self.get_server_settings()?.as_ref());
         let restored = originals
             .iter()
             .map(|d| {
@@ -1699,8 +1747,6 @@ impl StateStore {
                         ..d.clone()
                     },
                     &source,
-                    &plan,
-                    &reserved,
                 )
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1728,7 +1774,6 @@ impl StateStore {
                     ..u.clone()
                 },
                 &source,
-                &plan,
                 &by_id,
             )?;
             writes.push((crate::paths::account_user(src, &u.id), to_json(&u)?, 0o640));
@@ -1774,6 +1819,26 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sender_policy_names_the_new_address_and_other_text_stays() {
+        let moved = |content: &str| {
+            sender_policy_moved(content, |ip| match ip {
+                "203.0.113.9" => "192.0.2.1".to_owned(),
+                "2001:db8::9" => "2001:db8::1".to_owned(),
+                other => other.to_owned(),
+            })
+        };
+        assert_eq!(
+            moved("v=spf1 +a +ip4:203.0.113.9 ip4:203.0.113.90 ip6:2001:db8::9 ~all"),
+            "v=spf1 +a +ip4:192.0.2.1 ip4:203.0.113.90 ip6:2001:db8::1 ~all"
+        );
+        assert_eq!(
+            moved("\"v=spf1 ip4:203.0.113.9\""),
+            "\"v=spf1 ip4:192.0.2.1\""
+        );
+        assert_eq!(moved("note ip4:203.0.113.9"), "note ip4:203.0.113.9");
+    }
 
     #[test]
     fn addresses_are_canonical_and_classified() {

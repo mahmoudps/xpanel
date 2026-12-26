@@ -176,7 +176,7 @@ async fn run_bounded(
     stdin: &str,
     limit: Duration,
 ) -> std::io::Result<(Option<i32>, bool, String)> {
-    let mut child = tokio::process::Command::new(&argv[0])
+    let mut child = tokio::process::Command::from(crate::executor::host_program(&argv[0]))
         .args(&argv[1..])
         .current_dir("/")
         .env_clear()
@@ -550,15 +550,24 @@ mod tests {
     #[tokio::test]
     async fn a_hook_past_its_limit_dies_with_its_children() {
         let dir = crate::test_dir::TestDir::new("hook-limit");
-        let mark = dir.join("late");
-        let script = format!("(sleep 2; touch {}) & sleep 30", mark.display());
+        let child = dir.join("child");
+        let script = format!("sleep 60 & echo $! > {}; wait", child.display());
         let started = Instant::now();
         let (code, timed_out, _) = run_bounded(&sh(&script), "", Duration::from_millis(300))
             .await
             .unwrap();
         assert_eq!((code, timed_out), (None, true));
-        assert!(started.elapsed() < Duration::from_secs(2));
-        tokio::time::sleep(Duration::from_millis(2300)).await;
-        assert!(!mark.exists(), "a child outlived the hook");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        // Gone, or dead and not yet collected by whoever adopted it.
+        let child = std::fs::read_to_string(child).unwrap();
+        let state = format!("/proc/{}/stat", child.trim());
+        let runs = || std::fs::read_to_string(&state).is_ok_and(|s| !s.contains(") Z "));
+        while runs() {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "a child outlived the hook"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }

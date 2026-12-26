@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Button, Field, useToast, type BreadcrumbItem } from '../../../components/index.ts'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import type { WorkspacePageProps } from './types.ts'
+import type { DomainKind, SiteType, WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
 export function useDomainHeader({ surface, section, page }: WorkspacePageProps) {
@@ -21,6 +21,21 @@ export function useDomainHeader({ surface, section, page }: WorkspacePageProps) 
     sectionTitle,
     breadcrumbs,
   }
+}
+
+export const DOMAIN_KIND_LABELS: Readonly<Record<DomainKind, string>> = {
+  primary: 'xpanelDomains.domains.kindPrimary',
+  addon: 'xpanelDomains.domains.kindAddon',
+  subdomain: 'xpanelDomains.domains.kindSubdomain',
+  alias: 'xpanelDomains.domains.kindAlias',
+}
+
+export const SITE_TYPE_LABELS: Readonly<Record<SiteType, string>> = {
+  php: 'xpanelDomains.domains.siteTypePhp',
+  static: 'xpanelDomains.domains.siteTypeStatic',
+  proxy: 'xpanelDomains.reverseProxy.modeProxy',
+  node: 'xpanelDomains.domains.siteTypeNode',
+  python: 'xpanelDomains.domains.siteTypePython',
 }
 
 export interface ParsedApiError {

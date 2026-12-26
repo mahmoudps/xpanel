@@ -7,7 +7,7 @@
 use std::io::{self, Read};
 
 const BLOCK: usize = 512;
-/// Pax records kept to find a `size` record; longer ones are passed on unread.
+/// The longest record that names or describes the entry after it.
 const PAX_CAP: usize = 1 << 20;
 
 pub(super) struct LinkSizes<R> {
@@ -50,7 +50,10 @@ impl<R: Read> LinkSizes<R> {
                 Err(e) => return Err(e),
             }
         }
-        if self.held < BLOCK || self.block.iter().all(|b| *b == 0) {
+        if self.held > 0 && self.held < BLOCK {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if self.held == 0 || self.block.iter().all(|b| *b == 0) {
             return Ok(());
         }
         let mut header = tar::Header::new_old();
@@ -66,6 +69,10 @@ impl<R: Read> LinkSizes<R> {
             || kind.is_gnu_longname()
             || kind.is_gnu_longlink()
             || kind.is_pax_global_extensions();
+        // The `tar` crate holds such a record whole, before anything counts it.
+        if describes_next && size > PAX_CAP as u64 {
+            return Err(io::Error::other("a name in the archive is too long"));
+        }
         if pax_header {
             self.pax.clear();
             self.pax_left = size;
@@ -107,12 +114,13 @@ impl<R: Read> Read for LinkSizes<R> {
             .len()
             .min(usize::try_from(self.data).unwrap_or(usize::MAX));
         let n = self.inner.read(&mut buf[..want])?;
+        if n == 0 && want > 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         self.data -= n as u64;
         if self.pax_left > 0 {
             let records = n.min(usize::try_from(self.pax_left).unwrap_or(usize::MAX));
-            if self.pax.len() + records <= PAX_CAP {
-                self.pax.extend_from_slice(&buf[..records]);
-            }
+            self.pax.extend_from_slice(&buf[..records]);
             self.pax_left -= records as u64;
             if self.pax_left == 0 {
                 self.pax_size = tar::PaxExtensions::new(&self.pax)
@@ -197,6 +205,20 @@ mod tests {
                 ("c.txt".to_owned(), 3, b"end".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn a_record_that_names_an_entry_has_a_limit() {
+        for kind in [
+            tar::EntryType::GNULongName,
+            tar::EntryType::GNULongLink,
+            tar::EntryType::XHeader,
+        ] {
+            let archive = header("long", kind, PAX_CAP as u64 + 1, None);
+            let mut read = tar::Archive::new(LinkSizes::new(&archive[..]));
+            let refused = read.entries().unwrap().next().unwrap().err().unwrap();
+            assert!(refused.to_string().contains("too long"), "{refused}");
+        }
     }
 
     #[test]

@@ -184,18 +184,21 @@ fn validate_trusted_file_fields(
         Some(gid) => fields.gid == 0 || fields.gid == gid,
     };
     let mode_mask = if fields.gid == 0 { 0o6022 } else { 0o6037 };
+    // A program may have several names: a distribution ships some that way, and `perf` links those
+    // it saw. The content stays root's to change under each of them.
+    let one_name = fields.nlink == 1 || fields.mode & 0o111 != 0;
     if !fields.is_file
         || fields.is_symlink
         || fields.uid != 0
         || !gid_ok
-        || fields.nlink != 1
+        || !one_name
         || (fields.mode & mode_mask) != 0
         || fields.len > max_bytes
     {
         return Err(LifecycleError::prerequisite(
             err_code,
             format!(
-                "file {} must be a root-owned regular file with nlink=1, safe mode, and size <= {max_bytes}",
+                "file {} must be a root-owned regular file with one name (a program may have more), safe mode, and size <= {max_bytes}",
                 path.display()
             ),
         ));
@@ -405,7 +408,7 @@ pub fn verify_trusted_dir(path: &Path) -> Result<Vec<Pin>> {
 }
 
 /// Open, pin, and read a root-owned regular file with `O_NOFOLLOW`, enforcing ownership,
-/// `nlink == 1`, `(mode & 0o6022) == 0`, optional exact mode, and optional SHA-256.
+/// one name unless it is a program, `(mode & 0o6022) == 0`, optional exact mode, and optional SHA-256.
 pub fn read_trusted_file_bytes(
     path: &Path,
     max_bytes: u64,
@@ -1093,6 +1096,26 @@ mod tests {
         // Unsafe mode rejected.
         let err_unsafe = ensure_trusted_dir(&guard.join("bad"), 0o777).unwrap_err();
         assert_eq!(err_unsafe.code(), "TRUSTED_MODE_INVALID");
+    }
+
+    #[test]
+    fn a_program_may_have_several_names_and_a_settings_file_only_one() {
+        let check = |mode, nlink| {
+            let fields = FileStatFields {
+                is_file: true,
+                is_symlink: false,
+                uid: 0,
+                gid: 0,
+                nlink,
+                mode,
+                len: 64,
+            };
+            validate_trusted_file_fields(Path::new("/usr/sbin/nginx"), &fields, 1024, None, "X")
+        };
+        assert!(check(0o755, 1).is_ok() && check(0o755, 2).is_ok());
+        assert!(check(0o644, 1).is_ok() && check(0o644, 2).is_err());
+        assert!(check(0o600, 2).is_err());
+        assert!(check(0o775, 2).is_err(), "the group may change this one");
     }
 
     #[test]

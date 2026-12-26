@@ -98,7 +98,8 @@ where
                 job = next;
                 continue;
             }
-            Ok(res) if matches!(res.status, 502..=504) => format!("HTTP {}", res.status),
+            // Too many calls at once say nothing about the job either.
+            Ok(res) if matches!(res.status, 429 | 502..=504) => format!("HTTP {}", res.status),
             Ok(res) => return lost(io, command, &id, &format!("HTTP {}", res.status)),
             Err(err) => err.message,
         };
@@ -380,7 +381,7 @@ mod tests {
     #[test]
     fn describes_only_what_the_server_measured() {
         let job = json!({
-            "summary": "Back up 3 accounts (manual)",
+            "summary": "Back up 3 accounts",
             "status": "running",
             "meter": {
                 "phase": "accounts", "percent": 33, "done": 1, "total": 3, "unit": "accounts",
@@ -389,7 +390,7 @@ mod tests {
         });
         assert_eq!(
             describe(&job),
-            "Back up 3 accounts (manual): Backing up accounts 33% · 1 of 3 accounts · alice · 1.5 MiB · 512.0 KiB/s · 1m 15s left"
+            "Back up 3 accounts: Backing up accounts 33% · 1 of 3 accounts · alice · 1.5 MiB · 512.0 KiB/s · 1m 15s left"
         );
         let unmeasured = json!({ "summary": "Restore files", "status": "running", "meter": { "phase": "files" } });
         assert_eq!(describe(&unmeasured), "Restore files: Restoring files");

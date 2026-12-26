@@ -133,8 +133,10 @@ pub fn admit_archives(policy: &mut MailPolicy, snapshot: &StateSnapshot) {
     }
 }
 
-const SYSTEMD_DIRS: [&str; 4] = [
+const SYSTEMD_DIRS: [&str; 5] = [
     "etc/systemd/system",
+    // The engine's unit where its package ships an init script.
+    "usr/local/lib/systemd/system",
     "usr/lib/systemd/system",
     "lib/systemd/system",
     // Units systemd makes from the init scripts a package still ships, as pure-ftpd's on Ubuntu.
@@ -968,13 +970,18 @@ mod tests {
 
     /// Ubuntu 22.04 and 24.04 ship pure-ftpd with an init script and no unit file.
     #[test]
-    fn a_unit_made_from_an_init_script_is_installed() {
+    fn a_unit_outside_the_package_folders_is_installed() {
         let dir = crate::test_dir::TestDir::new("xpanel-units");
         assert!(!unit_under(&dir.join(""), "pure-ftpd.service"));
-        let made = dir.join("run/systemd/generator.late");
-        std::fs::create_dir_all(&made).unwrap();
-        std::fs::write(made.join("pure-ftpd.service"), "").unwrap();
-        assert!(unit_under(&dir.join(""), "pure-ftpd.service"));
+        for (folder, unit) in [
+            ("run/systemd/generator.late", "pure-ftpd.service"),
+            ("usr/local/lib/systemd/system", "lshttpd.service"),
+        ] {
+            let made = dir.join(folder);
+            std::fs::create_dir_all(&made).unwrap();
+            std::fs::write(made.join(unit), "").unwrap();
+            assert!(unit_under(&dir.join(""), unit), "{folder}");
+        }
         assert!(!unit_under(&dir.join(""), ".service"));
     }
 

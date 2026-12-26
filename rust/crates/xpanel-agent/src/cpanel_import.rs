@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use tar::EntryType;
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::{Feature, Limit};
+use xpanel_lifecycle::safe_path;
 use xpanel_os::service_password;
 use xpanel_os::validate as v;
 
@@ -35,13 +36,14 @@ mod filters;
 mod formats;
 mod generic;
 mod hestia;
+pub(crate) mod home_list;
 mod inbox;
 pub mod live;
 mod mail_store;
 mod names;
 mod php_directives;
 mod plesk;
-mod proof;
+pub(crate) mod proof;
 pub(crate) mod source_php;
 mod tar_links;
 
@@ -56,6 +58,14 @@ pub const MAX_TOTAL_BYTES: u64 = 1 << 40;
 /// Kept free on a disk an account is copied to: a full disk stops the sites already here.
 const DISK_RESERVE: u64 = 1 << 30;
 const META_CAP: u64 = 4 * 1024 * 1024;
+/// All settings, zones, keys and certificates of one source, which the review holds together.
+const TEXTS_CAP: u64 = 256 * 1024 * 1024;
+/// Code of a site is read whole for its opening tags; no real file of code comes near this.
+const SITE_CODE_CAP: u64 = 64 * 1024 * 1024;
+/// The longest statement MariaDB takes (`max_allowed_packet`).
+const STATEMENT_CAP: u64 = 1 << 30;
+/// How often the room on the disk is looked at while a dump is written.
+const ROOM_STEP: u64 = 64 * 1024 * 1024;
 const GRANTS_CAP: u64 = 32 * 1024 * 1024;
 const PEM_CAP: u64 = 256 * 1024;
 const HTACCESS_CAP: u64 = 64 * 1024;
@@ -869,6 +879,8 @@ struct ReadState {
     /// The filter files of the mailboxes, and the mail filters of the plan.
     filter_files: filters::Files,
     mail_filters: Vec<Value>,
+    /// The mailing lists of the plan, in the fields a new list takes.
+    mailing_lists: Vec<Value>,
     cron: Option<String>,
     leech_rules: BTreeMap<String, (u32, String)>,
     leech_conf: BTreeMap<String, (Option<String>, bool)>,
@@ -886,6 +898,8 @@ struct ReadState {
     php_short_tags: BTreeMap<String, u64>,
     /// The folders with PHP code encoded with ionCube.
     php_encoded: BTreeSet<String>,
+    /// Bytes of text kept so far.
+    texts: u64,
     /// Archive paths of links: an entry below one would be written through it.
     links: HashSet<String>,
     files: u64,
@@ -914,6 +928,21 @@ struct ReadState {
 }
 
 impl ReadState {
+    /// Counts text this state keeps, and ends the read of a source that has too much of it.
+    fn holds(&mut self, bytes: usize) -> Result<()> {
+        self.texts += bytes as u64;
+        if self.texts > TEXTS_CAP {
+            return Err(xpanel_err(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "the settings, zones and certificates of the source exceed {} MB",
+                    TEXTS_CAP >> 20
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn warn(&mut self, code: &str, message: impl Into<String>, path: Option<&str>) {
         self.warning_count += 1;
         if self.warnings.len() < MAX_WARNINGS {
@@ -983,6 +1012,8 @@ pub struct Sink {
     inbox: Option<inbox::Inbox>,
     trash: Option<String>,
     old_trash: String,
+    /// Set for a list of names: where each one goes, and nothing is written.
+    placed: Option<Vec<home_list::Placed>>,
 }
 
 impl Sink {
@@ -999,6 +1030,7 @@ impl Sink {
             inbox: None,
             trash: None,
             old_trash: format!(".source-trash-{}", uuid::Uuid::new_v4().simple()),
+            placed: None,
         }
     }
 
@@ -1031,11 +1063,16 @@ fn io_err(e: std::io::Error) -> xpanel_core::XpanelError {
     )
 }
 
+/// Why an archive cannot be read. The words of the tar reader stay out: they quote the bytes it
+/// could not take.
 fn unreadable(e: std::io::Error) -> xpanel_core::XpanelError {
-    invalid(format!(
-        "the archive is not a readable .tar.gz: {}",
-        clip(&e.to_string(), 200)
-    ))
+    if e.raw_os_error().is_some() {
+        invalid(format!("the archive could not be read: {e}"))
+    } else if e.kind() == std::io::ErrorKind::UnexpectedEof {
+        invalid("the archive ends too early: it was not copied in full")
+    } else {
+        invalid("the archive is damaged")
+    }
 }
 
 fn read_capped(r: &mut impl Read, cap: u64) -> Result<Option<Vec<u8>>> {
@@ -1046,7 +1083,10 @@ fn read_capped(r: &mut impl Read, cap: u64) -> Result<Option<Vec<u8>>> {
 
 fn text_of(s: &mut ReadState, r: &mut impl Read, cap: u64, path: &str) -> Result<Option<String>> {
     match read_capped(r, cap)? {
-        Some(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        Some(b) => {
+            s.holds(b.len())?;
+            Ok(Some(String::from_utf8_lossy(&b).into_owned()))
+        }
         None => {
             s.warn(
                 "file-too-large",
@@ -1635,7 +1675,7 @@ fn store_home(
     body: &mut impl Read,
     sink: Option<&mut Sink>,
 ) -> Result<()> {
-    if e.kind != Kind::File || !php_directives::is_site_code(e.rel) {
+    if e.kind != Kind::File || e.size > SITE_CODE_CAP || !php_directives::is_site_code(e.rel) {
         return store_entry(s, e, link, replaced, body, sink);
     }
     let mut body = php_directives::PhpScan::new(body);
@@ -1700,6 +1740,14 @@ fn store_entry(
         Some(destination) => (destination, 0o600),
         None => (sink.destination(s, e.rel)?, e.mode & 0o777),
     };
+    if let Some(placed) = &mut sink.placed {
+        placed.push(home_list::Placed {
+            place: e.mtime,
+            dest,
+            link,
+        });
+        return Ok(());
+    }
     if merged && dest == e.rel {
         // Written once, at the end of the home, with what the folder's `.htaccess` carried.
         let bytes = match replaced.take() {
@@ -1882,6 +1930,7 @@ fn on_meta_file(
         // The installed pair of a site: its key, then the certificate and its chain.
         match read_capped(body, PEM_CAP)? {
             Some(b) => {
+                s.holds(b.len())?;
                 let (key, chain) = installed_pair(&String::from_utf8_lossy(&b));
                 s.keys.insert(format!("{rel}.key"), key);
                 s.certs.insert(rel.to_owned(), chain);
@@ -1916,6 +1965,7 @@ fn on_meta_file(
     if (dir == "sslcerts" || dir == "sslkeys") && flat {
         match read_capped(body, PEM_CAP)? {
             Some(b) => {
+                s.holds(b.len())?;
                 let pem = String::from_utf8_lossy(&b).into_owned();
                 if dir == "sslcerts" {
                     s.certs.insert(rel.to_owned(), pem);
@@ -2025,14 +2075,21 @@ fn on_meta_file(
 #[derive(Default)]
 struct DumpScan {
     line: Vec<u8>,
+    /// Bytes of the line so far, also of an overlong one.
+    length: u64,
     overlong: bool,
     definers: bool,
     collations: bool,
+    /// `SET NAMES` of a client that carries no 4-byte character, and a table that may hold some.
+    narrow: bool,
+    wide: bool,
     /// mysqldump's opening comment, which `--skip-comments` leaves out with the two below.
     header: bool,
     /// The comments `--routines` and `--events` write even for a database that has none.
     routines: bool,
     events: bool,
+    /// The routines the login of the dump might not read, as mysqldump names them.
+    unread: Vec<String>,
     /// A `CREATE EVENT`, as mysqldump writes it (`/*!50106 CREATE*/ ... EVENT ... ON SCHEDULE`).
     scheduled: bool,
 }
@@ -2051,9 +2108,15 @@ impl DumpScan {
         let has = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
         self.definers |= has(b"DEFINER=") || has(b"DEFINER =");
         self.collations |= has(b"_uca1400_") || has(b"_0900_");
+        self.narrow |= has(b" SET NAMES utf8 */") || has(b" SET NAMES utf8mb3 */");
+        self.wide |= has(b" CHARSET=utf8mb4") || has(b" CHARACTER SET utf8mb4 ");
         self.header |= line.starts_with(b"-- MySQL dump ") || line.starts_with(b"-- MariaDB dump ");
         self.routines |= line.starts_with(b"-- Dumping routines for database ");
         self.events |= line.starts_with(b"-- Dumping events for database ");
+        if let Some(name) = line.strip_prefix(b"-- insufficient privileges to SHOW CREATE ") {
+            self.unread
+                .push(String::from_utf8_lossy(name).replace('`', ""));
+        }
         self.scheduled |= (line.starts_with(b"/*!50106 CREATE") || line.starts_with(b"CREATE "))
             && has(b" EVENT ")
             && has(b" ON SCHEDULE ");
@@ -2061,12 +2124,14 @@ impl DumpScan {
 
     fn feed(&mut self, mut chunk: &[u8]) {
         while let Some(end) = chunk.iter().position(|b| *b == b'\n') {
+            self.length = 0;
             if !std::mem::take(&mut self.overlong) {
                 self.line.extend_from_slice(&chunk[..end]);
                 self.statement();
             }
             chunk = &chunk[end + 1..];
         }
+        self.length += chunk.len() as u64;
         if !self.overlong {
             self.line.extend_from_slice(chunk);
             if self.line.len() > Self::LINE_MAX {
@@ -2099,6 +2164,7 @@ fn stage_dump(
     let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     let mut scan = DumpScan::default();
+    let mut look_at = 0;
     loop {
         let n = body.read(&mut buf).map_err(unreadable)?;
         if n == 0 {
@@ -2106,6 +2172,18 @@ fn stage_dump(
         }
         hash.update(&buf[..n]);
         scan.feed(&buf[..n]);
+        // The load holds a statement whole.
+        if scan.length > STATEMENT_CAP {
+            return Err(invalid(format!(
+                "the dump of {} has a line longer than MariaDB takes",
+                clip(db, 100)
+            )));
+        }
+        // The packed size of an archive says little about its dumps.
+        if let Some(k) = sink.as_ref().filter(|_| total >= look_at) {
+            needs_room(&k.sql_dir, ROOM_STEP)?;
+            look_at = total + ROOM_STEP;
+        }
         total += n as u64;
         if let Some(f) = out.as_mut() {
             std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
@@ -2126,6 +2204,13 @@ fn stage_dump(
             Some(path),
         );
     }
+    if scan.narrow && scan.wide {
+        s.warn(
+            "database-characters",
+            format!("{db}: the source dumped it as utf8, which has no emoji or other 4-byte characters: any it held are question marks here. Dump it there again with --default-character-set=utf8mb4 and import that file"),
+            Some(path),
+        );
+    }
     // Only a dump with its comments tells whether the source left these out.
     let lacks = match (scan.header, scan.routines, scan.events) {
         (false, ..) | (true, true, true) => None,
@@ -2139,6 +2224,15 @@ fn stage_dump(
             "{db}: the source dumped it without its events; if it had any, create them again here"
         )),
     };
+    if !scan.unread.is_empty() {
+        let count = scan.unread.len();
+        let names = clip(&scan.unread.join(", "), 400);
+        s.warn(
+            "database-objects-not-dumped",
+            format!("{db}: the source's login may not read {count} of its functions and procedures: {names}; create them again here"),
+            Some(path),
+        );
+    }
     if let Some(message) = lacks {
         s.warn("database-objects-not-dumped", message, Some(path));
     }
@@ -2581,12 +2675,7 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
     formats::note_features(
         s,
         &cp,
-        &[
-            ("HASCGI", Some("cgi")),
-            ("HASDKIM", Some("dkim")),
-            ("HASSPF", Some("spf")),
-            ("HASSHELL", Some("shell")),
-        ],
+        &[("HASCGI", None), ("HASDKIM", None), ("HASSPF", None)],
         |v| v == "1",
     );
     s.source_owner = cp.get("OWNER").map(|o| clip(o.trim(), 64));
@@ -2647,6 +2736,8 @@ struct PlanDomain {
     server_aliases: Vec<String>,
     php_version: Option<String>,
     wildcard: bool,
+    /// The folder the wildcard had of its own at the source, and has here.
+    wildcard_doc_root: Option<String>,
     /// Where the source sent every request of the domain, and with which status.
     /// Target, status, and whether the request's path is added to the target.
     redirect: Option<(String, u16, bool)>,
@@ -2657,10 +2748,18 @@ struct PlanDomain {
 }
 
 impl PlanDomain {
+    /// The folder of the site, then the one its wildcard has of its own.
+    fn doc_roots(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.doc_root)
+            .chain(&self.wildcard_doc_root)
+            .map(String::as_str)
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "name": self.name, "kind": self.kind, "parent": self.parent, "docRoot": self.doc_root,
             "serverAliases": self.server_aliases, "phpVersion": self.php_version, "wildcard": self.wildcard,
+            "wildcardDocRoot": self.wildcard_doc_root,
             "redirect": self.redirect.as_ref().map(|(to, code, keep_path)| json!({ "to": to, "code": code, "keepPath": keep_path })),
             "suspended": self.suspended, "forceHttps": self.force_https,
         })
@@ -2675,6 +2774,46 @@ fn rebase_docroot(docroot: Option<&str>, old_homes: &[String], new_home: &str) -
         let abs = v::validate_doc_root(new_home, rel).ok()?;
         abs.strip_prefix(&format!("{new_home}/")).map(str::to_owned)
     })
+}
+
+/// Makes `d` answer every name below it, as the source's wildcard did. `from` is the folder the
+/// wildcard had there and `root` that folder in the new home, when it has a place in it. Its PHP
+/// version is always the site's: one that differed is named.
+fn answer_wildcard(
+    s: &mut ReadState,
+    d: &mut PlanDomain,
+    from: Option<&str>,
+    root: Option<String>,
+    php: Option<String>,
+) {
+    d.wildcard = true;
+    if let (Some(from), None) = (from, &root) {
+        s.warn(
+            "wildcard-docroot",
+            format!(
+                "*.{}: document root {} is not usable inside the new home; it serves {}",
+                d.name,
+                clip(from, 200),
+                d.doc_root
+            ),
+            None,
+        );
+    }
+    d.wildcard_doc_root = root.filter(|r| *r != d.doc_root);
+    if let Some(was) = php.filter(|p| d.php_version.as_ref() != Some(p)) {
+        s.warn(
+            "wildcard-php-version",
+            format!(
+                "*.{0} ran PHP {was} at the source; here it runs the PHP version of {0}{1}",
+                d.name,
+                d.php_version
+                    .as_ref()
+                    .map(|v| format!(", {v}"))
+                    .unwrap_or_default()
+            ),
+            None,
+        );
+    }
 }
 
 fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
@@ -2753,6 +2892,7 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 .collect(),
             php_version: php_version_hint(ud.phpversion.as_deref()),
             wildcard: false,
+            wildcard_doc_root: None,
             redirect: None,
             suspended: false,
             force_https: ud.ssl_redirect,
@@ -2798,6 +2938,7 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
             server_aliases: Vec::new(),
             php_version: primary_php.clone(),
             wildcard: false,
+            wildcard_doc_root: None,
             redirect: None,
             suspended: false,
             force_https: false,
@@ -2816,19 +2957,11 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 );
                 continue;
             };
-            out[idx].wildcard = true;
-            let wild = s.userdata.get(sub).cloned();
-            if let Some(dr) = wild.and_then(|w| w.documentroot)
-                && rebase_docroot(Some(&dr), &old_homes(s, base), &new_home).as_deref()
-                    != Some(out[idx].doc_root.as_str())
-            {
-                let root = out[idx].doc_root.clone();
-                s.warn(
-                    "wildcard-docroot",
-                    format!("*.{base} had its own document root; it now serves {root}"),
-                    None,
-                );
-            }
+            let wild = s.userdata.get(sub).cloned().unwrap_or_default();
+            let from = wild.documentroot.as_deref();
+            let root = rebase_docroot(from, &old_homes(s, base), &new_home);
+            let php = php_version_hint(wild.phpversion.as_deref());
+            answer_wildcard(s, &mut out[idx], from, root, php);
             continue;
         }
         let parent = out
@@ -2853,17 +2986,20 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
     out
 }
 
-/// The name a source database or database user has here. `<source>_x` is `<target>_x`. Any other
-/// name stays as it was written, so the site's own configuration keeps naming it; one that
-/// cannot stay (`db_names::holds`) moves into the target's prefix. `db_names::settle` then moves
-/// the names this server has no room for.
+/// The name a source database or database user has here: the one the source wrote, whatever the
+/// account is called here, so the site's own configuration keeps naming it. One that cannot stay
+/// (`db_names::holds`) moves into the target's prefix. `db_names::settle` then moves the names
+/// this server has no room for.
 fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<String> {
-    let own = src.strip_prefix(&format!("{}_", s.source_user));
-    if own.is_none() && db_names::holds(what, src) {
+    if db_names::holds(what, src) {
         return Some(src.to_owned());
     }
-    let moved = db_names::prefixed(what, &s.target, &own.unwrap_or(src).replace('-', "_"), max);
+    let rest = src
+        .strip_prefix(&format!("{}_", s.source_user))
+        .unwrap_or(src);
+    let moved = db_names::prefixed(what, &s.target, &rest.replace('-', "_"), max);
     let (code, message) = match &moved {
+        Ok(name) if name == src => return moved.ok(),
         Ok(name) if src.contains('-') => (
             "renamed",
             format!(
@@ -2872,7 +3008,7 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
                 clip(name, 80)
             ),
         ),
-        Ok(name) if own.is_none() => (
+        Ok(name) => (
             "renamed",
             format!(
                 "{} is {} here, since that name cannot be kept here as it is; use the new name in the site's configuration",
@@ -2880,7 +3016,6 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
                 clip(name, 80)
             ),
         ),
-        Ok(_) => return moved.ok(),
         Err(why) => (
             "skipped",
             format!("{} cannot be mapped to a valid name: {why}", clip(src, 80)),
@@ -3701,8 +3836,9 @@ fn select_certificates(
     (out.into_iter().map(|(c, _)| c).collect(), left)
 }
 
-/// The account crontab as jobs in the new home. Variable lines and `@reboot` are reported, not
-/// imported; every imported job starts paused so the owner reviews it before it runs here.
+/// The account crontab as jobs in the new home. A variable goes before the command of each job
+/// after it, as cron gives it to them; those that steer cron itself and `@reboot` are reported, not
+/// imported. Every imported job starts paused so the owner reviews it before it runs here.
 fn build_cron(s: &mut ReadState) -> Vec<Value> {
     static SCHEDULE: OnceLock<Regex> = OnceLock::new();
     static VAR: OnceLock<Regex> = OnceLock::new();
@@ -3717,31 +3853,75 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
     );
     let new_home = s.new_home();
     // Programs that came with the source panel and are not on this server.
-    const PANEL_PROGRAMS: [&str; 8] = [
+    const PANEL_PROGRAMS: [&str; 9] = [
         "/opt/plesk/",
         "/opt/psa/",
         "/opt/cpanel/",
         "/usr/local/cpanel/",
         "/usr/local/bin/ea-php",
+        "/usr/local/bin/php",
         "/usr/local/hestia/",
         "/usr/local/directadmin/",
         "/usr/local/CyberCP/",
     ];
+    // They choose cron's own shell, home and clock, not something a command reads.
+    const OF_CRON: [&str; 6] = [
+        "SHELL",
+        "HOME",
+        "LOGNAME",
+        "USER",
+        "CRON_TZ",
+        "CONTENT_TYPE",
+    ];
     let mut panel_programs = Vec::new();
     let mut jobs = Vec::new();
+    let mut variables = std::collections::BTreeMap::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if re(&VAR, r"^[A-Za-z_][A-Za-z0-9_]*\s*=").is_match(line) {
-            let name = clip(line.split('=').next().unwrap_or("").trim(), 32);
+            let (name, value) = line.split_once('=').unwrap_or((line, ""));
+            let (name, value) = (name.trim(), value.trim());
+            let quote = |q: char| value.strip_prefix(q)?.strip_suffix(q);
+            let value = quote('"').or_else(|| quote('\'')).unwrap_or(value);
             if name == "MAILTO" {
-                let to = line
-                    .split_once('=')
-                    .map_or("", |(_, v)| v.trim().trim_matches('"'));
-                s.cron_mailto.push(clip(to, 200));
+                s.cron_mailto.push(clip(value, 200));
+                continue;
             }
+            let mut value =
+                formats::rehome(value, &s.old_homes, &new_home).unwrap_or_else(|| value.to_owned());
+            let mut whole = !OF_CRON.contains(&name);
+            let mut rest = "";
+            if name == "PATH" {
+                // This server's own folders stay in reach; one it does not have is left out.
+                let ours = [
+                    "/usr/local/sbin",
+                    "/usr/local/bin",
+                    "/usr/sbin",
+                    "/usr/bin",
+                    "/sbin",
+                    "/bin",
+                ];
+                let (kept, lost): (Vec<&str>, Vec<&str>) = value
+                    .split(':')
+                    .filter(|dir| !dir.is_empty() && !ours.contains(dir))
+                    .partition(|dir| dir.starts_with(&new_home) || Path::new(dir).is_dir());
+                whole = lost.is_empty();
+                value = kept.join(":");
+                rest = r#":"$PATH""#;
+            }
+            if name == "PATH" && value.is_empty() {
+                variables.remove(name);
+            } else if whole || name == "PATH" {
+                let value = value.replace('\'', r"'\''");
+                variables.insert(name.to_owned(), format!("export {name}='{value}'{rest}; "));
+            }
+            if whole {
+                continue;
+            }
+            let name = clip(name, 32);
             s.warn(
                 "cron-variable-skipped",
                 format!("cron variable {name} is not imported"),
@@ -3753,10 +3933,12 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             .captures(line)
             .or_else(|| re(&FIELDS, r"^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)$").captures(line))
             .map(|c| {
+                let command = formats::rehome(&c[2], &s.old_homes, &new_home)
+                    .unwrap_or_else(|| c[2].to_owned());
+                let set: String = variables.values().map(String::as_str).collect();
                 (
                     c[1].split_whitespace().collect::<Vec<_>>().join(" "),
-                    formats::rehome(&c[2], &s.old_homes, &new_home)
-                        .unwrap_or_else(|| c[2].to_owned()),
+                    set + &command,
                 )
             });
         let ok = parsed.as_ref().is_some_and(|(sched, cmd)| {
@@ -3781,7 +3963,10 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             );
             break;
         }
-        if PANEL_PROGRAMS.iter().any(|p| command.contains(p)) {
+        if PANEL_PROGRAMS
+            .iter()
+            .any(|p| command.contains(p) && !Path::new(p).is_file())
+        {
             panel_programs.push(clip(&command, 80));
         }
         jobs.push(json!({ "schedule": schedule, "command": command }));
@@ -4057,6 +4242,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
                 | "redirect-path-not-kept"
                 | "autoresponder-subject-changed"
                 | "autoresponder-tags-kept"
+                | "mailing-list-changed"
                 | "database-definers"
                 | "database-collations"
                 | "special-mode-bits" => "changed",
@@ -4087,6 +4273,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "mail": mail,
         "autoresponders": s.autoresponders,
         "mailFilters": s.mail_filters,
+        "mailingLists": s.mailing_lists,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some(), "issuer": c.issuer, "acme": c.acme })).collect::<Vec<_>>(),
         "certificatesLeft": certificates_left,
         "cronJobs": cron,
@@ -4174,7 +4361,7 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
     let site_of = |folder: &str| {
         domains
             .iter()
-            .map(|d| d.doc_root.as_str())
+            .flat_map(PlanDomain::doc_roots)
             .filter(|root| {
                 root.is_empty() || folder == *root || folder.starts_with(&format!("{root}/"))
             })
@@ -4238,10 +4425,8 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
             }
             continue;
         }
-        let in_site = domains.iter().any(|d| {
-            d.doc_root.is_empty()
-                || folder == d.doc_root
-                || folder.starts_with(&format!("{}/", d.doc_root))
+        let in_site = domains.iter().flat_map(PlanDomain::doc_roots).any(|root| {
+            root.is_empty() || folder == root || folder.starts_with(&format!("{root}/"))
         });
         if !ini.carried.is_empty() && !in_site {
             above.push(rel.clone());
@@ -4440,7 +4625,7 @@ pub fn tar_compare_refusal(result: &crate::executor::CommandResult, home: &Path)
 }
 
 /// A message of tar, without the name tar was started by: `tar: ` or `/usr/bin/tar: `.
-fn tar_said(line: &str) -> Option<&str> {
+pub(crate) fn tar_said(line: &str) -> Option<&str> {
     line.split_once(": ")
         .filter(|(name, _)| *name == "tar" || name.ends_with("/tar"))
         .map(|(_, said)| said)
@@ -4575,7 +4760,11 @@ impl Written {
     }
 
     fn bytes(&self) -> u64 {
-        self.before + crate::job_progress::file_size(&self.path).unwrap_or_default()
+        // The account can put a link in place of a folder on the way.
+        let size = safe_path::entry(&self.path, false)
+            .ok()
+            .and_then(|(_folder, file)| crate::job_progress::file_size(&file));
+        self.before + size.unwrap_or_default()
     }
 }
 
@@ -4684,6 +4873,7 @@ pub const RESTORE_STEPS: &[&str] = &[
     "certificates",
     "dkim",
     "mail",
+    "finishing",
 ];
 
 /// A restore request checked before its job starts, with the archive it reads.
@@ -4786,6 +4976,7 @@ pub const SYNC_STEPS: &[&str] = &[
     "databases",
     "dkim",
     "mail",
+    "finishing",
 ];
 
 /// Whether the source's clock, read as its export began, is no earlier than the last copy.
@@ -4810,9 +5001,13 @@ pub(crate) async fn sync(
     store: &crate::state_store::FileDesiredStateStore,
     files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
 ) -> Result<Value> {
-    let fetched = crate::cpanel_fetch::fetch(store.root_dir(), id, source)
+    let home = home_list::Home::read(executor, store, account, source, &request)
         .await
         .map_err(before_restore)?;
+    let (fetched, mut home) =
+        crate::cpanel_fetch::fetch_for(store.root_dir(), id, source, Some(home))
+            .await
+            .map_err(before_restore)?;
     let restored = async {
         if !clock_went_on(&source["changedSince"], &fetched["sourceStartedAt"]) {
             return Err(before_restore(xpanel_err(
@@ -4823,7 +5018,17 @@ pub(crate) async fn sync(
         request["sha256"] = fetched["sha256"].clone();
         let has_files = files.is_some();
         let prepared = prepare_restore(executor, store, id, account, &request, has_files).await?;
-        restore(executor, id, account, databases, prepared, store, files).await
+        if let Some(home) = &mut home {
+            home.rename_messages(executor)
+                .await
+                .map_err(before_restore)?;
+        }
+        let mut done = restore(executor, id, account, databases, prepared, store, files).await?;
+        // What was sent has arrived: this asks whether it was all the source has.
+        if let (Some(home), Some(checks)) = (home, done["checks"].as_array_mut()) {
+            checks.splice(..1, home.check(executor).await);
+        }
+        Ok(done)
     }
     .await;
     match restored {
@@ -5093,7 +5298,8 @@ async fn restore_in(
         crate::job_progress::watch_bytes(read, all, load).await?;
         before += size_of(&dump);
         crate::job_progress::bytes(before, all);
-        checks.push(proof::database(executor, &dump, target).await?);
+        let dump = proof::read_dump_file(&dump).await?;
+        checks.push(proof::database(executor, "mariadb", &dump, target).await);
         loaded.push(json!({ "name": target }));
     }
     crate::job_progress::units(count, Some(count), "databases");
@@ -5142,7 +5348,13 @@ async fn restore_in(
         }
     }
     crate::job_progress::phase("mail");
-    checks.extend(proof::mailboxes(executor, store, account).await?);
+    let mailboxes: Vec<String> = store
+        .list_service_users(&acc.id)?
+        .into_iter()
+        .filter(|user| user.services.email)
+        .map(|user| user.login)
+        .collect();
+    checks.extend(proof::mailboxes(executor, account, &mailboxes).await?);
     Ok((
         json!({
             "checks": checks,
@@ -5193,11 +5405,9 @@ mod tests {
             .await
             .unwrap()
             .remove(0);
-        assert_eq!(row.status, "succeeded");
+        assert_eq!(row.detail["ended"], "succeeded");
         let meter = &row.detail["meter"];
-        assert_eq!(meter["phase"], "check-archive");
-        assert_eq!(meter["bytes"], 600 * 1024);
-        assert_eq!(meter["bytesTotal"], 600 * 1024);
+        assert_eq!(meter["phase"], "finishing");
         assert_eq!(meter["steps"][0]["state"], "done");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5277,11 +5487,10 @@ mod tests {
             .await
             .unwrap()
             .remove(0);
-        // The digest runs off the async workers and still reaches the job's meter.
-        let meter = &row.detail["meter"];
-        assert_eq!(meter["phase"], "check-archive");
-        assert_eq!(meter["bytes"], bytes.len());
-        assert_eq!(meter["bytesTotal"], bytes.len());
+        // The panel has the archive read next: the row stays open for it, in its last step.
+        assert_eq!(row.status, "running");
+        assert_eq!(row.detail["ended"], "succeeded");
+        assert_eq!(row.detail["meter"]["phase"], "read-archive");
         assert_eq!(row.detail["result"]["bytes"], bytes.len());
 
         let kind = "restore.cpanel-import.inspect";
@@ -5298,7 +5507,7 @@ mod tests {
             .await
             .unwrap()
             .remove(0);
-        assert_eq!(row.status, "succeeded");
+        assert_eq!(row.detail["ended"], "succeeded");
         assert_eq!(row.detail["meter"]["phase"], "read-archive");
         assert_eq!(row.detail["meter"]["bytesTotal"], bytes.len());
         // A plan holds password hashes: the job names the archive, the API takes the plan once.
@@ -5517,7 +5726,7 @@ DROP DATABASE bob_wp;\n";
             Item::File("cpmove-bob/userdata/bob.example", UD),
             Item::File("cpmove-bob/mysql.sql", GRANTS),
             Item::File("cpmove-bob/mysql/bob_wp.sql", b"CREATE TABLE t (id int);\n"),
-            Item::File("cpmove-bob/cron/bob", b"MAILTO=x@bob.example\n*/5 * * * * php /home/bob/public_html/cron.php\n@reboot /bin/true\nnot a schedule\n"),
+            Item::File("cpmove-bob/cron/bob", b"MAILTO=x@bob.example\nSHELL=/bin/bash\nPATH=/usr/bin:/home/bob/bin:/opt/none/bin\n*/5 * * * * php /home/bob/public_html/cron.php\nAPP_ENV=\"it's live\"\n@daily php /home/bob/public_html/day.php\n@reboot /bin/true\nnot a schedule\n"),
             Item::File("cpmove-bob/shadow", b"$6$secret"),
             Item::Dir("cpmove-bob/homedir"),
             Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
@@ -5826,6 +6035,55 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
+    fn a_routine_the_source_s_login_may_not_read_is_named() {
+        // The two parts of such a dump: its routines first, then the rest without its events.
+        let dump = "-- MariaDB dump 10.19\n--\n-- Dumping routines for database 'shop'\n--\n\n-- insufficient privileges to SHOW CREATE FUNCTION `f1`\n-- does less have permissions on mysql.proc?\n\n\n-- insufficient privileges to SHOW CREATE PROCEDURE `p1`\n-- Dump completed\n-- MariaDB dump 10.19\nCREATE TABLE `t` (\n  `s` int\n);\n-- Dump completed\n";
+        let archive = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/mysql/bob_shop.sql", dump.as_bytes()),
+        ]);
+        let read = read_archive(archive.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        let said: Vec<&str> = read.plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "database-objects-not-dumped")
+            .filter_map(|w| w["message"].as_str())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "bob_shop: the source's login may not read 2 of its functions and procedures: FUNCTION f1, PROCEDURE p1; create them again here",
+                "bob_shop: the source dumped it without its events; if it had any, create them again here",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dump_that_lost_its_4_byte_characters_is_named() {
+        let warned = |names: &str, charset: &str| {
+            let dump = format!(
+                "-- MySQL dump 10.13  Distrib 5.7.44\n/*!40101 SET NAMES {names} */;\nCREATE TABLE `t` (\n  `s` varchar(9)\n) ENGINE=InnoDB DEFAULT CHARSET={charset};\nINSERT INTO `t` VALUES ('DEFAULT CHARSET=utf8mb4');\n"
+            );
+            let archive = archive(&[
+                Item::Dir("cpmove-bob"),
+                Item::File("cpmove-bob/cp/bob", CP),
+                Item::File("cpmove-bob/mysql/bob_shop.sql", dump.as_bytes()),
+            ]);
+            let read =
+                read_archive(archive.as_slice(), None, Limits::default(), None, NOW).unwrap();
+            codes(&read.plan).iter().any(|c| c == "database-characters")
+        };
+        assert!(warned("utf8", "utf8mb4"));
+        assert!(warned("utf8mb3", "utf8mb4 COLLATE=utf8mb4_unicode_ci"));
+        // The client kept them, or the tables hold none.
+        assert!(!warned("utf8mb4", "utf8mb4"));
+        assert!(!warned("utf8", "utf8mb3"));
+        assert!(!warned("utf8", "latin1"));
+    }
+
+    #[test]
     fn a_dump_that_creates_an_event_is_told_apart() {
         let scheduled = |dump: &[u8]| {
             let mut s = DumpScan::default();
@@ -6066,13 +6324,14 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             plan["domains"][0]["serverAliases"],
             json!(["www.bob.example", "mail.bob.example"])
         );
-        assert_eq!(plan["databases"][0]["name"], "bobby_wp");
+        // The site's own configuration names them, so another account name changes neither.
+        assert_eq!(plan["databases"][0]["name"], "bob_wp");
         assert_eq!(plan["databases"][0]["sourceName"], "bob_wp");
         let users = plan["dbUsers"].as_array().unwrap();
         assert_eq!(users.len(), 1);
-        assert_eq!(users[0]["name"], "bobby_wpuser");
+        assert_eq!(users[0]["name"], "bob_wpuser");
         assert_eq!(users[0]["hosts"], json!(["localhost", "192.0.2.9"]));
-        assert_eq!(users[0]["grants"][0]["database"], "bobby_wp");
+        assert_eq!(users[0]["grants"][0]["database"], "bob_wp");
         assert_eq!(plan["remoteDbHosts"], json!(["192.0.2.9"]));
         assert_eq!(
             plan["mailboxes"],
@@ -6080,8 +6339,12 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         );
         assert_eq!(
             plan["cronJobs"],
-            json!([{ "schedule": "*/5 * * * *", "command": "php /home/bobby/public_html/cron.php" }])
+            json!([
+                { "schedule": "*/5 * * * *", "command": r#"export PATH='/home/bobby/bin':"$PATH"; php /home/bobby/public_html/cron.php"# },
+                { "schedule": "@daily", "command": r#"export APP_ENV='it'\''s live'; export PATH='/home/bobby/bin':"$PATH"; php /home/bobby/public_html/day.php"# },
+            ])
         );
+        assert_eq!(plan["cronMailto"], json!(["x@bob.example"]));
         assert_eq!(
             plan["leechProtection"],
             json!([{ "path": "public_html/members", "maxLogins": 4, "redirectUrl": "https://bob.example/stop", "alertEmail": "alerts@bob.example", "disableUsers": true }])
@@ -6145,6 +6408,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             server_aliases: Vec::new(),
             php_version: None,
             wildcard: false,
+            wildcard_doc_root: None,
             redirect: None,
             suspended: false,
             force_https: false,
@@ -6759,6 +7023,21 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
+    fn the_text_of_a_source_and_a_line_of_a_dump_have_limits() {
+        let mut s = ReadState::default();
+        s.holds(TEXTS_CAP as usize).unwrap();
+        assert_eq!(s.holds(1).unwrap_err().code, ErrorCode::LimitExceeded);
+
+        let mut scan = DumpScan::default();
+        scan.feed(b"INSERT INTO a VALUES\n(1),");
+        scan.feed(&[b'x'; DumpScan::LINE_MAX + 1]);
+        scan.feed(b"yz");
+        assert_eq!(scan.length, DumpScan::LINE_MAX as u64 + 7);
+        scan.feed(b"\n(2)");
+        assert_eq!(scan.length, 3);
+    }
+
+    #[test]
     fn enforces_entry_and_size_limits() {
         let data = sample(&[]);
         let few = Limits {
@@ -7005,7 +7284,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         if std::fs::metadata(&home).unwrap().uid() == 0 {
             // Nothing is closed to root, so tar would refuse nothing.
             std::fs::remove_dir_all(&base).unwrap();
-            return;
+            return xpanel_core::testing::skip("root may write and read everywhere");
         }
         let archive = base.join("home.tar");
         let tar = |mode: &str| {

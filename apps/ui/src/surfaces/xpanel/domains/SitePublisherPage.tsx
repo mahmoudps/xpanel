@@ -110,7 +110,6 @@ export function SitePublisherPage(props: WorkspacePageProps) {
   const setMessage = (value: string) => draft.set('message', value)
   const setEmail = (value: string) => draft.set('email', value)
   const setPhone = (value: string) => draft.set('phone', value)
-  // A host-gated read names what is missing beside the status pill; a banner arriving late shifted the wizard.
   const viewHostGated = viewLoadError instanceof ApiError && viewLoadError.hostGated ? viewLoadError.message : null
   const shownError = actionError ?? (viewLoadError && !viewHostGated ? parseApiError(viewLoadError, t('states.errorDefaultBody')).message : null)
 
@@ -222,7 +221,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={viewHostGated ? 'host-gated' : (page.disposition ?? 'verified')} detail={viewHostGated ?? undefined} />}
+        statusPill={<LiveReadState state={viewHostGated ? 'host-gated' : (page.disposition ?? 'verified')} />}
         secondaryActions={[
           {
             id: 'refresh',
@@ -248,8 +247,8 @@ export function SitePublisherPage(props: WorkspacePageProps) {
           message={loadError}
           onRetry={loadDomains}
         />
-      ) : (loading && !workspace) || (viewLoading && !publisherView && !viewLoadError) ? (
-        // The first publisher read settles the header's status line too, so the wizard waits for it.
+      ) : (loading && !workspace) || (selectedDomainId && !publisherView && !viewLoadError) ? (
+        // The wizard waits for the first publisher read: what that read shows would move it.
         <Skeleton heightClass="h-96" />
       ) : eligibleDomains.length === 0 ? (
         <Card>
@@ -261,6 +260,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       ) : (
         <div className="space-y-4">
           {shownError && <ErrorState title={actionError ? undefined : t('states.errorDefaultTitle')} message={shownError} />}
+          {viewHostGated && <ErrorState hostGated message={viewHostGated} />}
           <LiveFormNotice form={draft} />
 
           <Wizard

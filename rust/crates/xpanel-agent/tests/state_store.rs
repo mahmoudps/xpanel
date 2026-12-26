@@ -658,7 +658,7 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
             "4",
             &MutationOptions {
                 expected_revision: Some(42),
-                fencing_token: None,
+                ..MutationOptions::default()
             },
         )
         .expect("rollback to gen 4");
@@ -1030,6 +1030,17 @@ fn ubuntu_noble() -> xpanel_os::SupportedOs {
     }
 }
 
+const NGINX_SITE: &str = "/etc/xpanel/accounts/xpa1/nginx/site.conf";
+
+/// The parts of the accounts that do not render from the saved state.
+fn failed_units(store: &FileDesiredStateStore, root: Option<&Path>) -> Vec<String> {
+    let snapshot = store.read_snapshot().unwrap();
+    let compiled =
+        xpanel_agent::compiler::compile_full_generation(&snapshot, &ubuntu_noble(), root, None);
+    let failed = compiled.unwrap().part_failures.into_list();
+    failed.map(|f| f.unit).collect()
+}
+
 #[test]
 fn saved_edge_cache_turns_the_account_cache_off_and_moves_its_key_epoch() {
     let dir = TempStateDir::new("xpanel-state-edge-cache");
@@ -1064,13 +1075,106 @@ fn saved_edge_cache_turns_the_account_cache_off_and_moves_its_key_epoch() {
     let after = site_of(Some(dir.path())).unwrap();
     assert!(after.contains("set $xpanel_cache_epoch \"mabc12:\";"));
     assert!(after.contains("add_header X-Cache-Status BYPASS always;"));
-    // A record the renderer cannot trust stops the generation instead of dropping the setting.
+    // A record the renderer cannot trust is a problem of its account: its last files stay.
     write_json(
         dir.path(),
         rel,
         &json!({ "enabled": true, "epoch": "NOT valid" }),
     );
-    assert!(site_of(Some(dir.path())).is_err());
+    assert_eq!(failed_units(&store, Some(dir.path())), [NGINX_SITE]);
+}
+
+#[test]
+fn a_site_that_is_being_moved_says_so_until_it_is_served_elsewhere() {
+    let dir = TempStateDir::new("xpanel-state-moving-page");
+    seed_canonical_tree(dir.path());
+    let mut account = read_json(dir.path(), "accounts/xpa1/account.json");
+    account["status"] = json!("suspended");
+    write_json(dir.path(), "accounts/xpa1/account.json", &account);
+    let store = FileDesiredStateStore::new(dir.path());
+    let compile = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            Some(dir.path()),
+            None,
+        )
+        .expect("compile")
+        .files
+    };
+    let site = |files: &[xpanel_agent::reconciler::RenderedConfigFile]| {
+        let site = files.iter().find(|f| f.path == NGINX_SITE);
+        site.expect("the site is rendered").content.clone()
+    };
+    // Its page answers before what served the site ends.
+    let steps = xpanel_agent::compiler::compile_full_generation(
+        &store.read_snapshot().unwrap(),
+        &ubuntu_noble(),
+        Some(dir.path()),
+        None,
+    )
+    .expect("compile")
+    .post_actions;
+    let place = |wanted: &str, name: &str| {
+        steps.iter().position(|step| {
+            matches!(step, xpanel_agent::executor::HostAction::Systemd { verb, unit }
+                if verb == wanted && unit.starts_with(name))
+        })
+    };
+    let page = place("reload-or-restart", "nginx").expect("nginx reads the page");
+    assert!(place("stop", "xpanel-php-fpm-xpa1-").expect("the pool ends") > page);
+    let pages = "/usr/share/xpanel/suspended";
+    let suspended = site(&compile());
+    assert!(suspended.contains(&format!("root {pages};")));
+    assert!(suspended.contains("Retry-After 3600 "));
+    write_json(
+        dir.path(),
+        "accounts/xpa1/edge/moved.json",
+        &json!({ "version": 1, "hostname": "new.example.net", "ipv4": null, "movedAt": "2026-12-26T10:00:00.000Z" }),
+    );
+    let files = compile();
+    let moving = site(&files);
+    assert!(
+        moving.contains(&format!("root {pages}/moving;")),
+        "{moving}"
+    );
+    assert!(moving.contains("Retry-After 60 "));
+    let page = files
+        .iter()
+        .find(|f| f.path == format!("{pages}/moving/index.html"));
+    let page = &page.unwrap().content;
+    for words in ["This site is being moved", "يجري نقل هذا الموقع"] {
+        assert!(page.contains(words), "{words}");
+    }
+    // Mail waits for it too, from the programs of this server as well.
+    let waits = "\tretry:4.2.1 the account is being moved";
+    let transport = |files: &[xpanel_agent::reconciler::RenderedConfigFile]| {
+        let map = files
+            .iter()
+            .find(|f| f.path == "/etc/postfix/xpanel/transport");
+        map.expect("the mail routes are rendered").content.clone()
+    };
+    assert!(transport(&files).contains(waits));
+
+    // The copy is closed until the switch, to everybody but this server.
+    fs::remove_file(dir.path().join("accounts/xpa1/edge/moved.json")).unwrap();
+    account["status"] = json!("active");
+    write_json(dir.path(), "accounts/xpa1/account.json", &account);
+    let files = compile();
+    let open = site(&files);
+    assert!(!transport(&files).contains(waits));
+    let mark = "accounts/xpa1/edge/arriving.json";
+    write_json(dir.path(), mark, &json!({ "version": 1 }));
+    let files = compile();
+    let copy = site(&files);
+    let sites = copy.matches("server {").count();
+    let closed = "if ($realip_remote_addr != 127.0.0.1) {";
+    assert_eq!(copy.matches(closed).count(), sites, "{copy}");
+    assert!(copy.contains("This site is being moved"));
+    assert!(transport(&files).contains(waits));
+    fs::remove_file(dir.path().join(mark)).unwrap();
+    assert_eq!(site(&compile()), open);
+    assert!(!open.contains(closed));
 }
 
 #[test]
@@ -1280,6 +1384,69 @@ fn the_folder_of_an_ftp_or_web_disk_login_is_created_by_its_account() {
     login["ftpDir"] = json!("public_html");
     write_json(dir.path(), &rel, &login);
     assert!(!made(&compile(), "/home/xpa1/public_html"));
+}
+
+#[test]
+fn an_ftp_login_of_a_folder_goes_through_a_view_that_follows_no_links() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-ftp-view");
+    seed_canonical_tree(dir.path());
+    let users = dir.path().join("accounts/xpa1/users");
+    let file = fs::read_dir(users).unwrap().next().unwrap().unwrap();
+    let rel = format!("accounts/xpa1/users/{}", file.file_name().to_string_lossy());
+    let mut login = read_json(dir.path(), &rel);
+    login["services"] = json!({ "email": false, "ftp": true, "webdisk": false });
+    let mut compile = |folder: &str, os: &xpanel_os::SupportedOs| {
+        login["ftpDir"] = json!(folder);
+        write_json(dir.path(), &rel, &login);
+        let store = FileDesiredStateStore::new(dir.path());
+        let snapshot = store.read_snapshot().unwrap();
+        xpanel_agent::compiler::compile_full_generation(&snapshot, os, Some(dir.path()), None)
+            .unwrap()
+    };
+    let content = |c: &xpanel_agent::reconciler::CompiledGeneration, path: &str| {
+        let file = c.files.iter().find(|f| f.path == path)?;
+        Some(file.content.clone())
+    };
+    let passwd = "/etc/pure-ftpd/pureftpd.passwd";
+    let unit = "run-xpanelftp-rw-home.mount";
+    let unit_file = format!("/etc/systemd/system/{unit}");
+
+    let on = compile("uploads/shared", &ubuntu_noble());
+    let lines = content(&on, passwd).unwrap();
+    assert!(lines.contains("::/run/xpanelftp/rw/home/xpa1/uploads/shared::"));
+    let view = content(&on, &unit_file).expect("bind view");
+    assert!(view.contains("What=/home\nWhere=/run/xpanelftp/rw/home\n"));
+    assert!(view.contains("Options=bind,rw,nosymfollow,"));
+    assert!(view.contains("Before=pure-ftpd.service\n"));
+    assert!(view.contains("LazyUnmount=yes\n"));
+    // The view is there before the daemon reads the logins that point at it.
+    let at = |wanted: &dyn Fn(&HostAction) -> bool| on.post_actions.iter().position(wanted);
+    let started =
+        at(&|a| matches!(a, HostAction::Systemd { verb, unit: u } if verb == "start" && u == unit));
+    let logins = at(
+        &|a| matches!(a, HostAction::Exec { argv, .. } if argv.get(1).is_some_and(|v| v == "mkdb")),
+    );
+    assert!(started.is_some() && started < logins);
+
+    // Only root can change what the path of a home names: the whole home needs no view.
+    let home = compile("", &ubuntu_noble());
+    assert!(content(&home, passwd).unwrap().contains("::/home/xpa1::"));
+    assert!(content(&home, &unit_file).is_none());
+
+    // Enterprise Linux 8 has no such mount: the login opens the folder itself.
+    let el8 = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Rhel,
+        id: xpanel_os::SupportedOsId::Rocky,
+        version_id: "8.10".to_string(),
+        major: 8,
+        codename: String::new(),
+    };
+    let el8 = compile("uploads/shared", &el8);
+    let lines = content(&el8, passwd).unwrap();
+    assert!(lines.contains("::/home/xpa1/uploads/shared::"));
+    assert!(content(&el8, &unit_file).is_none());
 }
 
 #[test]
@@ -1698,13 +1865,13 @@ fn saved_proxy_projects_render_pinned_server_blocks_of_their_own_names() {
     );
     assert!(!site.contains("# site "));
 
-    // A record the renderer cannot trust stops the generation instead of dropping the projects.
+    // A record the renderer cannot trust is a problem of its account: its last files stay.
     write_json(
         dir.path(),
         rel,
         &json!({ "rulesVersion": 1, "projects": "x" }),
     );
-    assert!(site_of().is_err());
+    assert_eq!(failed_units(&store, Some(dir.path())), [NGINX_SITE]);
 }
 
 #[test]

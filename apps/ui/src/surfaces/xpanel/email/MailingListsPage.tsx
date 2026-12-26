@@ -37,7 +37,6 @@ interface MailingListRecord {
   readonly address: string
   readonly members: readonly string[]
   readonly moderation: 'open' | 'members' | 'moderated'
-  readonly archiveEnabled: boolean
   readonly selfSubscription?: 'open' | 'closed'
   readonly createdAt: string
 }
@@ -119,7 +118,6 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const createDomain = createDomainChoice || (domains[0]?.name ?? '')
   const [createModeration, setCreateModeration] = useState<'members' | 'open' | 'moderated'>('members')
   const [createSelfSub, setCreateSelfSub] = useState<'closed' | 'open'>('closed')
-  const [createArchive, setCreateArchive] = useState(true)
   const [createMembers, setCreateMembers] = useState('')
   const [createPending, setCreatePending] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -164,7 +162,6 @@ export function MailingListsPage(props: WorkspacePageProps) {
         members,
         moderation: createModeration,
         selfSubscription: createSelfSub,
-        archiveEnabled: createArchive,
       })
       pushToast({
         title: t('xpanelEmail.mailingLists.mailingListCreated'),
@@ -572,12 +569,6 @@ export function MailingListsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-
-          <Switch
-            checked={createArchive}
-            onCheckedChange={setCreateArchive}
-            label={t('xpanelEmail.mailingLists.archiveListMessages')}
-          />
 
           <Field
             label={t('xpanelEmail.mailingLists.initialSubscribers')}

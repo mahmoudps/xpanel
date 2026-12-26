@@ -142,7 +142,8 @@ pub fn target<'a>(
     if domains
         .iter()
         .filter(|d| d.account_id == acc.id)
-        .filter_map(|d| relative(&d.doc_root))
+        .flat_map(DomainRecord::doc_roots)
+        .filter_map(|root| relative(root))
         .any(|root| overlaps(&root, &staging))
     {
         return Err(fail(
@@ -970,6 +971,12 @@ pub(crate) mod tests {
             ErrorCode::PreconditionFailed
         );
         let other = "66666666-6666-4666-8666-666666666666";
+        let mut wild = live.clone();
+        wild.wildcard_doc_root = Some("/home/alice/staging".to_owned());
+        assert_eq!(
+            target(&acc, DOM, &[wild]).err().unwrap().code,
+            ErrorCode::Conflict
+        );
         let overlap = domain(other, "x.example.test", "addon", "/home/alice/staging");
         assert_eq!(
             target(&acc, DOM, &[live.clone(), overlap])

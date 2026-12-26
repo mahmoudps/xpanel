@@ -65,7 +65,7 @@ describe('account trash', () => {
     const one = confirm(['testacct'])
     expect(one).toContain('Delete account permanently')
     expect(one).toContain('>testacct<')
-    expect(one).toContain('Backup archives stay on the server.')
+    expect(one).toContain('Backup archives stay on the server; Restore accounts can give them to a new account of the same name.')
     expect(one).toContain('Cannot be undone')
     const all = confirm(['testacct', 'otheracct'])
     expect(all).toContain('Empty account trash')

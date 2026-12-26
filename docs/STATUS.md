@@ -1,17 +1,17 @@
 # Project status
 
-Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. Stage runs the Pure-Rust + static-SPA release and takes each new release through `xpanel-ctl upgrade`.
+Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.271` (2026-12-25); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
-- **Pure-Rust workspace (`Cargo.toml`):** 16 crates under `rust/crates/` (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`, `xpanel-api`, `xpanel-agent`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), built with Rust `1.100.1` (Edition `2024`). Production hosts run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+- **Pure-Rust workspace (`Cargo.toml`):** 17 crates under `rust/crates/` (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`, `xpanel-api`, `xpanel-agent`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`, `xpanel-setup`, `xpanel-apache-https`), built with Rust `1.100.1` (Edition `2024`). Production hosts run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 - **Static SPA frontend (`apps/ui/`):** React + TypeScript + Tailwind CSS v4 SPA compiled at build time into `apps/ui/dist/` and served directly by nginx behind `auth_request /_xpanel_gate`, following [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md).
 - **Socket-activated lifecycle coordinator (`xpanel-lifecycle`):** Listens on `xpanel-lifecycle.socket` (`LISTEN_FDS=2` for `/run/xpanel-lifecycle/{upgrade,operator}.sock`), validates `SO_PEERCRED` (`uid == 0, gid == 0`) and Ed25519-signed IPC, and exits cleanly (`0`) after `15s` idle grace (`0 MB` idle RSS).
 - **Storage & authority:** File-based desired hosting state (`xpanel-state` under `/var/lib/xpanel/state`, cross-process `flock(2)` locks, fencing tokens, generation snapshots) paired with bundled SQLite (`xpanel-db` / `rusqlite` at `/var/lib/xpanel/control.db`) for principals, Argon2id password hashes, sessions, optional TOTP MFA, scoped API tokens, jobs, hash-chained audit logs, and derived indexes.
 - **Three immutable application profiles in `xpanel-api`:** Public HTTPS ports `2083` (`xPanel`), `2087` (`xWHM`), and `2096` (`xMail`) mapped via nginx to private loopback listeners `127.0.0.1:12083`, `127.0.0.1:12087`, and `127.0.0.1:12096`, plus `SO_PEERCRED` CLI sockets `/run/xpanel-api/{xuapi,xwhmapi}.sock` for `xuapi`/`xwhmapi`.
 - **Privileged host boundary (`xpanel-agent`):** Root daemon on `/run/xpanel/agent.sock` enforcing `SO_PEERCRED`, service credentials, config validation before reload, generation rollback, and confined Rust helpers (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`).
 
-These foundations do not imply that every hosting workflow is connected or qualified for production on the Pure-Rust `0.1.83` target. The catalog manifest (`rust/crates/xpanel-core/src/catalog_manifest.json`) carries the `0.1.69` qualification baseline for **516** single-server tools (with **21** multi-server and external-provider tools `researched`), while live host admission remains separated per release artifact and runtime health checks.
+These foundations do not imply that every hosting workflow is qualified for production. The catalog manifest (`rust/crates/xpanel-core/src/catalog_manifest.json`) lists all **538** in-scope tools as `researched`: a tool becomes `verified` only through acceptance evidence bound to one release, and no release has published such evidence. Trials on real servers, listed below, are reported as trials.
 
 ## Source & catalog inventory
 
@@ -19,15 +19,26 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 
 | Source | Count | Notes / Admission consequence |
 |---|---:|---|
-| Rust workspace crates (`rust/crates/*`) | 15 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
+| Rust workspace crates (`rust/crates/*`) | 17 | Pure-Rust backend, CLI, lifecycle, setup page, Apache module and confined host helpers |
 | Production Rust executables (`rust/bin/*`) | 13 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`); `xpanel-setup` serves the setup page of a new server; beside them the Apache module `mod_xpanel_https.so` |
-| Catalog tool definitions (`catalog_manifest.json`) | 602 | 538 in-scope (516 `0.1.69`-sealed single-server + 22 `researched`), 64 `out-of-scope` |
+| Catalog tool definitions (`catalog_manifest.json`) | 602 | 538 in scope, of which 5 are not implemented and carry the reason (`unimplementedToolReasons`); 64 `out-of-scope` |
 | Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 204 | 69 xPanel, 116 xWHM, 19 xMail |
 
 In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay closed/disabled unless host admission and prerequisites agree (`qualify_host_tools` is demotion-only: a probe cannot promote `researched`, `implemented`, or `integrated` to `verified`).
 
-## Stage baseline vs. Pure-Rust cutover
+## What was tried on real servers
 
+Trials on throw-away lab servers and on the staging server, from 2026-12-21 to 2026-12-25. Each one shows that the named release did this once, on that system. None is acceptance evidence for a catalog tool.
+
+| Area | Tried | Not tried |
+|---|---|---|
+| Installation | A clean install with MariaDB, mail, DNS and FTP on each of the 13 supported systems, on Enterprise Linux with SELinux enforcing. [The install guide](INSTALL.md#1-check-the-host) names the release for each | Real Let's Encrypt certificate through the setup page |
+| Update | 0.1.266 to 0.1.267 on eight systems with no failed request from a web, mail, DNS or FTP client; 0.1.264 to 0.1.265 on a server with 363 accounts, after which every site answered | A server of that size with real sites and traffic |
+| Move between two xPanel servers | 0.1.270, Rocky Linux 9 and Ubuntu 24.04: three accounts with equal files, database rows and messages, their mail and FTP passwords, cron jobs and DNS; a stop with a retry; a live move | Many or large accounts; a move over a slow or lossy network |
+| Import from another panel | cPanel over SSH: one account with 12 sites, 5 databases and 7 mailboxes (0.1.263), and its redirects to HTTPS (0.1.264). Lab builds: 25 accounts from cPanel, Plesk, HestiaCP and CyberPanel over SSH, and four from DirectAdmin 1.718 by a backup file and over SSH | A large DirectAdmin account |
+| Conversion of a server in place | Lab builds, on servers with cPanel, Plesk, CyberPanel and HestiaCP | Two passed rounds on a released build; until then a release [only plans a conversion](CONVERT.md) |
+| Mail | Delivery, IMAP and SMTP on the server itself | Mail to and from other hosts |
+| Outside services | A lab build with Hetzner Object Storage: archives of 87 MB, 1.4 GB and 5.8 GB sent, fetched back and equal | Other S3 providers; Telegram alerts of a release |
 
 ## Verification layers and honest limits
 
@@ -44,10 +55,10 @@ Clean checkouts and CI must bind results to the exact source revision; earlier r
 
 ## Work remaining before launch
 
-1. **Release-bound qualification:** live health/auth/API/CLI/socket probes and qualification across supported Linux profiles (`ubuntu-22.04`, `ubuntu-24.04`, `ubuntu-26.04`, `debian-12`, `debian-13`, `almalinux-8`, `almalinux-9`, `almalinux-10`, `rocky-8`, `rocky-9`, `rocky-10`, `centos-stream-9`, `centos-stream-10`). Ubuntu 26.04, Debian 12 and Debian 13 became qualification profiles on 2026-12-21. A lab build of that day installed on a fresh lab guest of each, with management TLS from Let's Encrypt, and passed the health, auth, API, CLI and socket probes. It also served an account's PHP-FPM site under mpm-itk, its DNS zone and DNSSEC, FTPS, CalDAV, a MariaDB database, web statistics, the account quota and an SSH port move, and mail on Debian 12. The three systems of Enterprise Linux 10 became qualification profiles on 2026-12-24: the public release 0.1.268 installed on a clean lab guest of each with MariaDB, mail, DNS and FTP and SELinux enforcing, and every service answered before and after a restart. Releases up to 0.1.267 stop there at the SELinux step. AlmaLinux 8 and Rocky Linux 8 followed the same day with a lab build of 0.1.269; [the install guide](INSTALL.md#enterprise-linux-8) lists what was tried and where isolation is weaker. On 2026-12-24 the public release 0.1.266 was installed with MariaDB, mail, DNS and FTP on a clean lab guest of each of the other eight profiles and updated to 0.1.267 with no failed request from a client of these services. This covers mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13, delivered on the guest itself; mail to and from other hosts was not part of it. Ubuntu 26.04 has only its own PHP 8.5 until `ppa:ondrej/php` builds for it.
+1. **Release-bound qualification:** acceptance evidence for one release on every supported system (`ubuntu-22.04`, `ubuntu-24.04`, `ubuntu-26.04`, `debian-12`, `debian-13`, `almalinux-8`, `almalinux-9`, `almalinux-10`, `rocky-8`, `rocky-9`, `rocky-10`, `centos-stream-9`, `centos-stream-10`). The installs and updates above are not that evidence. Enterprise Linux 8 isolates accounts less ([what differs](INSTALL.md#enterprise-linux-8)), and Ubuntu 26.04 has only its own PHP 8.5 until `ppa:ondrej/php` builds for it.
 2. **Hosting services:** Qualify account creation/removal, Apache `mpm-itk`/PHP-FPM workload identity, cgroup v2 and quota enforcement, MariaDB/PostgreSQL, DNS, certificates, SMTP/IMAP, FTP, and cron with real daemons and cross-account negative controls.
 3. **Security:** Complete target-host ingress/TLS validation, privileged boundary coverage, durable hash-chained audit verification, and process-failure acceptance across all three profiles (`xPanel`, `xWHM`, `xMail`). `XPANEL_ENV=development` disables runtime MFA only in explicit development; production, unset, and unknown modes enforce optional opt-in MFA.
-4. **Recovery:** Prove consistent identity/key/configuration backup, granular and whole-server restore, large-archive safety, real cPanel import, resumable transfers, and upgrade/cutover rollback against actual data and services.
+4. **Recovery:** Prove consistent identity/key/configuration backup, granular and whole-server restore, large-archive safety, imports and transfers of many and large accounts, and upgrade/cutover rollback against actual data and services.
 5. **Performance:** Measure real `xpanel-api`, `xpanel-agent`, and socket-activated `xpanel-lifecycle` RSS/CPU, bounded state reads, lock contention, and representative multi-account load on declared Linux profiles.
 6. **Release operations & pilot:** Qualify fresh installation, reboot recovery, monitoring, release retention pruning, and [operational runbooks](operations/runbooks.md), followed by a measured 30-60 day pilot and explicit launch decision.
 

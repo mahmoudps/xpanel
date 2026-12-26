@@ -8,11 +8,14 @@ pub mod account_files;
 pub mod account_git;
 pub mod account_health;
 mod account_limits;
+mod account_parts;
 pub mod account_pgp;
+mod account_pools;
 pub mod account_repair;
 pub mod account_runtime;
 pub mod account_software;
 mod account_traffic;
+mod account_units;
 pub mod account_views;
 pub mod addon_files;
 pub mod alerts;
@@ -28,6 +31,7 @@ pub mod bandwidth;
 pub mod cloudflare;
 pub mod compiler;
 pub mod compiler_access;
+mod container_data;
 pub mod cpanel_fetch;
 pub mod cpanel_import;
 pub mod crypto_util;
@@ -48,6 +52,7 @@ pub mod ddns;
 pub mod default_site_requests;
 pub mod directory_privacy;
 mod disk_limits;
+mod disk_room;
 pub mod dns_cluster;
 pub mod dns_host;
 mod dns_providers;
@@ -124,6 +129,7 @@ mod ops_https;
 mod ops_maintenance;
 pub mod outbound_usage;
 pub mod panel_binding;
+pub mod panel_snapshots;
 mod pear;
 pub mod peer_auth;
 pub mod php_functions;
@@ -134,7 +140,10 @@ pub mod postgres;
 mod process_killer;
 mod process_log;
 pub mod reconciler;
+pub mod recovery;
+pub mod release_apply;
 pub mod release_packages;
+mod removed_backups;
 pub mod repair_center;
 pub mod root_identity;
 pub mod root_ssh_keys;
@@ -142,10 +151,12 @@ pub mod routes;
 pub mod schedulers;
 mod secondary_dns;
 pub mod selinux;
+pub mod server_events;
 pub mod server_health;
 mod server_logs;
 pub mod server_network;
 pub mod service_detail;
+mod share_links;
 pub mod shell_jail;
 pub mod site_applications;
 pub mod site_expiry;
@@ -174,6 +185,7 @@ mod unit_states;
 pub mod updater;
 pub mod waf;
 mod waf_vendors;
+mod waiting;
 pub mod web_apps;
 pub mod web_directives;
 pub mod web_engine;
@@ -304,6 +316,14 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     if xpanel_state::StateStore::from_root(&config.state_root).migrate_upload_limit(&default_web)? {
         tracing::info!("the firewall's body limit is now the web server's largest upload");
     }
+    let limited =
+        xpanel_state::StateStore::from_root(&config.state_root).migrate_site_isolation()?;
+    if limited > 0 {
+        tracing::info!(
+            limited,
+            "PHP of these sites is limited to the site's folder"
+        );
+    }
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
     let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));
@@ -362,7 +382,26 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         backup_root.clone(),
     ));
     // Backup and restore jobs left running by a stopped agent have an unknown outcome.
-    backups.tracked().settle_interrupted().await;
+    let kept = crate::recovery::left_behind(&backup_root);
+    backups.tracked().settle_interrupted(&kept).await;
+    if let Err(e) = backups.settle_cut_run() {
+        tracing::warn!(error = %e.message, "the backup run a restart cut could not be recorded");
+    }
+    // Only a state that holds accounts tells which archives have none.
+    if let Ok(held) = store.read_snapshot()
+        && !held.accounts.is_empty()
+    {
+        let names: std::collections::BTreeSet<String> = held
+            .accounts
+            .into_iter()
+            .map(|a| a.account.username)
+            .collect();
+        let unowned =
+            crate::removed_backups::set_aside_unowned(&backup_root, |name| names.contains(name));
+        if !unowned.is_empty() {
+            tracing::warn!(usernames = ?unowned, "archives without an account were set aside");
+        }
+    }
     // What those jobs staged is of no use to a later one, and no job runs yet.
     for dir in [
         crate::backup_restore::BACKUP_STAGING_DIR,
@@ -387,10 +426,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         operator_sock,
         launcher_pub,
         releases_dir,
-        store.clone(),
         db.clone(),
         executor.clone(),
-        backups.clone(),
     ));
 
     let route_timeout_ms = std::env::var("XPANEL_AGENT_ROUTE_TIMEOUT_MS")
@@ -443,19 +480,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             tracing::warn!(error = %e.message, "host job recovery could not read the job table")
         }
     }
-    // A reconciliation a crash, kill or dropped request interrupted is settled before serving.
     if !lifecycle.is_fenced() {
-        match reconciler.recover_interrupted().await {
-            Ok(None) => {}
-            Ok(Some(journal)) => tracing::warn!(
-                generation = journal.generation_id,
-                phase = %journal.phase,
-                "an interrupted reconciliation was recovered"
-            ),
-            Err(e) => {
-                tracing::warn!(error = %e.message, "interrupted reconciliation recovery failed")
-            }
-        }
+        settle_interrupted_apply(reconciler.clone(), admission.clone());
     }
 
     let state = Arc::new(AgentAppState {
@@ -477,6 +503,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         fenced: fenced.clone(),
         jobs,
         inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
+        long_work_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
         route_timeout_ms,
     });
 
@@ -643,6 +670,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             },
         ),
         spawn_scheduler(
+            "server-events",
+            server_events::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { server_events::tick(&st).await },
+        ),
+        spawn_scheduler(
             "alerts",
             alerts::ALERTS_INTERVAL_SECS,
             state.clone(),
@@ -746,6 +780,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }
     });
 
+    let release_task = tokio::spawn(release_apply::run(state.clone(), shutdown_rx.clone()));
+    let waiting_task = tokio::spawn(waiting::run(state.clone(), shutdown_rx.clone()));
+
     // Live host observation for the panel's open pages.
     let observe_task = host_observer::spawn(state.clone(), shutdown_rx.clone());
 
@@ -803,6 +840,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     for task in scheduler_tasks {
         let _ = task.await;
     }
+    let _ = release_task.await;
+    let _ = waiting_task.await;
     let _ = metrics_task.await;
     let _ = observe_task.await;
     let _ = term_task.await;
@@ -827,6 +866,7 @@ where
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(every_secs));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut reported = None;
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
@@ -837,9 +877,17 @@ where
                         continue;
                     };
                     let result = work(state.clone()).await;
-                    if let Err(err) = &result {
-                        tracing::warn!(scheduler = id, error = %err, "scheduled run failed");
+                    // A stop of the agent ends the commands of a run: that is no fault of the run.
+                    if *shutdown.borrow() {
+                        break;
                     }
+                    let failure = result.as_ref().err().map(ToString::to_string);
+                    if let Some(error) = &failure
+                        && failure != reported
+                    {
+                        tracing::warn!(scheduler = id, error, "scheduled run failed");
+                    }
+                    reported = failure;
                     if let Err(err) = schedulers::record_run(
                         Path::new(schedulers::SCHEDULER_STATUS_PATH),
                         id,
@@ -873,6 +921,31 @@ fn running_in_agent_systemd_unit() -> bool {
 
 fn should_start_lifecycle_participant(admission: &LifecycleAdmissionController) -> bool {
     admission.is_managed() && running_in_agent_systemd_unit()
+}
+
+/// Settles a reconciliation that a crash, kill or dropped request interrupted while the agent
+/// already answers: with many accounts it restarts units for minutes. A change that comes first
+/// settles it itself, and one that comes later waits for it.
+fn settle_interrupted_apply(
+    reconciler: Arc<HostReconciler>,
+    admission: Arc<LifecycleAdmissionController>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let Ok(_writer_guard) = try_enter_writer_async(&admission).await else {
+            return;
+        };
+        match reconciler.recover_interrupted().await {
+            Ok(None) => {}
+            Ok(Some(journal)) => tracing::warn!(
+                generation = journal.generation_id,
+                phase = %journal.phase,
+                "an interrupted reconciliation was recovered"
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e.message, "interrupted reconciliation recovery failed")
+            }
+        }
+    })
 }
 
 async fn try_enter_writer_async(

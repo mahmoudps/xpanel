@@ -21,6 +21,7 @@ use tokio::process::Command;
 use xpanel_core::validation::{is_cpanel_user, is_host_key_fingerprint, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 
+use crate::cpanel_import::home_list::{Home, Listed, listing};
 use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES, room, sha256_of, source_php};
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
@@ -55,6 +56,10 @@ const STEP_TIMEOUT: Duration = crate::executor::ACCOUNT_DATA_TIMEOUT;
 const KEYSCAN_TIMEOUT_MS: u64 = 30_000;
 /// Host keys a scan may report; more means the answer is not an SSH server's.
 const MAX_HOST_KEYS: usize = 16;
+/// The host keys sources presented, as known-hosts lines. A scan is a connection that never signs
+/// in, and OpenSSH shuts an address out after a few of those, so a key is asked for once. This
+/// file is not what makes a key trusted: every call names the fingerprint a person confirmed.
+const SOURCE_KEYS: &str = "/var/lib/xpanel/transfer-known-hosts";
 
 /// Where the source is reached: validated host, port and cPanel user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,15 +96,20 @@ pub fn parse_source(body: &Value) -> Result<Source> {
     })
 }
 
-/// The keys of `ssh-keyscan` output, each with its SHA-256 fingerprint.
-/// The keys in `ssh-keyscan` output. Each known-hosts line is rebuilt from the parsed key and the
-/// host this server asked for, so nothing the source sent is written as is.
-pub fn parse_keyscan(source: &Source, stdout: &str) -> Vec<HostKey> {
-    let pattern = if source.port == 22 {
+/// How a known-hosts line names `source`.
+fn host_pattern(source: &Source) -> String {
+    if source.port == 22 {
         source.host.clone()
     } else {
         format!("[{}]:{}", source.host, source.port)
-    };
+    }
+}
+
+/// The keys in `ssh-keyscan` output, each with its SHA-256 fingerprint. Each known-hosts line is
+/// rebuilt from the parsed key and the host this server asked for, so nothing the source sent is
+/// written as is.
+pub fn parse_keyscan(source: &Source, stdout: &str) -> Vec<HostKey> {
+    let pattern = host_pattern(source);
     stdout
         .lines()
         .map(str::trim)
@@ -118,7 +128,8 @@ pub fn parse_keyscan(source: &Source, stdout: &str) -> Vec<HostKey> {
         .collect()
 }
 
-pub fn keyscan_argv(source: &Source) -> Vec<String> {
+/// Asks for the host key of one type: `ssh-keyscan` opens a connection for each type it is given.
+pub fn keyscan_argv(source: &Source, key_type: &str) -> Vec<String> {
     [
         KEYSCAN,
         "-T",
@@ -126,7 +137,7 @@ pub fn keyscan_argv(source: &Source) -> Vec<String> {
         "-p",
         &source.port.to_string(),
         "-t",
-        "ed25519,ecdsa,rsa",
+        key_type,
         "--",
         &source.host,
     ]
@@ -176,29 +187,96 @@ pub fn parse_remote_digest(stdout: &str) -> Option<String> {
     .then(|| first.to_owned())
 }
 
-/// The scanned host keys, for root to compare with the source before confirming one.
+/// The host key the source presents, for root to compare with the source before confirming it.
 pub async fn host_keys(body: &Value) -> Result<Value> {
     let source = parse_source(body)?;
-    let keys = scan(&source).await?;
+    let key = scan(&source, None).await?;
+    keep_key(Path::new(SOURCE_KEYS), &source, &key);
     Ok(json!({
         "host": source.host,
         "port": source.port,
-        "hostKeys": keys.iter().map(|k| json!({ "type": k.key_type, "fingerprint": k.fingerprint })).collect::<Vec<_>>(),
+        "hostKeys": [{ "type": key.key_type, "fingerprint": key.fingerprint }],
     }))
 }
 
-async fn scan(source: &Source) -> Result<Vec<HostKey>> {
-    let out = LinuxHostExecutor::with_limits(KEYSCAN_TIMEOUT_MS, 256 * 1024)
-        .run_command(&keyscan_argv(source))
-        .await?;
-    let keys = parse_keyscan(source, &out.stdout);
-    if keys.is_empty() {
-        return Err(xpanel_err(
+/// The source's host key: the one with the fingerprint `confirmed`, or the first it presents. The
+/// types are asked for one after the other, each over a connection of its own, and no further
+/// than needed.
+async fn scan(source: &Source, confirmed: Option<&str>) -> Result<HostKey> {
+    let executor = LinuxHostExecutor::with_limits(KEYSCAN_TIMEOUT_MS, 256 * 1024);
+    let mut another = false;
+    for key_type in ["ed25519", "ecdsa", "rsa"] {
+        let out = executor
+            .run_command(&keyscan_argv(source, key_type))
+            .await?;
+        for key in parse_keyscan(source, &out.stdout) {
+            if confirmed.is_none_or(|f| f == key.fingerprint) {
+                return Ok(key);
+            }
+            another = true;
+        }
+        if ["Connection closed by", "Connection reset by"]
+            .iter()
+            .any(|said| out.stderr.contains(said))
+        {
+            return Err(shut_out());
+        }
+    }
+    Err(if another {
+        xpanel_err(
+            ErrorCode::Forbidden,
+            "the source SSH host key does not match the confirmed fingerprint",
+        )
+    } else {
+        xpanel_err(
             ErrorCode::PreconditionFailed,
             "the source did not present an SSH host key; check the host and port",
-        ));
+        )
+    })
+}
+
+fn shut_out() -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::PreconditionFailed,
+        "the source closes the connections of this server before they sign in: its SSH server, or \
+         a protection beside it, shuts this address out for a while after too many attempts; wait \
+         ten minutes and try again",
+    )
+}
+
+/// The key of `source` with the fingerprint `confirmed`: the kept one, or the one a scan finds.
+async fn confirmed_key(kept: &Path, source: &Source, confirmed: &str) -> Result<HostKey> {
+    let lines = std::fs::read_to_string(kept).unwrap_or_default();
+    let pattern = host_pattern(source);
+    let own: Vec<&str> = lines
+        .lines()
+        .filter(|l| l.split(' ').next() == Some(&pattern))
+        .collect();
+    if let Some(key) = parse_keyscan(source, &own.join("\n"))
+        .into_iter()
+        .find(|k| k.fingerprint == confirmed)
+    {
+        return Ok(key);
     }
-    Ok(keys)
+    let key = scan(source, Some(confirmed)).await?;
+    keep_key(kept, source, &key);
+    Ok(key)
+}
+
+/// Keeps `key` in place of the one of its type that `source` had. Losing it costs another scan.
+fn keep_key(kept: &Path, source: &Source, key: &HostKey) {
+    let lines = std::fs::read_to_string(kept).unwrap_or_default();
+    let same = format!("{} {} ", host_pattern(source), key.key_type);
+    let mut text: String = lines
+        .lines()
+        .filter(|l| !l.starts_with(&same))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    text.push_str(&key.line);
+    text.push('\n');
+    if let Err(e) = crate::state_store::atomic_write_root_only(kept, text.as_bytes()) {
+        tracing::warn!("the host key of a source was not kept: {}", e.message);
+    }
 }
 
 /// The transfer public key and its fingerprint; the key pair is created on first use and the
@@ -251,7 +329,7 @@ pub async fn transfer_key(executor: &LinuxHostExecutor) -> Result<Value> {
 }
 
 /// A 0600 known-hosts file holding only the host key root confirmed, removed when the guard
-/// drops. Fails when the transfer key is missing or the source now presents another key.
+/// drops. Fails when the transfer key is missing or the source has no such key.
 async fn pin(
     executor: &LinuxHostExecutor,
     source: &Source,
@@ -264,18 +342,7 @@ async fn pin(
             "the transfer key does not exist yet; open the transfer key, add it to the source and try again",
         ));
     }
-    let keys = scan(source).await?;
-    let lines: Vec<&str> = keys
-        .iter()
-        .filter(|k| k.fingerprint == pinned)
-        .map(|k| k.line.as_str())
-        .collect();
-    if lines.is_empty() {
-        return Err(xpanel_err(
-            ErrorCode::Forbidden,
-            "the source SSH host key does not match the confirmed fingerprint",
-        ));
-    }
+    let key = confirmed_key(Path::new(SOURCE_KEYS), source, pinned).await?;
     executor
         .run_action(&HostAction::EnsureDir {
             path: IMPORT_STAGING_DIR.to_owned(),
@@ -293,7 +360,7 @@ async fn pin(
         .open(&known_hosts)
         .map_err(io_err)?;
     let guard = Removed(known_hosts.clone());
-    f.write_all(format!("{}\n", lines.join("\n")).as_bytes())
+    f.write_all(format!("{}\n", key.line).as_bytes())
         .map_err(io_err)?;
     Ok((known_hosts, guard))
 }
@@ -349,17 +416,17 @@ fn disk_bytes(text: &str) -> Option<u64> {
 }
 
 pub mod account;
-mod export;
+pub(crate) mod export;
 pub mod inbox;
 mod inventory;
-use export::Method;
+use export::{Method, Part};
 
 /// The script that writes one account of a HestiaCP, Plesk or CyberPanel server to its output as
 /// a single gzip tar, as a transfer runs it on a source server. The in-place converter runs the
 /// same one on the server it converts (`xpanel-agent panel-stream-script`): with this on its
-/// input, `/bin/bash -s -- <panel> <account> <private folder> 0`.
+/// input, `/bin/bash -s -- <panel> <account> <private folder> whole`.
 pub fn panel_stream_script() -> &'static str {
-    export::PANEL_STREAM
+    &export::PANEL_STREAM
 }
 
 /// A read-only probe of this pinned source and the destination's staging capacity.
@@ -660,8 +727,8 @@ pub fn parse_packages(stdout: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Removes a file when dropped, so a temporary known-hosts file never outlives the fetch.
-struct Removed(PathBuf);
+/// Removes a file when dropped, so a temporary file never outlives the work that needs it.
+pub(crate) struct Removed(pub(crate) PathBuf);
 
 impl Drop for Removed {
     fn drop(&mut self) {
@@ -728,7 +795,33 @@ pub async fn store_stream<R: tokio::io::AsyncRead + Unpin>(
     Ok(total)
 }
 
+/// What ssh says in `stderr` when it did not come to the command: the source shows another host
+/// key, or it takes no connection from this server.
+fn unreached(stderr: &str) -> Option<xpanel_core::XpanelError> {
+    let said = |starts: &[&str]| {
+        stderr
+            .lines()
+            .any(|l| starts.iter().any(|start| l.starts_with(start)))
+    };
+    if said(&["Host key verification failed"]) {
+        return Some(xpanel_err(
+            ErrorCode::Forbidden,
+            "the source now shows another SSH host key than the confirmed one; read its fingerprint \
+             on the source itself, then show the host key here again and confirm it if they agree",
+        ));
+    }
+    said(&[
+        "Connection closed by ",
+        "Connection reset by ",
+        "kex_exchange_identification: ",
+    ])
+    .then(shut_out)
+}
+
 fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
+    if let Some(e) = unreached(stderr) {
+        return e;
+    }
     let detail: String = stderr
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -740,10 +833,17 @@ fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
     )
 }
 
-/// The steps of a fetch job (`restore.cpanel-import.fetch`), in the order [`fetch`] enters them.
+/// The steps of a fetch job (`restore.cpanel-import.fetch`), in the order [`fetch`] enters them;
+/// the panel has the archive read in the last one.
 /// A source that streams the whole account has no export of its own, and only an archive joined
 /// here from two parts is read back.
-pub const FETCH_STEPS: &[&str] = &["exporting", "copying", "home", "check-archive"];
+pub const FETCH_STEPS: &[&str] = &[
+    "exporting",
+    "copying",
+    "home",
+    "check-archive",
+    "read-archive",
+];
 
 /// Exports the reviewed account on the source over the pinned connection and stores its
 /// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`. Runs as a job, which it tells each
@@ -751,6 +851,17 @@ pub const FETCH_STEPS: &[&str] = &["exporting", "copying", "home", "check-archiv
 /// tool has ended, so that nothing keeps working there; the source's folder and what was copied
 /// here are removed.
 pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
+    Ok(fetch_for(state_root, id, body, None).await?.0)
+}
+
+/// [`fetch`] of the whole account, or, for a sync, of fresh settings and databases with the files
+/// that `home` lacks or holds otherwise. `home` comes back with what the source holds.
+pub(crate) async fn fetch_for(
+    state_root: &Path,
+    id: &str,
+    body: &Value,
+    home: Option<Home>,
+) -> Result<(Value, Option<Home>)> {
     if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
         return Err(invalid("invalid archive reference"));
     }
@@ -758,14 +869,15 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         // Hashing a large archive takes a while: off the async workers.
         let (root, id, body) = (state_root.to_path_buf(), id.to_owned(), body.clone());
         job_progress::phase("check-archive");
-        return job_progress::blocking(move || inbox::claim(&root, &id, &body))
+        let claimed = job_progress::blocking(move || inbox::claim(&root, &id, &body))
             .await
             .map_err(|_| {
                 xpanel_err(ErrorCode::ServiceUnavailable, "the inbox file was not read")
-            })?;
+            })??;
+        return Ok((claimed, home));
     }
     if body["method"] == "account" {
-        return account::fetch(state_root, id, body).await;
+        return account::fetch(state_root, id, body, home).await;
     }
     let source = parse_source(body)?;
     let user = body["cpanelUser"]
@@ -776,26 +888,18 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         .as_str()
         .filter(|f| is_host_key_fingerprint(f))
         .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
-    // A sync before the cut-over takes only the home files changed since the last fetch.
-    let changed_since = match &body["changedSince"] {
-        Value::Null => None,
-        v => Some(
-            v.as_u64()
-                .filter(|s| (1..=4_102_444_800).contains(s))
-                .ok_or_else(|| invalid("changedSince is a time in seconds since the epoch"))?,
-        ),
-    };
-    let method = Method::parse(user, body, changed_since.is_some())?;
+    let method = Method::parse(user, body, home.is_some())?;
     job_progress::phase("exporting");
     job_progress::item(Some(user));
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
     // A new scratch directory per attempt, which goes when this attempt ends, however it ends.
-    let remote_dir = format!("/root/xpanel-transfer-{}", uuid::Uuid::new_v4());
-    let folder = ExportFolder::open(&source, &known_hosts, &remote_dir).await?;
+    let (place, mode) = method.export_place();
+    let remote_dir = format!("{place}/xpanel-transfer-{}", uuid::Uuid::new_v4());
+    let folder = ExportFolder::open(&source, &known_hosts, &remote_dir, mode).await?;
     // Only a whole cPanel account needs them: its archive does not carry the server's defaults.
-    let (php, web_files) = if changed_since.is_none()
+    let (php, web_files) = if home.is_none()
         && !matches!(method, Method::Site { .. })
         && !matches!(method, Method::Panel { .. } | Method::PanelStream { .. })
     {
@@ -848,17 +952,16 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             &remote_file,
             &target_dir,
             id,
-            changed_since,
+            home,
             &method,
             &exported,
         ),
     )
     .await;
     folder.remove().await;
-    let (bytes, sha256, started) = outcome?;
-    Ok(
-        json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php, "sourceWebFiles": web_files }),
-    )
+    let ((bytes, sha256, started), home) = outcome?;
+    let fetched = json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php, "sourceWebFiles": web_files });
+    Ok((fetched, home))
 }
 
 /// `copy`, or the stop asked of the job once `exported` says that only streams are left, which
@@ -890,10 +993,10 @@ async fn copy_archive(
     remote_file: &str,
     target_dir: &Path,
     id: &str,
-    changed_since: Option<u64>,
+    here: Option<Home>,
     method: &Method<'_>,
     exported: &std::sync::atomic::AtomicBool,
-) -> Result<(u64, String, u64)> {
+) -> Result<((u64, String, u64), Option<Home>)> {
     let streams_only = || exported.store(true, std::sync::atomic::Ordering::Release);
     let run = |remote: Vec<&str>, step: &'static str| {
         let argv = ssh_argv(source, known_hosts, &remote);
@@ -912,26 +1015,41 @@ async fn copy_archive(
         .trim()
         .parse()
         .map_err(|_| fetch_failed("reading the source clock", "unexpected answer"))?;
-    let stream = |panel: (&str, &str)| {
+    let names = format!("{remote_dir}/names");
+    let choose = |here: Home, settings: Option<PathBuf>, list: Vec<Listed>| {
+        send_names(executor, source, known_hosts, &names, here, settings, list)
+    };
+    let stream = |panel: &'_ str, account: &'_ str, here: Option<Home>| {
         streams_only();
-        let since = changed_since.unwrap_or(0).to_string();
-        let words: Vec<String> = export::stream_command(panel.0, panel.1, remote_dir, &since)
-            .map(str::to_owned)
-            .to_vec();
+        let (panel, account) = (panel.to_owned(), account.to_owned());
+        let choose = &choose;
         async move {
-            let words: Vec<&str> = words.iter().map(String::as_str).collect();
-            let log = format!("{remote_dir}/log");
             let part = target_dir.join(format!("{id}.part"));
             let _guard = Removed(part.clone());
-            let (bytes, digest) =
-                store_script_output(executor, source, known_hosts, user, &words, &log, &part)
-                    .await?;
+            let store = async |dir: &str, what: &str| {
+                let words = export::stream_command(&panel, &account, dir, what);
+                store_script_output(executor, source, known_hosts, user, &words, dir, &part).await
+            };
+            let (what, here) = match here {
+                None => ("whole", None),
+                Some(here) => {
+                    store(&format!("{remote_dir}/list"), "list").await?;
+                    let settings = part.clone();
+                    let list = off_worker(move || listing(&settings)).await?;
+                    let here = choose(here, Some(part.clone()), list).await?;
+                    std::fs::remove_file(&part).map_err(io_err)?;
+                    ("named", Some(here))
+                }
+            };
+            job_progress::phase("copying");
+            store(remote_dir, what).await?;
+            let (bytes, digest) = read_back(&part).await?;
             std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-            Ok::<_, xpanel_core::XpanelError>((bytes, digest, started))
+            Ok::<_, xpanel_core::XpanelError>(((bytes, digest, started), here))
         }
     };
     if let Method::PanelStream { panel, account } = method {
-        return stream((panel, account)).await;
+        return stream(panel, account, here).await;
     }
     let home = if matches!(method, Method::Panel { .. }) {
         String::new()
@@ -977,7 +1095,7 @@ async fn copy_archive(
             if !export::STREAM_PANELS.contains(panel) {
                 return Err(failed);
             }
-            return stream((panel, account)).await.map_err(|e| {
+            return stream(panel, account, here).await.map_err(|e| {
                 failed.message = format!("{}; then {}", failed.message, e.message);
                 failed
             });
@@ -1075,13 +1193,21 @@ async fn copy_archive(
 
     if matches!(method, Method::Panel { .. }) {
         std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-        return Ok((bytes, digest, started));
+        return Ok(((bytes, digest, started), here));
     }
     // A second gzip part always names the files the way the account reader expects.
     job_progress::phase("home");
-    let argv = export::home_command(method, source, known_hosts, &home, user, changed_since);
-    let base = argv.last().map(|base| format!("{base}/"));
-    let (mut child, stdout, said) = spawn_stream(&argv, false, base)?;
+    let command = |part| export::home_command(method, source, known_hosts, &home, user, &part);
+    let (what, here) = match here {
+        None => (Part::Whole, None),
+        Some(here) => {
+            let list = list_home(executor, &command(Part::List)).await?;
+            (Part::Named(&names), Some(choose(here, None, list).await?))
+        }
+    };
+    let named = matches!(what, Part::Named(_));
+    let (_, base) = export::home_folder(method, &home);
+    let (mut child, stdout, said) = spawn_stream(&command(what), false, Some(format!("{base}/")))?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         let added = append_stream(stdout, &part, crate::cpanel_import::room(&part)).await;
         (added, child.wait().await)
@@ -1097,26 +1223,95 @@ async fn copy_archive(
     job_progress::item(Some(user));
     let added = streamed.0?;
     // tar exits 1 when a file changed while it was read: the copy is still whole.
-    if !streamed.1.is_ok_and(|s| s.success() || s.code() == Some(1)) || added == 0 {
+    let whole = streamed.1.is_ok_and(|s| {
+        s.success() || s.code() == Some(1) || (named && s.code() == Some(2) && only_went(&said))
+    });
+    if !whole || added == 0 {
         return Err(fetch_failed("copying the account home", &said));
     }
     let (bytes, whole) = read_back(&part).await?;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-    Ok((bytes, whole, started))
+    Ok(((bytes, whole, started), here))
+}
+
+/// Runs `work` off the async workers, for the job at hand.
+async fn off_worker<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    job_progress::blocking(work).await.map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "comparing the files of the account stopped",
+        )
+    })?
+}
+
+/// Runs `argv`, which has the source's tar list a home.
+async fn list_home(executor: &LinuxHostExecutor, argv: &[String]) -> Result<Vec<Listed>> {
+    let (mut list, mut unread) = (Vec::new(), None);
+    let listed = executor
+        .run_command_lines_as(argv, None, &mut |line| match Listed::parse(line) {
+            Ok(item) => list.extend(item),
+            Err(e) => unread = unread.take().or(Some(e)),
+        })
+        .await?;
+    // tar exits 1 when a file changed or went while it was listed.
+    if !matches!(listed.code, 0 | 1) {
+        return Err(fetch_failed("listing the account home", &listed.stderr));
+    }
+    unread.map_or(Ok(list), Err)
+}
+
+/// Compares the source's `list` with `here`, and leaves the names it must send in the file `names`
+/// on the source.
+async fn send_names(
+    executor: &LinuxHostExecutor,
+    source: &Source,
+    known_hosts: &Path,
+    names: &str,
+    mut here: Home,
+    settings: Option<PathBuf>,
+    list: Vec<Listed>,
+) -> Result<Home> {
+    let (here, wanted) = off_worker(move || {
+        let wanted = here.choose(settings.as_deref(), &list)?;
+        Ok((here, wanted))
+    })
+    .await?;
+    let write = format!("'umask 077; cat > {names}'");
+    let sent = executor
+        .run_command_input(
+            &ssh_argv(source, known_hosts, &["/bin/sh", "-c", &write]),
+            None,
+            Some(&wanted),
+        )
+        .await?;
+    if !sent.ok {
+        return Err(fetch_failed("naming the files to send", &sent.stderr));
+    }
+    Ok(here)
+}
+
+/// Whether tar, which exits with 2, missed only files that went since they were listed:
+/// [`last_words`] keeps no line of those.
+fn only_went(said: &str) -> bool {
+    said.trim()
+        .ends_with("Exiting with failure status due to previous errors")
+        && said.trim().lines().count() == 1
 }
 
 /// Runs [`export::PANEL_STREAM`] on the source with `words` and stores the one gzip tar it
-/// writes as `part`. Nothing but its exit tells that the tar is whole; `log` on the source
-/// names the cause when it is not.
+/// writes as `part`. Nothing but its exit tells that the tar is whole; the `log` in its folder
+/// `dir` on the source names the cause when it is not.
 async fn store_script_output(
     executor: &LinuxHostExecutor,
     source: &Source,
     known_hosts: &Path,
     user: &str,
     words: &[&str],
-    log: &str,
+    dir: &str,
     part: &Path,
-) -> Result<(u64, String)> {
+) -> Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1124,7 +1319,6 @@ async fn store_script_output(
         .custom_flags(libc::O_NOFOLLOW)
         .open(part)
         .map_err(io_err)?;
-    job_progress::phase("copying");
     let every = Some(String::new());
     let (mut child, stdout, said) =
         spawn_stream(&ssh_argv(source, known_hosts, words), true, every)?;
@@ -1154,7 +1348,7 @@ async fn store_script_output(
             .run_command(&ssh_argv(
                 source,
                 known_hosts,
-                &[TAIL, "-c", "300", "--", log],
+                &[TAIL, "-c", "300", "--", &format!("{dir}/log")],
             ))
             .await;
         return Err(fetch_failed(
@@ -1162,7 +1356,7 @@ async fn store_script_output(
             said.as_ref().map_or("", |out| out.stdout.as_str()),
         ));
     }
-    read_back(part).await
+    Ok(())
 }
 
 /// The `<domain>/<name>.conf` files of [`WEB_USERDATA_DIR`] for `user`, each named once. WP Toolkit
@@ -1190,20 +1384,20 @@ struct ExportFolder {
 }
 
 /// The source's part. A tool that still writes makes `rm` fail for a while, hence the tries.
-fn export_folder_script(dir: &str) -> String {
+fn export_folder_script(dir: &str, mode: &str) -> String {
     format!(
-        "'umask 077; mkdir -- {dir} && echo ready && cat >/dev/null; \
+        "'umask 077; mkdir -m {mode} -- {dir} && echo ready && cat >/dev/null; \
          for try in 1 2 3 4 5 6 7 8 9; do rm -rf -- {dir} && break; sleep 5; done'"
     )
 }
 
 impl ExportFolder {
-    async fn open(source: &Source, known_hosts: &Path, dir: &str) -> Result<Self> {
-        let script = export_folder_script(dir);
+    async fn open(source: &Source, known_hosts: &Path, dir: &str, mode: &str) -> Result<Self> {
+        let script = export_folder_script(dir, mode);
         let mut argv = ssh_argv(source, known_hosts, &["/bin/sh", "-c", &script]);
         // The connection says nothing for hours: a firewall on the way must not forget it.
         argv.splice(1..1, ["-o", "ServerAliveInterval=30"].map(str::to_owned));
-        let (child, mut stdout, _) = spawn_stream(&argv, true, None)?;
+        let (mut child, mut stdout, said) = spawn_stream(&argv, true, None)?;
         let mut ready = [0u8; 6];
         let answered = tokio::time::timeout(
             Duration::from_millis(LIST_TIMEOUT_MS),
@@ -1211,7 +1405,9 @@ impl ExportFolder {
         )
         .await;
         if !matches!(answered, Ok(Ok(_))) || &ready != b"ready\n" {
-            return Err(fetch_failed("preparing the export folder", ""));
+            let _ = child.start_kill();
+            let said = said.await.unwrap_or_default();
+            return Err(fetch_failed("preparing the export folder", &said));
         }
         Ok(Self { child })
     }
@@ -1233,7 +1429,7 @@ type Stream = (
 /// With `names`, the lines that begin so are the files it packs: the job tells them as they pass.
 fn spawn_stream(argv: &[String], script: bool, names: Option<String>) -> Result<Stream> {
     LinuxHostExecutor::validate_argv(argv)?;
-    let mut child = Command::new(&argv[0])
+    let mut child = Command::from(crate::executor::host_program(&argv[0]))
         .args(&argv[1..])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -1262,7 +1458,8 @@ fn spawn_stream(argv: &[String], script: bool, names: Option<String>) -> Result<
 }
 
 /// The last 300 bytes of `from`, which is read to its end so that the writer never waits. A line
-/// that begins with `names` is a file `tar --verbose` packs now: the job is told it instead.
+/// that begins with `names` is a file `tar --verbose` packs now: the job is told it instead. That
+/// one of them changed or went while tar worked is not kept: a live account does that.
 async fn last_words(from: impl tokio::io::AsyncRead + Unpin, names: Option<String>) -> String {
     use tokio::io::AsyncBufReadExt as _;
     let mut from = tokio::io::BufReader::new(from);
@@ -1284,13 +1481,31 @@ async fn last_words(from: impl tokio::io::AsyncRead + Unpin, names: Option<Strin
                 let path = crate::cpanel_import::tar_unquote(&name);
                 job_progress::file(files, None, &path.to_string_lossy());
             }
-        } else {
+        } else if names.as_ref().is_none_or(|n| !of_a_live_file(&line, n)) {
             kept.extend_from_slice(&line);
             kept.drain(..kept.len().saturating_sub(300));
         }
         line.clear();
     }
     String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// Whether tar says in `line` that a file below `names` changed or went.
+fn of_a_live_file(line: &[u8], names: &str) -> bool {
+    std::str::from_utf8(line)
+        .ok()
+        .and_then(crate::cpanel_import::tar_said)
+        .is_some_and(|said| {
+            let said = said.trim_end();
+            said.starts_with(names)
+                && [
+                    ": Cannot stat: No such file or directory",
+                    ": File removed before we read it",
+                    ": file changed as we read it",
+                ]
+                .iter()
+                .any(|what| said.ends_with(what))
+        })
 }
 
 /// The home folder in a `getent passwd` line, when it is a plain absolute path. Its parts go
@@ -1459,6 +1674,89 @@ mod tests {
         assert!(parse_keyscan(&source, "garbage\n# only a comment\n").is_empty());
     }
 
+    /// OpenSSH counts a scan as a connection that never signed in and shuts the address out after
+    /// a few: a kept key needs none, and a refused scan does not go on.
+    #[tokio::test]
+    async fn a_source_is_scanned_once_and_not_at_all_when_its_key_is_kept() {
+        if !Path::new(KEYSCAN).exists() {
+            return xpanel_core::testing::skip("no ssh-keyscan here");
+        }
+        // What a server does with an address it shut out, as measured with OpenSSH 10.2.
+        let closing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = Source {
+            host: "127.0.0.1".to_owned(),
+            port: closing.local_addr().unwrap().port(),
+        };
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((connection, _)) = closing.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(connection);
+            }
+        });
+        let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+
+        let dir = crate::test_dir::TestDir::new("xpanel-source-keys");
+        let kept = dir.join("transfer-known-hosts");
+        let refused = confirmed_key(&kept, &source, ED_FP).await.unwrap_err();
+        assert!(
+            refused.message.contains("wait ten minutes"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(asked(), 1);
+
+        let line = |host: &str, key: &str| format!("{host} {key}\n");
+        let own = host_pattern(&source);
+        std::fs::write(&kept, line("other.example.com", ED) + &line(&own, ED)).unwrap();
+        let key = confirmed_key(&kept, &source, ED_FP).await.unwrap();
+        assert_eq!(key.line, format!("{own} {ED}"));
+        assert_eq!(asked(), 1);
+
+        // A kept key is no confirmation: the call's own fingerprint is.
+        assert!(
+            confirmed_key(&kept, &source, &ED_FP.replace("SHA256:", "SHA256:x"))
+                .await
+                .is_err()
+        );
+        assert_eq!(asked(), 2);
+        // Another key of the type takes the place of this source's one only.
+        let other = HostKey {
+            line: format!("{own} ssh-ed25519 AAAAother"),
+            ..key
+        };
+        keep_key(&kept, &source, &other);
+        assert_eq!(
+            std::fs::read_to_string(&kept).unwrap(),
+            format!("other.example.com {ED}\n{own} ssh-ed25519 AAAAother\n")
+        );
+    }
+
+    /// The last lines of ssh 10.2 against a server with another key, one that shut this address
+    /// out, and one whose command failed.
+    #[test]
+    fn a_changed_host_key_and_a_shut_door_are_told_apart_from_a_failed_step() {
+        let said = |stderr: &str| fetch_failed("listing the accounts", stderr).message;
+        assert!(
+            said(
+                "Host key for [127.0.0.1]:42222 has changed and you have requested strict checking.\n\
+                 Host key verification failed.\n"
+            )
+            .contains("another SSH host key")
+        );
+        for shut in [
+            "Connection closed by 127.0.0.1 port 42222\n",
+            "kex_exchange_identification: read: Connection reset by peer\n",
+        ] {
+            assert!(said(shut).contains("wait ten minutes"), "{shut}");
+        }
+        assert_eq!(
+            said("whmapi1: Connection closed by peer\n"),
+            "listing the accounts failed on the source: whmapi1: Connection closed by peer"
+        );
+    }
+
     #[test]
     fn source_fields_are_checked_before_anything_runs() {
         let ok = json!({ "host": "CP.Example.com", "port": 22 });
@@ -1516,8 +1814,8 @@ mod tests {
         }
         assert!(LinuxHostExecutor::validate_argv(&argv).is_ok());
         assert_eq!(
-            keyscan_argv(&source).join(" "),
-            "/usr/bin/ssh-keyscan -T 10 -p 2222 -t ed25519,ecdsa,rsa -- cp.example.com"
+            keyscan_argv(&source, "rsa").join(" "),
+            "/usr/bin/ssh-keyscan -T 10 -p 2222 -t rsa -- cp.example.com"
         );
     }
 
@@ -1527,7 +1825,7 @@ mod tests {
     fn the_export_folder_goes_when_the_connection_ends() {
         use std::io::BufRead as _;
         let dir = std::env::temp_dir().join(format!("xpanel-transfer-{}", uuid::Uuid::new_v4()));
-        let script = export_folder_script(dir.to_str().unwrap());
+        let script = export_folder_script(dir.to_str().unwrap(), "700");
         // sshd hands the words to the login shell as one line.
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", &format!("/bin/sh -c {script}")])

@@ -2,7 +2,8 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
-import { onChangeSent } from '../lib/api-client.ts'
+import { onChangeSent, onHostWarnings } from '../lib/api-client.ts'
+import { hostWarningToast } from '../lib/host-warnings.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
 
@@ -153,6 +154,7 @@ function uncover(control: Element | null, region: HTMLElement | null): void {
 }
 
 export function ToastProvider({ children }: { readonly children: ReactNode }) {
+  const { locale } = useI18n()
   const [items, setItems] = useState<readonly ToastEntry[]>([])
   const [outlets, setOutlets] = useState<readonly { readonly node: HTMLElement; readonly since: number }[]>([])
   // An open panel shows its own results; what the page said before it opened stays on the page under it.
@@ -182,6 +184,8 @@ export function ToastProvider({ children }: { readonly children: ReactNode }) {
   }, [clearAnswered])
 
   useEffect(() => onChangeSent(clearAnswered), [clearAnswered])
+  // One place for every page: whatever was changed, what the server left out of it is said.
+  useEffect(() => onHostWarnings(warnings => { pushToast(hostWarningToast(warnings, locale)) }), [locale, pushToast])
   useEffect(() => {
     const record = (event: Event) => {
       if (event instanceof KeyboardEvent && event.key !== 'Enter') return

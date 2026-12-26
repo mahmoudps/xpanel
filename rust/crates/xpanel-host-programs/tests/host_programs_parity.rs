@@ -189,6 +189,20 @@ fn extract_bt_token(mail_text: &str) -> String {
 }
 
 #[test]
+fn a_store_file_that_is_a_pipe_or_too_large_is_refused_at_once() {
+    use xpanel_host_programs::sendmail::{open_file, read_text};
+    let dir = TempDir::new("xp-store-");
+    let pipe = dir.path().join("allow.txt");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    assert!(open_file(&pipe).is_err());
+    let text = dir.path().join("deny.txt");
+    fs::write(&text, "from a\n").unwrap();
+    assert_eq!(read_text(&text, 7).unwrap(), "from a\n");
+    assert!(read_text(&text, 6).is_err());
+}
+
+#[test]
 fn boxtrapper_parses_rules_globs_addresses_and_encoded_subjects() {
     assert_eq!(
         parse_rule("from *@Example.com"),
@@ -1703,7 +1717,32 @@ async fn host_task_logs_runs_triggers_types_retention_and_errors() {
     );
     assert_eq!(host_task::run_main(TASK_ID, &mut opts).await.unwrap(), 0);
 
-    // 5. returnResult and triggerFires helpers
+    // 5. A step works in the folder opened for it, and not where a link of the account leads
+    let home = dir.path().join("home");
+    fs::create_dir_all(home.join("site")).unwrap();
+    fs::write(home.join("site/page"), "").unwrap();
+    std::os::unix::fs::symlink("site", home.join("same")).unwrap();
+    std::os::unix::fs::symlink("/usr", home.join("out")).unwrap();
+    for (name, code, said) in [
+        ("site", 0, "page"),
+        ("same", 0, "page"),
+        ("out", 1, "a link leads out of its folder"),
+    ] {
+        write_task_spec(
+            &tasks,
+            json!({ "steps": [{ "argv": ["ls", "{folder}/"], "folder": home.join(name) }] }),
+        );
+        let _ = fs::remove_file(logs.join(format!("{TASK_ID}.log")));
+        assert_eq!(
+            host_task::run_main(TASK_ID, &mut opts).await.unwrap(),
+            code,
+            "{name}"
+        );
+        let log = fs::read_to_string(logs.join(format!("{TASK_ID}.log"))).unwrap();
+        assert!(log.contains(said), "{log}");
+    }
+
+    // 6. returnResult and triggerFires helpers
     assert_eq!(host_task::return_result("float", "1.5e3"), "ok");
     assert_eq!(host_task::return_result("float", "7"), "ok");
     assert_eq!(host_task::return_result("integer", "1.5"), "TYPE_MISMATCH");

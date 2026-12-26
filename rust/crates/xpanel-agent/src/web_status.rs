@@ -15,6 +15,7 @@ use xpanel_core::{Engine, OsFamily};
 use xpanel_os::types::XpanelOsProfile;
 
 use crate::dns_host::HostRun;
+use crate::executor::HostAction;
 use crate::ports::now_iso_millis_utc;
 
 mod sysv;
@@ -23,6 +24,47 @@ pub(crate) const SCOREBOARD: &str = "/run/httpd-xpanel-status";
 
 pub(crate) fn apache_include(profile: &XpanelOsProfile) -> String {
     format!("{}/000-xpanel-status.conf", profile.paths.apache_vhost_dir)
+}
+
+/// Takes the status and info modules out of the module files of an Enterprise Linux host: their
+/// pages describe the whole server, and the panel reads the scoreboard itself. `None` where no
+/// file loads one; on Debian and Ubuntu `a2dismod` does it.
+pub(crate) fn unload_server_pages(profile: &XpanelOsProfile) -> Option<HostAction> {
+    if profile.family != OsFamily::Rhel {
+        return None;
+    }
+    let mut files: Vec<String> = std::fs::read_dir(&profile.paths.apache_modules_conf)
+        .ok()?
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "conf"))
+        .filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| loads_server_pages(&t)))
+        .map(|f| f.path().to_string_lossy().into_owned())
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let mut argv = ["/usr/bin/sed", "-i", "-E", UNLOAD_SERVER_PAGES]
+        .map(str::to_owned)
+        .to_vec();
+    argv.append(&mut files);
+    Some(HostAction::Exec {
+        argv,
+        run_as_user: None,
+    })
+}
+
+const UNLOAD_SERVER_PAGES: &str =
+    r"s/^[[:space:]]*LoadModule[[:space:]]+(status|info)_module[[:space:]]/#&/I";
+
+fn loads_server_pages(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("LoadModule"))
+            && matches!(words.next(), Some("status_module" | "info_module"))
+    })
 }
 
 pub(crate) async fn observe(run: &impl HostRun, engine: Option<Engine>, family: OsFamily) -> Value {
@@ -401,6 +443,44 @@ mod tests {
         data[4..8].copy_from_slice(&1u32.to_ne_bytes());
         data[16..24].copy_from_slice(&1_000_000u64.to_ne_bytes());
         data
+    }
+
+    #[test]
+    fn an_enterprise_linux_host_loads_no_server_wide_status_page() {
+        let dir = crate::test_dir::TestDir::new("xpanel-httpd-modules");
+        let base = dir.join("00-base.conf");
+        std::fs::write(
+            &base,
+            "LoadModule setenvif_module modules/mod_setenvif.so\n\
+             LoadModule status_module modules/mod_status.so\n  \
+             LoadModule info_module modules/mod_info.so\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("00-ssl.conf"), "LoadModule ssl_module x.so\n").unwrap();
+        let mut profile = xpanel_os::profile_for_supported_os(&xpanel_os::SupportedOs {
+            family: OsFamily::Rhel,
+            id: xpanel_os::SupportedOsId::Almalinux,
+            version_id: "9.6".to_owned(),
+            major: 9,
+            codename: String::new(),
+        })
+        .unwrap();
+        profile.paths.apache_modules_conf = dir.to_string_lossy().into_owned();
+        let Some(HostAction::Exec { argv, .. }) = unload_server_pages(&profile) else {
+            panic!("the modules are taken out");
+        };
+        assert_eq!(argv.last().unwrap(), base.to_str().unwrap());
+        let edit = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .status();
+        assert!(edit.unwrap().success());
+        assert_eq!(
+            std::fs::read_to_string(&base).unwrap(),
+            "LoadModule setenvif_module modules/mod_setenvif.so\n\
+             #LoadModule status_module modules/mod_status.so\n#  \
+             LoadModule info_module modules/mod_info.so\n"
+        );
+        assert!(unload_server_pages(&profile).is_none(), "once is enough");
     }
 
     #[test]

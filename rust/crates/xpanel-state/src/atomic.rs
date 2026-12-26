@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::{ErrorCode, Result, XpanelError, no_room};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -41,6 +41,16 @@ pub fn format_iso_utc(dt: OffsetDateTime) -> String {
     dt.to_offset(time::UtcOffset::UTC)
         .format(ISO_MS_FORMAT)
         .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".to_owned())
+}
+
+/// How far a saved time may lie after the clock before it says the clock went back.
+pub const CLOCK_SLACK: time::Duration = time::Duration::minutes(10);
+
+/// The time a schedule or a pass saved about itself. One dated after `now` was saved while the
+/// clock ran ahead and does not count, so nothing waits for that time to come again.
+pub fn saved_time(raw: Option<&str>, now: OffsetDateTime) -> Option<OffsetDateTime> {
+    raw.and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())
+        .filter(|t| *t <= now + CLOCK_SLACK)
 }
 
 /// Parses an ISO-8601 / RFC-3339 date or timestamp and returns canonical UTC `YYYY-MM-DDTHH:MM:SS.sssZ`.
@@ -223,10 +233,12 @@ pub fn ensure_state_dir(dir: &Path, state_gid: Option<u32>) -> Result<()> {
                 }
             }
             Err(e) => {
-                return Err(XpanelError::new(
-                    ErrorCode::ServiceUnavailable,
-                    format!("failed to create directory {}: {e}", level.display()),
-                ));
+                return Err(no_room(&e).unwrap_or_else(|| {
+                    XpanelError::new(
+                        ErrorCode::ServiceUnavailable,
+                        format!("failed to create directory {}: {e}", level.display()),
+                    )
+                }));
             }
         }
     }
@@ -308,20 +320,18 @@ pub fn atomic_write_bytes(
             ),
         )
     })?;
-    let base_name = file_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| {
-            XpanelError::new(
-                ErrorCode::Validation,
-                format!("target path {} has invalid file name", file_path.display()),
-            )
-        })?;
+    if file_path.file_name().and_then(|s| s.to_str()).is_none() {
+        return Err(XpanelError::new(
+            ErrorCode::Validation,
+            format!("target path {} has invalid file name", file_path.display()),
+        ));
+    }
 
     ensure_state_dir(dir, state_gid)?;
 
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    let tmp_name = format!(".{base_name}.{}-{seq}.tmp", std::process::id());
+    // Without the file's own name, which may be as long as a name can be.
+    let tmp_name = format!(".{}-{seq}.tmp", std::process::id());
     let tmp_path = dir.join(tmp_name);
 
     let mut file = OpenOptions::new()
@@ -331,10 +341,12 @@ pub fn atomic_write_bytes(
         .mode(mode)
         .open(&tmp_path)
         .map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!("failed to create temp file {}: {e}", tmp_path.display()),
-            )
+            no_room(&e).unwrap_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("failed to create temp file {}: {e}", tmp_path.display()),
+                )
+            })
         })?;
 
     let meta = file.metadata().map_err(|e| {
@@ -355,16 +367,20 @@ pub fn atomic_write_bytes(
                 )
             })?;
         file.write_all(bytes).map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!("failed to write temp file {}: {e}", tmp_path.display()),
-            )
+            no_room(&e).unwrap_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("failed to write temp file {}: {e}", tmp_path.display()),
+                )
+            })
         })?;
         file.sync_all().map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!("failed to fsync temp file {}: {e}", tmp_path.display()),
-            )
+            no_room(&e).unwrap_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("failed to fsync temp file {}: {e}", tmp_path.display()),
+                )
+            })
         })?;
         Ok(())
     })();
@@ -382,14 +398,16 @@ pub fn atomic_write_bytes(
         }
         claim_state_ownership(&tmp_path, state_gid)?;
         rename_with_retry(&tmp_path, file_path).map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "failed to rename {} -> {}: {e}",
-                    tmp_path.display(),
-                    file_path.display()
-                ),
-            )
+            no_room(&e).unwrap_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!(
+                        "failed to rename {} -> {}: {e}",
+                        tmp_path.display(),
+                        file_path.display()
+                    ),
+                )
+            })
         })?;
         Ok(())
     })();

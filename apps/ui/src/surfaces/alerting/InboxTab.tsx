@@ -78,7 +78,7 @@ export function InboxTab({ base, view, onChanged }: {
       sortValue: a => ruleTitle(t, a.rule),
       cell: a => (
         <div className="flex min-w-0 flex-col gap-1">
-          <button type="button" className="text-start font-medium underline-offset-2 hover:underline focus-visible:underline"
+          <button type="button" className="text-start font-medium underline-offset-2 hover:underline focus-visible:underline max-sm:-my-3 max-sm:py-3"
             onClick={() => setSelectedId(a.id)}>
             {ruleTitle(t, a.rule)}
           </button>

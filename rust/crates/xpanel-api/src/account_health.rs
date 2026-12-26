@@ -21,7 +21,14 @@ const MAX_ITEMS: usize = 25;
 /// A saved certificate closer than this to notAfter has missed its renewal.
 const CERTIFICATE_EXPIRY_DAYS: i64 = 14;
 /// The checks the agent answers, in the page's order among the others.
-const HOST_CHECKS: [&str; 5] = ["disk", "system-user", "home", "mailboxes", "php"];
+const HOST_CHECKS: [&str; 6] = [
+    "disk",
+    "system-user",
+    "home",
+    "mailboxes",
+    "php",
+    "services",
+];
 
 fn check(id: &str, state: &str, reason: &str, evidence: &str) -> Value {
     json!({ "id": id, "state": state, "reason": reason, "evidence": evidence })
@@ -263,6 +270,7 @@ pub fn state_report(
                 certificates_check(&certs, &domains, now),
                 dns_check(&domains, &zones),
                 host_unread("php"),
+                host_unread("services"),
             ],
         }));
     }

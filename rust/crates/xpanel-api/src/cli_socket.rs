@@ -28,9 +28,10 @@ pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
 pub const MAX_CLI_CONNECTIONS: usize = 32;
 pub const MAX_CLI_REQUESTS_PER_UID: usize = 4;
 pub const CLI_BODY_TIMEOUT: Duration = Duration::from_secs(30);
-/// As long as the panel's nginx waits for the API (`proxy_read_timeout 300s`), so a host change
-/// that reconciles answers the CLI as it answers the browser.
-pub const CLI_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Longer than the API waits for the agent, so a host change that reconciles answers the CLI as it
+/// answers the browser.
+pub const CLI_RESPONSE_TIMEOUT: Duration =
+    Duration::from_secs(xpanel_core::protocol::CLI_APPLY_WAIT_SECS);
 
 const FORWARDED_HEADERS: &[&str] = &[
     "accept",
@@ -398,7 +399,7 @@ where
         Err(_) => Ok(cli_problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
-            "no answer within 300 s; the host may still be working on this request, so read its state before retrying",
+            "no answer in time; the host may still be working on this request, so read its state before retrying",
         )),
         Ok(Err(_)) => Ok(cli_problem(
             StatusCode::SERVICE_UNAVAILABLE,

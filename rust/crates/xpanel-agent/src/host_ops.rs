@@ -1,16 +1,14 @@
 //! Host and account operational handlers covering SSH keys,
 //! host mail administration, server backups/downloads, FTP/Cron/Logs/DB inspection,
-//! WHMCS module/provisioning, and DynDNS (`/nic/update`).
+//! and DynDNS (`/nic/update`).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::net::IpAddr;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, Result};
-use xpanel_db::NewAuditEntry;
+use xpanel_core::{AccountStatus, ErrorCode, Result};
 use xpanel_os::systemd::cron_unit_names;
 
 use crate::backups::{PANEL_BACKUP_SUBDIR, backup_media_type, is_valid_control_snapshot_name};
@@ -18,11 +16,7 @@ use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::host_info::build_host_info;
-use crate::peer_auth::open_nofollow_readonly;
-use crate::ports::{
-    AccountRecord, AgentDbPort, LiveEventScope, is_account_home, is_valid_username, is_valid_uuid,
-    now_iso_millis_utc,
-};
+use crate::ports::{AccountRecord, is_account_home, is_valid_uuid, now_iso_millis_utc};
 use crate::reconciler::{HostReconciler, MissingConfig};
 use crate::state_store::FileDesiredStateStore;
 
@@ -302,22 +296,18 @@ pub async fn account_ssh_keys(
     let current = raw.clone().unwrap_or_default();
     let (next, status, fingerprint) = plan_ssh_change(&current, method, body)?;
     if dir.is_none() {
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&ssh_dir)
-            .and_then(|_| {
-                std::os::unix::fs::lchown(
-                    &ssh_dir,
-                    Some(account.account.uid),
-                    Some(account.account.gid),
-                )
-            })
-            .map_err(|e| {
-                unchanged(
-                    ErrorCode::PreconditionFailed,
-                    &format!("the .ssh folder could not be created: {e}"),
-                )
-            })?;
+        xpanel_lifecycle::safe_path::ensure_dir(
+            &ssh_dir,
+            0o700,
+            account.account.uid,
+            account.account.gid,
+        )
+        .map_err(|e| {
+            unchanged(
+                ErrorCode::PreconditionFailed,
+                &format!("the .ssh folder could not be created: {e}"),
+            )
+        })?;
     }
     executor
         .write_file(&auth_str, &next, 0o600, username, username)
@@ -599,7 +589,7 @@ pub async fn host_configuration_health(
     reconciler: &HostReconciler,
 ) -> Result<serde_json::Value> {
     let info = build_host_info(executor, store).await?;
-    let drift = reconciler.check_drift().await?;
+    let drift = reconciler.settled_drift().await?;
     let desired_revision = store.read_snapshot().ok().map(|s| s.revision);
     let rev = desired_revision.map_or_else(|| "0".to_owned(), |r| r.to_string());
     let is_root = unsafe { libc::geteuid() } == 0;
@@ -796,39 +786,6 @@ pub async fn repair_configuration_target(
     }
     Ok(serde_json::json!({ "outcome": "repaired", "path": path, "view": view }))
 }
-pub fn read_backup_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
-    use std::io::Read as _;
-    let file = open_nofollow_readonly(path)?;
-    let meta = file.metadata().map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Failed stat backup: {e}"),
-        )
-    })?;
-    if meta.len() > max_bytes as u64 {
-        return Err(xpanel_err(
-            ErrorCode::LimitExceeded,
-            "Backup file exceeds inline download limit",
-        ));
-    }
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
-    file.take((max_bytes + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Failed reading backup: {e}"),
-            )
-        })?;
-    if buf.len() > max_bytes {
-        return Err(xpanel_err(
-            ErrorCode::LimitExceeded,
-            "Backup file exceeds inline download limit",
-        ));
-    }
-    Ok(buf)
-}
-
 pub fn delete_panel_backup(backup_root: &Path, file: &str) -> Result<serde_json::Value> {
     if !is_valid_control_snapshot_name(file) {
         return Err(xpanel_err(
@@ -858,6 +815,56 @@ pub fn panel_backup_path(backup_root: &Path, file: &str) -> Result<(PathBuf, &'s
     }
     let p = backup_root.join(PANEL_BACKUP_SUBDIR).join(file);
     Ok((p, backup_media_type(file)))
+}
+
+/// Where systemd keeps when a `Persistent=true` timer last ran: the time of the file.
+pub const TIMER_STAMPS: &str = "/var/lib/systemd/timers";
+
+fn stamp(stamps: &Path, username: &str, job: &str) -> Result<PathBuf> {
+    let timer = cron_unit_names(username, job)?.timer;
+    Ok(stamps.join(format!("stamp-{timer}")))
+}
+
+/// When each of `jobs` last ran here, in milliseconds since the epoch. A job that never had a
+/// timer here is left out.
+pub fn task_times(stamps: &Path, username: &str, jobs: &[String]) -> Result<Value> {
+    let mut times = serde_json::Map::new();
+    for job in jobs {
+        let at = match fs::metadata(stamp(stamps, username, job)?).and_then(|m| m.modified()) {
+            Ok(at) => at,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(xpanel_err(ErrorCode::ServiceUnavailable, e.to_string())),
+        };
+        let ms = at
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        times.insert(job.clone(), Value::from(u64::try_from(ms).unwrap_or(0)));
+    }
+    Ok(Value::Object(times))
+}
+
+/// Saves `times` (as `task_times` answers them) for the jobs of an account whose tasks are off:
+/// each timer then goes on from there, so a run that was missed is made up once and one that was
+/// made is not repeated. A task that is gone here is left out, and systemd takes no time of the
+/// future.
+pub fn set_task_times(stamps: &Path, username: &str, jobs: &[String], times: &Value) -> Result<()> {
+    let failed = |e: std::io::Error| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string());
+    fs::create_dir_all(stamps).map_err(failed)?;
+    for (job, at) in times.as_object().into_iter().flatten() {
+        let Some(at) = at.as_u64().filter(|_| jobs.contains(job)) else {
+            continue;
+        };
+        let at = (UNIX_EPOCH + Duration::from_millis(at)).min(SystemTime::now());
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(stamp(stamps, username, job)?)
+            .and_then(|file| file.set_modified(at))
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 pub async fn account_cron_action(
@@ -925,77 +932,38 @@ pub async fn account_cron_action(
     }))
 }
 
-pub fn whmcs_module_metadata(store: &FileDesiredStateStore) -> serde_json::Value {
-    let rev = store.get_revision().unwrap_or(0);
-    serde_json::json!({
-        "name": "xpanel",
-        "moduleType": "servers",
-        "stateRevision": rev,
-        "endpoints": {
-            "provision": "/api/integrations/whmcs/provision",
-        },
-        "capabilities": ["CreateAccount", "SuspendAccount", "UnsuspendAccount", "TerminateAccount", "ChangePackage", "ChangePassword"],
-    })
-}
-
-pub async fn whmcs_provision(
-    store: &FileDesiredStateStore,
-    reconciler: &HostReconciler,
-    db: &dyn AgentDbPort,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let action = payload
-        .get("action")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let username = payload
-        .get("username")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    if action.is_empty() || !is_valid_username(username) {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "Valid WHMCS provisioning action and username are required",
-        ));
-    }
-    let mut detail = BTreeMap::new();
-    detail.insert("whmcsAction".to_string(), serde_json::json!(action));
-    detail.insert("username".to_string(), serde_json::json!(username));
-    let _ = db
-        .append_audit(NewAuditEntry {
-            actor: "whmcs".to_string(),
-            action: format!("whmcs.{action}"),
-            target: username.to_string(),
-            detail,
-            outcome: AuditOutcome::Ok,
-            principal_id: None,
-            ip: None,
-        })
-        .await;
-
-    let account_exists = store.get_account_by_username(username)?.is_some();
-    if account_exists {
-        let outcome = reconciler
-            .reconcile_async(false, "whmcs", LiveEventScope::default())
-            .await?;
-        return Ok(serde_json::json!({
-            "ok": true,
-            "action": action,
-            "username": username,
-            "reconcile": outcome,
-        }));
-    }
-    Err(xpanel_err(
-        ErrorCode::NotFound,
-        format!("Account '{username}' must be created in desired state before host reconciliation"),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_goes_on_from_its_last_run_on_the_other_server() {
+        let dir = crate::test_dir::TestDir::new("xpanel-task-times");
+        let stamps = dir.join("timers");
+        let jobs = [
+            "3ae0f5c4-6f0e-4d5e-8f43-0c8e5f0a1b2c",
+            "8d1c7a90-2b3f-4f6a-9d6e-5a4b3c2d1e0f",
+        ]
+        .map(str::to_owned);
+        let none = task_times(&stamps, "alice", &jobs).unwrap();
+        assert_eq!(none, serde_json::json!({}), "no timer ran here yet");
+        let ran = serde_json::json!({ jobs[0].as_str(): 1_766_000_000_123_u64 });
+        set_task_times(&stamps, "alice", &jobs, &ran).unwrap();
+        assert_eq!(task_times(&stamps, "alice", &jobs).unwrap(), ran);
+        // The name systemd reads for the timer of the task.
+        let stamp = format!("stamp-xpanel-cron-alice-{}.timer", jobs[0]);
+        assert!(stamps.join(stamp).exists());
+
+        // A clock ahead of this one gives the present, and a task that is not here is left out.
+        let ahead = serde_json::json!({ jobs[1].as_str(): 9_999_999_999_999_u64 });
+        set_task_times(&stamps, "alice", &jobs, &ahead).unwrap();
+        let saved = task_times(&stamps, "alice", &jobs).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        assert!(u128::from(saved[&jobs[1]].as_u64().unwrap()) <= now.as_millis());
+        let gone = dir.join("gone");
+        set_task_times(&gone, "alice", &jobs[1..], &ran).unwrap();
+        assert_eq!(task_times(&gone, "alice", &jobs).unwrap(), none);
+    }
 
     #[test]
     fn sshd_reports_its_effective_sign_in_settings() {

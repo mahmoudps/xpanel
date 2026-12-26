@@ -1,5 +1,6 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, MinusCircle } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
+import { HeaderReadFails } from '../lib/page-reads.ts'
 
 export type StatusTone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral'
 
@@ -18,7 +19,9 @@ const DEFAULT_ICONS: Record<StatusTone, ReactNode> = {
   neutral: <MinusCircle className="size-3.5 shrink-0" aria-hidden="true" />,
 }
 
-export function StatusBadge({ tone = 'neutral', label, icon, className = '' }: StatusBadgeProps) {
+export function StatusBadge({ tone: given = 'neutral', label: givenLabel, icon: givenIcon, className = '' }: StatusBadgeProps) {
+  const readFails = useContext(HeaderReadFails)
+  const [tone, label, icon] = given === 'ok' && readFails ? ['neutral' as const, readFails] : [given, givenLabel, givenIcon]
   return (
     <span className={`ds-badge ds-badge--${tone} max-w-full tabular-nums ${className}`.trim()}>
       {icon ? <span className="shrink-0" aria-hidden="true">{icon}</span> : DEFAULT_ICONS[tone]}

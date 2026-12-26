@@ -3,6 +3,8 @@
 Description=xPanel management TLS renewal and served-certificate verification
 After=network-online.target nginx.service
 Wants=network-online.target
+# Made with the management certificate: without one there is nothing to renew.
+ConditionPathExists=/var/lib/xpanel-management-tls/lifecycle.lock
 
 [Service]
 Type=oneshot

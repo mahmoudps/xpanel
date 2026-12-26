@@ -1,4 +1,6 @@
+import { useContext } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
+import { HeaderReadFails } from '../lib/page-reads.ts'
 import type { CapabilityState } from '../lib/types.ts'
 import { StatusBadge, type StatusTone } from './StatusBadge.tsx'
 
@@ -14,8 +16,10 @@ const TONE_MAP: Record<CapabilityState, StatusTone> = {
   unavailable: 'neutral',
 }
 
-export function LiveReadState({ state, detail, className = '' }: LiveReadStateProps) {
+export function LiveReadState({ state: given, detail, className = '' }: LiveReadStateProps) {
   const { t } = useI18n()
+  const readFails = useContext(HeaderReadFails)
+  const state = given === 'verified' && readFails ? 'unavailable' : given
   const labelKey =
     state === 'verified'
       ? 'states.verified'

@@ -10,7 +10,7 @@ import {
   type AccountInventory,
 } from '../surfaces/xwhm/server/TransferAccountSource.tsx'
 import { InboxFileList } from '../surfaces/xwhm/server/TransferInbox.tsx'
-import { checkArchiveReply, originLabel } from '../surfaces/xwhm/server/TransferToolPage.tsx'
+import { canImport, checkArchiveReply, originLabel } from '../surfaces/xwhm/server/TransferToolPage.tsx'
 
 function render(node: ReactNode, language: 'en' | 'ar' = 'en') {
   if (language === 'ar') vi.stubGlobal('window', { location: { search: '?lang=ar' } })
@@ -101,4 +101,13 @@ it('accepts only a fetching record of the same id as the start of an inbox or ac
   expect(() => checkArchiveReply({ cpanelImport: { id, state: 'fetching' } }, id, 'fetching')).not.toThrow()
   expect(() => checkArchiveReply({ cpanelImport: { id, state: 'failed' } }, id, 'fetching'))
     .toThrow(expect.objectContaining({ verificationRequired: true }))
+})
+
+it('offers a reviewed import, and one that failed after its review, but none that is running or done', () => {
+  expect(canImport({ state: 'review', plan: {} })).toBe(true)
+  expect(canImport({ state: 'failed', plan: {} })).toBe(true)
+  expect(canImport({ state: 'failed', plan: null })).toBe(false)
+  for (const state of ['uploading', 'queued', 'inspecting', 'importing', 'imported', 'syncing'] as const) {
+    expect(canImport({ state, plan: {} })).toBe(false)
+  }
 })

@@ -1,9 +1,12 @@
 //! Every source becomes the same inspected archive. A plain Linux site contributes only its
 //! web root and explicitly selected SQL dumps, never the owner's shell files or credentials.
 
-use super::*;
+use std::sync::LazyLock;
 
-pub(super) enum Method<'a> {
+use super::*;
+use crate::cpanel_import::home_list::LIST;
+
+pub(crate) enum Method<'a> {
     Tar,
     Site {
         uid: u32,
@@ -55,6 +58,19 @@ pub(super) fn is_panel_account(panel: &str, name: &str) -> bool {
 }
 
 impl<'a> Method<'a> {
+    /// Where the source keeps the export until it is copied, and the mode of its folder there.
+    /// DirectAdmin writes parts of a backup as the account, which passes through no folder of
+    /// root's, so its backup goes to the disk of the homes.
+    pub(super) fn export_place(&self) -> (&'static str, &'static str) {
+        match self {
+            Method::Panel {
+                panel: "directadmin",
+                ..
+            } => ("/home", "711"),
+            _ => ("/root", "700"),
+        }
+    }
+
     pub(super) fn parse(user: &str, body: &'a Value, sync: bool) -> Result<Self> {
         match body["method"].as_str() {
             Some("site") => {
@@ -143,7 +159,9 @@ pub(super) fn package_command<'c>(user: &'c str, dir: &'c str) -> [&'c str; 11] 
 
 // Input reaches the remote shell only as individually checked words. Recheck the named
 // account's numeric owner and directory before dumping any of its selected databases.
-pub(super) const SITE_EXPORT: &str = r#"
+pub(super) static SITE_EXPORT: LazyLock<String> = LazyLock::new(|| {
+    with_dumps(
+        r#"
 set -eu
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -161,12 +179,40 @@ mkdir -p "$top/cp" "$top/mysql"
 printf 'DNS=%s\n' "$domain" > "$top/cp/$user"
 dump=/usr/bin/mariadb-dump
 if [ ! -x "$dump" ]; then dump=/usr/bin/mysqldump; fi
+@DUMP_DATABASE@
 for db in "$@"; do
-    "$dump" --protocol=socket --single-transaction --quick --hex-blob --skip-lock-tables "$db" > "$top/mysql/$db.sql"
+    dump_database "$db" --protocol=socket > "$top/mysql/$db.sql"
     test -s "$top/mysql/$db.sql"
 done
 tar --create --gzip --file="$top.tar.gz" -- "$top"
+"#,
+    )
+});
+
+/// How a script of ours dumps one database, with the options of every dump.
+const DUMP_DATABASE: &str = r#"
+# Writes database $1 to the output; the rest is how the client signs in. What that login may not read
+# would end the whole dump: then the events stay out, and mysqldump names each routine it leaves out.
+dump_database() {
+    db=$1 left=
+    shift
+    set -- "$dump" "$@" @DUMP_OPTIONS@
+    only="--no-create-info --no-data --skip-triggers --force"
+    "$@" $only --skip-routines "$db" > /dev/null || left=--skip-events
+    if ! "$@" $only --skip-events "$db" > "$dir/routines"; then
+        left="$left --skip-routines"
+        cat "$dir/routines"
+    fi
+    "$@" $left "$db"
+}
 "#;
+
+/// `script` with [`DUMP_DATABASE`] and the options of every dump where it names them.
+fn with_dumps(script: &str) -> String {
+    script
+        .replace("\n@DUMP_DATABASE@\n", DUMP_DATABASE)
+        .replace("@DUMP_OPTIONS@", &xpanel_os::db::DUMP_OPTIONS.join(" "))
+}
 
 /// Runs the source panel's own backup of one account and moves the archive to the private export
 /// folder. The archive's reader tells its packing from its bytes, so one name serves all.
@@ -178,8 +224,7 @@ set -eu
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 panel=$1 account=$2 dir=$3 out=$4
-made=$dir/export
-mkdir "$made"
+made=$(mktemp -d "$dir/XXXXXXXXXXXX")
 : > "$dir/start"
 one() {
     [ "$#" -eq 1 ] || { echo "the panel made $# archives" >&2; exit 1; }
@@ -188,10 +233,32 @@ one() {
 newer() { find "$1" -maxdepth 1 -type f -name "$2" -newer "$dir/start"; }
 case "$panel" in
 directadmin)
-    /usr/local/directadmin/directadmin admin-backup "--destination=$made" "--user=$account" >&2
-    one "$made"/*
+    # The account passes through; nobody else knows the name, and no folder above lists it.
+    chmod 711 "$made"
+    failed=
+    said=$(umask 022; /usr/local/directadmin/directadmin admin-backup "--destination=$made" "--user=$account" 2>&1) || failed=yes
+    archive=$(find "$made" -type f \( -name "*.*.$account.tar.zst" -o -name "*.*.$account.tar.gz" \))
+    # A backup it could not write ends with 0 too: only the archive tells, and what it said why.
+    if [ -n "$failed" ] || [ -z "$archive" ]; then
+        printf 'no archive was made: %s\n' "$(printf '%s\n' "$said" | tail -c 250)" >&2
+        exit 1
+    fi
+    one $archive
     ;;
 plesk)
+    # Plesk's backup reads a site as its system user and leaves out what that user may not read.
+    # The stream reads it as root, and the caller takes the stream when this step fails.
+    root=$(awk '$1 == "HTTPD_VHOSTS_D" { print $2 }' /etc/psa/psa.conf)
+    root=${root:-/var/www/vhosts}/$account closed=
+    if [ -d "$root" ]; then
+        owner=$(stat -c %U -- "$root")
+        cd /
+        # Of what the stream takes: the entries of the folder that are the user's, without the logs.
+        closed=$(runuser -u "$owner" -- find "$root" -mindepth 1 \
+            \( -path "$root/logs" -o ! -user "$owner" ! -path "$root/*/*" \) -prune -o \
+            ! -type l \( ! -readable -o -type d ! -executable \) -print -quit 2>/dev/null) || :
+    fi
+    [ -z "$closed" ] || { echo "the site's user cannot read $closed" >&2; exit 1; }
     /usr/sbin/plesk bin pleskbackup --domains-name "$account" "--output-file=$made/export.tar" >&2
     one "$made"/*
     ;;
@@ -215,13 +282,14 @@ esac
 [ -f "$out" ] && [ ! -L "$out" ] && [ -s "$out" ]
 "#;
 
-/// The words that run [`PANEL_STREAM`]: `since` is the second of the source clock the content
-/// must have changed after, `0` for all of it, or `settings` for the records alone.
+/// The words that run [`PANEL_STREAM`]. `part` is what of the account it sends: `whole`,
+/// `settings` for the records alone, `list` for the records and the names of the files, or
+/// `named` for the whole with only the files whose names lie in `<dir>/names`.
 pub(super) fn stream_command<'c>(
     panel: &'c str,
     account: &'c str,
     dir: &'c str,
-    since: &'c str,
+    part: &'c str,
 ) -> [&'c str; 13] {
     [
         NICE,
@@ -236,7 +304,7 @@ pub(super) fn stream_command<'c>(
         panel,
         account,
         dir,
-        since,
+        part,
     ]
 }
 
@@ -244,7 +312,7 @@ pub(super) fn stream_command<'c>(
 /// packed on the source first: the settings in the layout of that panel's own backup, a fresh
 /// dump of each MariaDB or MySQL database, then the content folders as they lie on the disk.
 /// Only the settings and the dumps are staged, in the private export folder, where `log` keeps
-/// what the script and the panel's tools say. `since` leaves out content that has not changed.
+/// what the script and the panel's tools say.
 ///
 /// Each panel's settings are taken the way its own backup takes them: HestiaCP's from the
 /// account's records as `v-backup-user` copies them, Plesk's with `pleskbackup -c`, CyberPanel's
@@ -262,19 +330,26 @@ pub(super) fn stream_command<'c>(
 /// database account) and `child-vmail/<domain>`, the mail folders of those child domains; its
 /// `meta.xml` comes without the owner's key to the old panel's API.
 ///
-/// With `since` = `settings` (the in-place read) the output holds the settings alone: no dump
+/// With `part` = `settings` (the in-place read) the output holds the settings alone: no dump
 /// and no content folder. The name of each database a dump would have been made of goes to
 /// `$dir/databases`, one a line; `$dir/members` (Plesk), `$dir/excluded`, `$dir/childmail` and
 /// `$dir/certificates` (CyberPanel) are written as for a stream, and the caller reads the content
 /// where it lies.
 ///
+/// A sync runs it twice. `list` adds to those settings the file `listing`: one line a file, as
+/// tar itself names what the whole stream would hold, with the options that pack it. `named` then
+/// sends fresh settings and dumps, and of the content the names the caller put in `$dir/names`.
+///
 /// The body is one function, called with no input: the script itself arrives on the input.
-pub(super) const PANEL_STREAM: &str = r#"
+pub(super) static PANEL_STREAM: LazyLock<String> = LazyLock::new(|| {
+    with_dumps(
+        r#"
 main() {
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
-panel=$1 account=$2 dir=$3 since=$4
+panel=$1 account=$2 dir=$3 part=$4
+mkdir -p "$dir"
 export TMPDIR=$dir
 exec 3>&1 4>&2 >"$dir/log" 2>&1
 fail() { echo "$*" >&2; exit 1; }
@@ -283,6 +358,9 @@ plain() { case $1 in ''|.*|-*|*/*|*[[:space:][:cntrl:]]*) fail "the panel record
 named() { case $1 in ''|-*|*[!A-Za-z0-9_-]*) fail "database $1 cannot be dumped by name" ;; esac; }
 # A path as tar's --transform must read it: every character for itself.
 rx() { printf '%s' "$1" | sed 's/[][\\.*^$,]/\\&/g'; }
+# Whether the records are sent without a dump.
+records=
+case $part in settings|list) records=1 ;; esac
 s=$dir/settings
 mkdir "$s"
 cd /
@@ -325,6 +403,7 @@ hestia)
     dump=/usr/bin/mariadb-dump client=/usr/bin/mariadb
     [ -f "$dump" ] || dump=mysqldump
     [ -f "$client" ] || client=mysql
+@DUMP_DATABASE@
     sql() { "$client" "--defaults-file=$dir/login" -NBr "$@"; }
     : > "$dir/grants"
     : > "$dir/auth"
@@ -344,10 +423,10 @@ hestia)
         port=$(field "$server" PORT)
         printf "[client]\nhost='%s'\nuser='%s'\npassword='%s'\nport='%s'\n" "$host" \
             "$(field "$server" USER)" "$(field "$server" PASSWORD)" "${port:-3306}" > "$dir/login"
-        if [ "$since" = settings ]; then
+        if [ -n "$records" ]; then
             printf '%s\n' "$db" >> "$dir/databases"
         else
-            "$dump" "--defaults-file=$dir/login" --single-transaction --routines --events "$db" \
+            dump_database "$db" "--defaults-file=$dir/login" \
                 | gzip > "$s/db/$db/$db.mysql.sql.gz"
         fi
         # Every account with a grant on this database, one made beside the panel too, with all
@@ -369,7 +448,7 @@ hestia)
     # The home without HestiaCP's own server files, its scratch folder and the web logs.
     options=(--anchored --no-wildcards-match-slash "--exclude=home/$account/conf"
         "--exclude=home/$account/tmp" "--exclude=home/$account/web/*/logs/*"
-        "--transform=s,^home/$(rx "$account")\(/\|\$\),home\1,rh")
+        "--transform=s,^home/$(rx "$account")\(/\|\$\),home\1,rhS")
     members=("home/$account")
     ;;
 plesk)
@@ -393,11 +472,11 @@ plesk)
     while IFS= read -r db; do
         [ -n "$db" ] || continue
         named "$db"
-        if [ "$since" = settings ]; then
+        if [ -n "$records" ]; then
             printf '%s\n' "$db" >> "$dir/databases"
             continue
         fi
-        /usr/sbin/plesk db dump --routines --events "$db" | gzip > "$s/databases/$db.sql.gz"
+        /usr/sbin/plesk db dump @DUMP_OPTIONS@ "$db" | gzip > "$s/databases/$db.sql.gz"
     done <<< "$databases"
     # What the subscription's system user owns in its folder, and the mail of each of its domains.
     find "$root" -mindepth 1 -maxdepth 1 -user "$owner" ! -name logs -print0 > "$dir/members"
@@ -406,13 +485,13 @@ plesk)
         plain "$d"
         [ ! -d "$boxes/$d" ] || printf '%s\0' "${boxes#/}/$d" >> "$dir/members"
     done <<< "$domains"
-    options=("--transform=s,^$(rx "$root")/,home/,rh" "--transform=s,^$(rx "${boxes#/}")/,mail/,rh")
+    options=("--transform=s,^$(rx "$root")/,home/,rhS" "--transform=s,^$(rx "${boxes#/}")/,mail/,rhS")
     members=(--null "--files-from=$dir/members")
     ;;
 cyberpanel)
     [ -d "home/$account" ] && [ ! -L "home/$account" ] || fail "CyberPanel has no site $account"
     # The site's description and its dumps by the panel's own functions, the rest as its backup copies it.
-    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" "$since" "$dir/databases" "$dir/certificates" <<'PY'
+    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" "$records" "$dir/databases" "$dir/certificates" <<'PY'
 import json, os, shutil, subprocess, sys
 sys.path.insert(0, '/usr/local/CyberCP')
 from xml.etree import ElementTree
@@ -423,7 +502,7 @@ from django.db.utils import ProgrammingError
 from websiteFunctions.models import Websites
 from mailServer.models import Domains, EUsers, Forwardings, Pipeprograms
 from ftp.models import Users as FtpUsers
-site, out, excluded, childmail, since, databases, certificates = sys.argv[1:]
+site, out, excluded, childmail, records, databases, certificates = sys.argv[1:]
 made, why, meta = backupUtilities.prepareBackupMeta(site, 'stream', out, out, 0)
 if made != 1:
     sys.exit('the site description was not made: %s' % why)
@@ -433,12 +512,12 @@ os.remove(meta)
 for token in tree.getroot().findall('token'):
     tree.getroot().remove(token)
 tree.write(out + '/meta.xml', encoding='utf-8', xml_declaration=True)
-# The panel's dump command leaves routines and events out; it takes the options that add them.
+# The panel's dump command leaves routines and events out and names no character set; it takes the options.
 build = getattr(mysqlUtilities, 'buildMysqldumpCommand', None)
 if build:
-    mysqlUtilities.buildMysqldumpCommand = staticmethod(lambda *a: build(*a) + ' --routines --events')
+    mysqlUtilities.buildMysqldumpCommand = staticmethod(lambda *a: build(*a) + ' @DUMP_OPTIONS@')
 for name in tree.findall('Databases/database/dbName'):
-    if since == 'settings':
+    if records:
         with open(databases, 'a') as f:
             f.write(name.text + '\n')
     elif mysqlUtilities.createDatabaseBackup(name.text, out, use_compression=False) != 1:
@@ -494,8 +573,8 @@ with open(childmail, 'w') as f:
 PY
     for f in "$s"/*.sql; do [ ! -f "$f" ] || gzip -- "$f"; done
     u=$(rx "$account")
-    options=(--anchored "--exclude-from=$dir/excluded" "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rh"
-        "--transform=s,^home/vmail/,child-vmail/,rh" "--transform=s,^home/$u\(/\|\$\),public_html\1,rh")
+    options=(--anchored "--exclude-from=$dir/excluded" "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rhS"
+        "--transform=s,^home/vmail/,child-vmail/,rhS" "--transform=s,^home/$u\(/\|\$\),public_html\1,rhS")
     members=("home/$account")
     [ ! -d "home/vmail/$account" ] || members+=("home/vmail/$account")
     # The mail of a child domain lies beside the site's own, in a folder named after that domain.
@@ -506,57 +585,112 @@ PY
     ;;
 *) fail "no stream for $panel" ;;
 esac
-case $since in
-0) ;;
-settings) members=() ;;
-*) options+=("--newer-mtime=@$since") ;;
-esac
+settings=(.)
 # tar exits 1 when a file changed while it was read: the copy is still whole.
+status=0
+case $part in
+whole) ;;
+settings) members=() ;;
+list)
+    # Each file by its name in the archive and by its own, `<one>//<other>`.
+    tar --create --file=/dev/null --verbose --verbose --full-time --utc --numeric-owner --one-file-system \
+        --quoting-style=c --show-transformed-names "--transform=s,^.*\$,&//&,rhS" "${options[@]}" \
+        --directory=/ "${members[@]}" > "$s/listing" || status=$?
+    [ "$status" -le 1 ] || fail "the files were not listed"
+    members=()
+    ;;
+named)
+    # Old versions of tar take `--no-recursion` for every member, so the settings go by name too.
+    (cd "$s" && find . -print0) > "$dir/records"
+    options+=(--no-recursion --null --no-unquote)
+    settings=("--files-from=$dir/records") members=("--files-from=$dir/names")
+    ;;
+*) fail "no part $part" ;;
+esac
 status=0
 # GNU tar refuses a `--directory` that no member follows: the settings part alone has none.
 root=()
 [ "${#members[@]}" -eq 0 ] || root=(--directory=/ "${members[@]}")
 # The names of the members go to the caller, what tar has to say stays in the log.
-tar --create --gzip --verbose --index-file=>(cat >&4) --one-file-system --numeric-owner "${options[@]}" "--directory=$s" . \
-    "${root[@]}" >&3 || status=$?
+tar --create --gzip --verbose --index-file=>(cat >&4) --one-file-system --numeric-owner "${options[@]}" "--directory=$s" "${settings[@]}" \
+    "${root[@]}" >&3 2> "$dir/said" || status=$?
+cat -- "$dir/said" >&2
+# A named file that went since it was listed is left out: the caller misses it when it compares.
+if [ "$part" = named ] && [ "$status" -eq 2 ] && ! grep -qv -e ': Cannot stat: No such file or directory$' \
+    -e ': file changed as we read it$' -e ': Exiting with failure status due to previous errors$' "$dir/said"; then
+    status=0
+fi
 [ "$status" -le 1 ] || fail "the archive was not written"
 }
 main "$@" </dev/null
-"#;
+"#,
+    )
+});
 
-pub(super) fn home_command(
+/// What one run of tar over a home is for.
+pub(crate) enum Part<'a> {
+    Whole,
+    /// The names of its files, as the readers of a list take them.
+    List,
+    /// Of its files those that the file at this path on the source names.
+    Named(&'a str),
+}
+
+/// The folder tar starts in, and the one below it that it packs.
+pub(super) fn home_folder<'a>(method: &Method<'_>, home: &'a str) -> (&'a str, &'a str) {
+    if matches!(method, Method::Site { .. }) {
+        return (home, "public_html");
+    }
+    home.rsplit_once('/').unwrap_or_default()
+}
+
+pub(crate) fn home_command(
     method: &Method<'_>,
     source: &Source,
     known_hosts: &Path,
     home: &str,
     user: &str,
-    changed_since: Option<u64>,
+    part: &Part<'_>,
 ) -> Vec<String> {
     let mut remote = vec![NICE, "-n", "19", IONICE, "-c", "3"];
-    let (parent, base, mapped) = if matches!(method, Method::Site { .. }) {
+    let (parent, base) = home_folder(method, home);
+    let mapped = if matches!(method, Method::Site { .. }) {
         remote.extend(["/usr/sbin/runuser", "-u", user, "--"]);
-        (
-            home,
-            "public_html",
-            format!("cpmove-{user}/homedir/public_html"),
-        )
+        format!("cpmove-{user}/homedir/public_html")
     } else {
-        let (parent, base) = home.rsplit_once('/').unwrap_or_default();
-        (parent, base, format!("cpmove-{user}/homedir"))
+        format!("cpmove-{user}/homedir")
     };
-    remote.extend([
-        TAR,
-        "--create",
-        "--gzip",
-        "--verbose",
-        "--one-file-system",
-        "--numeric-owner",
-    ]);
-    let newer = changed_since.map(|t| format!("--newer-mtime=@{t}"));
-    remote.extend(newer.as_deref());
-    let transform = format!("'--transform=s,^{base},{mapped},rh'");
+    match part {
+        Part::List => {
+            remote.extend(["/usr/bin/env", "LC_ALL=C", TAR]);
+            remote.extend(LIST);
+            // Each file by its name in the archive and by its own, `<one>//<other>`.
+            remote.extend(["--show-transformed-names", "'--transform=s,^.*$,&//&,rhS'"]);
+        }
+        Part::Whole | Part::Named(_) => remote.extend([
+            TAR,
+            "--create",
+            "--gzip",
+            "--verbose",
+            "--one-file-system",
+            "--numeric-owner",
+        ]),
+    }
+    // `S`: a symbolic link's target is no name of the archive and stays as it is.
+    let transform = format!("'--transform=s,^{base},{mapped},rhS'");
     let directory = format!("--directory={parent}");
-    remote.extend([directory.as_str(), transform.as_str(), "--", base]);
+    remote.extend([directory.as_str(), transform.as_str()]);
+    match part {
+        Part::Named(names) => remote.extend([
+            "--no-recursion",
+            "--null",
+            "--no-unquote",
+            "--files-from=-",
+            "<",
+            names,
+        ]),
+        Part::Whole | Part::List => remote.extend(["--", base]),
+    }
     ssh_argv(source, known_hosts, &remote)
 }
 
@@ -615,6 +749,124 @@ mod tests {
         }
     }
 
+    /// Plesk's backup step, run by sh as the site's user with the panel's tools stood in for.
+    #[test]
+    fn a_plesk_site_with_files_its_user_cannot_read_is_left_to_the_stream() {
+        use std::os::unix::fs::PermissionsExt;
+        if nix::unistd::geteuid().is_root() {
+            return xpanel_core::testing::skip("root may write and read everywhere");
+        }
+        let start = PANEL_EXPORT.find("\nplesk)\n").expect("plesk") + "\nplesk)\n".len();
+        let step = &PANEL_EXPORT[start..];
+        let step = &step[..step.find("    ;;\n").expect("end of plesk")];
+        let dir = crate::test_dir::TestDir::new("xpanel-export-plesk");
+        let site = dir.join("vhosts/shop.example.test");
+        let folder = site.join("httpdocs/closed");
+        std::fs::create_dir_all(&folder).expect("site");
+        let psa = dir.join("psa.conf");
+        std::fs::write(&psa, format!("HTTPD_VHOSTS_D {}/vhosts\n", dir.display())).expect("conf");
+        let step = step.replace("/etc/psa/psa.conf", psa.to_str().expect("utf8"));
+        let step = step.replace("/usr/sbin/plesk", "plesk");
+        let script = format!(
+            "set -eu\naccount=$1 made=$2\nplesk() {{ echo packed; }}\none() {{ :; }}\n\
+             runuser() {{ shift 3; \"$@\"; }}\n{step}"
+        );
+        let run = |account: &str| {
+            let ran = std::process::Command::new("sh")
+                .args(["-c", &script, "export", account, "made"])
+                .output()
+                .expect("sh");
+            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+            (ran.status.success(), said)
+        };
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let file = site.join("httpdocs/a file.txt");
+        std::fs::write(&file, "x").expect("file");
+        std::os::unix::fs::symlink("nowhere", site.join("httpdocs/link")).expect("link");
+        std::fs::create_dir(site.join("logs")).expect("logs");
+        mode(&site.join("logs"), 0);
+        assert_eq!(run("shop.example.test"), (true, "packed\n".to_owned()));
+        // A subscription without a site has no folder.
+        assert!(run("mail.example.test").0);
+        for closed in [&file, &folder] {
+            mode(closed, 0);
+            let (ok, said) = run("shop.example.test");
+            mode(closed, 0o755);
+            assert!(
+                !ok && said.contains(closed.to_str().expect("utf8")),
+                "{said}"
+            );
+            assert!(!said.contains("packed"), "{said}");
+        }
+        mode(&site.join("logs"), 0o755);
+    }
+
+    /// The real folder script and the real export run against a stand-in that does what
+    /// DirectAdmin 1.718 did: it writes as the account, which must pass every folder above.
+    #[test]
+    fn a_directadmin_backup_is_written_where_its_account_can_pass() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = crate::test_dir::TestDir::new("xpanel-export-directadmin");
+        let tool = base.join("directadmin");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\nto=${2#--destination=} user=${3#--user=}\nfor f in \"$to\" \"$(dirname \"$to\")\"; do\n\
+             case $(stat -c %A \"$f\") in *x) ;; *) mkdir \"$to/backup\"; \
+             echo \"Path does not exist: $to\"; exit 0 ;; esac\ndone\n\
+             [ \"$user\" != full ] || { echo 'No space left on device'; exit 1; }\n\
+             echo packed\necho data > \"$to/user.admin.$user.tar.zst\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = PANEL_EXPORT.replace(
+            "/usr/local/directadmin/directadmin",
+            tool.to_str().expect("utf8"),
+        );
+        let export = |account: &str, mode: &str| {
+            let dir = base.join(format!("export-{account}-{mode}"));
+            let folder = export_folder_script(dir.to_str().expect("utf8"), mode);
+            let mut open = std::process::Command::new("sh")
+                .args(["-c", &format!("/bin/sh -c {folder}")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("sh");
+            let mut ready = [0u8; 6];
+            std::io::Read::read_exact(open.stdout.as_mut().expect("stdout"), &mut ready)
+                .expect("ready");
+            let out = dir.join("cpmove-bob.tar.gz");
+            let ran = std::process::Command::new("sh")
+                .args(["-c", &script, "export", "directadmin", account])
+                .args([&dir, &out])
+                .output()
+                .expect("sh");
+            let made = std::fs::read_to_string(&out).ok();
+            drop(open.stdin.take());
+            assert!(open.wait().expect("end").success());
+            assert!(!dir.exists());
+            (made, String::from_utf8_lossy(&ran.stderr).into_owned())
+        };
+        let method = Method::Panel {
+            panel: "directadmin",
+            account: "bob",
+        };
+        let (place, mode) = method.export_place();
+        assert_eq!(place, "/home");
+        assert_eq!(export("bob", mode).0.as_deref(), Some("data\n"));
+        // What the tool says is told whenever no archive came of it, whatever its exit code.
+        for (account, mode, why) in [
+            ("bob", "700", "Path does not exist"),
+            ("full", mode, "No space left on device"),
+        ] {
+            let (made, said) = export(account, mode);
+            assert_eq!(made, None);
+            assert!(said.contains(why), "{said}");
+        }
+        assert_eq!(Method::Tar.export_place(), ("/root", "700"));
+    }
+
     #[test]
     fn a_stream_serves_the_panels_that_have_one_and_every_sync_of_their_accounts() {
         let body = |method: &str, panel: &str| json!({"method":method, "panel":panel, "sourceAccount": if panel == "hestia" { "bob.smith" } else { "shop.example.test" }});
@@ -649,12 +901,58 @@ mod tests {
     }
 
     #[test]
+    fn a_dump_leaves_out_only_what_its_login_may_not_read() {
+        let dir = crate::test_dir::TestDir::new("xpanel-dump-login");
+        // mysqldump's part in it: what it is asked for it writes, and what the login may not
+        // read ends it with an error.
+        std::fs::write(
+            dir.join("dump"),
+            r#"out= status=0
+case "$*" in *--no-data*) ;; *) out=rows ;; esac
+for part in routines events; do
+    case "$*" in *"--skip-$part"*) continue ;; esac
+    out="$out $part"
+    case "$*" in *"--less"*) status=2 ;; esac
+done
+echo $out
+exit "$status"
+"#,
+        )
+        .unwrap();
+        let run = |login: &str| {
+            let script = with_dumps(
+                r#"set -eu
+dump=/bin/sh dir=$1
+@DUMP_DATABASE@
+dump_database shop "$dir/dump" "$2"
+"#,
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "sh"])
+                .arg(&*dir)
+                .arg(login)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run("--root"), "rows routines events\n");
+        // The routines it may read come first: a view may use one.
+        assert_eq!(run("--less"), "routines\nrows\n");
+        for script in [&SITE_EXPORT, &PANEL_STREAM] {
+            assert!(!script.contains("@DUMP"));
+            assert!(script.contains(&xpanel_os::db::DUMP_OPTIONS.join(" ")));
+        }
+    }
+
+    #[test]
     fn a_stream_carries_what_a_panels_own_backup_leaves_out() {
+        let options = xpanel_os::db::DUMP_OPTIONS.join(" ");
         for part in [
             // Routines and events in every dump.
-            r#"--single-transaction --routines --events "$db""#,
-            r#"/usr/sbin/plesk db dump --routines --events "$db""#,
-            "build(*a) + ' --routines --events'",
+            r#"dump_database "$db" "--defaults-file=$dir/login" \"#,
+            &format!(r#"/usr/sbin/plesk db dump {options} "$db""#),
+            &format!("build(*a) + ' {options}'"),
             // HestiaCP: every account granted a database, with its grants and stored password.
             r#"sort -u "$dir/grants" > "$s/hestia/grants.sql""#,
             r#"' > "$s/hestia/grants-auth.json""#,
@@ -665,7 +963,7 @@ mod tests {
             // The plan's name, which neither panel's own backup holds.
             r#"AND t.type = 'domain' LIMIT 1" > "$s/plan""#,
             "'packageName', 'diskSpace', 'enforceDiskLimits'",
-            r#""--transform=s,^home/vmail/,child-vmail/,rh""#,
+            r#""--transform=s,^home/vmail/,child-vmail/,rhS""#,
         ] {
             assert!(PANEL_STREAM.contains(part), "{part}");
         }
@@ -729,9 +1027,7 @@ mod tests {
     /// The archive step itself, run by bash and the system's GNU tar, with and without members.
     #[test]
     fn the_archive_step_writes_the_settings_alone_and_with_the_members() {
-        let start = PANEL_STREAM
-            .find("# tar exits 1 when")
-            .expect("archive step");
+        let start = PANEL_STREAM.find("\nsettings=(.)\n").expect("archive step");
         let end = start + PANEL_STREAM[start..].find("\n}\n").expect("end of main");
         let step = &PANEL_STREAM[start..end];
         let dir = crate::test_dir::TestDir::new("xpanel-stream-tar");
@@ -748,7 +1044,7 @@ mod tests {
         for members in [String::new(), member] {
             let out = dir.join("out.tgz");
             let script = format!(
-                "set -eu\nfail() {{ echo \"$1\" >&2; exit 1; }}\nexec 3>\"$1\"\ns=\"$2\"\noptions=()\nmembers=({members})\n{step}\n"
+                "set -eu\nfail() {{ echo \"$1\" >&2; exit 1; }}\nexec 3>\"$1\" 4>&2\ns=\"$2\" dir=\"${{1%/*}}\" part=whole\noptions=()\nmembers=({members})\n{step}\n"
             );
             let ran = std::process::Command::new("bash")
                 .args(["-c", &script, "step"])
@@ -781,31 +1077,27 @@ mod tests {
                 .count(),
             2
         );
-        assert!(PANEL_STREAM.contains("    if since == 'settings':\n"));
+        assert!(PANEL_STREAM.contains("    if records:\n"));
         // The one tar then carries the settings folder and no member.
         assert!(PANEL_STREAM.contains("settings) members=() ;;"));
     }
 
     #[test]
-    fn a_stream_is_one_script_run_and_a_sync_names_the_second_content_changed_after() {
-        let all = stream_command("hestia", "bob.smith", "/root/xpanel-transfer-1", "0");
+    fn a_stream_is_one_script_run_and_a_sync_names_its_parts() {
+        let dir = "/root/xpanel-transfer-1";
+        let all = stream_command("hestia", "bob.smith", dir, "whole");
         assert_eq!(all[6..9], ["/bin/bash", "-s", "--"]);
-        assert_eq!(
-            all[9..],
-            ["hestia", "bob.smith", "/root/xpanel-transfer-1", "0"]
-        );
-        let delta = stream_command("plesk", "shop.example.test", "/root/x", "1766140000");
-        assert_eq!(delta[12], "1766140000");
-        // The whole account without a second, only what changed with one; dumps are made anew
-        // either way, and nothing reaches the output before the one tar.
-        assert!(PANEL_STREAM.contains(r#"*) options+=("--newer-mtime=@$since") ;;"#));
+        assert_eq!(all[9..], ["hestia", "bob.smith", dir, "whole"]);
+        // Dumps are made anew for the whole and for a sync, and nothing reaches the output before
+        // the one tar.
+        assert!(PANEL_STREAM.contains("case $part in settings|list) records=1 ;; esac"));
         assert!(PANEL_STREAM.contains(r#"exec 3>&1 4>&2 >"$dir/log" 2>&1"#));
         assert_eq!(PANEL_STREAM.matches(">&3").count(), 1);
         assert!(PANEL_STREAM.trim_end().ends_with(r#"main "$@" </dev/null"#));
     }
 
     #[test]
-    fn the_reviewed_method_controls_both_parts_and_sync_always_takes_a_delta() {
+    fn the_reviewed_method_controls_both_parts_and_a_sync_names_its_files() {
         let source = Source {
             host: "source.example.test".to_owned(),
             port: 2222,
@@ -813,21 +1105,26 @@ mod tests {
         assert!(package_command("bob", "/root/path").contains(&"--skiphomedir"));
         let known = Path::new("/root/pin");
         let body = json!({"method":"tar"});
-        let whole = Method::parse("bob", &body, false).unwrap();
-        let argv = home_command(&whole, &source, known, "/home/bob", "bob", None);
-        assert!(argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
-        assert!(!argv.join(" ").contains("--newer-mtime"));
         assert!(Method::parse("bob", &json!({"method":"rsync"}), false).is_err());
-        let sync = Method::parse("bob", &body, true).unwrap();
-        let argv = home_command(&sync, &source, known, "/home/bob", "bob", Some(145));
-        assert!(argv.contains(&"--newer-mtime=@145".to_owned()));
         let site = Method::Site {
             uid: 1002,
             domain: "bob.example.test",
             databases: vec![],
         };
-        let argv = home_command(&site, &source, known, "/home/bob", "bob", None);
-        assert!(argv.ends_with(&["--".to_owned(), "public_html".to_owned()]));
-        assert!(argv.join(" ").contains("/usr/sbin/runuser -u bob --"));
+        let words = |method: &Method<'_>, part| {
+            let argv = home_command(method, &source, known, "/home/bob", "bob", &part);
+            assert!(argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
+            argv.join(" ")
+        };
+        for sync in [false, true] {
+            let tar = Method::parse("bob", &body, sync).unwrap();
+            assert!(words(&tar, Part::Whole).ends_with(" -- bob"));
+            assert!(words(&tar, Part::Named("/root/x/names")).ends_with("< /root/x/names"));
+        }
+        // A plain site is read as its own user.
+        for part in [Part::Whole, Part::List, Part::Named("/root/x/names")] {
+            assert!(words(&site, part).contains("/usr/sbin/runuser -u bob -- /usr/bin/"));
+        }
+        assert!(words(&site, Part::Whole).ends_with(" -- public_html"));
     }
 }

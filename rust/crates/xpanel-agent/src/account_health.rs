@@ -11,6 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use serde_json::{Value, json};
 use xpanel_core::{Limit, PhpHandler, SiteType};
 
+use crate::account_units::UnitFailure;
 use crate::host_info::QuotaUsageRead;
 use crate::ports::AccountRecord;
 use crate::routes::AgentAppState;
@@ -165,6 +166,14 @@ pub fn disk_check(username: &str, limit: Option<Limit>, usage: &QuotaUsageRead) 
             "the account plan is not saved",
         );
     };
+    if let (Limit::Bounded(mb), Some(false)) = (limit, usage.enforced) {
+        return check(
+            "disk",
+            "problem",
+            "limit_not_in_force",
+            &format!("limit={mb} MiB; the filesystem enforces no user quota"),
+        );
+    }
     if usage.state != "read" {
         let why = usage.reason.as_deref().unwrap_or("quota_unavailable");
         return check(
@@ -301,11 +310,45 @@ pub fn php_check(sites: &[PhpSite]) -> Value {
     listed("php", items, &format!("{} PHP sites", sites.len()))
 }
 
+/// The units of the account that do not run; `None` when systemd did not answer.
+pub fn services_check(username: &str, failing: Option<&[UnitFailure]>) -> Value {
+    let Some(failing) = failing else {
+        return check(
+            "services",
+            "unavailable",
+            "services_unread",
+            "systemctl did not answer",
+        );
+    };
+    let items: Vec<Value> = failing
+        .iter()
+        .filter(|f| f.username == username)
+        .map(|f| {
+            let reason = if f.settings {
+                "settings_refused"
+            } else if f.is_path() {
+                "folder_blocked"
+            } else {
+                "service_failed"
+            };
+            item(&f.unit, "problem", reason, &f.message)
+        })
+        .collect();
+    let evidence: Vec<&str> = items
+        .iter()
+        .take(MAX_ITEMS)
+        .filter_map(|i| i["evidence"].as_str())
+        .collect();
+    let evidence = evidence.join("\n");
+    listed("services", items, &evidence)
+}
+
 /// The host checks of the named saved accounts, in request order; an account no longer saved is
 /// left out, as the API's batch is read from the same state.
 pub async fn evaluate(st: &AgentAppState, names: &[String]) -> xpanel_core::Result<Value> {
     let passwd = std::fs::read_to_string(PASSWD).ok();
     let profile = xpanel_os::profile_for_supported_os(&st.os).ok();
+    let failing = crate::account_units::read(&st.executor, st.store.root_dir()).await;
     let mut usage_by_parent: BTreeMap<String, QuotaUsageRead> = BTreeMap::new();
     let mut rows = Vec::with_capacity(names.len());
     for name in names {
@@ -368,6 +411,7 @@ pub async fn evaluate(st: &AgentAppState, names: &[String]) -> xpanel_core::Resu
                 home_check(&acc, lstat(&a.home)),
                 mailboxes_check(&acc, &mailboxes),
                 php_check(&sites),
+                services_check(&a.username, failing.as_deref()),
             ],
         }));
     }
@@ -396,6 +440,39 @@ mod tests {
             gid: 1001,
             mode,
         })
+    }
+
+    #[test]
+    fn a_unit_that_does_not_run_is_a_problem_of_its_own_account() {
+        let failing = [
+            UnitFailure {
+                username: "bob".to_owned(),
+                unit: "xpanel-ctr-bob-web.service".to_owned(),
+                message: "no such image".to_owned(),
+                file: false,
+                settings: false,
+            },
+            UnitFailure::of_settings(
+                "/etc/xpanel/accounts/carol/nginx/site.conf",
+                "carol",
+                "the site carol.example: a deny rule",
+            ),
+        ];
+        let verdict = |user: &str, failing: Option<&[UnitFailure]>| {
+            let c = services_check(user, failing);
+            (
+                c["reason"].as_str().unwrap().to_owned(),
+                c["evidence"].as_str().unwrap().to_owned(),
+            )
+        };
+        assert_eq!(
+            verdict("bob", Some(&failing)),
+            ("services_problem".to_owned(), "no such image".to_owned())
+        );
+        let carol = services_check("carol", Some(&failing));
+        assert_eq!(carol["items"][0]["reason"], "settings_refused", "{carol}");
+        assert_eq!(verdict("alice", Some(&failing)).0, "services_ok");
+        assert_eq!(verdict("alice", None).0, "services_unread");
     }
 
     #[test]
@@ -440,6 +517,7 @@ mod tests {
             state: "read".into(),
             reason: None,
             observed_at: String::new(),
+            enforced: Some(true),
             users: vec![QuotaUserRow {
                 username: "alice".into(),
                 used_bytes: used,
@@ -470,12 +548,19 @@ mod tests {
             state: "unavailable".into(),
             reason: Some("quota_unavailable".into()),
             observed_at: String::new(),
+            enforced: None,
             users: Vec::new(),
         };
         assert_eq!(
             disk_check("alice", Some(Limit::Bounded(10)), &unread)["state"],
             "unavailable"
         );
+        // The report can still be read there, but nothing stops the account at its limit.
+        let mut off = read(MIB);
+        off.enforced = Some(false);
+        let held = |limit| disk_check("alice", Some(limit), &off);
+        assert_eq!(held(Limit::Bounded(10))["reason"], "limit_not_in_force");
+        assert_eq!(held(Limit::Unlimited)["reason"], "disk_unlimited");
     }
 
     #[test]

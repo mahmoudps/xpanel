@@ -2,22 +2,22 @@
 //! folder: `backup/` holds `key=value` settings, per-domain folders and the SQL dumps,
 //! `domains/` is `~/domains`, `imap/<domain>/<user>/Maildir` the mail (DirectAdmin 1.51 and
 //! later; older backups keep it in `backup/<domain>/email/data/imap`), and
-//! `backup/home.tar.gz` the rest of the home.
+//! `backup/home.tar.gz` the rest of the home, with the account's own inbox in `Maildir`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Source, Walk, account_json, add_domain, caps_of, crypt_hash, db_hosts,
-    home_rel, key_values, name_account, note_features, note_limits, password_notices, php_of,
-    remote_notice, under,
+    AccountFacts, Entry, Responder, Source, Walk, account_json, add_domain, add_responder, caps_of,
+    crypt_hash, db_hosts, home_rel, join, key_values, name_account, note_features, note_limits,
+    password_notices, php_of, remote_notice, under,
 };
 use super::{
-    Kind, Planned, ReadResult, build_databases, build_mail, build_mailboxes, build_zones, clip,
-    invalid, is_domain,
+    Kind, Planned, ReadResult, ReadState, build_databases, build_mail, build_mailboxes,
+    build_zones, clip, invalid, is_domain, is_local_part,
 };
 
 type Record = BTreeMap<String, String>;
@@ -39,18 +39,29 @@ const IGNORED: &[&str] = &[
     "user.usage",
     "bandwidth.tally",
     "ticket.conf",
-    "non_readable_files.list",
 ];
 
 #[derive(Default)]
 struct Da {
     user: Record,
-    shadow: bool,
+    /// The mailbox folder `~/Maildir`, the account's own inbox, moves into.
+    inbox: Option<String>,
+    inbox_used: bool,
     domains: BTreeMap<String, Record>,
     subdomains: BTreeMap<String, Vec<String>>,
+    /// The folder and PHP version a subdomain has of its own, by domain and label.
+    sub_settings: BTreeMap<String, BTreeMap<String, Record>>,
     pointers: BTreeMap<String, Vec<(String, String)>>,
     passwd: BTreeMap<String, String>,
     aliases: BTreeMap<String, String>,
+    catch_all: BTreeMap<String, String>,
+    /// `autoresponder.conf`, `vacation.conf` and the files of `reply/` by domain and name.
+    responders: BTreeMap<String, String>,
+    vacations: BTreeMap<String, String>,
+    replies: BTreeMap<(String, String), String>,
+    /// The files of `majordomo/lists/` by domain and name: `<list>` holds the members and
+    /// `<list>.config` the settings.
+    lists: BTreeMap<(String, String), String>,
     quotas: BTreeMap<String, String>,
     ftp: BTreeMap<String, String>,
     confs: BTreeMap<String, String>,
@@ -91,6 +102,36 @@ fn mail_rel(path: &str) -> Option<String> {
     )
 }
 
+/// Where a path of the home goes: the account's own inbox becomes a mailbox's folder, everything
+/// else keeps its place.
+fn home_place(inbox: Option<&str>, rel: &str) -> String {
+    match (inbox, under(rel, "Maildir")) {
+        (Some(folder), Some(rest)) => join(folder, rest),
+        _ => rel.to_owned(),
+    }
+}
+
+/// One entry of the home outside `domains/` and `imap/`.
+fn on_home(
+    h: &mut Da,
+    w: &mut Walk<'_>,
+    rel: &str,
+    e: &Entry,
+    body: &mut dyn Read,
+    inner: &dyn Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let inbox = h.inbox.clone();
+    let folder = rel.rsplit('/').nth(1);
+    if e.kind == Kind::File
+        && under(rel, "Maildir").is_some()
+        && matches!(folder, Some("cur" | "new"))
+    {
+        h.inbox_used = true;
+    }
+    let place = |t: &str| inner(t).map(|t| home_place(inbox.as_deref(), &t));
+    w.home(&home_place(inbox.as_deref(), rel), e, body, &place)
+}
+
 fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
     let path = e.path.as_str();
     if under(path, "domains").is_some() {
@@ -101,7 +142,7 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
     // `backup/home.tar.gz` holds in a backup.
     if let Some(rel) = under(path, "home") {
         let inner = |t: &str| under(t, "home").map(str::to_owned);
-        return w.home(rel, e, body, &inner);
+        return on_home(h, w, rel, e, body, &inner);
     }
     if let Some(rel) = mail_rel(path) {
         return w.home(&rel, e, body, &mail_rel);
@@ -116,8 +157,34 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                 h.user = key_values(&t);
             }
         }
-        ["backup", ".shadow"] => h.shadow = true,
+        // A suspended account's hash is locked with a leading `!`; here the account arrives
+        // suspended and the hash is kept.
+        ["backup", ".shadow"] => {
+            w.s.account_shadow = w
+                .text(body, super::META_CAP, path)?
+                .map(|t| t.trim().trim_start_matches('!').to_owned());
+        }
         ["backup", "crontab.conf"] => h.cron = w.text(body, super::META_CAP, path)?,
+        // What the backup could not read at the source, a path to a line.
+        ["backup", "non_readable_files.list"] => {
+            let text = w.text(body, super::META_CAP, path)?.unwrap_or_default();
+            let left: Vec<String> = text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| clip(l.trim(), 100))
+                .collect();
+            if !left.is_empty() {
+                let shown = left.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                w.s.warn(
+                    "files-not-in-backup",
+                    format!(
+                        "the backup lacks {} files DirectAdmin could not read: {shown}",
+                        left.len()
+                    ),
+                    Some(path),
+                );
+            }
+        }
         ["backup", "home.tar.gz" | "home.tar.zst" | "home.tar"] => {
             w.nested(body, &mut |w, e, body| {
                 let top = e.path.split('/').next().unwrap_or("");
@@ -125,7 +192,7 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                     return Ok(());
                 }
                 let same = |t: &str| Some(t.to_owned());
-                w.home(&e.path, e, body, &same)
+                on_home(h, w, &e.path, e, body, &same)
             })?;
         }
         ["backup", name] if IGNORED.contains(name) => {}
@@ -161,6 +228,14 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                         h.subdomains.insert(d, labels.collect());
                     }
                 }
+                "domain.subdomains.docroot.override" => {
+                    if let Some(t) = text(w, body)? {
+                        let list = key_values(&t).into_iter().map(|(label, settings)| {
+                            (label.to_ascii_lowercase(), form_values(&settings))
+                        });
+                        h.sub_settings.insert(d, list.collect());
+                    }
+                }
                 "domain.pointers" => {
                     if let Some(t) = text(w, body)? {
                         let list = t.lines().filter_map(|l| {
@@ -186,14 +261,38 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                         h.quotas.insert(d, t);
                     }
                 }
-                "email/autoresponder.conf" | "email/vacation.conf" => {
-                    if e.size > 0 {
-                        w.s.warn_once(
-                            "autoresponders",
-                            "autoresponders-not-imported",
-                            "autoresponders and vacation messages are not imported; set them again",
-                            Some(path),
-                        );
+                "email/email.conf" => {
+                    if let Some(to) = text(w, body)?.and_then(|t| key_values(&t).remove("catchall"))
+                        && !to.is_empty()
+                    {
+                        h.catch_all.insert(d, to);
+                    }
+                }
+                "email/autoresponder.conf" => {
+                    if let Some(t) = text(w, body)? {
+                        h.responders.insert(d, t);
+                    }
+                }
+                "email/vacation.conf" => {
+                    if let Some(t) = text(w, body)? {
+                        h.vacations.insert(d, t);
+                    }
+                }
+                f if f.starts_with("email/reply/") => {
+                    let name = f["email/reply/".len()..].to_ascii_lowercase();
+                    if REPLY_FILES.iter().any(|end| name.ends_with(end))
+                        && let Some(t) = w.text(body, super::RESPONDER_CAP, path)?
+                    {
+                        h.replies.insert((d, name), t);
+                    }
+                }
+                f if f.starts_with("email/majordomo/lists/") => {
+                    let name = f["email/majordomo/lists/".len()..].to_ascii_lowercase();
+                    let list = name.strip_suffix(".config").unwrap_or(&name);
+                    if super::is_local_part(list)
+                        && let Some(t) = text(w, body)?
+                    {
+                        h.lists.insert((d, name), t);
                     }
                 }
                 "ftp.passwd" => {
@@ -216,12 +315,15 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                         w.s.keys.insert(path.to_owned(), p);
                     }
                 }
-                f if f == format!("{d}.db") => {
-                    if let Some(t) = text(w, body)? {
-                        w.s.zones.insert(d, t);
+                // The domain's own zone and one for each of its pointers.
+                f => {
+                    if let Some(zone) = f.strip_suffix(".db").map(str::to_ascii_lowercase)
+                        && is_domain(&zone)
+                        && let Some(t) = text(w, body)?
+                    {
+                        w.s.zones.insert(zone, t);
                     }
                 }
-                _ => {}
             }
         }
         [top, ..] => w.s.warn_once(
@@ -243,9 +345,12 @@ pub(super) fn read(
     now_iso: &str,
 ) -> Result<ReadResult> {
     w.leftover = leftover;
-    let source = docs
+    let mut user = docs
         .get("backup/user.conf")
-        .and_then(|t| key_values(t).remove("username"))
+        .map(|t| key_values(t))
+        .unwrap_or_default();
+    let source = user
+        .remove("username")
         .ok_or_else(|| invalid("the archive has no account name"))?;
     name_account(
         &mut w.s,
@@ -254,9 +359,216 @@ pub(super) fn read(
         target,
         &format!("/home/{source}"),
     )?;
-    let mut h = Da::default();
+    let primary = user.remove("domain").map(|d| d.to_ascii_lowercase());
+    let mut h = Da {
+        inbox: primary
+            .filter(|d| is_domain(d) && is_local_part(&source))
+            .map(|d| format!("mail/{d}/{source}")),
+        ..Da::default()
+    };
     w.walk(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
     finish(h, w, now_iso)
+}
+
+/// The files of `reply/` that make an answer: its text, headers, subject and pause.
+pub(super) const REPLY_FILES: [&str; 4] = [".msg", ".headers", ".subject", ".once_time"];
+
+/// `name=value&name=value`, each part percent-encoded.
+fn form_values(text: &str) -> Record {
+    url::form_urlencoded::parse(text.trim().as_bytes())
+        .into_owned()
+        .collect()
+}
+
+/// A pause of DirectAdmin's (`1d`, `12h`, `30m`, `7200s`) in whole hours, rounded up.
+fn reply_hours(text: &str) -> Option<i64> {
+    let t = text.trim();
+    let number = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let seconds = match &t[number.len()..] {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 604_800,
+        _ => return None,
+    };
+    let total = number.parse::<u32>().ok()?;
+    Some((i64::from(total) * seconds + 3599) / 3600)
+}
+
+/// When a vacation starts or ends (`at` is `start` or `end`), in seconds of the Unix epoch: its
+/// UTC time, or in the records of an older DirectAdmin its day and the part of it.
+fn vacation_time(v: &Record, at: &str) -> Option<i64> {
+    let get = |name: &str| v.get(&format!("{at}{name}")).map(String::as_str);
+    if let Some(date) = get("date") {
+        let format = &time::format_description::well_known::Rfc3339;
+        return Some(
+            time::OffsetDateTime::parse(date, format)
+                .ok()?
+                .unix_timestamp(),
+        );
+    }
+    let hour = match get("time") {
+        Some("afternoon") => 12,
+        Some("evening") => 18,
+        _ => 6,
+    };
+    let month = time::Month::try_from(get("month")?.parse::<u8>().ok()?).ok()?;
+    let day = get("day")?.parse().ok()?;
+    let date = time::Date::from_calendar_date(get("year")?.parse().ok()?, month, day).ok()?;
+    Some(
+        date.with_hms(hour, 0, 0)
+            .ok()?
+            .assume_utc()
+            .unix_timestamp(),
+    )
+}
+
+/// The mailing lists of the account's domains with their members. A list `<name>` has a second
+/// one, `<name>-digest`, for the members who get a digest: lists here have none.
+fn add_lists(s: &mut ReadState, own: &BTreeSet<String>, h: &Da) {
+    let file = |d: &str, name: String| h.lists.get(&(d.to_owned(), name));
+    for ((d, name), config) in &h.lists {
+        let Some(list) = name.strip_suffix(".config") else {
+            continue;
+        };
+        let base = list.strip_suffix("-digest");
+        if !own.contains(d) || base.is_some_and(|b| file(d, format!("{b}.config")).is_some()) {
+            continue;
+        }
+        let set = |key: &str| {
+            config
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .find(|(k, _)| k.trim() == key)
+                .map_or("", |(_, v)| v.trim())
+        };
+        let address = format!("{list}@{d}");
+        let shown = clip(&address, 100);
+        let mut members: Vec<String> = Vec::new();
+        let mut taken = |name: String| {
+            let before = members.len();
+            for line in file(d, name).into_iter().flat_map(|t| t.lines()) {
+                // `address`, `address (Name)` or `Name <address>`.
+                let named = line.split_once('<').and_then(|(_, a)| a.split_once('>'));
+                let one = named.map_or(line, |(a, _)| a).split_whitespace().next();
+                let Some(one) = one.map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                if !super::is_address(&one) {
+                    s.warn(
+                        "mailing-list-changed",
+                        format!(
+                            "{} of mailing list {shown} is no address and is not a member here",
+                            clip(&one, 100)
+                        ),
+                        None,
+                    );
+                } else if !members.contains(&one) {
+                    members.push(one);
+                }
+            }
+            members.len() - before
+        };
+        taken(list.to_owned());
+        let digest = taken(format!("{list}-digest"));
+        if digest > 0 {
+            s.warn(
+                "mailing-list-changed",
+                format!("{digest} members of mailing list {shown} got a digest at the source; here they get each message"),
+                None,
+            );
+        }
+        if !set("subject_prefix").is_empty() {
+            s.warn(
+                "mailing-list-changed",
+                format!("mailing list {shown} put a prefix before each subject at the source; lists here add none"),
+                None,
+            );
+        }
+        let moderation = match (set("moderate"), set("restrict_post")) {
+            ("yes", _) => "moderated",
+            (_, "") => "open",
+            _ => "members",
+        };
+        let joining = set("subscribe_policy");
+        let open = joining.starts_with("open") || joining.starts_with("auto");
+        s.mailing_lists.push(json!({
+            "address": address,
+            "members": members,
+            "moderation": moderation,
+            "selfSubscription": if open { "open" } else { "closed" },
+        }));
+    }
+}
+
+/// The autoresponders (`<name>:<address that gets a copy>`) and vacation messages
+/// (`<name>:<dates>`) of the account's domains. DirectAdmin's own backup holds a vacation's text
+/// without its subject, headers and pause.
+fn add_replies(s: &mut ReadState, own: &BTreeSet<String>, h: &Da) {
+    let all = [(&h.responders, false), (&h.vacations, true)];
+    for (d, text, vacation) in all
+        .into_iter()
+        .flat_map(|(files, v)| files.iter().map(move |(d, t)| (d, t, v)))
+    {
+        for (name, rest) in text.lines().filter_map(|l| l.split_once(':')) {
+            let local = name.trim().to_ascii_lowercase();
+            let address = format!("{local}@{d}");
+            let shown = clip(&address, 100);
+            let file = |end: &str| h.replies.get(&(d.clone(), format!("{local}{end}")));
+            let Some(body) = file(".msg") else {
+                s.warn(
+                    "autoresponder-not-imported",
+                    format!("the autoresponder of {shown} has no message this import can read and is not imported; set it again"),
+                    None,
+                );
+                continue;
+            };
+            // DirectAdmin puts this before the subject of the message it answers.
+            let subject = match file(".subject").map_or("", |t| t.trim()) {
+                "" | "Re" => "Automatic reply",
+                own => own,
+            };
+            s.warn(
+                "autoresponder-subject-changed",
+                format!("the autoresponder of {shown} answered with the subject of each message; here its subject is \"{subject}\""),
+                None,
+            );
+            let dates = if vacation {
+                form_values(rest)
+            } else {
+                Record::new()
+            };
+            if !vacation && !rest.trim().is_empty() {
+                s.warn(
+                    "autoresponder-copy-not-kept",
+                    format!(
+                        "the autoresponder of {shown} sent a copy of each reply to {}; no copy is sent here",
+                        clip(rest.trim(), 100)
+                    ),
+                    None,
+                );
+            }
+            add_responder(
+                s,
+                own,
+                Responder {
+                    address: &address,
+                    enabled: true,
+                    subject,
+                    body,
+                    html: match file(".headers") {
+                        Some(t) => t.to_ascii_lowercase().contains("text/html"),
+                        None => body.contains("</"),
+                    },
+                    start: vacation_time(&dates, "start"),
+                    end: vacation_time(&dates, "end"),
+                    // Without a file of its own DirectAdmin's Exim waits two days.
+                    interval_hours: file(".once_time").map_or(Some(48), |t| reply_hours(t)),
+                },
+            );
+        }
+    }
 }
 
 /// `create_tmp_table_priv` -> `CREATE TEMPORARY TABLES`, `lock_tables_priv` -> `LOCK TABLES`.
@@ -300,6 +612,8 @@ fn db_conf(s: &mut super::ReadState, text: &str) -> (Vec<String>, Vec<ConfUser>)
                 continue;
             }
             match privilege_of(&k) {
+                // MariaDB's newer ones, which DirectAdmin gives every user of a database.
+                Some(p) if matches!(p.as_str(), "DELETE HISTORY" | "SHOW CREATE ROUTINE") => {}
                 Some(p) if p == "GRANT" => s.warn(
                     "grant-dropped",
                     format!("GRANT OPTION for {} is not imported", clip(key, 80)),
@@ -357,24 +671,28 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("PATH=")))
         .and_then(|p| p.split(':').find(|dir| dir.starts_with("/usr/local/php")))
         .and_then(php_of);
-    let mut php = BTreeMap::new();
-    for d in &names {
-        let slot = h.domains.get(d).and_then(|c| c.get("php1_select"));
-        let version = match slot.map(String::as_str) {
-            None | Some("1") => first_php.clone(),
-            Some(_) => {
-                s.warn(
+    let version_of = |s: &mut ReadState, site: &str, settings: Option<&Record>| match settings
+        .and_then(|c| c.get("php1_select"))
+        .map(String::as_str)
+    {
+        None | Some("1") => first_php.clone(),
+        Some(_) => {
+            s.warn(
                     "php-version-unknown",
                     format!(
-                        "{d} ran on the second PHP version of the source, which the backup does not name; it runs on the default version here"
+                        "{site} ran on the second PHP version of the source, which the backup does not name; it runs on the default version here"
                     ),
                     None,
                 );
-                None
-            }
-        };
-        php.insert(d.clone(), version);
+            None
+        }
+    };
+    let mut php = BTreeMap::new();
+    for d in &names {
+        php.insert(d.clone(), version_of(s, d, h.domains.get(d)));
     }
+    s.suspended = h.user.get("suspended").is_some_and(|v| v == "yes");
+    let old_home = format!("/home/{source}");
     for d in &names {
         let kind = if *d == primary { "primary" } else { "addon" };
         add_domain(
@@ -388,23 +706,33 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         );
         let conf = h.domains.get(d);
         if let Some(planned) = domains.iter_mut().find(|p| p.name == *d) {
-            planned.force_https = conf
-                .and_then(|c| c.get("force_ssl"))
-                .is_some_and(|v| v == "yes");
+            let on = |key: &str| conf.and_then(|c| c.get(key)).is_some_and(|v| v == "yes");
+            planned.force_https = on("force_ssl");
+            // Suspending an account switches each of its sites off as well: here the account's
+            // own suspension holds them.
+            planned.suspended = on("suspended") && !s.suspended;
         }
     }
     for d in &names {
         for label in h.subdomains.get(d).into_iter().flatten() {
-            let root = format!("domains/{d}/public_html/{label}");
-            add_domain(
-                s,
-                &mut domains,
-                &format!("{label}.{d}"),
-                "subdomain",
-                Some(d),
-                &root,
-                php[d].clone(),
-            );
+            let site = format!("{label}.{d}");
+            let settings = h.sub_settings.get(d).and_then(|all| all.get(label));
+            // Its own folder is written from the home: `/domains/<name>/public_html`.
+            let root = settings
+                .and_then(|c| c.get("public_html"))
+                .and_then(|p| {
+                    home_rel(
+                        &format!("{old_home}/{}", p.trim_start_matches('/')),
+                        &old_home,
+                    )
+                })
+                .filter(|rel| !rel.is_empty())
+                .unwrap_or_else(|| format!("domains/{d}/public_html/{label}"));
+            let version = match settings {
+                Some(own) if own.contains_key("php1_select") => version_of(s, &site, settings),
+                _ => php[d].clone(),
+            };
+            add_domain(s, &mut domains, &site, "subdomain", Some(d), &root, version);
         }
         for (pointer, kind) in h.pointers.get(d).into_iter().flatten() {
             if kind == "alias" {
@@ -431,13 +759,6 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
-    if h.shadow {
-        s.warn(
-            "password-not-kept",
-            "the account password is not imported; a reset is required",
-            None,
-        );
-    }
     let u = &h.user;
     note_limits(
         s,
@@ -462,19 +783,33 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         s,
         u,
         &[
-            ("cgi", Some("cgi")),
-            ("php", Some("php")),
-            ("spam", Some("spam")),
-            ("ssl", Some("ssl")),
-            ("ssh", Some("shell")),
+            ("cgi", None),
+            ("php", None),
+            ("spam", Some("spam-filters")),
+            ("ssl", Some("ssl-install")),
+            ("ssl", Some("ssl-certificates")),
+            ("ssl", Some("ssl-csrs")),
+            ("ssl", Some("ssl-private-keys")),
             ("cron", Some("cron-jobs")),
-            ("dnscontrol", Some("dns")),
+            ("dnscontrol", Some("zone-editor")),
+            ("dnscontrol", Some("dns-zone-manager")),
+            ("git", Some("git-version-control")),
+            ("clamav", Some("virus-scanner")),
+            ("login_keys", Some("api-tokens")),
             ("sysinfo", None),
-            ("login_keys", None),
-            ("catchall", Some("default-address")),
+            ("catchall", None),
         ],
         |v| v.eq_ignore_ascii_case("ON"),
     );
+    // `ssh=ON` is a login shell and OFF is `/bin/false`; the backup names no shell.
+    s.shell = u.get("ssh").map(|v| {
+        if v.eq_ignore_ascii_case("ON") {
+            "/bin/bash"
+        } else {
+            "/bin/false"
+        }
+        .to_owned()
+    });
     s.source_owner = u.get("creator").map(|c| clip(c.trim(), 64));
     let account = account_json(
         s,
@@ -525,8 +860,33 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     }
     let remote = remote_notice(s, &remote);
 
+    if account["passwordResetRequired"] == true {
+        s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        );
+    }
+
     let zones = build_zones(s, &own);
 
+    // The account's own inbox, which it signs in to with its own password. One that never got a
+    // message is no mailbox here.
+    let inbox = format!("{source}@{primary}");
+    if h.inbox_used {
+        s.mail_passwd
+            .entry(primary.clone())
+            .or_default()
+            .push(source.clone());
+        if let Some(hash) = account["authString"].as_str() {
+            s.mail_shadow
+                .entry(primary.clone())
+                .or_default()
+                .insert(source.clone(), hash.to_owned());
+        }
+    } else {
+        s.maildirs.remove(&inbox);
+    }
     for (d, text) in &h.passwd {
         // `email/quota` is what Exim enforces, in bytes; newer servers also write the
         // limit into `passwd` as Dovecot's `userdb_quota_rule=*:bytes=<n>`.
@@ -558,7 +918,6 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
 
     // `<login>@<domain>=passwd=<crypt>&path=<folder>&…`; a login without a domain is the
     // account itself.
-    let old_home = format!("/home/{source}");
     let mut ftp_accounts = Vec::new();
     for text in h.ftp.values() {
         for line in text.lines() {
@@ -588,20 +947,33 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
     password_notices(s, &db_users, &logins);
 
-    // DirectAdmin's aliases are cPanel's valiases without the domain on the left.
-    for (d, text) in &h.aliases {
-        let lines: Vec<String> = text
-            .lines()
-            .map(|l| match l.split_once(':') {
-                Some((name, rest)) if !name.contains('@') && name.trim() != "*" => {
-                    format!("{}@{d}:{rest}", name.trim())
+    // DirectAdmin's aliases are cPanel's valiases without the domain on the left. Each domain has
+    // `<account>: <account>`, which delivers to the account's own inbox. A backup names the
+    // address for everyone else in `email.conf`, a server in the `*` alias.
+    let with_aliases: BTreeSet<&String> = h.aliases.keys().chain(h.catch_all.keys()).collect();
+    for d in with_aliases {
+        let mut lines = Vec::new();
+        for l in h.aliases.get(d).map_or("", String::as_str).lines() {
+            match l.split_once(':') {
+                Some((name, to)) if name.trim() == source && to.trim() == source => {
+                    if h.inbox_used && *d != primary {
+                        lines.push(format!("{source}@{d}: {inbox}"));
+                    }
                 }
-                _ => l.to_owned(),
-            })
-            .collect();
+                Some((name, to)) if !name.contains('@') && name.trim() != "*" => {
+                    lines.push(format!("{}@{d}:{to}", name.trim()));
+                }
+                _ => lines.push(l.to_owned()),
+            }
+        }
+        if let Some(to) = h.catch_all.get(d) {
+            lines.push(format!("*: {to}"));
+        }
         s.valiases.insert(d.clone(), lines.join("\n"));
     }
     let mail = build_mail(s, &own);
+    add_replies(s, &own, &h);
+    add_lists(s, &own, &h);
 
     for (d, cert) in h.certs {
         let pem = match h.chains.get(&d) {
@@ -621,7 +993,13 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 _ => l,
             })
             .collect();
-        s.cron = Some(lines.join("\n"));
+        // The variables DirectAdmin writes into every crontab say nothing without a task.
+        if lines.iter().any(|l| {
+            l.trim_start()
+                .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '*' | '@'))
+        }) {
+            s.cron = Some(lines.join("\n"));
+        }
     }
     w.dns_leftovers(
         &zones,
@@ -686,19 +1064,42 @@ mod tests {
         let home = gz(&tar_of(&[
             Item::File(".bashrc", b"x"),
             Item::File("domains/x", b"no"),
+            Item::File("Maildir/new/3", b"Subject: cron\n"),
+            Item::File("Maildir/subscriptions", b"INBOX.spam\n"),
         ]));
+        let own_folder = b"shop=php1%5Fselect=2&public%5Fhtml=%2Fdomains%2Fshop%2Efred%2Eexample%2Fpublic%5Fhtml\n";
+        let vacation = b"old:enddate=2027-01-05T18%3A00%3A00Z&startdate=2026-12-20T06%3A00%3A00Z&startday=20\n";
+        let account_hash = format!("!{hash}\n");
         let zone = b"$TTL 14400\n@ IN SOA ns1.fred.example. root.fred.example. 1 7200 3600 1209600 3600\n@ IN NS ns1.fred.example.\n@ IN A 192.0.2.20\nlocalhost IN A 127.0.0.1\nx._domainkey IN TXT \"v=DKIM1; k=rsa; p=MIIB\"\n";
         let archive = gz(&tar_of(&[
-            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nemail=fred@fred.example\npackage=bronze\nquota=1000\nbandwidth=unlimited\nip=192.0.2.20\nnemails=20\nmysql=3\n"),
-            Item::File("backup/.shadow", b"$6$x$y"),
-            Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\n"),
-            Item::File("backup/fred.example/subdomain.list", b"blog\n"),
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nemail=fred@fred.example\npackage=bronze\nquota=1000\nbandwidth=unlimited\nip=192.0.2.20\nnemails=20\nmysql=3\nsuspended=yes\n"),
+            Item::File("backup/.shadow", account_hash.as_bytes()),
+            Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\nsuspended=yes\n"),
+            Item::File("backup/fred.example/subdomain.list", b"blog\nshop\n"),
+            Item::File("backup/fred.example/domain.subdomains.docroot.override", own_folder),
+            Item::File("backup/fred.example/fred.net.db", b"$TTL 300\n@ IN SOA ns1.fred.net. root.fred.net. 1 7200 3600 1209600 3600\n@ IN NS ns1.fred.net.\n@ IN A 192.0.2.21\n"),
+            Item::File("backup/fred.example/email/email.conf", b"catchall=info@fred.example\nwhere=inbox\n"),
+            Item::File("backup/fred.example/email/autoresponder.conf", b"info:boss@other.example\n"),
+            Item::File("backup/fred.example/email/vacation.conf", vacation),
+            Item::File("backup/fred.example/email/reply/info.msg", b"Thank you."),
+            Item::File("backup/fred.example/email/reply/info.headers", b"Content-Type: text/plain; charset=UTF-8\n"),
+            Item::File("backup/fred.example/email/reply/info.subject", b"Got it"),
+            Item::File("backup/fred.example/email/reply/info.once_time", b"90m"),
+            Item::File("backup/fred.example/email/reply/old.msg", b"<p>Away</p>"),
+            Item::File("backup/fred.example/email/majordomo/lists/news", b"ann@other.example\nBob <BOB@other.example>\nann@other.example (Ann)\nno address\n"),
+            Item::File("backup/fred.example/email/majordomo/lists/news.config", b"# the list\nmoderate            =   no\nrestrict_post       =   news\nsubject_prefix      =   [news]\nsubscribe_policy    =   open+confirm\n"),
+            Item::File("backup/fred.example/email/majordomo/lists/news.info", b"A mailing list named news\n"),
+            Item::File("backup/fred.example/email/majordomo/lists/news-digest", b"carl@other.example\nann@other.example\n"),
+            Item::File("backup/fred.example/email/majordomo/lists/news-digest.config", b"moderate = no\n"),
+            Item::File("backup/fred.example/email/majordomo/lists/staff.config", b"moderate = yes\nrestrict_post =\nsubscribe_policy = closed\n"),
+            Item::File("backup/non_readable_files.list", b"/home/fred/domains/fred.example/public_html/closed.php\n\n"),
             Item::File("backup/fred.example/domain.pointers", b"fred.net=type=alias\nfred.org=type=pointer\n"),
             Item::File("backup/fred.example/email/passwd", passwd.as_bytes()),
-            Item::File("backup/fred.example/email/aliases", b"sales: info@fred.example,boss@other.example\nrun: \"|/bin/sh\"\n"),
+            Item::File("backup/fred.example/email/aliases", b"fred: fred\nsales: info@fred.example,boss@other.example\nrun: \"|/bin/sh\"\n"),
             Item::File("backup/fred.example/ftp.passwd", ftp.as_bytes()),
             Item::File("backup/fred.example/email/quota", b"info:104857600\n"),
             Item::File("backup/fred.example/fred.example.db", zone),
+            Item::File("backup/shop.example/email/aliases", b"fred: fred\n"),
             Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=2\nforce_ssl=yes\n"),
             Item::File("backup/fred_wp.sql", b"CREATE TABLE t (id int);\n"),
             Item::File("backup/fred_wp.conf", b"accesshosts=0=localhost\naccesshosts=1=192.0.2.99\nfred_wpu=alter_priv=Y&create_tmp_table_priv=Y&grant_priv=Y&passwd=%2A2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19&select_priv=Y&update_priv=N\ndb_collation=utf8mb4_general_ci&SCHEMA_NAME=fred_wp\n"),
@@ -730,6 +1131,21 @@ mod tests {
         let blog = d.iter().find(|x| x["name"] == "blog.fred.example").unwrap();
         assert_eq!(blog["docRoot"], "domains/fred.example/public_html/blog");
         assert_eq!(blog["phpVersion"], "8.2");
+        let own = d.iter().find(|x| x["name"] == "shop.fred.example").unwrap();
+        assert_eq!(own["docRoot"], "domains/shop.fred.example/public_html");
+        assert_eq!(own["phpVersion"], serde_json::Value::Null);
+        assert_eq!(acc["suspended"], true);
+        assert_eq!(
+            d[0]["suspended"], false,
+            "the account's own suspension holds its sites"
+        );
+        assert_eq!(
+            (acc["authString"].as_str(), &acc["passwordResetRequired"]),
+            (
+                Some(format!("{{SHA512-CRYPT}}{hash}").as_str()),
+                &serde_json::json!(false)
+            )
+        );
         assert!(
             d.iter()
                 .any(|x| x["name"] == "fred.net" && x["kind"] == "alias")
@@ -784,11 +1200,44 @@ mod tests {
             ),
             (Some(true), Some(true))
         );
-        let fw = plan["mail"][0]["forwarders"].as_array().unwrap();
-        assert_eq!(fw[0]["local"], "sales");
-        assert_eq!(fw[0]["to"].as_array().unwrap().len(), 2);
+        let inbox = m
+            .iter()
+            .find(|x| x["address"] == "fred@fred.example")
+            .unwrap();
+        assert_eq!(
+            (&inbox["hasMaildir"], inbox["authString"].as_str()),
+            (&serde_json::json!(true), acc["authString"].as_str()),
+            "the account's own inbox holds a message"
+        );
+        assert_eq!(
+            plan["mail"],
+            serde_json::json!([
+                { "domain": "fred.example",
+                  "defaultAddress": { "kind": "forward", "to": ["info@fred.example"] },
+                  "forwarders": [{ "local": "sales", "to": ["info@fred.example", "boss@other.example"] }] },
+                { "domain": "shop.example", "defaultAddress": { "kind": "reject" },
+                  "forwarders": [{ "local": "fred", "to": ["fred@fred.example"] }] },
+            ])
+        );
+        assert_eq!(
+            plan["autoresponders"],
+            serde_json::json!([
+                { "address": "info@fred.example", "enabled": true, "subject": "Got it",
+                  "body": "Thank you.", "htmlBody": "", "startDate": null, "endDate": null,
+                  "replyIntervalHours": 2 },
+                { "address": "old@fred.example", "enabled": true, "subject": "Automatic reply",
+                  "body": "", "htmlBody": "<p>Away</p>", "startDate": "2026-12-20T06:00:00.000Z",
+                  "endDate": "2027-01-05T18:00:00.000Z", "replyIntervalHours": 48 },
+            ])
+        );
         assert_eq!(plan["cronJobs"].as_array().unwrap().len(), 1);
-        assert_eq!(plan["dnsZones"][0]["zone"], "fred.example");
+        let zones: Vec<&str> = plan["dnsZones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|z| z["zone"].as_str())
+            .collect();
+        assert_eq!(zones, ["fred.example", "fred.net"]);
         let cleanup: Vec<(String, String)> = plan["cleanup"]
             .as_array()
             .unwrap()
@@ -819,7 +1268,7 @@ mod tests {
                 )
             ]
         );
-        assert_eq!(plan["home"]["files"], 6);
+        assert_eq!(plan["home"]["files"], 8);
         let c = codes(plan);
         for code in [
             "pointer-not-imported",
@@ -830,8 +1279,77 @@ mod tests {
             "cron-variable-skipped",
             "php-version-unknown",
             "password-not-kept",
+            "autoresponder-subject-changed",
+            "autoresponder-copy-not-kept",
+            "mailing-list-changed",
+            "files-not-in-backup",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
+        assert_eq!(
+            plan["mailingLists"],
+            serde_json::json!([
+                { "address": "news@fred.example", "moderation": "members", "selfSubscription": "open",
+                  "members": ["ann@other.example", "bob@other.example", "carl@other.example"] },
+                { "address": "staff@fred.example", "moderation": "moderated",
+                  "selfSubscription": "closed", "members": [] },
+            ])
+        );
+        let said = |text: &str| {
+            let all = plan["warnings"].as_array().unwrap();
+            all.iter().any(|w| w["message"].as_str().unwrap() == text)
+        };
+        for text in [
+            "no of mailing list news@fred.example is no address and is not a member here",
+            "1 members of mailing list news@fred.example got a digest at the source; here they get each message",
+            "mailing list news@fred.example put a prefix before each subject at the source; lists here add none",
+            "the backup lacks 1 files DirectAdmin could not read: /home/fred/domains/fred.example/public_html/closed.php",
+        ] {
+            assert!(said(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_account_without_a_message_or_a_task_has_no_inbox_and_no_notice_for_them() {
+        let home = gz(&tar_of(&[Item::File("Maildir/subscriptions", b"INBOX\n")]));
+        let archive = gz(&tar_of(&[
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\n"),
+            Item::File(
+                "backup/fred.example/domain.conf",
+                b"domain=fred.example\nsuspended=yes\n",
+            ),
+            Item::File("backup/fred.example/email/aliases", b"fred: fred\n"),
+            Item::File(
+                "backup/crontab.conf",
+                b"MAILTO=\nPATH=/usr/local/php83/bin:/bin\n",
+            ),
+            Item::File("backup/home.tar.gz", &home),
+        ]));
+        let plan = plan_of(&archive).unwrap().plan;
+        assert_eq!(plan["mailboxes"], serde_json::json!([]));
+        assert_eq!(plan["mail"], serde_json::json!([]));
+        assert_eq!(plan["account"]["suspended"], false);
+        assert_eq!(plan["domains"][0]["suspended"], true);
+        let c = codes(&plan);
+        for code in [
+            "cron-variable-skipped",
+            "forwarder-skipped",
+            "maildir-orphan",
+        ] {
+            assert!(!c.contains(&code.to_owned()), "{code} in {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_vacation_of_an_older_directadmin_starts_and_ends_on_its_days() {
+        let v = super::form_values(
+            "starttime=morning&startday=20&startmonth=12&startyear=2026&endtime=evening&endday=5&endmonth=1&endyear=2027",
+        );
+        assert_eq!(super::vacation_time(&v, "start"), Some(1_797_746_400));
+        assert_eq!(super::vacation_time(&v, "end"), Some(1_799_172_000));
+        assert_eq!(super::vacation_time(&Default::default(), "end"), None);
+        assert_eq!(super::reply_hours("7200s"), Some(2));
+        assert_eq!(super::reply_hours("1d"), Some(24));
+        assert_eq!(super::reply_hours("x"), None);
     }
 }

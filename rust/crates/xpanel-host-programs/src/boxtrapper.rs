@@ -8,14 +8,14 @@ use crate::notice::{
 };
 use crate::sendmail::{
     SendmailInput, SendmailRunner, SystemSendmail, append_file_600, confine_child, ensure_dir_700,
-    spool, write_file_600,
+    open_file, read_text, spool, write_file_600,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -28,6 +28,10 @@ pub const MAX_RELEASE: usize = 200;
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub const MAX_ASSOCIATED: usize = 20;
 pub const SENT_SCAN: usize = 500;
+/// A list or a day of the log; the log stops growing at half of it.
+const MAX_TEXT: u64 = 2 * MAX_LOG_BYTES;
+/// The facts of one held message.
+pub(crate) const MAX_ROW: u64 = 64 * 1024;
 
 const LISTS: [&str; 3] = ["allow", "ignore", "deny"];
 const ACTIONS: [&str; 5] = ["deliver", "allow", "delete", "ignore", "deny"];
@@ -168,7 +172,7 @@ pub fn decide(
 
 fn read_list(store: &Path, list: &str) -> io::Result<Vec<String>> {
     let path = store.join(format!("{list}.txt"));
-    match fs::read_to_string(path) {
+    match read_text(&path, MAX_TEXT) {
         Ok(text) => Ok(text
             .split('\n')
             .filter(|line| !line.is_empty())
@@ -239,7 +243,7 @@ fn read_queued(store: &Path, id: &str) -> Option<QueuedRow> {
         .join("queue")
         .join(&id[..8])
         .join(format!("{id}.json"));
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_text(&path, MAX_ROW).ok()?;
     let val: serde_json::Value = serde_json::from_str(&text).ok()?;
     let obj = val.as_object()?;
     if obj.get("id").and_then(|v| v.as_str()) != Some(id) {
@@ -279,7 +283,7 @@ fn queue_rows(store: &Path, day: &str) -> io::Result<Vec<QueuedRow>> {
         Err(err) => return Err(err),
     };
     let mut rows = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_HELD_PER_DAY * 2) {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
@@ -399,7 +403,7 @@ fn wrote_to(store: &Path, from: &str) -> bool {
         });
 
         for name in names.into_iter().take(SENT_SCAN) {
-            let Ok(mut f) = File::open(dir.join(name)) else {
+            let Ok(mut f) = open_file(&dir.join(name)) else {
                 continue;
             };
             let mut buf = vec![0u8; SENT_HEAD];
@@ -424,7 +428,7 @@ fn wrote_to(store: &Path, from: &str) -> bool {
 fn purge(store: &Path, rules: &BoxTrapperRules, now: OffsetDateTime) -> io::Result<()> {
     let mark = store.join(".purged");
     let today = compact_day(now);
-    if let Ok(existing) = fs::read_to_string(&mark)
+    if let Ok(existing) = read_text(&mark, MAX_ROW)
         && existing == today
     {
         return Ok(());
@@ -709,7 +713,7 @@ pub fn message_view(store: &Path, id: &str) -> io::Result<serde_json::Value> {
         return Ok(serde_json::json!({ "found": false }));
     };
     let eml_path = store.join("queue").join(&id[..8]).join(format!("{id}.eml"));
-    let mut f = File::open(&eml_path)?;
+    let mut f = open_file(&eml_path)?;
     let total_size = f.metadata()?.len();
     let mut buf = vec![0u8; MAX_VIEW];
     let mut read_len = 0;
@@ -778,7 +782,7 @@ pub fn log_view(store: &Path, wanted: &str) -> io::Result<serde_json::Value> {
     };
 
     let text = match &wanted_name {
-        Some(name) if names.contains(name) => fs::read_to_string(dir.join(name))?,
+        Some(name) if names.contains(name) => read_text(&dir.join(name), MAX_TEXT)?,
         _ => String::new(),
     };
     let all_lines: Vec<&str> = text.split('\n').filter(|l| !l.is_empty()).collect();

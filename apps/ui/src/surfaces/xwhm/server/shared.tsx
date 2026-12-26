@@ -1,7 +1,9 @@
 import { useMemo } from 'react'
+import type { ToastInput } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { partialResult } from '../../../lib/partial-result.ts'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
 import './messages.ts'
@@ -100,6 +102,22 @@ export function formatReconcileSummary(
   if (status === 'noop') return translate(locale, 'xwhmServer.shared.hostConfigurationAlreadySync')
   if (status === 'failed') return translate(locale, 'xwhmServer.shared.hostConfigurationCheckFailed')
   return toAsciiDigits(status)
+}
+
+/** What the host made of its saved configuration. */
+export interface ReconcileOutcome {
+  readonly status: string
+  /** The services and folders of single accounts that were passed over. */
+  readonly accountUnitFailures?: readonly { readonly unit: string }[]
+}
+
+/** The toast of a finished reconciliation or rollback: amber when the host left something out. */
+export function reconcileResult(title: string, outcome: ReconcileOutcome, locale: LocaleCode): ToastInput {
+  return partialResult(locale, {
+    title,
+    description: formatReconcileSummary({ status: outcome.status }, locale) ?? undefined,
+    failed: (outcome.accountUnitFailures ?? []).map(({ unit }) => unit),
+  })
 }
 
 export function parseCommaOrLineList(raw: string): string[] {

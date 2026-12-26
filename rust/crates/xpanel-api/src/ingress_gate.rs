@@ -24,22 +24,48 @@ use crate::routes::{ApiError, json_response};
 use crate::session::{parse_cookies, sha256_hex};
 use crate::{AppState, IngressGateOutcome};
 use xpanel_db::repos::lockouts::LoginSurface;
-use xpanel_db::repos::principals::find_principal_by_username;
+use xpanel_db::repos::principals::{find_principal_by_username, get_principal};
 
 const GATE_COOKIE_TTL_SEC: i64 = 12 * 3600;
 const BASIC_FAILURE_LIMIT: usize = 10;
 const BASIC_FAILURE_WINDOW_MS: i64 = 15 * 60_000;
-const BASIC_FAILURE_TRACKED: usize = 4096;
+const SHARE_MISS_LIMIT: usize = 20;
+const SHARE_MISS_WINDOW_MS: i64 = 10 * 60_000;
+const FAILURES_TRACKED: usize = 4096;
 
-#[derive(Debug, Clone)]
-struct BasicFailureEntry {
-    count: usize,
-    until_ms: i64,
+/// Failures of each client address, with the time its count ends.
+#[derive(Debug, Default)]
+struct FailureCounts(RwLock<HashMap<String, (usize, i64)>>);
+
+impl FailureCounts {
+    async fn reached(&self, client: &str, limit: usize) -> bool {
+        let now = crate::session::now_ms();
+        let seen = self.0.read().await.get(client).copied();
+        seen.is_some_and(|(count, until)| until > now && count >= limit)
+    }
+
+    async fn add(&self, client: &str, window_ms: i64) {
+        let now = crate::session::now_ms();
+        let mut map = self.0.write().await;
+        if map.len() >= FAILURES_TRACKED {
+            map.clear();
+        }
+        let entry = map.entry(client.to_owned()).or_default();
+        if entry.1 <= now {
+            *entry = (0, now + window_ms);
+        }
+        entry.0 += 1;
+    }
+
+    async fn clear(&self, client: &str) {
+        self.0.write().await.remove(client);
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct GateRuntimeCache {
-    basic_failures: RwLock<HashMap<String, BasicFailureEntry>>,
+    basic_failures: FailureCounts,
+    share_misses: FailureCounts,
 }
 
 fn plain_status(status: StatusCode, extra: &[(&str, &str)]) -> Response {
@@ -260,15 +286,9 @@ async fn basic_auth_accepted(
     if trimmed.is_empty() || trimmed.len() > 2048 {
         return false;
     }
-    let now = crate::session::now_ms();
-    {
-        let map = state.gate_cache.basic_failures.read().await;
-        if let Some(seen) = map.get(client)
-            && seen.until_ms > now
-            && seen.count >= BASIC_FAILURE_LIMIT
-        {
-            return false;
-        }
+    let failures = &state.gate_cache.basic_failures;
+    if failures.reached(client, BASIC_FAILURE_LIMIT).await {
+        return false;
     }
     let Ok(decoded_bytes) = B64.decode(trimmed.as_bytes()) else {
         return false;
@@ -284,23 +304,10 @@ async fn basic_auth_accepted(
         .await
         .unwrap_or(false);
     if name_matches && pw_ok {
-        state.gate_cache.basic_failures.write().await.remove(client);
+        failures.clear(client).await;
         return true;
     }
-    let mut map = state.gate_cache.basic_failures.write().await;
-    if map.len() >= BASIC_FAILURE_TRACKED {
-        map.clear();
-    }
-    let prev = map.get(client).cloned();
-    let count = match prev {
-        Some(ref p) if p.until_ms > now => p.count + 1,
-        _ => 1,
-    };
-    let until_ms = match prev {
-        Some(p) if p.until_ms > now => p.until_ms,
-        _ => now + BASIC_FAILURE_WINDOW_MS,
-    };
-    map.insert(client.to_owned(), BasicFailureEntry { count, until_ms });
+    failures.add(client, BASIC_FAILURE_WINDOW_MS).await;
     false
 }
 
@@ -588,11 +595,6 @@ pub async fn handle_hook_op(
         "ingress-gate" => handle_ingress_gate(state, headers).await,
         "branding-logo" => handle_branding_asset(state, "logo").await,
         "branding-favicon" => handle_branding_asset(state, "favicon").await,
-        "panel-whmcs-module" => {
-            state
-                .forward_agent_raw(None, Method::GET, "/integrations/whmcs/module", None, None)
-                .await
-        }
         "login-handoff" => consume_panel_handoff_login(state, headers, body).await,
         "temporary-login-get" => {
             let tok = path_param.unwrap_or("");
@@ -682,55 +684,22 @@ pub async fn handle_hook_op(
             let tok = path_param.ok_or_else(|| {
                 ApiError::unchanged(ErrorCode::Validation, "share token is required")
             })?;
-            let agent_path = if query.is_empty() {
-                format!("/files/share/{tok}")
-            } else {
-                format!("/files/share/{tok}?{query}")
-            };
-            state
-                .forward_agent_raw(None, Method::GET, &agent_path, None, None)
-                .await
+            let client = state.extract_client_ip(headers);
+            let key = client.as_deref().unwrap_or("-");
+            let misses = &state.gate_cache.share_misses;
+            if misses.reached(key, SHARE_MISS_LIMIT).await {
+                return Err(share_unavailable());
+            }
+            let answer = share_download(state, tok, client.clone()).await;
+            if matches!(&answer, Err(e) if e.status == StatusCode::NOT_FOUND) {
+                misses.add(key, SHARE_MISS_WINDOW_MS).await;
+            }
+            answer
         }
         "dav-authorize" => dav_authorize(state, headers).await,
-        "whmcs-provision" => {
-            let tok = headers
-                .get("x-xpanel-whmcs-token")
-                .or_else(|| headers.get("authorization"))
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .trim();
-            let tok_clean = tok
-                .strip_prefix("Bearer ")
-                .or_else(|| tok.strip_prefix("bearer "))
-                .unwrap_or(tok);
-            let stored = state.read_state_json("server/panel/whmcs.json").await?;
-            let expected_hash = stored
-                .as_ref()
-                .and_then(|v| v.get("tokenHash"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if expected_hash.is_empty()
-                || tok_clean.is_empty()
-                || !constant_time_eq(sha256_hex(tok_clean).as_bytes(), expected_hash.as_bytes())
-            {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "invalid WHMCS integration token",
-                ));
-            }
-            let payload: Value = serde_json::from_slice(&body).map_err(|_| {
-                ApiError::unchanged(ErrorCode::Validation, "WHMCS payload must be valid JSON")
-            })?;
-            let res = state
-                .forward_agent_json(
-                    None,
-                    Method::POST,
-                    "/integrations/whmcs/provision",
-                    Some(payload),
-                )
-                .await?;
-            Ok(json_response(res))
-        }
+        "whmcs-provision" => Ok(json_response(
+            crate::whmcs::provision(state, headers, &body).await?,
+        )),
         "cluster-dns-hello"
         | "cluster-dns-zones"
         | "cluster-dns-commit"
@@ -742,6 +711,70 @@ pub async fn handle_hook_op(
             format!("unsupported hook operation: {other}"),
         )),
     }
+}
+
+/// One answer for a link that is unknown, ended or revoked, and for a file that cannot be read.
+fn share_unavailable() -> ApiError {
+    ApiError::unchanged(ErrorCode::NotFound, "the shared file is not available")
+}
+
+/// The file of a share link while the login that made it is enabled. Each download is recorded
+/// before its first byte is sent.
+async fn share_download(
+    state: &AppState,
+    token: &str,
+    client: Option<String>,
+) -> Result<Response, ApiError> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    if token.len() != 43 || !token.bytes().all(plain) {
+        return Err(share_unavailable());
+    }
+    let hash = sha256_hex(token);
+    let saved = state
+        .read_state_json("server/file-sharing/links.json")
+        .await?;
+    let link = saved
+        .as_ref()
+        .and_then(|s| s["links"].as_array())
+        .and_then(|links| links.iter().find(|l| l["tokenHash"] == hash.as_str()))
+        .ok_or_else(share_unavailable)?;
+    let creator = link["createdById"].as_str().unwrap_or_default().to_owned();
+    let db = state.require_db()?;
+    tokio::task::spawn_blocking(move || get_principal(&db, &creator))
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "state read failed"))?
+        .map_err(ApiError::from_xpanel)?
+        .filter(|c| !c.disabled)
+        .ok_or_else(share_unavailable)?;
+    let path = format!("/files/share/{token}");
+    let reply = state
+        .forward_agent_raw(None, Method::GET, &path, None, None)
+        .await?;
+    match reply.status() {
+        StatusCode::NOT_FOUND => return Err(share_unavailable()),
+        status if !status.is_success() => return Ok(reply),
+        _ => {}
+    }
+    let text = |key: &str| link[key].as_str().unwrap_or_default().to_owned();
+    state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: "anonymous".to_owned(),
+                action: "file_share.link_used".to_owned(),
+                target: format!("account:{}", text("username")),
+                detail: [
+                    ("link".to_owned(), Value::String(text("id"))),
+                    ("file".to_owned(), Value::String(text("file"))),
+                ]
+                .into(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: None,
+                ip: client,
+            },
+            None,
+        )
+        .await?;
+    Ok(reply)
 }
 
 /// Web Disk and calendar sign-in behind nginx `auth_request`. nginx turns every answer but 2xx,
@@ -853,7 +886,9 @@ async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response
             su.ftp_dir.trim_matches('/'),
             su.webdisk_read_only.unwrap_or(false),
         );
-        (su.login, instance)
+        // The calendar service names a collection by the user's id, as webmail does.
+        let user = if service == "caldav" { su.id } else { su.login };
+        (user, instance)
     };
     if account.status != xpanel_core::AccountStatus::Active {
         return Ok(forbidden());

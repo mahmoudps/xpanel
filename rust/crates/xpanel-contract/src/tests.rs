@@ -1,5 +1,6 @@
 use super::*;
 use regex::Regex;
+use xpanel_cli::commands::XUAPI_COMMANDS;
 use xpanel_cli::functions::{XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS};
 
 const ROUTE_SOURCES: [(&str, &str); 4] = [
@@ -150,18 +151,21 @@ fn every_token_route_of_the_router_is_in_the_contract() {
         .iter()
         .map(|(_, m, p)| (m.clone(), pattern(p)))
         .collect();
-    let phantom: Vec<&str> = catalog
+    let commands = XWHMAPI_COMMANDS.iter().chain(XUAPI_COMMANDS);
+    let phantom: Vec<String> = catalog
         .iter()
-        .filter(|f| {
+        .map(|f| (f.method.as_str(), f.path))
+        .chain(commands.map(|c| (c.method.as_str(), c.path)))
+        .filter(|(method, path)| {
             !patterns
                 .iter()
-                .any(|(m, re)| m == f.method.as_str() && re.is_match(&concrete(f.path)))
+                .any(|(m, re)| m == method && re.is_match(&concrete(path)))
         })
-        .map(|f| f.path)
+        .map(|(method, path)| format!("{method} {path}"))
         .collect();
     assert!(
         phantom.is_empty(),
-        "catalog paths no route serves: {phantom:?}"
+        "functions and commands no route serves: {phantom:?}"
     );
 }
 

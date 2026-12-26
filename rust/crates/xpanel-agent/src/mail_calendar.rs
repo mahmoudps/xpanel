@@ -221,22 +221,30 @@ pub struct Collection {
 
 /// Every collection of the store pages the launcher serves, with its owner's principal: the
 /// principal's own and those shared with it.
-fn grouped(pages: &[Value]) -> Result<Vec<(String, Collection)>> {
+fn grouped(pages: Vec<Value>) -> Result<Vec<(String, Collection)>> {
     let mut out: Vec<(String, Collection)> = Vec::new();
-    for page in pages {
-        let list = page["collections"].as_array().ok_or_else(unavailable)?;
-        for c in list {
+    for mut page in pages {
+        let Value::Array(list) = page["collections"].take() else {
+            return Err(unavailable());
+        };
+        for mut c in list {
             if !c["props"]["tag"].is_string() {
                 continue;
             }
             let owner = c["owner"].as_str().ok_or_else(unavailable)?.to_owned();
             let name = c["name"].as_str().ok_or_else(unavailable)?.to_owned();
-            let items = c["items"].as_array().into_iter().flatten().filter_map(|i| {
-                Some((
-                    i["href"].as_str()?.to_owned(),
-                    i["text"].as_str()?.to_owned(),
-                ))
-            });
+            let (items, props) = (c["items"].take(), c["props"].take());
+            let text = |v: Value| match v {
+                Value::String(s) => Some(s),
+                _ => None,
+            };
+            let items = match items {
+                Value::Array(items) => items,
+                _ => Vec::new(),
+            };
+            let items = items
+                .into_iter()
+                .filter_map(|mut i| Some((text(i["href"].take())?, text(i["text"].take())?)));
             // a collection continued on the next page gathers its items in one place
             match out.iter_mut().find(|(o, x)| *o == owner && x.name == name) {
                 Some((_, x)) => x.items.extend(items),
@@ -244,7 +252,10 @@ fn grouped(pages: &[Value]) -> Result<Vec<(String, Collection)>> {
                     owner,
                     Collection {
                         name,
-                        props: c["props"].as_object().cloned().unwrap_or_default(),
+                        props: match props {
+                            Value::Object(props) => props,
+                            _ => Map::new(),
+                        },
                         items: items.collect(),
                     },
                 )),
@@ -255,7 +266,7 @@ fn grouped(pages: &[Value]) -> Result<Vec<(String, Collection)>> {
 }
 
 /// The principal's own collections (calendars, address books, task lists).
-fn own_collections(pages: &[Value], principal: &str) -> Result<Vec<Collection>> {
+fn own_collections(pages: Vec<Value>, principal: &str) -> Result<Vec<Collection>> {
     Ok(grouped(pages)?
         .into_iter()
         .filter(|(owner, _)| owner == principal)
@@ -265,11 +276,11 @@ fn own_collections(pages: &[Value], principal: &str) -> Result<Vec<Collection>> 
 
 /// Every collection the principal sees, with its owner: its own and those shared with it.
 pub(crate) async fn read_visible(user: &str, principal: &str) -> Result<Vec<(String, Collection)>> {
-    grouped(&read_pages(user, principal).await?)
+    grouped(read_pages(user, principal).await?)
 }
 
 pub(crate) async fn read_store(user: &str, principal: &str) -> Result<Vec<Collection>> {
-    own_collections(&read_pages(user, principal).await?, principal)
+    own_collections(read_pages(user, principal).await?, principal)
 }
 
 async fn read_pages(user: &str, principal: &str) -> Result<Vec<Value>> {
@@ -1182,7 +1193,7 @@ impl Session {
     /// shared with it.
     async fn visible(&self, peers: &[Session]) -> Result<Vec<Cal>> {
         let pages = read_pages(&self.user, &self.principal).await?;
-        Ok(visible_calendars(self, grouped(&pages)?, peers))
+        Ok(visible_calendars(self, grouped(pages)?, peers))
     }
 
     async fn find(&self, id: &str, peers: &[Session]) -> Result<Cal> {
@@ -2002,7 +2013,7 @@ mod tests {
             { "owner": "p", "name": "addressbook", "props": { "tag": "VADDRESSBOOK" }, "items": [] },
             { "owner": "q", "name": "calendar", "props": { "tag": "VCALENDAR" }, "items": [] },
         ], "omitted": 0, "next": null })];
-        let all = own_collections(&pages, "p").unwrap();
+        let all = own_collections(pages, "p").unwrap();
         assert_eq!(all.len(), 2, "the other principal's calendar is not listed");
         let me = Session {
             user: "u".into(),

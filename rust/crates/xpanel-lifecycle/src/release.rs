@@ -1066,9 +1066,13 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
         }
     }
 
-    // 6. VERSION and SBOM provenance.
+    // 6. VERSION, the setting names this release knows, and SBOM provenance.
     let version_bytes = format!("{}\n", options.version).into_bytes();
     files.insert("VERSION".to_string(), (version_bytes, 0o644));
+    files.insert(
+        xpanel_state::state_keys::RELEASE_FILE.to_string(),
+        (xpanel_state::state_keys::STATE_KEYS.into(), 0o644),
+    );
 
     let web_assets: Vec<ReleaseWebAssetMetadata> = files
         .iter()
@@ -2155,6 +2159,8 @@ pub struct TransitionFact {
     pub selected: Option<String>,
     pub previous: String,
     pub target: String,
+    /// The file name of the copy it made of the control database.
+    pub database: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2184,6 +2190,8 @@ pub struct RetentionFacts {
     pub processes: Vec<String>,
     pub releases: Vec<String>,
     pub staging: Vec<StagingFact>,
+    /// The copies updates made of the control database, by file name.
+    pub databases: Vec<String>,
     pub now_ms: i64,
 }
 
@@ -2330,6 +2338,9 @@ fn sorted_dir_names(host: &RetentionHost, rel_path: &str) -> Result<Vec<String>>
     Ok(names)
 }
 
+/// Where an update keeps the copy it makes of the control database before it switches.
+const DATABASE_COPIES: &str = "/var/lib/xpanel-lifecycle/backups";
+
 fn assert_retention_ancestry(host: &RetentionHost) -> Result<()> {
     let dirs = [
         "/",
@@ -2343,6 +2354,7 @@ fn assert_retention_ancestry(host: &RetentionHost) -> Result<()> {
         "/var/lib/xpanel-lifecycle/prepared",
         "/var/lib/xpanel-lifecycle/installation-transitions",
         "/var/lib/xpanel-lifecycle/release-retention",
+        DATABASE_COPIES,
     ];
     for (idx, rel) in dirs.iter().enumerate() {
         let abs = host.at(rel);
@@ -2603,6 +2615,11 @@ pub fn observe_release_retention(host: &RetentionHost) -> Result<RetentionFacts>
             selected,
             previous,
             target,
+            database: val
+                .get("dbBackupPath")
+                .and_then(Value::as_str)
+                .and_then(|p| Path::new(p).file_name())
+                .map(|n| n.to_string_lossy().into_owned()),
         });
     }
 
@@ -2775,6 +2792,9 @@ pub fn observe_release_retention(host: &RetentionHost) -> Result<RetentionFacts>
         staging.push(StagingFact { name, changed_ms });
     }
 
+    let mut databases = sorted_dir_names(host, DATABASE_COPIES)?;
+    databases.retain(|name| name.starts_with("pre-") && name.ends_with(".db"));
+
     let processes = match &host.process_releases {
         Some(p) => p.clone(),
         None => observe_process_releases()?,
@@ -2789,6 +2809,7 @@ pub fn observe_release_retention(host: &RetentionHost) -> Result<RetentionFacts>
         processes,
         releases,
         staging,
+        databases,
         now_ms: host.now_ms,
     })
 }
@@ -2805,12 +2826,15 @@ pub fn plan_release_retention(facts: &RetentionFacts) -> RetentionPlan {
         }
     };
 
-    keep(&facts.current, "current");
-    for t in &facts.transitions {
-        if t.phase == "published"
+    // The update that made the release that runs now.
+    let current_made_by = |t: &TransitionFact| {
+        t.phase == "published"
             && t.selected.as_deref() == Some("target")
             && t.target == facts.current
-        {
+    };
+    keep(&facts.current, "current");
+    for t in &facts.transitions {
+        if current_made_by(t) {
             keep(&t.previous, "previous");
         }
         if t.phase != "published" {
@@ -2897,6 +2921,30 @@ pub fn plan_release_retention(facts: &RetentionFacts) -> RetentionPlan {
         }
     }
 
+    for name in &facts.databases {
+        let mut of_it = facts
+            .transitions
+            .iter()
+            .filter(|t| t.database.as_ref() == Some(name));
+        let reason = of_it.find_map(|t| match t.phase.as_str() {
+            "published" => current_made_by(t).then_some("previous"),
+            _ => Some("transition"),
+        });
+        match reason {
+            Some(reason) => kept.push(KeptItem {
+                kind: "database".to_string(),
+                name: name.clone(),
+                reasons: vec![reason.to_string()],
+            }),
+            None => remove.push(RemoveItem {
+                kind: "database".to_string(),
+                name: name.clone(),
+                version: None,
+                path: format!("{DATABASE_COPIES}/{name}"),
+            }),
+        }
+    }
+
     RetentionPlan {
         current: facts.current.clone(),
         kept,
@@ -2922,8 +2970,13 @@ fn inspect_removal_tree(
     let parent_info = fs::symlink_metadata(parent).map_err(|_| {
         LifecycleError::attention("RELEASE_RETENTION_TARGET_UNSAFE", "cannot inspect parent")
     })?;
-    if !info.is_dir()
-        || info.file_type().is_symlink()
+    let is_file = target.kind == "database";
+    let right_type = if is_file {
+        info.is_file() && info.nlink() == 1
+    } else {
+        info.is_dir()
+    };
+    if !right_type
         || info.uid() != host.uid
         || info.gid() != host.gid
         || info.dev() != parent_info.dev()
@@ -2934,6 +2987,10 @@ fn inspect_removal_tree(
             "RELEASE_RETENTION_TARGET_UNSAFE",
             format!("removal target {} failed safety checks", target.path),
         ));
+    }
+
+    if is_file {
+        return Ok(());
     }
 
     let mut count = 0usize;
@@ -3078,7 +3135,7 @@ pub fn prune_releases_with_host(
         }
         let q_rel = format!(
             "{}/.retention-{op_id}/{}-{}",
-            if target.kind == "prepared" {
+            if matches!(target.kind.as_str(), "prepared" | "database") {
                 "/var/lib/xpanel-lifecycle"
             } else {
                 "/opt/xpanel"
@@ -3100,7 +3157,12 @@ pub fn prune_releases_with_host(
 
     let mut removed = Vec::new();
     for (target, q_abs) in &quarantine_pairs {
-        fs::remove_dir_all(q_abs)
+        let purged = if target.kind == "database" {
+            fs::remove_file(q_abs)
+        } else {
+            fs::remove_dir_all(q_abs)
+        };
+        purged
             .map_err(|e| LifecycleError::io(format!("purge quarantine {}", q_abs.display()), e))?;
         if let Some(q_parent) = q_abs.parent() {
             let _ = fs::remove_dir(q_parent);

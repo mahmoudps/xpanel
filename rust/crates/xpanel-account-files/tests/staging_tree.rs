@@ -90,6 +90,40 @@ fn file<'a>(tree: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 #[test]
+fn a_checked_replacement_keeps_the_mode_of_the_file_and_a_new_file_gets_the_asked_one() {
+    let home = Home::new();
+    let write = |path: &str, before: Option<(&str, String)>| {
+        home.run(AccountFileRequest::WriteChecked {
+            path: path.to_owned(),
+            content: "ErrorDocument 404 /404.shtml\n".to_owned(),
+            remove: false,
+            expected_exists: before.is_some(),
+            expected_content: before
+                .as_ref()
+                .map(|(text, _)| (*text).to_owned())
+                .unwrap_or_default(),
+            expected_mtime: before.map(|(_, mtime)| mtime).unwrap_or_default(),
+            mode: MAX_FILE_MODE,
+        })
+    };
+    let mode = |path: &str| fs::metadata(home.path(path)).unwrap().permissions().mode() & 0o7777;
+    for had in [0o644, 0o600] {
+        home.write("site/.htaccess", b"Options -Indexes\n", had);
+        let read = home
+            .run(AccountFileRequest::Read {
+                path: "site/.htaccess".to_owned(),
+            })
+            .expect("read");
+        let mtime = read["mtime"].as_str().expect("mtime").to_owned();
+        let saved = write("site/.htaccess", Some(("Options -Indexes\n", mtime))).expect("write");
+        assert_eq!(mode("site/.htaccess"), had);
+        assert_eq!(saved["mode"], had);
+    }
+    write("site/new.txt", None).expect("new file");
+    assert_eq!(mode("site/new.txt"), 0o640);
+}
+
+#[test]
 fn digest_reports_files_folders_and_counts_links_without_following_them() {
     let home = Home::new();
     let outside = Home::new();

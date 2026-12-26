@@ -23,8 +23,8 @@ const APT_MARK: &str = "/usr/bin/apt-mark";
 const DNF: &str = "/usr/bin/dnf";
 /// Debian and Ubuntu create it when an installed update needs a restart.
 const REBOOT_REQUIRED: &str = "/run/reboot-required";
-/// dnf-utils; exit 1 names what a restart would renew.
-const NEEDS_RESTARTING: &str = "/usr/bin/needs-restarting";
+/// A plugin of dnf-plugins-core, which every Enterprise Linux server of xPanel has.
+const NEEDS_RESTARTING: [&str; 4] = [DNF, "-q", "needs-restarting", "-r"];
 /// Process names of programs that write the package database.
 const WRITERS: &[&str] = &[
     "apt",
@@ -42,7 +42,12 @@ const WRITERS: &[&str] = &[
 fn is_writer(comm: &str, cmdline: &str) -> bool {
     let query = cmdline.split('\0').skip(1).any(|arg| match comm {
         "rpm" => arg.starts_with("-q"),
-        "dnf" => matches!(arg, "repoquery" | "updateinfo" | "versionlock"),
+        // The list of updates another reader waits for: a simulation, which changes nothing.
+        "apt-get" => arg == "-s",
+        "dnf" => matches!(
+            arg,
+            "repoquery" | "updateinfo" | "versionlock" | "needs-restarting"
+        ),
         _ => false,
     });
     WRITERS.contains(&comm) && !query && !cmdline.contains("unattended-upgrade-shutdown")
@@ -52,14 +57,16 @@ fn is_writer(comm: &str, cmdline: &str) -> bool {
 pub async fn reboot_required(executor: &LinuxHostExecutor, family: OsFamily) -> Option<bool> {
     match family {
         OsFamily::Debian => std::fs::exists(REBOOT_REQUIRED).ok(),
-        OsFamily::Rhel if !Path::new(NEEDS_RESTARTING).exists() => None,
         OsFamily::Rhel => {
-            let argv = [NEEDS_RESTARTING, "-r"].map(str::to_owned);
-            let r = executor.run_command(&argv).await.ok()?;
-            // A crash also exits 1, with nothing on stdout.
-            (r.ok || (r.code == 1 && !r.stdout.trim().is_empty())).then_some(!r.ok)
+            let argv = NEEDS_RESTARTING.map(str::to_owned);
+            restart_answer(&executor.run_command(&argv).await.ok()?)
         }
     }
+}
+
+/// Exit 1 names what a restart would renew. A crash also exits 1, with nothing on stdout.
+fn restart_answer(r: &CommandResult) -> Option<bool> {
+    (r.ok || (r.code == 1 && !r.stdout.trim().is_empty())).then_some(!r.ok)
 }
 
 /// One upgradable package of an `apt-get -s` simulation.
@@ -214,7 +221,7 @@ fn is_held(holds: &[String], name: &str) -> bool {
 
 /// The updates the package manager knows of, held packages among them, and the holds.
 #[derive(Clone)]
-pub(crate) struct Updates {
+pub struct Updates {
     /// Each with `held`: `null` while the holds are not known.
     pub packages: Vec<Value>,
     pub holds: Option<Vec<String>>,
@@ -282,7 +289,7 @@ static LISTED: Mutex<Option<(String, Updates)>> = Mutex::new(None);
 
 /// What `apt_command` (`upgrade`, `dist-upgrade`) or dnf would update now. An answer without the
 /// holds is not kept, so the next read asks for them again.
-pub(crate) async fn list_updates(
+pub async fn list_updates(
     executor: &LinuxHostExecutor,
     family: OsFamily,
     apt_command: &str,
@@ -450,6 +457,7 @@ pub async fn read_plan(
 /// `GET /host/updates/plan[?excludeKernel=true]`.
 pub async fn plan_view(state: &AgentAppState, exclude_kernel: bool) -> Value {
     let plan = read_plan(&state.executor, state.os.family, exclude_kernel).await;
+    // After the plan: apt runs dpkg while it lists, which would count as another package job.
     let safety = observe_safety(&state.executor, state.os.family).await;
     let jobs = safe(&safety);
     let apply = jobs && upgradable(&plan).next().is_some();
@@ -871,6 +879,24 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
     }
 
     #[test]
+    fn a_pending_restart_is_asked_of_a_package_the_installer_brings() {
+        assert_eq!(
+            NEEDS_RESTARTING.join(" "),
+            "/usr/bin/dnf -q needs-restarting -r"
+        );
+        let mut pending = answer(false, "Core libraries have been updated:\n  * kernel\n", "");
+        pending.code = 1;
+        assert_eq!(restart_answer(&pending), Some(true));
+        assert_eq!(
+            restart_answer(&answer(true, "Reboot should not be necessary.\n", "")),
+            Some(false)
+        );
+        let mut crash = answer(false, "", "Traceback (most recent call last):\n");
+        crash.code = 1;
+        assert_eq!(restart_answer(&crash), None);
+    }
+
+    #[test]
     fn the_idle_unattended_upgrades_shutdown_helper_is_not_a_writer() {
         let helper = "/usr/bin/python3\0/usr/share/unattended-upgrades/unattended-upgrade-shutdown\0--wait-for-signal\0";
         assert!(!is_writer("unattended-upgr", helper));
@@ -889,6 +915,10 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
             "/usr/bin/python3\0/usr/bin/dnf\0upgrade\0"
         ));
         assert!(!is_writer("rpm", "rpm\0-qa\0"));
+        assert!(!is_writer("apt-get", "/usr/bin/apt-get\0-s\0upgrade\0"));
+        assert!(is_writer("apt-get", "/usr/bin/apt-get\0-y\0upgrade\0"));
+        let restart = format!("/usr/bin/python3\0{}\0", NEEDS_RESTARTING.join("\0"));
+        assert!(!is_writer("dnf", &restart), "{restart}");
         assert!(is_writer("rpm", "rpm\0-Uvh\0a.rpm\0"));
     }
 }

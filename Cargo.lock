@@ -2654,6 +2654,9 @@ dependencies = [
 [[package]]
 name = "xpanel-apache-https"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "xpanel-api"
@@ -2720,6 +2723,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "xpanel-state",
 ]
 
 [[package]]
@@ -2759,6 +2763,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "time",
+ "tracing",
  "uuid",
  "xpanel-core",
  "xpanel-state",
@@ -2780,6 +2785,8 @@ dependencies = [
  "time",
  "tokio",
  "url",
+ "xpanel-core",
+ "xpanel-lifecycle",
 ]
 
 [[package]]
@@ -2885,6 +2892,7 @@ dependencies = [
  "time",
  "uuid",
  "xpanel-core",
+ "xpanel-os",
 ]
 
 [[package]]

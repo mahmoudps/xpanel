@@ -109,6 +109,8 @@ fn domain(name: &str, kind: &str, parent: Option<&str>, root: Option<&str>) -> D
         parent: parent.map(str::to_owned),
         doc_root: root.map(PathBuf::from),
         wildcard: false,
+        wildcard_doc_root: None,
+        suspended: false,
         php: None,
         dkim_selector: None,
     }
@@ -798,6 +800,45 @@ fn after_a_rollback_the_old_server_is_probed_again_into_after() {
     );
 }
 
+/// The old panel may answer a suspended site with a page and status 200, as CyberPanel does. What
+/// counts afterwards is that xPanel shows its own suspended page, which answers 503.
+#[test]
+fn a_suspended_site_is_judged_by_whether_it_stays_closed() {
+    let answers = |status: &'static str| {
+        let mut fx = Fixture::new();
+        fx.answer(&["hostname", "-I"], "192.0.2.10\n")
+            .answer_with(&["curl"], move |_, _| {
+                ok(format!("{status} after 0 redirects"))
+            })
+            .answer_with(&["openssl"], |_, _| failed());
+        fx
+    };
+    let mut site = domain("example.test", "primary", None, None);
+    site.suspended = true;
+    let mut bob = account("bob");
+    bob.domains = vec![
+        site,
+        domain("alias.test", "alias", Some("example.test"), None),
+    ];
+    let plan = plan_of(vec![bob], Vec::new());
+    for (was, is, state) in [
+        ("200", "503", CheckState::Passed),
+        ("503", "503", CheckState::Passed),
+        ("200", "200", CheckState::Failed),
+    ] {
+        let before = probe(&answers(was), &plan, Pass::Before).expect("probe");
+        let now = probe(&answers(is), &plan, Pass::After).expect("probe");
+        let out = compare(Pass::After, &before, now);
+        for kind in ["site", "https"] {
+            for name in ["example.test", "alias.test"] {
+                let site = find(&out, kind, name);
+                assert_eq!(site.state, state, "{kind} {was} {is}: {site:?}");
+                assert_eq!(site.before, Some(format!("{was} after 0 redirects")));
+            }
+        }
+    }
+}
+
 #[test]
 fn before_the_cutover_each_site_mailbox_and_database_is_probed_as_the_old_panel_serves_it() {
     let mut fx = Fixture::new();
@@ -1137,6 +1178,21 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
         find(&after, "mail-user", "info@example.test").state,
         CheckState::Passed
     );
+    assert!(!after.iter().any(|c| c.kind == "mail-user" && c.critical));
+    let user = |name: &str| {
+        check(
+            "mail-user",
+            name,
+            CheckState::Failed,
+            false,
+            None,
+            None,
+            None,
+        )
+    };
+    let mut none = [user("a@example.test"), user("b@example.test")];
+    none_found_is_critical(&mut none);
+    assert!(none.iter().all(|c| c.critical), "no mailbox is served");
     assert_eq!(
         find(&after, "smtp", "192.0.2.10").after.as_deref(),
         Some("220 host ESMTP ready")

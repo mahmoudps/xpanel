@@ -460,7 +460,7 @@ async fn handle_terminal_ws_upgrade_inner(
                 .header("retry-after", "5")
                 .header("cache-control", "no-store")
                 .body(axum::body::Body::from(
-                    r#"{"error":"Lifecycle maintenance requires attention before this request can run."}"#,
+                    serde_json::json!({ "error": xpanel_core::protocol::PANEL_CLOSED }).to_string(),
                 ))
                 .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
         }

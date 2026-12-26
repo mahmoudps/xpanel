@@ -28,6 +28,8 @@ pub const UPDATER_LEDGER: &str = "/var/lib/xpanel/updater.json";
 pub const UPDATER_INTERVAL_SECS: u64 = 300;
 const ACTOR: &str = "system:updater";
 const UPGRADE_JOB: &str = "panel.upgrade";
+/// Longer than an update needs before it takes the lock it runs under.
+const CUT_AFTER: time::Duration = time::Duration::minutes(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -118,6 +120,39 @@ fn finished(job: &DurableJobRecord, at: &str) -> Option<RunResult> {
     })
 }
 
+/// Ends the updates that nothing runs any more, as after a power cut, and returns them. `upgrades`
+/// is newest first: the last one that did not fail brought the release that runs now. One that may
+/// still end by itself is left, and those before it with it.
+fn end_cut(
+    upgrades: &mut [DurableJobRecord],
+    current: &str,
+    now: OffsetDateTime,
+) -> Vec<DurableJobRecord> {
+    let mut brought = Some(current);
+    let mut ended = Vec::new();
+    for job in upgrades {
+        if matches!(job.status.as_str(), "queued" | "running") {
+            let since = OffsetDateTime::parse(&job.updated_at, &Rfc3339);
+            if !since.is_ok_and(|t| now - t >= CUT_AFTER) {
+                break;
+            }
+            if brought == Some(target_version(job)) {
+                job.status = "succeeded".to_owned();
+            } else {
+                job.status = "failed".to_owned();
+                job.error = Some("interrupted by restart".to_owned());
+                job.failure_class = Some("unknown_outcome".to_owned());
+            }
+            job.updated_at = iso(now);
+            ended.push(job.clone());
+        }
+        if job.status == "succeeded" {
+            brought = None;
+        }
+    }
+    ended
+}
+
 /// The administrator's mail about a result: its subject and text.
 fn message(result: &RunResult, current: &str) -> (String, String) {
     let version = result.version.as_deref().unwrap_or_default();
@@ -153,17 +188,6 @@ async fn tell(st: &AgentAppState, ledger: &mut UpdaterLedger, result: &RunResult
         .map(|e| e.message);
 }
 
-/// A job that is running now. One left behind by a crash stops counting after a day.
-async fn busy(st: &AgentAppState, now: OffsetDateTime) -> Result<bool> {
-    let since = iso(now - time::Duration::days(1));
-    Ok(st
-        .db
-        .list_durable_jobs(None, Some("running"), 100)
-        .await?
-        .iter()
-        .any(|j| j.updated_at > since))
-}
-
 /// Serves one firing of the schedule. A refusal leaves it open, so the next ticks try again until
 /// the start window closes.
 async fn scheduled_run(
@@ -192,7 +216,10 @@ async fn scheduled_run(
         ledger.last_run_at = Some(at.clone());
         return Ok(result(Outcome::NothingDue, None));
     };
-    let refusal = if busy(st, now).await? {
+    let refusal = if !crate::job_progress::running(st.db.as_ref())
+        .await?
+        .is_empty()
+    {
         msgid("Another job is running on this server.").to_owned()
     } else {
         let started = st.lifecycle.start_upgrade(version, None, ACTOR).await;
@@ -225,10 +252,14 @@ pub async fn tick(st: &AgentAppState, now: OffsetDateTime) -> Result<String> {
     let path = Path::new(UPDATER_LEDGER);
     let saved: UpdaterLedger = read_json_if_exists(path)?.unwrap_or_default();
     let current = st.lifecycle.current_version.clone();
-    let upgrades = st
+    let mut upgrades = st
         .db
         .list_durable_jobs(Some(UPGRADE_JOB), None, 100)
         .await?;
+    // No update runs beside this pass: it holds the writer admission that an update takes alone.
+    for ended in end_cut(&mut upgrades, &current, now) {
+        st.db.update_durable_job(ended).await?;
+    }
     let mut ledger = observe(
         saved,
         &current,
@@ -292,6 +323,39 @@ mod tests {
             "detail": { "targetVersion": target }, "createdAt": "", "updatedAt": "",
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_update_that_was_cut_ends_by_the_release_that_runs() {
+        // Newest first, each as (status, target); all of them were last seen `minutes` ago.
+        let end = |minutes: i64, updates: &[(&str, &str)]| {
+            let mut list: Vec<_> = updates
+                .iter()
+                .map(|(status, target)| DurableJobRecord {
+                    updated_at: "2026-12-26T03:00:00.000Z".to_owned(),
+                    ..job(status, target, None)
+                })
+                .collect();
+            let now = time::macros::datetime!(2026-12-26 03:00 UTC);
+            let ended = end_cut(&mut list, "0.2.0", now + time::Duration::minutes(minutes));
+            let states: Vec<_> = list.into_iter().map(|j| j.status).collect();
+            (states.join(" "), ended.len())
+        };
+        let left = |states: &str| (states.to_owned(), 0);
+        assert_eq!(end(9, &[("running", "0.2.0")]), left("running"));
+        assert_eq!(end(60, &[("failed", "0.2.0")]), left("failed"));
+        for open in ["queued", "running"] {
+            assert_eq!(end(11, &[(open, "0.2.0")]), ("succeeded".to_owned(), 1));
+            assert_eq!(end(11, &[(open, "0.3.0")]), ("failed".to_owned(), 1));
+            // The same release was tried again: only the last update brought it.
+            for last in [open, "succeeded"] {
+                let (states, _) = end(11, &[(last, "0.2.0"), (open, "0.2.0")]);
+                assert_eq!(states, "succeeded failed");
+            }
+            // A later update that failed left the release of the one before it.
+            let (states, _) = end(11, &[("failed", "0.3.0"), (open, "0.2.0")]);
+            assert_eq!(states, "failed succeeded");
+        }
     }
 
     #[test]

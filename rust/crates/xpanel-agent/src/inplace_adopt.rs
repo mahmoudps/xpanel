@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{
@@ -33,10 +33,11 @@ use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_lifecycle::inplace::model::{DatabaseMove, Host, Notice, Output, Panel, Undo};
 use xpanel_lifecycle::inplace::parts::{Adoption, AdoptionJob, AdoptionList};
 use xpanel_lifecycle::inplace::system::set_aside;
+use xpanel_lifecycle::safe_path;
 
 use crate::error::xpanel_err;
 
-mod db;
+pub(crate) mod db;
 mod mail;
 
 /// The lowest uid an account's files may belong to; below it lie the system's own users.
@@ -102,6 +103,8 @@ struct PlanSites {
 struct PlanDomain {
     #[serde(default)]
     doc_root: Option<PathBuf>,
+    #[serde(default)]
+    wildcard_doc_root: Option<PathBuf>,
 }
 
 /// The `adopt` part of a plan file `inplace-read` wrote, with the document roots of its plan.
@@ -112,7 +115,7 @@ pub(crate) fn plan_adopt(bytes: &[u8]) -> Result<Adopt> {
                 .plan
                 .domains
                 .into_iter()
-                .filter_map(|d| d.doc_root)
+                .flat_map(|d| d.doc_root.into_iter().chain(d.wildcard_doc_root))
                 .collect(),
             ..file.adopt
         })
@@ -263,11 +266,11 @@ impl Host for SystemHost {
     }
 
     fn run(&self, argv: &[&str], input: Option<&[u8]>) -> io::Result<Output> {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no program"))?;
-        let mut child = Command::new(program)
+        let mut child = crate::executor::host_program(program)
             .args(args)
             .env("LC_ALL", "C")
             .stdin(if input.is_some() {
@@ -525,8 +528,25 @@ impl<'a> Ctx<'a> {
         self.ops.path(path)
     }
 
+    /// The entry `path` in its opened folder, to work with in place of `path`: no link the
+    /// account puts in the way leads a change to what is not its own.
+    pub fn entry(&self, path: &Path) -> io::Result<(File, PathBuf)> {
+        safe_path::entry(&self.full(path), false)
+    }
+
     pub fn stat(&self, path: &Path) -> io::Result<Meta> {
-        self.ops.stat(&self.full(path))
+        let (_dir, entry) = self.entry(path)?;
+        self.ops.stat(&entry)
+    }
+
+    fn flags(&self, path: &Path) -> io::Result<u32> {
+        let (_dir, entry) = self.entry(path)?;
+        self.ops.flags(&entry)
+    }
+
+    fn set_flags(&self, path: &Path, flags: u32) -> io::Result<()> {
+        let (_dir, entry) = self.entry(path)?;
+        self.ops.set_flags(&entry, flags)
     }
 
     pub fn exists(&self, path: &Path) -> bool {
@@ -929,7 +949,7 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
             own_group,
         } => {
             let (uid, gid) = (ctx.job.uid, ctx.job.gid);
-            visit_tree(ctx, trees, &[], |path, m| {
+            visit_tree(ctx, trees, &[], |path, entry, m| {
                 let new_uid = if m.uid == *old_uid { uid } else { m.uid };
                 let regroup = if *own_group {
                     m.gid == *old_gid
@@ -939,7 +959,7 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
                 let new_gid = if regroup { gid } else { m.gid };
                 if (new_uid, new_gid) != (m.uid, m.gid) {
                     ctx.ops
-                        .lchown(&ctx.full(path), new_uid, new_gid)
+                        .lchown(entry, new_uid, new_gid)
                         .map_err(|e| unchangeable(path, &e))?;
                 }
                 Ok(())
@@ -991,7 +1011,7 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
 /// Puts back a change whose undo is [`Undo::Adoption`].
 fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
     match action {
-        Action::MakeDir { path } => match fs::remove_dir(ctx.full(path)) {
+        Action::MakeDir { path } => match ctx.entry(path).and_then(|(_dir, e)| fs::remove_dir(e)) {
             Ok(()) => Ok(()),
             Err(e)
                 if matches!(
@@ -1019,14 +1039,15 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
                 put_back(ctx, &item, path)?;
             }
             add_flags(ctx, path, *kept)?;
-            match fs::remove_file(ctx.full(&meta)) {
+            match ctx.entry(&meta).and_then(|(_dir, e)| fs::remove_file(e)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(unchangeable(&meta, &e)),
             }
             if *made {
                 // Only an empty folder goes; another item in it keeps it.
-                let _ = fs::remove_dir(ctx.full(&ctx.home().join(".trash")));
+                let trash = ctx.entry(&ctx.home().join(".trash"));
+                let _ = trash.and_then(|(_dir, e)| fs::remove_dir(e));
             }
             Ok(())
         }
@@ -1288,11 +1309,13 @@ pub(crate) fn rename_once(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
     match (ctx.stat(from), ctx.stat(to)) {
         (Ok(_), Err(e)) if e.kind() == io::ErrorKind::NotFound => {
             use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+            let (_from_dir, old) = ctx.entry(from).map_err(|e| unchangeable(from, &e))?;
+            let (_to_dir, new) = ctx.entry(to).map_err(|e| unchangeable(to, &e))?;
             renameat2(
                 AT_FDCWD,
-                &ctx.full(from),
+                &old,
                 AT_FDCWD,
-                &ctx.full(to),
+                &new,
                 RenameFlags::RENAME_NOREPLACE,
             )
             .map_err(|e| unchangeable(from, &io::Error::from(e)))
@@ -1319,63 +1342,79 @@ pub(crate) fn put_back(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
 
 /// Makes the missing folders above `path`, each 0700 and root's.
 pub(crate) fn make_parents(ctx: &Ctx<'_>, path: &Path) -> Result<()> {
-    match path.parent() {
-        Some(parent) => fs::DirBuilder::new()
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    match safe_path::folder(&ctx.full(parent), false) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(ctx.full(parent))
             .map_err(|e| unchangeable(parent, &e)),
-        None => Ok(()),
+        Err(e) => Err(unchangeable(parent, &e)),
     }
 }
 
 fn make_dir(ctx: &Ctx<'_>, path: &Path) -> Result<()> {
-    let full = ctx.full(path);
-    match fs::DirBuilder::new().mode(0o700).create(&full) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(e) => return Err(unchangeable(path, &e)),
-    }
-    ctx.ops
-        .lchown(&full, ctx.job.uid, ctx.job.gid)
-        .map_err(|e| unchangeable(path, &e))?;
-    fs::set_permissions(&full, fs::Permissions::from_mode(0o700))
-        .map_err(|e| unchangeable(path, &e))
+    let done = (|| -> io::Result<()> {
+        let (_dir, entry) = ctx.entry(path)?;
+        match fs::DirBuilder::new().mode(0o700).create(&entry) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return safe_path::folder(&ctx.full(path), false).map(|_| ());
+            }
+            Err(e) => return Err(e),
+        }
+        ctx.ops.lchown(&entry, ctx.job.uid, ctx.job.gid)?;
+        safe_path::set_mode(&entry, 0o700)
+    })();
+    done.map_err(|e| unchangeable(path, &e))
 }
 
 /// Gives `each` every one of `entries` there and every entry below `trees`, without following a
-/// link or crossing into another filesystem.
+/// link or crossing into another filesystem: its path, the entry in its opened folder, and what it
+/// is.
 fn visit_tree(
     ctx: &Ctx<'_>,
     trees: &[PathBuf],
     entries: &[PathBuf],
-    mut each: impl FnMut(&Path, Meta) -> Result<()>,
+    mut each: impl FnMut(&Path, &Path, Meta) -> Result<()>,
 ) -> Result<()> {
     for path in entries {
-        if let Ok(m) = ctx.stat(path) {
-            each(path, m)?;
+        if let Ok((_dir, entry)) = ctx.entry(path)
+            && let Ok(m) = ctx.ops.stat(&entry)
+        {
+            each(path, &entry, m)?;
         }
     }
     for root in trees {
-        let top = match ctx.stat(root) {
-            Ok(m) => m,
+        let opened = ctx.entry(root).and_then(|(dir, entry)| {
+            let top = ctx.ops.stat(&entry)?;
+            Ok((dir, entry, top))
+        });
+        let (_dir, entry, top) = match opened {
+            Ok(opened) => opened,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(unreadable(root, &e)),
         };
-        each(root, top)?;
+        each(root, &entry, top)?;
         if !top.is_dir() {
             continue;
         }
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
-            let names = match fs::read_dir(ctx.full(&dir)) {
-                Ok(names) => names,
+            let listed = safe_path::folder(&ctx.full(&dir), false)
+                .and_then(|open| safe_path::names_in(&open).map(|names| (open, names)));
+            let (open, names) = match listed {
+                Ok(listed) => listed,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(unreadable(&dir, &e)),
             };
             for name in names {
-                let path = dir.join(name.map_err(|e| unreadable(&dir, &e))?.file_name());
-                let m = match ctx.stat(&path) {
+                let path = dir.join(&name);
+                let entry = safe_path::at(&open).join(&name);
+                let m = match ctx.ops.stat(&entry) {
                     Ok(m) => m,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(unreadable(&path, &e)),
@@ -1383,7 +1422,7 @@ fn visit_tree(
                 if m.dev != top.dev {
                     continue;
                 }
-                each(&path, m)?;
+                each(&path, &entry, m)?;
                 if m.is_dir() {
                     stack.push(path);
                 }
@@ -1405,7 +1444,11 @@ fn give(
 ) -> Result<()> {
     let (uid, gid) = (ctx.job.uid, ctx.job.gid);
     let mut planned = Vec::new();
-    visit_tree(ctx, trees, entries, |path, m| {
+    visit_tree(ctx, trees, entries, |path, _, m| {
+        // A second name of a file of root is not the account's to have.
+        if m.is_file() && m.nlink > 1 && m.uid == 0 {
+            return Ok(());
+        }
         let mode = (modes && !m.is_link())
             .then(|| if m.is_dir() { 0o700 } else { m.mode & 0o700 })
             .filter(|mode| *mode != m.mode & 0o7777);
@@ -1429,21 +1472,21 @@ fn give(
         .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_data()))
         .map_err(|e| unchangeable(list, &e))?;
     for (path, m, mode) in planned {
-        let full = ctx.full(&path);
+        let (_dir, entry) = ctx.entry(&path).map_err(|e| unchangeable(&path, &e))?;
         if (uid, gid) != (m.uid, m.gid) {
             ctx.ops
-                .lchown(&full, uid, gid)
+                .lchown(&entry, uid, gid)
                 .map_err(|e| unchangeable(&path, &e))?;
         }
         if let Some(mode) = mode {
-            fs::set_permissions(&full, fs::Permissions::from_mode(mode))
-                .map_err(|e| unchangeable(&path, &e))?;
+            safe_path::set_mode(&entry, mode).map_err(|e| unchangeable(&path, &e))?;
         }
     }
     Ok(())
 }
 
-/// Gives every entry of `list` its uid, gid and mode back, newest first.
+/// Gives every entry of `list` its uid, gid and mode back, newest first. A file gets no
+/// set-user-ID or set-group-ID bit back: the account had it since and may have put its own there.
 fn owners_back(ctx: &Ctx<'_>, list: &Path) -> Result<()> {
     let bytes = match fs::read(ctx.full(list)) {
         Ok(bytes) => bytes,
@@ -1465,18 +1508,20 @@ fn owners_back(ctx: &Ctx<'_>, list: &Path) -> Result<()> {
             return Err(broken(list));
         };
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
-        let full = ctx.full(path);
-        let Ok(m) = ctx.ops.stat(&full) else {
+        let Ok((_dir, entry)) = ctx.entry(path) else {
+            continue;
+        };
+        let Ok(m) = ctx.ops.stat(&entry) else {
             continue;
         };
         if (m.uid, m.gid) != (uid, gid) {
             ctx.ops
-                .lchown(&full, uid, gid)
+                .lchown(&entry, uid, gid)
                 .map_err(|e| unchangeable(path, &e))?;
         }
+        let mode = if m.is_file() { mode & 0o1777 } else { mode };
         if !m.is_link() && m.mode & 0o7777 != mode {
-            fs::set_permissions(&full, fs::Permissions::from_mode(mode))
-                .map_err(|e| unchangeable(path, &e))?;
+            safe_path::set_mode(&entry, mode).map_err(|e| unchangeable(path, &e))?;
         }
     }
     Ok(())
@@ -1496,10 +1541,12 @@ pub(crate) fn rewrite(ctx: &Ctx<'_>, path: &Path, saved: &Path, with: &Content) 
     ctx.no_foreign_link(path)?;
     let full_saved = ctx.full(saved);
     if !full_saved.exists() {
-        let full = ctx.full(path);
-        let old = fs::read(&full).map_err(|e| unreadable(path, &e))?;
-        let mtime = fs::symlink_metadata(&full)
-            .and_then(|m| m.modified())
+        let (old, mtime) = open_file(ctx, path, false)
+            .and_then(|mut f| {
+                let mut old = Vec::new();
+                f.read_to_end(&mut old)?;
+                Ok((old, f.metadata()?.modified()?))
+            })
             .map_err(|e| unreadable(path, &e))?;
         write_private(ctx.ops, saved, &old)?;
         File::options()
@@ -1540,16 +1587,31 @@ pub(crate) fn restore(ctx: &Ctx<'_>, path: &Path, saved: &Path) -> Result<()> {
     }
 }
 
+/// Opens the regular file `path` itself, to write as well when `write` is set. A second name of a
+/// file of root is refused.
+fn open_file(ctx: &Ctx<'_>, path: &Path, write: bool) -> io::Result<File> {
+    let (_dir, entry) = ctx.entry(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(write)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(entry)?;
+    let m = file.metadata()?;
+    if !m.is_file() || (m.nlink() > 1 && m.uid() == 0) {
+        return Err(io::Error::other("not a regular file of the account"));
+    }
+    Ok(file)
+}
+
 /// Writes `bytes` into `path` in place, so its inode, owner, mode and links stay, then sets its
 /// mtime.
 fn write_in_place(ctx: &Ctx<'_>, path: &Path, bytes: &[u8], mtime: SystemTime) -> Result<()> {
-    let full = ctx.full(path);
     let done = (|| -> io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&full)?;
-        if fs::read(&full)? != bytes {
+        let mut f = open_file(ctx, path, true)?;
+        let mut now = Vec::new();
+        f.read_to_end(&mut now)?;
+        if now != bytes {
+            f.rewind()?;
             f.set_len(0)?;
             f.write_all(bytes)?;
             f.sync_all()?;
@@ -1582,7 +1644,7 @@ fn replace_home(text: &[u8], old: &Path, new: &Path) -> Vec<u8> {
 
 /// Points the link `path` at `to` where it pointed at `from`, keeping its owner.
 fn relink(ctx: &Ctx<'_>, path: &Path, from: &Path, to: &Path) -> Result<()> {
-    let full = ctx.full(path);
+    let (_dir, full) = ctx.entry(path).map_err(|e| unreadable(path, &e))?;
     let target = fs::read_link(&full).map_err(|e| unreadable(path, &e))?;
     if target == to {
         return Ok(());
@@ -1614,7 +1676,7 @@ fn relink(ctx: &Ctx<'_>, path: &Path, from: &Path, to: &Path) -> Result<()> {
 fn create(ctx: &Ctx<'_>, path: &Path, with: &Path, mode: u32) -> Result<()> {
     ctx.no_foreign_link(path)?;
     let bytes = fs::read(ctx.full(with)).map_err(|e| unreadable(with, &e))?;
-    let full = ctx.full(path);
+    let (_dir, full) = ctx.entry(path).map_err(|e| unchangeable(path, &e))?;
     let made = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1648,8 +1710,7 @@ fn create(ctx: &Ctx<'_>, path: &Path, with: &Path, mode: u32) -> Result<()> {
 /// Removes the file [`create`] made while it still holds what was written; a file the customer
 /// changed since stays.
 fn uncreate(ctx: &Ctx<'_>, path: &Path, with: &Path) -> Result<()> {
-    let full = ctx.full(path);
-    let Ok(bytes) = fs::read(ctx.full(with)) else {
+    let (Ok((_dir, full)), Ok(bytes)) = (ctx.entry(path), fs::read(ctx.full(with))) else {
         return Ok(());
     };
     if same_file_bytes(&full, &bytes) {
@@ -1684,7 +1745,7 @@ fn same_file_bytes(full: &Path, bytes: &[u8]) -> bool {
 /// place is never followed and a device is never opened.
 fn chmod_once(ctx: &Ctx<'_>, path: &Path, from: u32, to: u32) -> Result<()> {
     ctx.no_foreign_link(path)?;
-    let full = ctx.full(path);
+    let (_dir, full) = ctx.entry(path).map_err(|e| unchangeable(path, &e))?;
     let done = (|| -> io::Result<Option<u32>> {
         let f = OpenOptions::new()
             .read(true)
@@ -1733,7 +1794,8 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                 ..
             } => {
                 let path = below_home(ctx, path)?;
-                match fs::read_link(ctx.full(&ctx.now(&path))) {
+                let there = ctx.entry(&ctx.now(&path));
+                match there.and_then(|(_dir, e)| fs::read_link(e)) {
                     Ok(from) => out.push(Action::Relink {
                         path,
                         from,
@@ -1853,8 +1915,7 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                     Ok(m) if m.is_dir() || (m.is_file() && m.nlink == 1) => {
                         let made = !ctx.exists(&ctx.now(&ctx.home().join(".trash")));
                         // A filesystem without attribute flags has none to keep.
-                        let kept = ctx.ops.flags(&ctx.full(&ctx.now(&path))).unwrap_or(0)
-                            & KEEP_IN_PLACE;
+                        let kept = ctx.flags(&ctx.now(&path)).unwrap_or(0) & KEEP_IN_PLACE;
                         out.push(Action::Trash {
                             path,
                             id: uuid::Uuid::new_v4().to_string(),
@@ -1911,7 +1972,9 @@ fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -
         let now = ctx.now(&path);
         let Ok(m) = ctx.stat(&now) else { continue };
         if m.is_link() {
-            let target = fs::read_link(ctx.full(&now)).map_err(|e| unreadable(&now, &e))?;
+            let target = (ctx.entry(&now))
+                .and_then(|(_dir, e)| fs::read_link(e))
+                .map_err(|e| unreadable(&now, &e))?;
             if target.starts_with(ctx.old_home()) {
                 let to = ctx.rebase(&target);
                 out.push(Action::Relink {
@@ -1921,7 +1984,8 @@ fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -
                 });
             }
         } else if m.is_file() && m.size <= TEXT_REWRITE_CAP {
-            let text = fs::read(ctx.full(&now)).map_err(|e| unreadable(&now, &e))?;
+            let text = safe_path::read(&ctx.full(&now), TEXT_REWRITE_CAP)
+                .map_err(|e| unreadable(&now, &e))?;
             if replace_home(&text, ctx.old_home(), Path::new("")).len() != text.len() {
                 out.push(Action::Rewrite {
                     saved: ctx.saved(&path),
@@ -2130,18 +2194,14 @@ fn trash(ctx: &Ctx<'_>, path: &Path, id: &str, kept: u32) -> Result<()> {
         let mut bytes = serde_json::to_vec(&body).map_err(|_| broken(&meta))?;
         bytes.push(b'\n');
         write_private(ctx.ops, &meta, &bytes)?;
-        ctx.ops
-            .lchown(&ctx.full(&meta), ctx.job.uid, ctx.job.gid)
+        ctx.entry(&meta)
+            .and_then(|(_dir, e)| ctx.ops.lchown(&e, ctx.job.uid, ctx.job.gid))
             .map_err(|e| unchangeable(&meta, &e))?;
     }
     if kept != 0 {
-        let now = ctx
-            .ops
-            .flags(&ctx.full(path))
-            .map_err(|e| unreadable(path, &e))?;
+        let now = ctx.flags(path).map_err(|e| unreadable(path, &e))?;
         if now & kept != 0 {
-            ctx.ops
-                .set_flags(&ctx.full(path), now & !kept)
+            ctx.set_flags(path, now & !kept)
                 .map_err(|e| unchangeable(path, &e))?;
         }
     }
@@ -2153,15 +2213,11 @@ fn add_flags(ctx: &Ctx<'_>, path: &Path, kept: u32) -> Result<()> {
     if kept == 0 || !ctx.exists(path) {
         return Ok(());
     }
-    let now = ctx
-        .ops
-        .flags(&ctx.full(path))
-        .map_err(|e| unreadable(path, &e))?;
+    let now = ctx.flags(path).map_err(|e| unreadable(path, &e))?;
     if now & kept == kept {
         return Ok(());
     }
-    ctx.ops
-        .set_flags(&ctx.full(path), now | kept)
+    ctx.set_flags(path, now | kept)
         .map_err(|e| unchangeable(path, &e))
 }
 
@@ -2171,12 +2227,16 @@ fn add_flags(ctx: &Ctx<'_>, path: &Path, kept: u32) -> Result<()> {
 pub(crate) fn write_private(ops: &dyn Ops, path: &Path, bytes: &[u8]) -> Result<()> {
     let full = ops.path(path);
     let done = (|| -> io::Result<()> {
-        if let Some(parent) = full.parent() {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
-        }
+        let (_dir, full) = match safe_path::entry(&full, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(full.parent().unwrap_or(&full))?;
+                safe_path::entry(&full, false)?
+            }
+            opened => opened?,
+        };
         let tmp = full.with_file_name(format!(".{}.tmp", file_name(&full)));
         let mut f = OpenOptions::new()
             .write(true)

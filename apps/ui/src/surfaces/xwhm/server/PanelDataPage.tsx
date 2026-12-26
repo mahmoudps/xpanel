@@ -54,6 +54,17 @@ interface ConfigAsCodeExportResponse {
   readonly revision: string
 }
 
+interface SnapshotRestored {
+  readonly restored: number
+  readonly skipped: number
+  readonly reconcile: 'applied' | 'noop' | 'failed'
+  /** Why the server did not apply the restored settings. */
+  readonly message: string | null
+  /** Accounts came back without files: their scheduled tasks wait for them. */
+  readonly tasksWait: boolean
+  readonly backupScheduleOff: boolean
+}
+
 export default function PanelDataPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
@@ -86,6 +97,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const [overwriteRestore, setOverwriteRestore] = useState(false)
 
   const [creatingBackup, setCreatingBackup] = useState(false)
+  const createJob = useJobRun()
   const restoreJob = useJobRun()
   const [restoreTarget, setRestoreTarget] = useState<PanelBackupRow | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<PanelBackupRow | null>(null)
@@ -96,7 +108,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const handleCreateSnapshot = async () => {
     setCreatingBackup(true)
     try {
-      await apiPost('/api/server/panel-backups', { op: 'create' })
+      await createJob.follow(apiPost<JobStarted>('/api/server/panel-backups', { op: 'create' }))
       pushToast({
         tone: 'ok',
         title: translate(locale, 'xwhmServer.panelData.controlSnapshotCreated'),
@@ -123,23 +135,28 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       overwrite: overwriteRestore,
     })
     await started
-    void restoreJob.follow<{ restored: number; skipped: number; reconcile: 'applied' | 'noop' | 'failed' }>(started)
+    void restoreJob.follow<SnapshotRestored>(started)
       .then(restoredSnapshot, (err: unknown) => {
         pushToast({ tone: 'bad', title: extractErrorInfo(err, locale).message })
       })
   }
 
-  const restoredSnapshot = async (res: { restored: number; skipped: number; reconcile: 'applied' | 'noop' | 'failed' }) => {
+  const restoredSnapshot = async (res: SnapshotRestored) => {
     const applied = res.reconcile !== 'failed'
     pushToast({
-      tone: applied ? 'ok' : 'warn',
+      tone: applied && !res.tasksWait ? 'ok' : 'warn',
       title: applied
         ? translate(locale, 'xwhmServer.panelData.controlSnapshotRestored')
         : translate(locale, 'xwhmServer.panelData.snapshotRestoredButServerDid'),
-      description: translate(locale, applied ? 'xwhmServer.panelData.restoredSkipped' : 'xwhmServer.panelData.restoredSkippedReviewLog', {
-        restored: formatCount(res.restored, locale),
-        skipped: formatCount(res.skipped, locale),
-      }),
+      description: [
+        translate(locale, applied ? 'xwhmServer.panelData.restoredSkipped' : 'xwhmServer.panelData.restoredSkippedReviewLog', {
+          restored: formatCount(res.restored, locale),
+          skipped: formatCount(res.skipped, locale),
+        }),
+        res.message,
+        res.tasksWait && translate(locale, 'xwhmServer.panelData.tasksWait'),
+        res.backupScheduleOff && translate(locale, 'xwhmServer.panelData.backupScheduleOff'),
+      ].filter(Boolean).join(' '),
     })
     await loadAll()
   }
@@ -341,6 +358,8 @@ export default function PanelDataPage(props: WorkspacePageProps) {
           },
         ]}
       />
+      {createJob.job && <JobProgress job={createJob.job} />}
+      <RunningJobs kindPrefix="backup.panel" except={createJob.job?.id} />
       {restoreJob.job && <JobProgress job={restoreJob.job} />}
       <RunningJobs kindPrefix="restore.panel" except={restoreJob.job?.id} />
 

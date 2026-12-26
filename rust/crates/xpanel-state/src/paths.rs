@@ -46,6 +46,12 @@ pub fn scope_dir(scope: Scope) -> String {
 
 /// The server's saved DNS resolvers: `{ "resolvers": [ip] }`.
 pub const RESOLVERS_FILE: &str = "ops-resolvers.json";
+/// When accounts are backed up, below the server's folder.
+pub const BACKUP_SCHEDULE_FILE: &str = "backups/schedule.json";
+
+/// The records of the transfers and imports. Its own folders hold no state but what a transfer
+/// reads or writes: archives of whole accounts, of any size.
+pub const TRANSFERS_DIR: &str = "server/transfers";
 
 /// A server setting saved by the server settings store (`ServerSettingsStore`), by its path
 /// inside the server folder.
@@ -294,7 +300,7 @@ pub fn account_domain(username: &str, domain: &str) -> String {
     format!("{ACCOUNTS_DIR}/{username}/domains/{domain}.json")
 }
 
-/// A domain's custom web server directives, keyed by the domain id.
+/// The response headers and cache paths of a domain, keyed by the domain id.
 pub fn account_userdata_dir(username: &str) -> String {
     format!("{ACCOUNTS_DIR}/{username}/userdata")
 }
@@ -445,6 +451,8 @@ pub enum AccountSetting {
     EdgeProxyRules,
     /// A live transfer's mark on its source.
     EdgeMoved,
+    /// There on the copy a live transfer makes, until the switch.
+    EdgeArriving,
     /// Git repositories with their deployment releases and webhook.
     Git,
     /// Team members and their roles.
@@ -455,10 +463,12 @@ pub enum AccountSetting {
     AnnouncementDismissals,
     /// The mail archive policy of the account's domains.
     MailArchive,
+    /// There while the account, back from a snapshot of the panel, waits for its files.
+    AwaitsFiles,
 }
 
 impl AccountSetting {
-    pub const ALL: [AccountSetting; 12] = [
+    pub const ALL: [AccountSetting; 14] = [
         Self::WebExtras,
         Self::WebApps,
         Self::EdgeCache,
@@ -466,11 +476,13 @@ impl AccountSetting {
         Self::EdgeProxyProjects,
         Self::EdgeProxyRules,
         Self::EdgeMoved,
+        Self::EdgeArriving,
         Self::Git,
         Self::Team,
         Self::Staging,
         Self::AnnouncementDismissals,
         Self::MailArchive,
+        Self::AwaitsFiles,
     ];
 
     /// The file, relative to the account folder.
@@ -483,11 +495,13 @@ impl AccountSetting {
             Self::EdgeProxyProjects => "edge/proxy-projects.json",
             Self::EdgeProxyRules => "edge/proxy-rules.json",
             Self::EdgeMoved => "edge/moved.json",
+            Self::EdgeArriving => "edge/arriving.json",
             Self::Git => "git.json",
             Self::Team => "team.json",
             Self::Staging => "staging.json",
             Self::AnnouncementDismissals => "announcement-dismissals.json",
             Self::MailArchive => "mail/archive.json",
+            Self::AwaitsFiles => "awaits-files.json",
         }
     }
 }

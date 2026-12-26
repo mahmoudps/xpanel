@@ -46,6 +46,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
+import { issuedToast, type IssuedCertificate } from '../../auto-ssl.ts'
 import { CertExpiry, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 import './messages.ts'
@@ -134,12 +135,12 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
     const targetDomain = cert.assignedDomains[0] ?? cert.names[0]
     if (!targetDomain) return
     try {
-      await renewJob.follow(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
+      const issued = await renewJob.follow<IssuedCertificate>(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
         domain: targetDomain,
         certificateId: cert.id,
         expectedRevision: data.revision,
       }))
-      pushToast({ title: translate(locale, 'xpanelOps.security.certificateRenewed'), description: targetDomain, tone: 'ok' })
+      pushToast(issuedToast(locale, translate(locale, 'xpanelOps.security.certificateRenewed'), issued))
       await load()
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -427,7 +428,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={translate(locale, 'xpanelOps.security.removeCertificate')}
-        description={translate(locale, 'xpanelOps.security.certificateKeyDeletedBrowsersStop')}
+        description={translate(locale, 'xpanelOps.security.certificateRemovedFilesStay')}
         targetLabel={removeTarget?.names.join(', ') ?? ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -572,12 +573,12 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             setError(null)
             try {
               // The order runs as a job: its meter shows each step until the certificate is installed.
-              await issueJob.follow(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
+              const issued = await issueJob.follow<IssuedCertificate>(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
                 domain: selectedDomain,
                 expectedRevision: targetRevision,
                 ...(existingCert?.source === 'acme' ? { certificateId: existingCert.id } : {}),
               }))
-              pushToast({ title: translate(locale, 'xpanelOps.security.certificateIssued'), description: selectedDomain, tone: 'ok' })
+              pushToast(issuedToast(locale, translate(locale, 'xpanelOps.security.certificateIssued'), issued))
               void navigate('/security/ssl')
             } catch (err) {
               setError({ ...formatApiError(err, t('states.errorDefaultBody')), action: translate(locale, 'xpanelOps.security.issueCertificate') })

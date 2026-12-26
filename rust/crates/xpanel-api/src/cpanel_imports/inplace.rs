@@ -363,6 +363,7 @@ pub(crate) async fn finish(
                     "caller": caller,
                     "accountId": rec["createdAccountId"],
                     "body": { "reason": "suspended at the source server" },
+                    "moved": true,
                 }),
             )
             .await?;
@@ -487,6 +488,36 @@ mod tests {
 
     fn body() -> Value {
         json!({ "uid": UID, "home": "/srv/home/bob", "read": read() })
+    }
+
+    #[test]
+    fn an_import_beside_a_domain_of_another_account_is_named_at_review() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-names-beside");
+        let store = store(&dir);
+        import(&store, "root", &request(body())).unwrap();
+        let review = |name: &str| {
+            let mut read = json!({
+                "unmapped": [],
+                "plan": {
+                    "account": { "username": "carol" }, "warnings": [],
+                    "domains": [{ "name": name }],
+                },
+            });
+            let taken = !super::super::conflicts(&store, "x", &read["plan"])
+                .unwrap()
+                .is_empty();
+            super::super::name_warnings(&store, &mut read).unwrap();
+            let codes: Vec<String> = list_ref(&read["unmapped"])
+                .filter_map(|w| w["code"].as_str().map(str::to_owned))
+                .collect();
+            (taken, codes)
+        };
+        assert_eq!(review("bob.example.test"), (true, vec![]));
+        assert_eq!(review("www.bob.example.test"), (true, vec![]));
+        let named = vec!["domain-overlap".to_owned()];
+        assert_eq!(review("shop.bob.example.test"), (false, named.clone()));
+        assert_eq!(review("example.test"), (false, named));
+        assert_eq!(review("carol.example.test"), (false, vec![]));
     }
 
     #[test]

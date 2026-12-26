@@ -13,14 +13,15 @@ use xpanel_core::{
 use crate::profiles::{install_files, profile_for_supported_os};
 use crate::types::{
     ConfigTest, Domain, HostAction, PhpSettings, ServerSettings, WafSitePolicy, XpanelOsProfile,
+    served_folder,
 };
 use crate::validate::{
     DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PHP_EXCEPTION_FUNCTIONS, PhpIniScope,
-    apache_quote, assert_account, assert_backend_port, assert_domain_name,
+    XPANEL_FPM_SOCKET_DIR, apache_quote, assert_account, assert_backend_port, assert_domain_name,
     assert_handler_available, assert_php_version, assert_safe_abs_path, assert_served_name,
     assert_system_user, assert_web_directives, disabled_functions, include_lines, ini_value,
-    invalid, ols_value, php_ini_scope, refuse_prefork, sanitize_php_ini, validate_apache_workers,
-    validate_domain_index_files, validate_fpm, validate_username,
+    invalid, of_site, ols_value, php_ini_scope, refuse_prefork, sanitize_php_ini,
+    validate_apache_workers, validate_domain_index_files, validate_fpm, validate_username,
 };
 use crate::web::{
     ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
@@ -31,6 +32,10 @@ use crate::{InstallOptions, RenderedFile, SupportedOs, account_config, account_l
 /// Makes a request nginx received over HTTPS one of HTTPS to Apache (`xpanel-apache-https`).
 const HTTPS_MODULE: &str = "/opt/xpanel/current/rust/bin/mod_xpanel_https.so";
 
+const FPM_UNIT_PREFIX: &str = "xpanel-php-fpm-";
+pub const FPM_BACKLOG: u32 = 511;
+/// How long a stop or a reload of a pool waits for the pages that run; then they are cut.
+pub const FPM_PAGE_GRACE_SECS: u32 = 10;
 pub const FPM_PING_PATH: &str = "/xpanel-fpm-ping";
 pub const APACHE_AUTH_LOG: &str = "/var/log/xpanel/apache/auth.log";
 pub const ACTION_PREFIX: &str = "/.xpanel-php/";
@@ -42,9 +47,10 @@ const ALIASES_PER_LINE: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FpmPaths {
     pub unit: String,
+    /// systemd holds the socket, so visitors wait in its queue while the pool restarts.
+    pub socket_unit: String,
     pub config: String,
     pub pool: String,
-    pub runtime_directory: String,
     pub socket_dir: String,
     pub socket: String,
     pub logs_directory: String,
@@ -52,35 +58,36 @@ pub struct FpmPaths {
 }
 
 pub fn fpm_unit_name(username: &str, version: &str) -> String {
-    format!("xpanel-php-fpm-{username}-{version}.service")
+    format!("{FPM_UNIT_PREFIX}{username}-{version}.service")
+}
+
+/// The folder of the socket a pool's socket unit holds; `None` for any other unit.
+pub fn fpm_socket_dir_of(unit: &str) -> Option<String> {
+    let pool = unit
+        .strip_prefix(FPM_UNIT_PREFIX)?
+        .strip_suffix(".socket")?;
+    let (user, version) = pool.split_once('-')?;
+    Some(fpm_paths(user, version).ok()?.socket_dir)
 }
 
 pub fn fpm_paths(username: &str, version: &str) -> Result<FpmPaths> {
     let user = validate_username(username)?;
     let v = assert_php_version(version)?;
-    let runtime_directory = format!("xpanel-fpm/{user}-{v}");
     let log_dir = account_logs::part_dir(&user, account_logs::Part::PhpFpm);
-    let socket_dir = format!("/run/{runtime_directory}");
+    let socket_dir = format!("{XPANEL_FPM_SOCKET_DIR}/{user}-{v}");
     Ok(FpmPaths {
         unit: fpm_unit_name(&user, v),
+        socket_unit: format!("{FPM_UNIT_PREFIX}{user}-{v}.socket"),
         config: account_config::fpm_config(&user, v),
         pool: account_config::fpm_pool(&user, v),
-        runtime_directory,
-        socket_dir: socket_dir.clone(),
         socket: format!("{socket_dir}/php-fpm.sock"),
+        socket_dir,
         logs_directory: log_dir
             .strip_prefix("/var/log/")
             .unwrap_or(&log_dir)
             .to_string(),
         log_dir,
     })
-}
-
-pub fn fpm_pid_path(user: &str, version: &str) -> Result<String> {
-    Ok(format!(
-        "{}/php-fpm.pid",
-        fpm_paths(user, version)?.socket_dir
-    ))
 }
 
 pub fn cgi_wrapper_root(os: &XpanelOsProfile) -> Result<String> {
@@ -152,14 +159,16 @@ pub struct PhpIsolation {
     pub include_path: Option<String>,
 }
 
+/// `folder` is the one PHP may open beside the temporary folder: the home, or a site's own.
 pub fn php_isolation(
     account: &Account,
+    folder: &str,
     os: &XpanelOsProfile,
     version: &str,
     opts: &PhpIsolationOptions,
 ) -> Result<PhpIsolation> {
     let tmp_dir = format!("{}/tmp", account.home);
-    let mut dirs = vec![account.home.clone(), tmp_dir.clone()];
+    let mut dirs = vec![folder.to_owned(), tmp_dir.clone()];
     if opts.include_system_php_lib {
         dirs.push(system_php_lib_dir(os).to_string());
     }
@@ -225,11 +234,13 @@ pub struct FpmIniDefault {
 pub struct FpmPoolOptions {
     pub isolation: PhpIsolationOptions,
     pub max_memory_mb: Option<Limit>,
-    pub narrowable_basedir: bool,
     pub worker_cap: Option<Limit>,
     pub request_terminate_timeout_sec: Option<u32>,
     pub apache_mpm: Option<ApacheMpm>,
     pub ini_defaults: Vec<FpmIniDefault>,
+    /// The sites of this pool with the `open_basedir` limit. PHP runs a script it has cached
+    /// without that check, so the pool restarts when a site takes the limit: its file names them.
+    pub limited_sites: Vec<String>,
 }
 
 fn fpm_admin_line(k: &str, v: &str) -> Result<String> {
@@ -269,7 +280,13 @@ pub fn render_fpm_pool(
         return Err(refuse_prefork());
     }
     let user = &account.username;
-    let iso = php_isolation(account, os, &domain_php.version, &opts.isolation)?;
+    let iso = php_isolation(
+        account,
+        &account.home,
+        os,
+        &domain_php.version,
+        &opts.isolation,
+    )?;
 
     let locked: BTreeSet<&str> = opts
         .ini_defaults
@@ -308,6 +325,11 @@ pub fn render_fpm_pool(
         FpmMode::Static => "static",
     };
 
+    let limited = match opts.limited_sites.as_slice() {
+        [] => String::new(),
+        sites => format!("; open_basedir is narrower for {}", sites.join(", ")),
+    };
+
     let mut lines = vec![
         format!("; Managed by xPanel: PHP {version} pool for {user}"),
         format!("[{user}]"),
@@ -317,8 +339,8 @@ pub fn render_fpm_pool(
         format!("listen.owner = {user}"),
         format!("listen.group = {user}"),
         "listen.mode = 0660".to_string(),
-        "listen.backlog = 511".to_string(),
-        String::new(),
+        format!("listen.backlog = {FPM_BACKLOG}"),
+        limited,
         format!("pm = {mode_str}"),
         format!("pm.max_children = {}", w.max_children),
         format!("pm.start_servers = {}", w.start_servers),
@@ -341,14 +363,7 @@ pub fn render_fpm_pool(
     ];
 
     for (k, v) in &iso.admin {
-        if opts.narrowable_basedir && k == "open_basedir" {
-            lines.push(format!(
-                "php_value[open_basedir] = {}",
-                ini_value(v, "open_basedir")?
-            ));
-        } else {
-            lines.push(fpm_admin_line(k, v)?);
-        }
+        lines.push(fpm_admin_line(k, v)?);
     }
     lines.push("php_admin_flag[log_errors] = on".to_string());
     lines.push("php_value[session.gc_probability] = 1".to_string());
@@ -383,7 +398,6 @@ pub fn render_fpm_master(
     let user = &account.username;
     let _ = os.php_fpm_binary(v)?;
     let paths = fpm_paths(user, v)?;
-    let pid = fpm_pid_path(user, v)?;
     let err = account_logs::fpm_error_log(user, v)?;
     let lines = [
         format!(
@@ -391,13 +405,12 @@ pub fn render_fpm_master(
             account.uid
         ),
         "[global]".to_string(),
-        format!("pid = {pid}"),
         format!("error_log = {err}"),
         "log_level = notice".to_string(),
         "daemonize = no".to_string(),
         "emergency_restart_threshold = 10".to_string(),
         "emergency_restart_interval = 1m".to_string(),
-        "process_control_timeout = 10s".to_string(),
+        format!("process_control_timeout = {FPM_PAGE_GRACE_SECS}s"),
         format!("include = {}", paths.pool),
     ];
     Ok(RenderedFile {
@@ -410,8 +423,21 @@ pub fn render_fpm_master(
 pub fn fpm_instance_dirs(account: &Account, version: &str) -> Result<Vec<HostAction>> {
     assert_account(account)?;
     let user = &account.username;
-    assert_php_version(version)?;
     let mut dirs = account_config::dirs(user, account_config::Part::PhpFpm);
+    // Root's before the pool restarts: in a folder of the account PHP-FPM removes the socket when
+    // it stops, and systemd keeps listening on a name that is gone. The folder of all pools comes
+    // first: made as a missing parent it takes the agent's umask, and no site reaches its pool.
+    for path in [
+        XPANEL_FPM_SOCKET_DIR.to_string(),
+        fpm_paths(user, version)?.socket_dir,
+    ] {
+        dirs.push(HostAction::EnsureDir {
+            path,
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+    }
     dirs.extend(account_logs::fpm_dirs(user));
     dirs.push(HostAction::EnsureDir {
         path: format!("{}/tmp", account.home),
@@ -596,6 +622,8 @@ pub fn render_apache_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Re
         "RemoteIPHeader X-Real-IP".to_string(),
         "RemoteIPInternalProxy 127.0.0.1 ::1".to_string(),
         "SetEnvIf X-Forwarded-Proto \"^https$\" HTTPS=on".to_string(),
+        // Another release changes this line, so Apache reloads and takes the module of that release.
+        format!("# Release {}", crate::panel_release::version()),
         // `%{HTTPS}` in a site's rewrite rules; a release from before the module has no such file.
         format!("<IfFile \"{HTTPS_MODULE}\">"),
         "    <IfModule !xpanel_https_module>".to_string(),
@@ -738,11 +766,88 @@ pub struct ApacheVhostOptions {
     pub page_scope: Option<String>,
     pub waf: BTreeMap<String, WafSitePolicy>,
     pub modsecurity_rule_engine: Option<String>,
+    pub isolation: PhpIsolationOptions,
 }
 
-pub fn apache_vhost_file_name(g: &SiteGroup) -> String {
+/// What names the site of a wildcard, before the domain's name. The wildcard covers this name
+/// itself, so a visitor who sends it reaches nothing else.
+pub const WILDCARD_SITE: &str = "_wildcard_.";
+
+/// One site of the web server behind Nginx.
+struct BackendSite {
+    group: SiteGroup,
+    /// Its name in OpenLiteSpeed; without [`WILDCARD_SITE`], also the name of its Apache file.
+    name: String,
+    /// Apache's `ServerName`, which its logs carry: the site whose folder is served.
+    server_name: String,
+    /// The site's whole folder: a run directory, which alone is served, is inside it.
+    folder: String,
+}
+
+impl BackendSite {
+    /// The folder PHP may open for this site.
+    fn php_folder<'a>(&'a self, account: &'a Account) -> &'a str {
+        let site = self.group.main.site.as_ref();
+        if site.and_then(|s| s.open_basedir) == Some(true) {
+            &self.folder
+        } else {
+            &account.home
+        }
+    }
+}
+
+/// A group is one site, unless a wildcard of it has a folder of its own: then its exact names are
+/// one site and each of its wildcards another, which differs from the first in its folder only.
+fn backend_sites(groups: Vec<SiteGroup>) -> Vec<BackendSite> {
+    let mut out = Vec::with_capacity(groups.len());
+    for mut group in groups {
+        let folder = group.main.doc_root.clone();
+        group.main.doc_root = served_folder(&folder, group.main.site.as_ref());
+        let name = group.main.name.clone();
+        let owners: Vec<Domain> = std::iter::once(&group.main)
+            .chain(&group.aliases)
+            .filter(|d| d.wildcard)
+            .cloned()
+            .collect();
+        let mut wildcards = Vec::new();
+        if owners.iter().any(|d| d.wildcard_doc_root.is_some()) {
+            group.wildcards.clear();
+            for d in owners {
+                let site = format!("{WILDCARD_SITE}{}", d.name);
+                let mut own = group.clone();
+                own.names.clear();
+                own.wildcards = vec![format!("*.{}", d.name)];
+                let (server_name, folder) = match d.wildcard_doc_root {
+                    Some(root) => {
+                        own.main.doc_root = root.clone();
+                        (site.clone(), root)
+                    }
+                    None => (name.clone(), folder.clone()),
+                };
+                wildcards.push(BackendSite {
+                    group: own,
+                    name: site,
+                    server_name,
+                    folder,
+                });
+            }
+        }
+        out.push(BackendSite {
+            group,
+            server_name: name.clone(),
+            name,
+            folder,
+        });
+        out.extend(wildcards);
+    }
+    out
+}
+
+fn apache_vhost_file_name(site: &BackendSite) -> String {
+    let g = &site.group;
+    let name = site.name.strip_prefix(WILDCARD_SITE).unwrap_or(&site.name);
     if g.wildcards.is_empty() {
-        format!("site-{}.conf", g.main.name)
+        format!("site-{name}.conf")
     } else {
         let depth = g
             .wildcards
@@ -751,17 +856,21 @@ pub fn apache_vhost_file_name(g: &SiteGroup) -> String {
             .max()
             .unwrap_or(0);
         format!(
-            "wild-{:03}-{}.conf",
-            WILDCARD_ORDER_BASE.saturating_sub(depth),
-            g.main.name
+            "wild-{:03}-{name}.conf",
+            WILDCARD_ORDER_BASE.saturating_sub(depth)
         )
     }
 }
 
-fn server_name_lines(g: &SiteGroup) -> Vec<String> {
-    let mut alias: Vec<&str> = g.names[1..].iter().map(String::as_str).collect();
-    alias.extend(g.wildcards.iter().map(String::as_str));
-    let mut lines = vec![format!("ServerName {}", g.main.name)];
+/// Every name of the site after its first one: a wildcard's own site has no exact name.
+fn other_names(g: &SiteGroup) -> Vec<&str> {
+    let exact = g.names.iter().skip(1);
+    exact.chain(&g.wildcards).map(String::as_str).collect()
+}
+
+fn server_name_lines(site: &BackendSite) -> Vec<String> {
+    let alias = other_names(&site.group);
+    let mut lines = vec![format!("ServerName {}", site.server_name)];
     for chunk in alias.chunks(ALIASES_PER_LINE) {
         lines.push(format!("ServerAlias {}", chunk.join(" ")));
     }
@@ -846,15 +955,15 @@ fn action_block(account: &Account, version: &str, os: &XpanelOsProfile) -> Resul
 
 fn apache_vhost_body(
     account: &Account,
-    g: &SiteGroup,
+    site: &BackendSite,
     os: &XpanelOsProfile,
     mpm: ApacheMpm,
     settings: &ServerSettings,
     opts: &ApacheVhostOptions,
 ) -> Result<Vec<String>> {
-    let d = &g.main;
+    let d = &site.group.main;
     let user = &account.username;
-    let names = server_name_lines(g);
+    let names = server_name_lines(site);
     let mut identity = vec![format!("AssignUserId {user} {user}")];
     if let Some(mcv) = opts.max_clients_vhost {
         let a = validate_apache_workers(&settings.apache)?;
@@ -906,7 +1015,10 @@ fn apache_vhost_body(
                 "Require all granted".to_string(),
             ],
         ));
-        out.push("RedirectMatch 302 \"^/(?!index\\.html$)\" \"/index.html\"".to_string());
+        // nginx answers with this page itself; until it is reloaded a visitor gets it here, at
+        // the address asked for.
+        out.push("ErrorDocument 503 /index.html".to_string());
+        out.push("RedirectMatch 503 \"^/(?!index\\.html$)\"".to_string());
         return Ok(out);
     }
 
@@ -1019,6 +1131,20 @@ fn apache_vhost_body(
                 )?
             )],
         ));
+        // PHP-FPM keeps a request's value for the next one of the same worker, whatever its site:
+        // each site sends its own, also the one with the pool's.
+        let folder = site.php_folder(account);
+        let php = php_isolation(account, folder, os, &d.php.version, &opts.isolation)?;
+        head.push(format!(
+            "ProxyFCGISetEnvIf \"true\" PHP_ADMIN_VALUE {}",
+            apache_quote(
+                &format!(
+                    "open_basedir={}",
+                    ini_value(&php.open_basedir, "open_basedir")?
+                ),
+                "Apache value"
+            )?
+        ));
     } else {
         head.extend(action_block(account, &d.php.version, os)?);
     }
@@ -1027,17 +1153,17 @@ fn apache_vhost_body(
 
 fn render_group_vhost(
     account: &Account,
-    g: &SiteGroup,
+    site: &BackendSite,
     settings: &ServerSettings,
     os: &XpanelOsProfile,
     opts: &ApacheVhostOptions,
 ) -> Result<RenderedFile> {
     assert_apache_engine(settings)?;
     let addr = format!("127.0.0.1:{}", assert_backend_port(settings)?);
-    let body = apache_vhost_body(account, g, os, settings.apache_mpm, settings, opts)?;
+    let body = apache_vhost_body(account, site, os, settings.apache_mpm, settings, opts)?;
     let mut lines = vec![format!(
         "# Managed by xPanel: {} (account {})",
-        g.main.name, account.username
+        site.group.main.name, account.username
     )];
     lines.extend(apache_section(
         &format!("VirtualHost {addr}"),
@@ -1046,7 +1172,7 @@ fn render_group_vhost(
     ));
     let dir = account_config::part_dir(&account.username, account_config::Part::Apache);
     Ok(RenderedFile {
-        path: format!("{dir}/{}", apache_vhost_file_name(g)),
+        path: format!("{dir}/{}", apache_vhost_file_name(site)),
         content: format!("{}\n", lines.join("\n")),
         mode: 0o644,
     })
@@ -1060,9 +1186,12 @@ pub fn render_apache_vhosts(
     opts: &ApacheVhostOptions,
 ) -> Result<Vec<RenderedFile>> {
     assert_apache_engine(settings)?;
-    group_sites(account, domains)?
+    backend_sites(group_sites(account, domains)?)
         .iter()
-        .map(|g| render_group_vhost(account, g, settings, os, opts))
+        .map(|site| {
+            render_group_vhost(account, site, settings, os, opts)
+                .map_err(|e| of_site(&site.group.main.name, e))
+        })
         .collect()
 }
 
@@ -1439,7 +1568,7 @@ pub fn render_ols_ext_processor(
     )?;
     let w = validate_fpm(&php.fpm, opts.worker_cap.unwrap_or(Limit::Unlimited))?;
     let user = &account.username;
-    let iso = php_isolation(account, os, &php.version, &opts.isolation)?;
+    let iso = php_isolation(account, &account.home, os, &php.version, &opts.isolation)?;
     let lsphp_bin = os.lsphp_binary(&php.version)?;
     let max_req = if w.max_requests == 0 {
         10_000
@@ -1510,13 +1639,13 @@ fn ols_quoted_ini(k: &str, v: &str) -> Result<String> {
 
 fn ols_render_group(
     account: &Account,
-    g: &SiteGroup,
+    site: &BackendSite,
     os: &XpanelOsProfile,
     opts: &OlsPhpOptions,
 ) -> Result<OlsVhost> {
-    let name = &g.main.name;
-    let ols_root = assert_safe_abs_path(&os.paths.ols_root, "OpenLiteSpeed root")?;
-    let conf_path = format!("{ols_root}/conf/vhosts/{name}/vhconf.conf");
+    let (g, name) = (&site.group, &site.name);
+    assert_safe_abs_path(&os.paths.ols_root, "OpenLiteSpeed root")?;
+    let conf_path = ols_vhconf_path(os, name);
     let suspended = site_mode(account, &g.main, opts.now_ms) == SiteMode::Suspended;
     let vh_root = if suspended {
         account_page_dir(AccountPageKind::Suspended, opts.page_scope.as_deref())?
@@ -1537,9 +1666,8 @@ fn ols_render_group(
 
     let d = &g.main;
     let mode = site_mode(account, d, opts.now_ms);
-    let mut names_kv = vec![ols_kv("vhDomain", &d.name)?];
-    let mut aliases: Vec<&str> = g.names[1..].iter().map(String::as_str).collect();
-    aliases.extend(g.wildcards.iter().map(String::as_str));
+    let mut names_kv = vec![ols_kv("vhDomain", name)?];
+    let aliases = other_names(g);
     if !aliases.is_empty() {
         names_kv.push(ols_kv("vhAliases", &aliases.join(", "))?);
     }
@@ -1551,13 +1679,14 @@ fn ols_render_group(
             &account_page_dir(AccountPageKind::Suspended, opts.page_scope.as_deref())?,
         )?);
         vh_body.extend(names_kv);
+        vh_body.extend(ols_block("errorpage 503", &[ols_kv("url", "/index.html")?]));
         vh_body.extend(ols_block(
             "rewrite",
             &[
                 ols_kv("enable", "1")?,
                 ols_kv("autoLoadHtaccess", "0")?,
                 "rules                   <<<END_rules".to_string(),
-                "RewriteRule ^(?!index\\.html$) /index.html [R=302,L]".to_string(),
+                "RewriteRule ^(?!index\\.html$) /index.html [R=503,L]".to_string(),
                 "END_rules".to_string(),
             ],
         ));
@@ -1600,18 +1729,43 @@ fn ols_render_group(
         vh_body.push(ols_kv("docRoot", &d.doc_root)?);
         vh_body.extend(names_kv);
         vh_body.push(ols_kv("enableGzip", "1")?);
-        let idx_str = match (&d.index_files, mode == SiteMode::Upstream) {
-            (Some(idx), false) => validate_domain_index_files(idx)?.join(", "),
-            _ => "index.php, index.html, index.htm".to_string(),
+        let index = match (&d.index_files, mode == SiteMode::Upstream) {
+            (Some(idx), false) => validate_domain_index_files(idx)?,
+            _ => ["index.php", "index.html", "index.htm"]
+                .map(str::to_string)
+                .to_vec(),
         };
         vh_body.extend(ols_block(
             "index",
-            &[ols_kv("useServer", "0")?, ols_kv("indexFiles", &idx_str)?],
+            &[
+                ols_kv("useServer", "0")?,
+                ols_kv("indexFiles", &index.join(", "))?,
+            ],
         ));
-        vh_body.extend(ols_block(
-            "rewrite",
-            &[ols_kv("enable", "1")?, ols_kv("autoLoadHtaccess", "1")?],
-        ));
+        let mut rewrite = vec![ols_kv("enable", "1")?, ols_kv("autoLoadHtaccess", "1")?];
+        if let Some(scope) = opts.page_scope.as_deref()
+            && mode != SiteMode::Upstream
+        {
+            let page = account_page_dir(AccountPageKind::Default, Some(scope))?;
+            vh_body.extend(ols_block(
+                &format!("context {ACCOUNT_PAGE_ALIAS}/"),
+                &[
+                    ols_kv("location", &format!("{page}/"))?,
+                    ols_kv("allowBrowse", "1")?,
+                ],
+            ));
+            // A site with nothing to show yet has the account's default page, as on Apache. The
+            // engine takes no path in its index list. An `.htaccess` may lead elsewhere.
+            rewrite.push("rules                   <<<END_rules".to_string());
+            for name in std::iter::once(".htaccess").chain(index.iter().map(String::as_str)) {
+                rewrite.push(format!("RewriteCond %{{DOCUMENT_ROOT}}/{name} !-f"));
+            }
+            rewrite.push(format!(
+                "RewriteRule ^/$ {ACCOUNT_PAGE_ALIAS}/index.html [L]"
+            ));
+            rewrite.push("END_rules".to_string());
+        }
+        vh_body.extend(ols_block("rewrite", &rewrite));
         if mode == SiteMode::Upstream || d.site_type != SiteType::Php {
             vh_body.push(format!("# {:?} site: no PHP handler", d.site_type));
         } else {
@@ -1631,7 +1785,13 @@ fn ols_render_group(
                     ),
                 )?],
             ));
-            let iso = php_isolation(account, os, &d.php.version, &opts.isolation)?;
+            let iso = php_isolation(
+                account,
+                site.php_folder(account),
+                os,
+                &d.php.version,
+                &opts.isolation,
+            )?;
             let ini = ini_entries(&d.php.ini, None)?;
             let mut php_ov = Vec::new();
             for (k, v) in iso.admin.into_iter().chain(ini.pool) {
@@ -1671,6 +1831,65 @@ fn ols_render_group(
     })
 }
 
+/// The first line of each account's part of `httpd_config.conf`, before its username.
+const OLS_ACCOUNT_MARKER: &str = "# Managed by xPanel: account ";
+
+pub fn ols_server_config_path(os: &XpanelOsProfile) -> String {
+    format!("{}/conf/httpd_config.conf", os.paths.ols_root)
+}
+
+pub fn ols_vhconf_path(os: &XpanelOsProfile, vhost: &str) -> String {
+    format!("{}/conf/vhosts/{vhost}/vhconf.conf", os.paths.ols_root)
+}
+
+/// The part one account had in the last `httpd_config.conf`, for a generation in which its sites
+/// do not render. The other accounts' `served` names are left out: each name has one virtual host.
+pub fn kept_ols_account(
+    last: &str,
+    username: &str,
+    served: &BTreeSet<&str>,
+) -> Option<OlsAccountRender> {
+    let marker = format!("{OLS_ACCOUNT_MARKER}{username}");
+    let mut maps = Vec::new();
+    let mut server = Vec::new();
+    let (mut own, mut skipped) = (false, false);
+    for line in last.lines() {
+        if line.starts_with(OLS_ACCOUNT_MARKER) {
+            own = line == marker;
+        }
+        if !own {
+            continue;
+        }
+        if let Some(vhost) = line
+            .strip_prefix("virtualhost ")
+            .and_then(|l| l.strip_suffix(" {"))
+        {
+            let map = last.lines().find_map(|l| {
+                let (name, names) = l.trim().strip_prefix("map ")?.trim().split_once(' ')?;
+                (name == vhost).then(|| names.split(", ").map(str::to_owned).collect::<Vec<_>>())
+            });
+            let mut names = map.unwrap_or_default();
+            names.retain(|n| !served.contains(n.as_str()));
+            skipped = names.is_empty();
+            if !skipped {
+                maps.push(OlsListenerMap {
+                    vhost: vhost.to_owned(),
+                    names,
+                });
+            }
+        }
+        if !skipped {
+            server.push(line);
+        }
+        skipped &= line != "}";
+    }
+    (!maps.is_empty()).then(|| OlsAccountRender {
+        server: server.join("\n").trim_end().to_owned(),
+        vhconfs: Vec::new(),
+        maps,
+    })
+}
+
 pub fn render_ols_account(
     account: &Account,
     domains: &[Domain],
@@ -1679,12 +1898,12 @@ pub fn render_ols_account(
     opts: &OlsPhpOptions,
 ) -> Result<OlsAccountRender> {
     assert_ols_engine(settings)?;
-    let groups = group_sites(account, domains)?;
-    let mut vhosts = Vec::with_capacity(groups.len());
+    let sites = backend_sites(group_sites(account, domains)?);
+    let mut vhosts = Vec::with_capacity(sites.len());
     let mut apps: BTreeMap<String, &PhpSettings> = BTreeMap::new();
-    for g in &groups {
-        vhosts.push(ols_render_group(account, g, os, opts)?);
-        let d = &g.main;
+    for site in &sites {
+        let d = &site.group.main;
+        vhosts.push(ols_render_group(account, site, os, opts).map_err(|e| of_site(&d.name, e))?);
         if d.site_type == SiteType::Php
             && site_mode(account, d, opts.now_ms) == SiteMode::Backend
             && !apps.contains_key(&d.php.version)
@@ -1696,7 +1915,7 @@ pub fn render_ols_account(
     for php in apps.values() {
         procs.push(render_ols_ext_processor(account, php, settings, os, opts)?);
     }
-    let mut server_parts = vec![format!("# Managed by xPanel: account {}", account.username)];
+    let mut server_parts = vec![format!("{OLS_ACCOUNT_MARKER}{}", account.username)];
     server_parts.extend(procs);
     server_parts.extend(vhosts.iter().map(|v| v.server.clone()));
     Ok(OlsAccountRender {
@@ -1716,7 +1935,9 @@ pub fn render_ols_listener(settings: &ServerSettings, maps: &[OlsListenerMap]) -
         ols_kv("secure", "0")?,
     ];
     for m in maps {
-        let vhost = assert_domain_name(&m.vhost, "OpenLiteSpeed vhost name")?;
+        let vhost = m.vhost.clone();
+        let base = vhost.strip_prefix(WILDCARD_SITE).unwrap_or(&vhost);
+        assert_domain_name(base, "OpenLiteSpeed vhost name")?;
         if !vhosts.insert(vhost.clone()) {
             return Err(invalid(
                 "OpenLiteSpeed vhost name",
@@ -1750,16 +1971,33 @@ pub fn render_ols_listener(settings: &ServerSettings, maps: &[OlsListenerMap]) -
     ))
 }
 
-pub fn render_ols_server_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Result<String> {
-    assert_ols_engine(settings)?;
-    // The unprivileged identity the OpenLiteSpeed packages run their workers as.
-    let group = match os.family {
+/// Whom the OpenLiteSpeed packages run their workers as: it reads the files of every site.
+pub const OLS_USER: &str = "nobody";
+
+fn ols_group(family: OsFamily) -> &'static str {
+    match family {
         OsFamily::Debian => "nogroup",
         OsFamily::Rhel => "nobody",
-    };
+    }
+}
+
+/// The folder in memory of a running engine. It is gone after a restart of the server, and the
+/// configuration test does not make it: it counts the missing folder as an error of its own.
+pub fn ols_memory_dir(os: &XpanelOsProfile) -> HostAction {
+    HostAction::EnsureDir {
+        path: "/dev/shm/ols".to_string(),
+        mode: 0o750,
+        owner: OLS_USER.to_string(),
+        group: ols_group(os.family).to_string(),
+    }
+}
+
+pub fn render_ols_server_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Result<String> {
+    assert_ols_engine(settings)?;
+    let group = ols_group(os.family);
     let mut lines = vec![
         "# Managed by xPanel: OpenLiteSpeed behind the Nginx edge".to_string(),
-        ols_kv("user", "nobody")?,
+        ols_kv("user", OLS_USER)?,
         ols_kv("group", group)?,
         ols_kv("useIpInProxyHeader", "2")?,
         // OpenLiteSpeed ends with a fatal error when its MIME file or its error log is not named.
@@ -1769,9 +2007,29 @@ pub fn render_ols_server_base(settings: &ServerSettings, os: &XpanelOsProfile) -
         "errorlog logs/error.log",
         &[ols_kv("logLevel", "ERROR")?, ols_kv("rollingSize", "10M")?],
     ));
+    // Since 1.9 it refuses a configuration without an access log.
+    lines.extend(ols_block(
+        "accesslog logs/access.log",
+        &[ols_kv("rollingSize", "10M")?, ols_kv("keepDays", "1")?],
+    ));
+    // Without this block it starts no PHP as the account.
+    lines.extend(ols_block(
+        "CGIRLimit",
+        &[
+            ols_kv("maxCGIInstances", "20")?,
+            ols_kv("minUID", "11")?,
+            ols_kv("minGID", "10")?,
+        ],
+    ));
     lines.extend(ols_block(
         "accessControl",
         &[ols_kv("allow", "ALL, 127.0.0.1T, ::1T")?],
+    ));
+    // By default it refuses a file that others may not read, such as one with mode 640. The access
+    // list of each document root already says what it may read.
+    lines.extend(ols_block(
+        "fileAccessControl",
+        &[ols_kv("requiredPermissionMask", "000")?],
     ));
     // OpenLiteSpeed refuses more than 2047 MiB on its own.
     let upload_mb = assert_web_directives(settings)?.client_max_body_mb;
@@ -1790,7 +2048,7 @@ pub fn render_ols_server_config(
     os: &XpanelOsProfile,
     accounts: &[OlsAccountRender],
 ) -> Result<RenderedFile> {
-    let ols_root = assert_safe_abs_path(&os.paths.ols_root, "OpenLiteSpeed root")?;
+    assert_safe_abs_path(&os.paths.ols_root, "OpenLiteSpeed root")?;
     let maps: Vec<OlsListenerMap> = accounts.iter().flat_map(|a| a.maps.clone()).collect();
     let mut parts = vec![render_ols_server_base(settings, os)?.trim_end().to_string()];
     if !maps.is_empty() {
@@ -1798,7 +2056,7 @@ pub fn render_ols_server_config(
     }
     parts.extend(accounts.iter().map(|a| a.server.trim_end().to_string()));
     Ok(RenderedFile {
-        path: format!("{ols_root}/conf/httpd_config.conf"),
+        path: ols_server_config_path(os),
         content: format!("{}\n", parts.join("\n\n")),
         mode: 0o644,
     })
@@ -1863,6 +2121,21 @@ mod ols_tests {
             "{}",
             f.content
         );
+    }
+
+    #[test]
+    fn nginx_gets_the_open_files_the_logs_of_its_sites_need() {
+        let mut n = settings(Engine::Apache).nginx;
+        n.worker_connections = 1024;
+        n.worker_rlimit_nofile = 4096;
+        let files = |sites| crate::web::nginx_open_files(&n, sites);
+        // 1024 connections with two files each, four log files a site, 256 of its own.
+        assert_eq!((files(0), files(448)), (4096, 4096));
+        assert_eq!((files(449), files(1472), files(1473)), (8192, 8192, 16384));
+        assert_eq!(files(usize::MAX), crate::validate::NOFILE_MAX);
+        // What root saved stays when it is more.
+        n.worker_rlimit_nofile = 50_000;
+        assert_eq!(crate::web::nginx_open_files(&n, 1000), 50_000);
     }
 
     #[test]
@@ -1950,6 +2223,23 @@ mod ols_tests {
     }
 
     #[test]
+    fn a_pools_socket_unit_names_its_folder_and_no_other_unit_does() {
+        let paths = fpm_paths("alice", "8.3").unwrap();
+        assert_eq!(paths.socket_unit, "xpanel-php-fpm-alice-8.3.socket");
+        assert_eq!(paths.socket, "/run/xpanel-fpm/alice-8.3/php-fpm.sock");
+        let dir = fpm_socket_dir_of(&paths.socket_unit);
+        assert_eq!(dir.as_deref(), Some("/run/xpanel-fpm/alice-8.3"));
+        for other in [
+            paths.unit.as_str(),
+            "xpanel-caldav-alice.socket",
+            "xpanel-php-fpm-alice.socket",
+            "xpanel-php-fpm-../x-8.3.socket",
+        ] {
+            assert_eq!(fpm_socket_dir_of(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn the_fpm_master_logs_into_the_accounts_own_log_folder() {
         let master = render_fpm_master(&alice(), "8.3", &debian()).unwrap();
         assert!(
@@ -1972,6 +2262,11 @@ mod ols_tests {
             0o750,
             "alice".to_string()
         )));
+        let root = |path: &str| {
+            let made = (path.to_string(), 0o755, "root".to_string());
+            dirs.iter().position(|d| *d == made).expect(path)
+        };
+        assert!(root("/run/xpanel-fpm") < root("/run/xpanel-fpm/alice-8.3"));
         assert!(
             !dirs
                 .iter()
@@ -2000,6 +2295,7 @@ mod ols_tests {
                 ini: BTreeMap::from([("memory_limit".to_string(), "256M".to_string())]),
             },
             wildcard: false,
+            wildcard_doc_root: None,
             certificate_id: None,
             suspended: false,
             expires_at: None,
@@ -2011,6 +2307,348 @@ mod ols_tests {
             force_https: None,
             site: None,
         }
+    }
+
+    /// example.com answers every other name from a folder of its own; shop.example.com is declared;
+    /// the alias has a wildcard without a folder.
+    fn wildcard_domains() -> [Domain; 3] {
+        let site = |id, name, kind, root| domain(id, name, kind, root, "8.3");
+        let root = "/home/alice/public_html";
+        [
+            Domain {
+                wildcard: true,
+                wildcard_doc_root: Some("/home/alice/wild".to_string()),
+                ..site("d1", "example.com", DomainKind::Primary, root)
+            },
+            Domain {
+                parent_id: Some("d1".to_string()),
+                ..site(
+                    "d2",
+                    "shop.example.com",
+                    DomainKind::Subdomain,
+                    "/home/alice/shop",
+                )
+            },
+            Domain {
+                parent_id: Some("d1".to_string()),
+                wildcard: true,
+                ..site("d3", "example.net", DomainKind::Alias, root)
+            },
+        ]
+    }
+
+    fn apache_files(account: &Account, domains: &[Domain]) -> BTreeMap<String, String> {
+        let mut domains = domains.to_vec();
+        for d in &mut domains {
+            d.php.handler = PhpHandler::Fpm;
+        }
+        render_apache_vhosts(
+            account,
+            &domains,
+            &settings(Engine::Apache),
+            &debian(),
+            &ApacheVhostOptions::default(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.path.rsplit('/').next().unwrap().to_string(), f.content))
+        .collect()
+    }
+
+    #[test]
+    fn apache_serves_a_wildcard_from_its_own_folder_after_every_exact_name() {
+        let files = apache_files(&alice(), &wildcard_domains());
+        // Apache takes the first site that has the name, and reads the files in this order.
+        assert_eq!(
+            files.keys().collect::<Vec<_>>(),
+            [
+                "site-example.com.conf",
+                "site-shop.example.com.conf",
+                "wild-197-example.com.conf",
+                "wild-197-example.net.conf",
+            ]
+        );
+        let has = |file: &str, line: &str| {
+            assert!(
+                files[file].contains(line),
+                "{file}: {line}\n{}",
+                files[file]
+            );
+        };
+        let exact = "site-example.com.conf";
+        has(exact, "ServerName example.com\n");
+        has(
+            exact,
+            "ServerAlias www.example.com example.net www.example.net\n",
+        );
+        has(exact, "DocumentRoot \"/home/alice/public_html\"\n");
+        assert!(!files[exact].contains("*."));
+        let own = "wild-197-example.com.conf";
+        has(own, "ServerName _wildcard_.example.com\n");
+        has(own, "ServerAlias *.example.com\n");
+        has(own, "DocumentRoot \"/home/alice/wild\"\n");
+        has(own, "<Directory \"/home/alice/wild\">");
+        has(own, "AssignUserId alice alice\n");
+        has(own, "8.3");
+        assert!(!files[own].contains("public_html"));
+        // Without a folder it still serves the site's, under the site's name.
+        let shared = "wild-197-example.net.conf";
+        has(shared, "ServerName example.com\n");
+        has(shared, "ServerAlias *.example.net\n");
+        has(shared, "DocumentRoot \"/home/alice/public_html\"\n");
+
+        let mut off = wildcard_domains();
+        off[0].suspended = true;
+        let files = apache_files(&alice(), &off);
+        assert!(!files[own].contains("/home/alice/wild"), "{}", files[own]);
+        assert!(files[own].contains("suspended"));
+    }
+
+    #[test]
+    fn a_wildcard_without_a_folder_stays_in_its_sites_file() {
+        let mut domains = wildcard_domains();
+        domains[0].wildcard_doc_root = None;
+        let files = apache_files(&alice(), &domains);
+        assert_eq!(
+            files.keys().collect::<Vec<_>>(),
+            ["site-shop.example.com.conf", "wild-197-example.com.conf"]
+        );
+        assert!(files["wild-197-example.com.conf"].contains(
+            "ServerAlias www.example.com example.net www.example.net *.example.com *.example.net\n"
+        ));
+    }
+
+    /// PHP-FPM keeps a value one request brings for the next request of the same worker: a site
+    /// without the limit must send the whole home.
+    #[test]
+    fn each_site_sends_php_its_own_open_basedir() {
+        let mut domains = wildcard_domains();
+        domains[0].site = Some(crate::SiteOptions {
+            run_directory: Some("public".to_string()),
+            open_basedir: Some(true),
+            ..Default::default()
+        });
+        let tmp = "/home/alice/tmp";
+        let expected = [
+            // The outer folder of the run directory, where the site's program is.
+            ("example.com", "/home/alice/public_html"),
+            ("_wildcard_.example.com", "/home/alice/wild"),
+            ("shop.example.com", "/home/alice"),
+        ];
+        let files = apache_files(&alice(), &domains);
+        for (site, folder) in expected {
+            let file = match site.strip_prefix(WILDCARD_SITE) {
+                Some(name) => format!("wild-197-{name}.conf"),
+                None => format!("site-{site}.conf"),
+            };
+            let line = format!(
+                "ProxyFCGISetEnvIf \"true\" PHP_ADMIN_VALUE \"open_basedir={folder}:{tmp}\"\n"
+            );
+            assert!(files[&file].contains(&line), "{line}\n{}", files[&file]);
+        }
+        let (os, server) = (debian(), settings(Engine::Openlitespeed));
+        let render =
+            render_ols_account(&alice(), &domains, &server, &os, &OlsPhpOptions::default())
+                .unwrap();
+        for (site, folder) in expected {
+            let path = format!("/usr/local/lsws/conf/vhosts/{site}/vhconf.conf");
+            let conf = render.vhconfs.iter().find(|f| f.path == path).unwrap();
+            let line = format!("php_admin_value open_basedir \"{folder}:{tmp}\"\n");
+            assert!(conf.content.contains(&line), "{line}\n{}", conf.content);
+        }
+    }
+
+    #[test]
+    fn the_pool_file_changes_with_the_sites_that_are_limited() {
+        let mut php = wildcard_domains()[0].php.clone();
+        php.handler = PhpHandler::Fpm;
+        let pool = |sites: &[&str]| {
+            let opts = FpmPoolOptions {
+                limited_sites: sites.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            };
+            render_fpm_pool(&alice(), &php, &debian(), &opts)
+                .unwrap()
+                .content
+        };
+        assert_ne!(pool(&[]), pool(&["example.com"]));
+        assert!(!pool(&[]).contains("narrower"));
+        for sites in [&[][..], &["example.com"]] {
+            let line = "php_admin_value[open_basedir] = /home/alice:/home/alice/tmp\n";
+            assert!(pool(sites).contains(line), "the pool keeps the home");
+        }
+    }
+
+    /// The run directory is inside the domain's document root: its aliases follow it, a wildcard
+    /// with a folder of its own does not, and the program outside it stays in PHP's reach.
+    #[test]
+    fn a_site_with_a_run_directory_serves_only_that_folder() {
+        let mut domains = wildcard_domains();
+        domains[0].site = Some(crate::SiteOptions {
+            run_directory: Some("public".to_string()),
+            ..Default::default()
+        });
+        let files = apache_files(&alice(), &domains);
+        let root = |file: &str| {
+            let lines = files[file].lines().map(str::trim);
+            lines
+                .filter_map(|l| l.strip_prefix("DocumentRoot "))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let exact = "site-example.com.conf";
+        assert_eq!(root(exact), "\"/home/alice/public_html/public\"");
+        assert!(files[exact].contains("<Directory \"/home/alice/public_html/public\">"));
+        assert!(!files[exact].contains("\"/home/alice/public_html\""));
+        assert_eq!(
+            root("wild-197-example.net.conf"),
+            "\"/home/alice/public_html/public\""
+        );
+        assert_eq!(root("wild-197-example.com.conf"), "\"/home/alice/wild\"");
+        let (os, server) = (debian(), settings(Engine::Openlitespeed));
+        let render =
+            render_ols_account(&alice(), &domains, &server, &os, &OlsPhpOptions::default())
+                .unwrap();
+        let root = |name: &str| {
+            let path = format!("/usr/local/lsws/conf/vhosts/{name}/vhconf.conf");
+            let conf = render.vhconfs.iter().find(|f| f.path == path).unwrap();
+            let mut lines = conf.content.lines().map(str::trim);
+            lines
+                .find_map(|l| l.strip_prefix("docRoot"))
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(root("example.com"), "/home/alice/public_html/public");
+        assert_eq!(
+            root("_wildcard_.example.net"),
+            "/home/alice/public_html/public"
+        );
+        assert_eq!(root("_wildcard_.example.com"), "/home/alice/wild");
+        let php = php_isolation(
+            &alice(),
+            "/home/alice",
+            &os,
+            "8.3",
+            &PhpIsolationOptions::default(),
+        )
+        .unwrap();
+        assert!(php.open_basedir.split(':').any(|d| d == "/home/alice"));
+    }
+
+    #[test]
+    fn a_suspended_site_answers_with_its_page_at_the_address_asked_for() {
+        let mut account = alice();
+        account.status = xpanel_core::AccountStatus::Suspended;
+        let mut d = domain(
+            "d1",
+            "example.com",
+            DomainKind::Primary,
+            "/home/alice/public_html",
+            "8.3",
+        );
+        let ols = render_ols_account(
+            &account,
+            &[d.clone()],
+            &settings(Engine::Openlitespeed),
+            &debian(),
+            &OlsPhpOptions::default(),
+        )
+        .unwrap();
+        d.php.handler = PhpHandler::Fpm;
+        let apache = render_apache_vhosts(
+            &account,
+            &[d],
+            &settings(Engine::Apache),
+            &debian(),
+            &ApacheVhostOptions::default(),
+        )
+        .unwrap();
+        for (conf, lines) in [
+            (
+                &apache[0].content,
+                [
+                    "ErrorDocument 503 /index.html",
+                    r#"RedirectMatch 503 "^/(?!index\.html$)""#,
+                ],
+            ),
+            (
+                &ols.vhconfs[0].content,
+                [
+                    "errorpage 503 {",
+                    r"RewriteRule ^(?!index\.html$) /index.html [R=503,L]",
+                ],
+            ),
+        ] {
+            for line in lines {
+                assert!(conf.lines().any(|l| l.trim() == line), "{line}\n{conf}");
+            }
+            assert!(!conf.contains("302"), "{conf}");
+        }
+    }
+
+    #[test]
+    fn openlitespeed_maps_a_wildcard_with_a_folder_to_a_site_of_its_own() {
+        let (os, server) = (debian(), settings(Engine::Openlitespeed));
+        let render = render_ols_account(
+            &alice(),
+            &wildcard_domains(),
+            &server,
+            &os,
+            &OlsPhpOptions::default(),
+        )
+        .unwrap();
+        let conf = |name: &str| {
+            let path = format!("/usr/local/lsws/conf/vhosts/{name}/vhconf.conf");
+            let found = render.vhconfs.iter().find(|f| f.path == path);
+            found.unwrap_or_else(|| panic!("{path}")).content.clone()
+        };
+        let own = conf("_wildcard_.example.com");
+        assert!(own.contains("/home/alice/wild\n"), "{own}");
+        assert!(own.contains("*.example.com"), "{own}");
+        assert!(own.contains("lsapi:lsphp-alice-83 php"), "{own}");
+        assert!(conf("example.com").contains("/home/alice/public_html\n"));
+        assert!(conf("_wildcard_.example.net").contains("/home/alice/public_html\n"));
+        let file = render_ols_server_config(&server, &os, &[render]).unwrap();
+        let maps: Vec<String> = file
+            .content
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("map "))
+            .map(|l| l.trim().to_string())
+            .collect();
+        assert_eq!(
+            maps,
+            [
+                "example.com example.com, www.example.com, example.net, www.example.net",
+                "_wildcard_.example.com *.example.com",
+                "_wildcard_.example.net *.example.net",
+                "shop.example.com shop.example.com, www.shop.example.com",
+            ]
+        );
+    }
+
+    /// Certificates, logs, traffic, suspension and limits stay the parent's: nginx knows no folder.
+    #[test]
+    fn nginx_answers_a_wildcard_as_its_site_whatever_folder_it_has() {
+        let nginx = |domains: &[Domain]| {
+            crate::web::render_nginx_site(
+                &AccountRenderExt {
+                    account: alice(),
+                    bandwidth_limited_month: None,
+                    extra_ips: Vec::new(),
+                },
+                domains,
+                &settings(Engine::Apache),
+                &[],
+                &crate::web::NginxSiteOptions::default(),
+            )
+            .unwrap()
+        };
+        let own = wildcard_domains();
+        let mut shared = wildcard_domains();
+        shared[0].wildcard_doc_root = None;
+        assert!(nginx(&own).contains("*.example.com"));
+        assert_eq!(nginx(&own), nginx(&shared));
     }
 
     fn account_render() -> OlsAccountRender {
@@ -2038,6 +2676,42 @@ mod ols_tests {
             &OlsPhpOptions::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn an_accounts_part_is_taken_from_the_last_server_config_as_it_was() {
+        let os = debian();
+        let on = settings(Engine::Openlitespeed);
+        let own = account_render();
+        let mut bob = alice();
+        bob.username = "bob".to_string();
+        bob.home = "/home/bob".to_string();
+        let mut site = domain(
+            "d3",
+            "bob.example",
+            DomainKind::Primary,
+            "/home/bob/public_html",
+            "8.3",
+        );
+        site.account_id = bob.id.clone();
+        let other = render_ols_account(&bob, &[site], &on, &os, &OlsPhpOptions::default()).unwrap();
+        let config = |accounts: &[OlsAccountRender]| {
+            render_ols_server_config(&on, &os, accounts)
+                .unwrap()
+                .content
+        };
+        let last = config(&[own, other.clone()]);
+        let kept = kept_ols_account(&last, "alice", &BTreeSet::new()).unwrap();
+        assert!(kept.vhconfs.is_empty(), "their files stay as they are");
+        assert_eq!(config(&[kept, other.clone()]), last);
+
+        // Another account has one of its names since: its virtual host answers it.
+        let served = BTreeSet::from(["old.example", "www.old.example"]);
+        let kept = kept_ols_account(&last, "alice", &served).unwrap();
+        let config = config(&[kept, other]);
+        assert!(!config.contains("virtualhost old.example {"), "{config}");
+        assert!(config.contains("virtualhost example.com {"), "{config}");
+        assert!(kept_ols_account(&last, "carol", &BTreeSet::new()).is_none());
     }
 
     #[test]
@@ -2125,8 +2799,20 @@ errorlog logs/error.log {{
   logLevel                ERROR
   rollingSize             10M
 }}
+accesslog logs/access.log {{
+  rollingSize             10M
+  keepDays                1
+}}
+CGIRLimit {{
+  maxCGIInstances         20
+  minUID                  11
+  minGID                  10
+}}
 accessControl {{
   allow                   ALL, 127.0.0.1T, ::1T
+}}
+fileAccessControl {{
+  requiredPermissionMask  000
 }}
 tuning {{
   maxReqBodySize          128M
@@ -2333,6 +3019,48 @@ listener xpanel-backend {{
                 .content
                 .contains("add                     lsapi:lsphp-alice-74 php")
         );
+    }
+
+    #[test]
+    fn a_site_without_an_index_has_the_default_page_on_openlitespeed_too() {
+        let render = |scope: Option<&str>, index: Option<&[&str]>| {
+            let opts = OlsPhpOptions {
+                page_scope: scope.map(str::to_owned),
+                ..OlsPhpOptions::default()
+            };
+            let mut site = domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice/public_html",
+                "8.3",
+            );
+            site.index_files = index.map(|names| names.iter().map(|n| (*n).to_owned()).collect());
+            let server = settings(Engine::Openlitespeed);
+            let r = render_ols_account(&alice(), &[site], &server, &debian(), &opts).unwrap();
+            r.vhconfs[0].content.clone()
+        };
+        let page = render(Some("root"), Some(&["home.html", "main.php"]));
+        let folder = account_page_dir(AccountPageKind::Default, Some("root")).unwrap();
+        let expected = format!(
+            "context /.xpanel-page/ {{
+  location                {folder}/
+  allowBrowse             1
+}}
+rewrite {{
+  enable                  1
+  autoLoadHtaccess        1
+  rules                   <<<END_rules
+  RewriteCond %{{DOCUMENT_ROOT}}/.htaccess !-f
+  RewriteCond %{{DOCUMENT_ROOT}}/home.html !-f
+  RewriteCond %{{DOCUMENT_ROOT}}/main.php !-f
+  RewriteRule ^/$ /.xpanel-page/index.html [L]
+  END_rules
+}}
+"
+        );
+        assert!(page.contains(&expected), "{page}");
+        assert!(!render(None, None).contains("RewriteRule"));
     }
 
     #[test]

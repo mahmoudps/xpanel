@@ -25,6 +25,10 @@ pub const WS_MAX_QUEUED_BYTES: usize = 256 * 1024;
 pub const WS_MAX_HISTORY_BYTES: usize = 1024 * 1024;
 pub const WS_MAX_HISTORY_LEN: usize = 100;
 pub const WS_MAX_NETWORK_CLIENTS: usize = 256;
+/// Of those, the connections one account, with its mailboxes, or one reseller holds at most.
+const WS_OWNER_CLIENTS: usize = 64;
+/// Of those, the places only the administrator takes.
+const WS_ROOT_PLACES: usize = 16;
 pub const WS_MAX_PENDING_UPGRADES: usize = 32;
 pub const WS_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
 pub const WS_PONG_TIMEOUT_MS: u64 = 10_000;
@@ -88,6 +92,9 @@ impl SequencedLiveEvent {
 pub const STATE_CHANGED: &str = "state.changed";
 /// Event kind the agent publishes when a sampled host fact changed.
 pub const HOST_CHANGED: &str = "host.changed";
+/// Event kind published when the agent stops answering and when it answers again: what every page
+/// shows of the server may be different then.
+pub const AGENT_CHANGED: &str = "agent.changed";
 /// Event kind published when a job's status or progress changed.
 pub const JOB_CHANGED: &str = "job.changed";
 /// Above this many accounts one change is announced once, without account scope.
@@ -206,6 +213,16 @@ pub enum EventSubscriber {
 }
 
 impl EventSubscriber {
+    /// Whose share of the live connections this one counts to; `None` for the administrator.
+    fn owner(&self) -> Option<&str> {
+        match self {
+            Self::Root { .. } => None,
+            Self::Reseller { id, .. } => Some(id),
+            Self::User { account_id, .. } => Some(account_id),
+            Self::Service { login, .. } => Some(login),
+        }
+    }
+
     pub fn kind_name(&self) -> &'static str {
         match self {
             Self::Root { .. } => "root",
@@ -251,6 +268,9 @@ impl EventSubscriber {
 
 /// Exact RBAC filter matching `packages/core/src/rules/events.ts` `canReceiveLiveEvent`.
 pub fn can_receive_live_event(subscriber: &EventSubscriber, event: &LiveEvent) -> bool {
+    if event.kind == AGENT_CHANGED {
+        return true;
+    }
     let mailbox_event = matches!(
         event.kind.as_str(),
         "mail.received" | "mail.flags" | "mail.changed"
@@ -504,7 +524,7 @@ impl LiveEventHub {
             .unwrap_or(WS_MAX_FRAME_BYTES + 1);
         // Host and account feature hints are refreshed on reconnect. Replaying a stale
         // hint at login would duplicate the session read.
-        let ephemeral = sequenced.event.kind == HOST_CHANGED
+        let ephemeral = matches!(sequenced.event.kind.as_str(), HOST_CHANGED | AGENT_CHANGED)
             || (sequenced.event.kind == STATE_CHANGED
                 && sequenced
                     .event
@@ -619,6 +639,21 @@ impl LiveEventHub {
             oldest_retained_seq,
             resync_required,
         }
+    }
+
+    /// Whether one more connection of the subscriber opens: its owner keeps to its share, and
+    /// everyone leaves the administrator's places free.
+    fn has_place(&self, subscriber: &EventSubscriber) -> bool {
+        let Some(owner) = subscriber.owner() else {
+            return true;
+        };
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let own = guard
+            .clients
+            .values()
+            .filter(|c| c.subscriber.owner() == Some(owner))
+            .count();
+        own < WS_OWNER_CLIENTS && guard.clients.len() < WS_MAX_NETWORK_CLIENTS - WS_ROOT_PLACES
     }
 
     fn register(&self, subscriber: EventSubscriber) -> (u64, mpsc::Receiver<SequencedLiveEvent>) {
@@ -819,14 +854,17 @@ async fn handle_ws_upgrade_inner(
 ) -> Response {
     let cur_pending = state.hub.pending_upgrades.load(Ordering::Relaxed);
     let cur_clients = state.hub.active_network_clients.load(Ordering::Relaxed);
-    if cur_pending >= WS_MAX_PENDING_UPGRADES || cur_clients + cur_pending >= WS_MAX_NETWORK_CLIENTS
-    {
-        return (
+    let full = || {
+        (
             StatusCode::SERVICE_UNAVAILABLE,
             [("cache-control", "no-store")],
             "WebSocket capacity reached",
         )
-            .into_response();
+            .into_response()
+    };
+    if cur_pending >= WS_MAX_PENDING_UPGRADES || cur_clients + cur_pending >= WS_MAX_NETWORK_CLIENTS
+    {
+        return full();
     }
 
     if headers
@@ -874,6 +912,10 @@ async fn handle_ws_upgrade_inner(
                 .into_response();
         }
     };
+
+    if !state.hub.has_place(&initial_subscriber.subscriber) {
+        return full();
+    }
 
     let ep = state.entry_point();
     ws.max_message_size(WS_MAX_FRAME_BYTES)
@@ -926,7 +968,7 @@ async fn authenticate_ws_subscriber(
         if !allowed {
             return Err(xpanel_core::XpanelError::new(
                 xpanel_core::ErrorCode::ServiceUnavailable,
-                "Lifecycle maintenance requires attention before this request can run.",
+                xpanel_core::protocol::PANEL_CLOSED,
             ));
         }
     }
@@ -1308,6 +1350,27 @@ mod tests {
         assert_eq!(*watched.borrow(), 1);
         hub.unregister(first);
         assert_eq!(*watched.borrow(), 0);
+    }
+
+    #[test]
+    fn one_account_at_its_share_leaves_live_connections_to_the_others() {
+        let hub = LiveEventHub::default();
+        let root = EventSubscriber::Root {
+            id: "r".into(),
+            username: "root".into(),
+        };
+        let mut open: Vec<_> = (0..WS_OWNER_CLIENTS)
+            .map(|_| hub.register(user("a1", Some("inbox@example.test"))))
+            .collect();
+        assert!(!hub.has_place(&user("a1", None)));
+        assert!(hub.has_place(&user("a2", None)));
+        while open.len() < WS_MAX_NETWORK_CLIENTS - WS_ROOT_PLACES {
+            open.push(hub.register(user(&format!("b{}", open.len()), None)));
+        }
+        assert!(!hub.has_place(&user("a2", None)));
+        assert!(hub.has_place(&root));
+        hub.unregister(open[0].0);
+        assert!(hub.has_place(&user("a1", None)));
     }
 
     #[test]

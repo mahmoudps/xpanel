@@ -40,7 +40,7 @@ Idle cost is zero processes. An active Web Disk login costs about 2-6 MB PSS (pl
 
 ## Rejected
 
-- **Apache mod_dav under mpm-itk** (already installed, no idle cost): the Apache backend listens on loopback TCP that every tenant process can reach, so an edge-verified identity would need a per-request shared secret; Apache cannot verify the Argon2id service hashes; mod_dav's Destination check needs rewriting behind the proxy; every request forks an itk child.
+- **Apache mod_dav under mpm-itk** (already installed, no idle cost): Apache cannot verify the Argon2id service hashes; mod_dav's Destination check needs rewriting behind the proxy; every request forks an itk child.
 - **nginx dav and dav-ext** (the previous unwired `renderWebDiskConfig`): runs as the nginx user, so files would belong to nginx and every account's home would be readable by one process; dav-ext is not packaged on EL; no per-user directory or read-only right.
 - **rclone serve webdav**: Ubuntu 22.04 ships 1.53 without socket activation; a Go process of about 30 MB per login.
 - **Xandikos**: not in EPEL 9. **DAViCal**: PostgreSQL schema, Ubuntu only. **Baikal/SabreDAV**: not packaged on all profiles. **SOGo, Cyrus**: far over budget.

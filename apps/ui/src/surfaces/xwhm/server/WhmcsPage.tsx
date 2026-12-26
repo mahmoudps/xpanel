@@ -18,7 +18,6 @@ import {
   LiveFormNotice,
   LiveReadState,
   PageHeader,
-  Select,
   Skeleton,
   StatStrip,
   StatusBadge,
@@ -53,8 +52,6 @@ interface WhmcsResponse {
     readonly enabled: boolean
     readonly whmcsUrl: string
     readonly allowedAddresses: readonly string[]
-    readonly ssoTarget: 'xpanel' | 'xwhm' | 'xmail'
-    readonly autoCreate: boolean
     readonly planMap: Record<string, string>
   }
   readonly apiIdentifier: string
@@ -96,8 +93,6 @@ export default function WhmcsPage(props: WorkspacePageProps) {
             enabled: data.settings.enabled,
             whmcsUrl: data.settings.whmcsUrl,
             allowedIpsText: data.settings.allowedAddresses.join('\n'),
-            ssoTarget: data.settings.ssoTarget,
-            autoCreate: data.settings.autoCreate,
             planMapText: JSON.stringify(data.settings.planMap, null, 2),
             revision: data.revision,
           }
@@ -108,17 +103,13 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     enabled: false,
     whmcsUrl: '',
     allowedIpsText: '',
-    ssoTarget: 'xpanel' as 'xpanel' | 'xwhm' | 'xmail',
-    autoCreate: true,
     planMapText: '{}',
     revision: '',
   })
-  const { enabled, whmcsUrl, allowedIpsText, ssoTarget, autoCreate, planMapText } = settingsForm.values
+  const { enabled, whmcsUrl, allowedIpsText, planMapText } = settingsForm.values
   const setEnabled = (value: boolean) => settingsForm.set('enabled', value)
   const setWhmcsUrl = (value: string) => settingsForm.set('whmcsUrl', value)
   const setAllowedIpsText = (value: string) => settingsForm.set('allowedIpsText', value)
-  const setSsoTarget = (value: 'xpanel' | 'xwhm' | 'xmail') => settingsForm.set('ssoTarget', value)
-  const setAutoCreate = (value: boolean) => settingsForm.set('autoCreate', value)
   const setPlanMapText = (value: string) => settingsForm.set('planMapText', value)
 
   const [tab, setTab] = useState('configuration')
@@ -147,8 +138,6 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         enabled,
         whmcsUrl: whmcsUrl.trim(),
         allowedAddresses: parseCommaOrLineList(allowedIpsText),
-        ssoTarget,
-        autoCreate,
         planMap: parsedPlanMap,
         expectedRevision: settingsForm.values.revision,
       })
@@ -330,12 +319,6 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           label={translate(locale, 'xwhmServer.whmcs.enableWhmcsProvisioningApi')}
                         />
 
-                        <Switch
-                          checked={autoCreate}
-                          onCheckedChange={setAutoCreate}
-                          label={translate(locale, 'xwhmServer.whmcs.createMissingHostingPackagesAutomatically')}
-                        />
-
                         <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPortalUrl')}>
                           {({ id }) => (
                             <Input
@@ -349,26 +332,15 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
 
-                        <Field label={translate(locale, 'xwhmServer.whmcs.singleSignonLandingSurface')}>
-                          {({ id }) => (
-                            <Select
-                              id={id}
-                              value={ssoTarget}
-                              onValueChange={(v) => setSsoTarget(v as 'xpanel' | 'xwhm' | 'xmail')}
-                              options={[
-                                { value: 'xpanel', label: translate(locale, 'xwhmServer.whmcs.xpanelUserPanel') },
-                                { value: 'xwhm', label: translate(locale, 'xwhmServer.whmcs.xwhmResellerAdmin') },
-                                { value: 'xmail', label: translate(locale, 'xwhmServer.whmcs.xmailWebmail') },
-                              ]}
-                            />
-                          )}
-                        </Field>
-
-                        <Field label={translate(locale, 'xwhmServer.whmcs.allowedBillingServerIpCidr')}>
-                          {({ id }) => (
+                        <Field
+                          label={translate(locale, 'xwhmServer.whmcs.allowedBillingServerIpCidr')}
+                          hint={translate(locale, 'xwhmServer.whmcs.allowedAddressesHint')}
+                        >
+                          {({ id, describedBy }) => (
                             <textarea
                               id={id}
-                              rows={5}
+                              aria-describedby={describedBy}
+                              rows={6}
                               dir="ltr"
                               value={allowedIpsText}
                               onChange={(e) => setAllowedIpsText(e.target.value)}
@@ -377,11 +349,15 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
 
-                        <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPackageXpanelPlanMapping')}>
-                          {({ id }) => (
+                        <Field
+                          label={translate(locale, 'xwhmServer.whmcs.whmcsPackageXpanelPlanMapping')}
+                          hint={translate(locale, 'xwhmServer.whmcs.planMapHint')}
+                        >
+                          {({ id, describedBy }) => (
                             <textarea
                               id={id}
-                              rows={5}
+                              aria-describedby={describedBy}
+                              rows={6}
                               dir="ltr"
                               value={planMapText}
                               onChange={(e) => setPlanMapText(e.target.value)}
@@ -403,7 +379,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                     </Card>
 
                     <Card>
-                      <CardHeader title={translate(locale, 'xwhmServer.whmcs.credentialsModulePackage')} />
+                      <CardHeader title={translate(locale, 'xwhmServer.whmcs.credentials')} />
                       <CardBody className="space-y-4 text-[14px]">
                         <div className="grid min-w-0 gap-2 wrap-anywhere">
                           <span className="text-text-2">{translate(locale, 'xwhmServer.whmcs.apiIdentifier')}</span>
@@ -428,11 +404,11 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         </Button>
                         <a
                           href="/api/server/panel/whmcs/module"
-                          download="xpanel_whmcs_module.zip"
+                          download="xpanel-whmcs-calls.json"
                           className="ds-btn ds-btn--ghost"
                         >
                           <Download className="size-4" />
-                          {translate(locale, 'xwhmServer.whmcs.downloadPhpModule')}
+                          {translate(locale, 'xwhmServer.whmcs.downloadCallDescription')}
                         </a>
                       </CardFooter>
                     </Card>
@@ -450,7 +426,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                     getRowLabel={(r) => `${r.action} ${r.username}`}
                     searchable
                     emptyTitle={translate(locale, 'xwhmServer.whmcs.noWhmcsProvisioningCallsLogged')}
-                    emptyDescription={translate(locale, 'xwhmServer.whmcs.accountCreateSuspendTerminateSso')}
+                    emptyDescription={translate(locale, 'xwhmServer.whmcs.callsAppearHere')}
                   />
                 ),
               },

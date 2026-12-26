@@ -176,6 +176,21 @@ impl Tracker {
         self.touch(now);
     }
 
+    /// Ends the running step, for a job that goes on when a step failed: its last progress would
+    /// put the failure on the step that ran last.
+    pub fn end_step(&mut self, failed: bool, now: OffsetDateTime) {
+        for step in &mut self.progress.steps {
+            if step.state == StepState::Running {
+                step.state = if failed {
+                    StepState::Failed
+                } else {
+                    StepState::Done
+                };
+            }
+        }
+        self.touch(now);
+    }
+
     pub fn item(&mut self, item: Option<&str>, now: OffsetDateTime) {
         let item = item.map(|s| {
             let long = s.chars().count();
@@ -359,6 +374,19 @@ mod tests {
         c.phase("a", at(1));
         c.finish(Outcome::Cancelled, at(2));
         assert_eq!(states(&c), [Skipped, Skipped]);
+    }
+
+    #[test]
+    fn a_step_that_failed_stays_so_while_the_job_goes_on() {
+        let mut t = Tracker::new(&["accounts", "control", "retention"], at(0));
+        t.phase("accounts", at(1));
+        t.end_step(true, at(2));
+        t.phase("control", at(3));
+        use StepState::*;
+        assert_eq!(states(&t), [Failed, Running, Pending]);
+        t.end_step(false, at(4));
+        t.finish(Outcome::Failed, at(5));
+        assert_eq!(states(&t), [Failed, Done, Skipped]);
     }
 
     #[test]

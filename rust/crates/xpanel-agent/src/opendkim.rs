@@ -455,7 +455,7 @@ mod tests {
     #[tokio::test]
     async fn generated_keys_are_rsa_2048_and_their_public_half_is_published() {
         if !Path::new(OPENSSL).exists() {
-            return;
+            return xpanel_core::testing::skip("openssl is not installed");
         }
         let executor = LinuxHostExecutor::default();
         let private = generate_key(&executor).await.unwrap();

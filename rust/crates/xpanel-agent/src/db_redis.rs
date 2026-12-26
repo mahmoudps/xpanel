@@ -221,6 +221,22 @@ pub async fn pong(target: &Target, password: Option<&str>) -> bool {
     }
 }
 
+/// Where the running server-wide daemon answers every account of the server: it takes a command
+/// without a password on its port, or on a socket every user may open.
+pub(crate) async fn open_to_accounts(state: &AgentAppState) -> Option<String> {
+    let (_, text) = config(state).await.ok()?;
+    let target = target(&text);
+    let address = match &target {
+        Target::Tcp(port) => format!("127.0.0.1:{port}"),
+        Target::Socket(path) => {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path).ok()?.permissions().mode();
+            (mode & 0o002 != 0).then(|| path.clone())?
+        }
+    };
+    pong(&target, None).await.then_some(address)
+}
+
 /// Retries `PING` while a restarted daemon comes up.
 pub async fn answers(state: &AgentAppState, target: &Target, password: Option<&str>) -> bool {
     for _ in 0..20 {
@@ -840,7 +856,8 @@ pub async fn restore(state: &AgentAppState, body: &Value) -> Result<Value> {
         "redis"
     };
     let service = |verb: &str| systemctl(verb, &unit);
-    if !state.executor.run_command(&service("stop")).await?.ok {
+    let patient = state.executor.for_unit_job();
+    if !patient.run_command(&service("stop")).await?.ok {
         return Err(precondition(
             "the service manager refused to stop Redis; nothing was restored",
             "database_service_control_failed",
@@ -856,8 +873,7 @@ pub async fn restore(state: &AgentAppState, body: &Value) -> Result<Value> {
         ))
         .await
         .is_ok_and(|o| o.ok);
-    let started = state
-        .executor
+    let started = patient
         .run_command(&service("start"))
         .await
         .is_ok_and(|o| o.ok);

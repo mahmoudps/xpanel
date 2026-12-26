@@ -275,10 +275,13 @@ impl AgentClient {
         shutdown: watch::Receiver<bool>,
     ) {
         let (agent, events, stop) = (self.clone(), hub.clone(), shutdown.clone());
-        tokio::spawn(async move { agent.follow("/internal/events", &events, stop).await });
+        tokio::spawn(async move {
+            let link = Some(AgentLink::default());
+            agent.follow("/internal/events", &events, stop, link).await
+        });
         let mut stop = shutdown.clone();
         tokio::spawn(async move {
-            let follow = || self.follow("/internal/host-changes", &hub, shutdown.clone());
+            let follow = || self.follow("/internal/host-changes", &hub, shutdown.clone(), None);
             tokio::select! {
                 () = while_watched(hub.watch_clients(), follow) => {}
                 _ = stop.wait_for(|stopping| *stopping) => {}
@@ -293,11 +296,12 @@ impl AgentClient {
         path: &str,
         hub: &crate::ws::LiveEventHub,
         mut shutdown: watch::Receiver<bool>,
+        mut link: Option<AgentLink>,
     ) {
         let mut retry_ms = 1_000u64;
         while !*shutdown.borrow() {
             let connected = self
-                .pump_event_stream(path, hub, &mut retry_ms, &mut shutdown)
+                .pump_event_stream(path, hub, &mut retry_ms, &mut shutdown, &mut link)
                 .await;
             if *shutdown.borrow() {
                 return;
@@ -319,6 +323,7 @@ impl AgentClient {
         hub: &crate::ws::LiveEventHub,
         retry_ms: &mut u64,
         shutdown: &mut watch::Receiver<bool>,
+        link: &mut Option<AgentLink>,
     ) -> bool {
         let resp = match self
             .open_stream(
@@ -332,7 +337,12 @@ impl AgentClient {
             .await
         {
             Ok(r) => r,
-            Err(_) => return false,
+            Err(_) => {
+                if let Some(link) = link {
+                    link.away(hub);
+                }
+                return false;
+            }
         };
 
         if resp.status() != StatusCode::OK {
@@ -352,6 +362,9 @@ impl AgentClient {
         }
 
         *retry_ms = 1_000;
+        if let Some(link) = link {
+            link.answers(hub);
+        }
         let mut body_stream = axum::body::Body::new(resp.into_body()).into_data_stream();
         let mut pending = String::new();
 
@@ -409,6 +422,39 @@ impl AgentClient {
     }
 }
 
+/// What the open pages were told about the agent. A change it announced while the stream was cut is
+/// lost, so they read again when it answers, and once when it does not.
+#[derive(Default)]
+struct AgentLink {
+    seen: bool,
+    told_away: bool,
+}
+
+impl AgentLink {
+    fn away(&mut self, hub: &crate::ws::LiveEventHub) {
+        if !std::mem::replace(&mut self.told_away, true) {
+            announce_agent(hub);
+        }
+    }
+
+    fn answers(&mut self, hub: &crate::ws::LiveEventHub) {
+        let told_away = std::mem::take(&mut self.told_away);
+        if std::mem::replace(&mut self.seen, true) || told_away {
+            announce_agent(hub);
+        }
+    }
+}
+
+fn announce_agent(hub: &crate::ws::LiveEventHub) {
+    hub.broadcast(crate::ws::LiveEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        at: crate::session::now_iso_utc(),
+        kind: crate::ws::AGENT_CHANGED.to_owned(),
+        scope: crate::ws::LiveEventScope::default(),
+        data: serde_json::json!({}),
+    });
+}
+
 /// Runs `work` while at least one client is connected and drops it when the last one leaves.
 /// Returns when `work` itself ends.
 async fn while_watched<F: Future<Output = ()>>(
@@ -426,7 +472,7 @@ async fn while_watched<F: Future<Output = ()>>(
 fn unavailable() -> XpanelError {
     XpanelError::new(
         ErrorCode::ServiceUnavailable,
-        "privileged host agent is unavailable",
+        "The server part of the panel is not answering. The administrator checks it with this command: systemctl status xpanel-agent.service",
     )
 }
 
@@ -475,13 +521,24 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/host/services/pear")
         // A software-center preview resolves the package manager's plan before any change.
         || clean.starts_with("/host/software-center/")
+        // A change of an account's applications, caches or containers applies its configuration,
+        // and so does a repair that renders the accounts anew.
+        || (clean.starts_with("/accounts/") && clean.ends_with("/runtime"))
+        || clean == "/host/application-projects"
+        // A saved database service setting restarts the service, which ends its open work first.
+        || clean.starts_with("/host/databases/")
+        || clean == "/host/accounts/repair/run"
+        // The messages of a deleted mailbox are removed one by one.
+        || clean == "/mail/op/mailbox.forget"
         // A cleanup dry run checks every path the cleanup would remove.
         || clean.starts_with("/host/inplace/")
         // An alert evaluation or a channel test waits for each provider's answer.
         || clean == "/host/alerting/evaluate"
         || (clean.starts_with("/host/alerting/channels/") && clean.ends_with("/test"))
     {
-        return Some(Duration::from_secs(180));
+        return Some(Duration::from_secs(
+            xpanel_core::protocol::API_APPLY_WAIT_SECS,
+        ));
     }
     // A DNS cluster pass calls each member in turn; a member's commit reconciles over there.
     if clean == "/host/dns-cluster/sync" {
@@ -491,7 +548,7 @@ fn route_timeout(path: &str) -> Option<Duration> {
         return Some(Duration::from_secs(180));
     }
     // A live transfer step on a linked node suspends or releases an account and applies it
-    // there (the agent allows 280 s); the drain waits up to 30 s for queued mail.
+    // there (the agent allows 280 s); the drain waits up to 30 s for running deliveries.
     if clean == "/host/nodes/call" {
         return Some(Duration::from_secs(300));
     }
@@ -507,10 +564,10 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean.starts_with("/accounts/") && clean.ends_with("/git") {
         return Some(Duration::from_secs(300));
     }
-    // Database copies, imports and repairs, and announcement mail, may run up to the agent's
+    // Database renames, imports and repairs, and announcement mail, may run up to the agent's
     // 280-290 s budgets.
     if clean == "/host/announcements/email"
-        || clean.ends_with("/databases/copy")
+        || clean.ends_with("/databases/rename")
         || clean.ends_with("/databases/import")
         || clean.ends_with("/databases/maintenance")
     {
@@ -577,6 +634,29 @@ fn map_agent_problem(status: StatusCode, body: &[u8]) -> XpanelError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn open_pages_hear_once_that_the_agent_is_away_and_that_it_answers_again() {
+        let hub = crate::ws::LiveEventHub::default();
+        let user = crate::ws::EventSubscriber::User {
+            id: "u".into(),
+            username: "alice".into(),
+            account_id: "a".into(),
+            mailbox_login: None,
+        };
+        let told = || hub.resync_for(&user, &Default::default()).cursor;
+        let mut link = super::AgentLink::default();
+        link.answers(&hub);
+        assert_eq!(told(), 0);
+        link.away(&hub);
+        link.away(&hub);
+        assert_eq!(told(), 1);
+        link.answers(&hub);
+        assert_eq!(told(), 2);
+        // The stream was cut for a moment: what the agent said meanwhile is lost.
+        link.answers(&hub);
+        assert_eq!(told(), 3);
+    }
+
     #[tokio::test]
     async fn host_changes_are_followed_only_while_a_client_is_connected() {
         let (count, clients) = watch::channel(0usize);
@@ -620,14 +700,28 @@ mod tests {
     }
 
     #[test]
+    fn every_caller_of_an_apply_waits_longer_than_the_one_it_asks() {
+        use xpanel_core::protocol::{APPLY_WAIT_SECS, PROXY_APPLY_WAIT_SECS};
+        let api = route_timeout("/state/apply").unwrap();
+        let cli = crate::cli_socket::CLI_RESPONSE_TIMEOUT;
+        assert!(api > Duration::from_secs(APPLY_WAIT_SECS) && cli > api);
+        assert!(Duration::from_secs(PROXY_APPLY_WAIT_SECS) > cli);
+    }
+
+    #[test]
     fn host_software_changes_wait_as_long_as_the_reconcile_they_run() {
         for path in [
             "/host/software/containers/op",
             "/host/software/containers/policy",
             "/host/software-center/preview",
             "/host/security-tools/dns-cluster/apply",
+            "/accounts/alice/runtime",
+            "/host/application-projects",
+            "/host/databases/quota",
+            "/host/databases/tuning/apply",
+            "/host/accounts/repair/run",
         ] {
-            assert_eq!(route_timeout(path), route_timeout("/reconcile"));
+            assert_eq!(route_timeout(path), route_timeout("/reconcile"), "{path}");
         }
         assert_eq!(
             route_timeout("/host/software/containers/scope?account=a"),

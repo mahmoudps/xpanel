@@ -158,7 +158,6 @@
     "selfsubscription": "Self-subscription",
     "closedAdminManaged": "Closed (admin managed)",
     "openMembersSubscribe": "Open (members can subscribe)",
-    "archiveListMessages": "Archive list messages",
     "initialSubscribers": "Initial subscribers",
     "oneEmailAddressPerLine": "One email address per line.",
     "noSubscribersList": "No subscribers in this list.",
@@ -256,7 +255,7 @@
     "emptySpamFolder": "Empty Spam folder",
     "runCleanup": "Run cleanup",
     "deleteEmailAccount": "Delete email account",
-    "mailboxAllMessagesServerDeleted": "The mailbox and all its messages on this server are deleted, and its owner can no longer sign in.",
+    "mailboxAllMessagesServerDeleted": "The mailbox is deleted with all its messages, contacts and calendars on this server, and its owner can no longer sign in.",
     "mailboxDeleted": "Mailbox deleted"
   },
   "emailArchive": {

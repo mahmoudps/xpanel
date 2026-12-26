@@ -27,7 +27,7 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
-import { formatBytes } from '../../../lib/formatters.ts'
+import { formatBytes, isolate } from '../../../lib/formatters.ts'
 import {
   extractErrorInfo,
   formatCount,
@@ -35,6 +35,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
+import { reasonLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 interface AccountRef {
@@ -51,6 +52,8 @@ interface ArchiveRef {
   readonly file: string
   readonly bytes: number
   readonly integrity: string
+  /** The full archive a rejected differential was made against. */
+  readonly base?: string | null
 }
 
 interface ArchiveEntry {
@@ -134,7 +137,8 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
         { file: selectedArchive }, { signal },
       )
       if (!inspected(res.archive, selectedArchive) || res.archive.integrity !== 'verified' || !Array.isArray(res.entries)) {
-        throw new Error(translate(locale, 'xwhmServer.restoreFiles.archiveCouldNotVerified'))
+        const why = reasonLabel(locale, res.archive?.reason) ?? translate(locale, 'xwhmServer.restoreFiles.archiveCouldNotVerified')
+        throw new Error(res.archive?.base ? `${why} (${isolate(res.archive.base, locale)})` : why)
       }
       return res
     }, err => {

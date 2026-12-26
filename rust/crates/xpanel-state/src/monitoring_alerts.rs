@@ -147,7 +147,7 @@ pub const HEALTH_RULE_IDS: [&str; 10] = [
     "bandwidth",
 ];
 
-pub const RULES: [RuleSpec; 24] = [
+pub const RULES: [RuleSpec; 25] = [
     rule(
         "load",
         Monitoring,
@@ -296,6 +296,15 @@ pub const RULES: [RuleSpec; 24] = [
         Some(Warning),
         None,
         60,
+        false,
+    ),
+    rule(
+        "mail-queue",
+        Monitoring,
+        Condition,
+        Some(Warning),
+        Some(bound("count", true, 10.0, 100_000.0, 200.0)),
+        0,
         false,
     ),
     rule(
@@ -513,8 +522,15 @@ pub fn read_saved_rules(raw: &Value) -> Option<RuleSettings> {
     let obj = raw
         .as_object()
         .filter(|o| keys_within(o, &["rules", "updatedAt", "updatedBy"], &[]))?;
+    // A rule the file was saved without runs as it comes.
+    let mut rules = obj["rules"].as_array()?.clone();
+    for (i, rule) in default_rules().into_iter().enumerate() {
+        if i <= rules.len() && !rules.iter().any(|r| r["id"] == rule.id) {
+            rules.insert(i, serde_json::to_value(rule).ok()?);
+        }
+    }
     Some(RuleSettings {
-        rules: parse_rules(&obj["rules"]).ok()?,
+        rules: parse_rules(&Value::Array(rules)).ok()?,
         updated_at: obj["updatedAt"].as_str()?.to_owned(),
         updated_by: obj["updatedBy"]
             .as_str()
@@ -1164,6 +1180,19 @@ pub fn is_webhook_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_saved_before_a_rule_existed_still_load() {
+        let mut rules = default_rules();
+        rules[0].enabled = false;
+        rules.retain(|r| r.id != "mail-queue");
+        let file =
+            json!({ "rules": rules, "updatedAt": "2026-12-01T00:00:00.000Z", "updatedBy": "root" });
+        let read = read_saved_rules(&file).expect("the saved rules").rules;
+        assert_eq!(read.len(), default_rules().len());
+        assert!(!read[0].enabled);
+        assert!(read.iter().any(|r| r.id == "mail-queue" && r.enabled));
+    }
 
     #[test]
     fn rules_parse_only_every_saved_rule_in_order_inside_bounds() {

@@ -19,6 +19,7 @@
 //! to the host by the compiler and reconciler, which roll back a configuration that fails its test.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use axum::http::Method;
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
 use xpanel_state::paths::AccountSetting;
-use xpanel_state::{DnsRecord, DnsRecordType, DnsZoneState, MutationOptions, StateStore};
+use xpanel_state::{DnsRecord, DnsZoneState, MutationOptions, StateStore};
 
 use crate::AppState;
 use crate::routes::{ApiError, CallerContext};
@@ -122,32 +123,62 @@ fn write_moved(store: &StateStore, aid: &str, ipv4: Option<&str>, hostname: &str
     )
 }
 
-/// Unsuspending an account ends its proxying: the mark is honoured only while it is suspended.
-pub(crate) fn clear_moved(store: &StateStore, aid: &str) -> Result<()> {
+fn clear_moved(store: &StateStore, aid: &str) -> Result<()> {
     match moved_rel(store, aid)? {
         Some(rel) => store.remove_setting(&rel),
         None => Ok(()),
     }
 }
 
+/// Keeps the copy a live transfer makes closed (`AccountSetting::EdgeArriving`) to visitors, mail
+/// and sign-ins: the last sync undoes what they write here before the switch.
+pub(crate) fn hold_copy(store: &StateStore, aid: &str) -> Result<()> {
+    match store.account_setting_path(aid, AccountSetting::EdgeArriving)? {
+        Some(rel) => store.write_setting_json(&rel, &json!({ "version": 1 }), 0o640),
+        None => Err(refuse(ErrorCode::NotFound, "account not found", None)),
+    }
+}
+
+/// Opens the copy: its last sync is in.
+pub(crate) fn open_copy(store: &StateStore, aid: &str) -> Result<()> {
+    match store.account_setting_path(aid, AccountSetting::EdgeArriving)? {
+        Some(rel) => store.remove_setting(&rel),
+        None => Ok(()),
+    }
+}
+
+/// An account unsuspended by hand serves here again: its proxying ends, and with it the hold of a
+/// move that never switched. The zones of one that did stay in its record for the return.
+pub(crate) fn unsuspended(store: &StateStore, aid: &str) -> Result<()> {
+    clear_moved(store, aid)?;
+    open_copy(store, aid)?;
+    match read_record(store, aid)? {
+        Some(record) if record.stage == "frozen" => {
+            store.server_settings().remove(&record_rel(aid)?)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A removed account takes its live transfer state with it.
 pub(crate) fn forget(store: &StateStore, aid: &str) -> Result<()> {
     clear_moved(store, aid)?;
+    open_copy(store, aid)?;
     store.server_settings().remove(&record_rel(aid)?)
 }
 
-/// A records at the source address move to the destination; everything else, MX targets
-/// included, follows those names.
+/// A records at the source address move to the destination, and the sender policy names it;
+/// everything else, MX targets included, follows those names.
 pub(crate) fn moved_zone_records(records: &[DnsRecord], from: &str, to: &str) -> Vec<DnsRecord> {
     records
         .iter()
-        .map(|r| match r.r#type {
-            DnsRecordType::A if r.content == from => DnsRecord {
-                content: to.to_owned(),
-                ttl: CUTOVER_TTL,
-                ..r.clone()
-            },
-            _ => r.clone(),
+        .map(|r| {
+            let here = |ip: &str| if ip == from { to } else { ip }.to_owned();
+            let moved = xpanel_state::account_moves::record_moved(r, here);
+            DnsRecord {
+                ttl: if moved == *r { r.ttl } else { CUTOVER_TTL },
+                ..moved
+            }
         })
         .collect()
 }
@@ -339,6 +370,49 @@ fn is_uuid(v: &str) -> bool {
     uuid::Uuid::parse_str(v).is_ok_and(|u| u.hyphenated().to_string() == v)
 }
 
+/// When each scheduled task of an account last ran on this server, by its id.
+async fn task_times(state: &AppState, caller: &CallerContext, username: &str) -> Api<Value> {
+    let path = format!("/host/accounts/{username}/task-times");
+    state
+        .forward_agent_json(Some(caller), Method::GET, &path, None)
+        .await
+}
+
+/// Saves the times of the last runs for tasks that are off here, before they are switched on.
+pub(crate) async fn save_task_times(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    times: Value,
+) -> Api<Value> {
+    let path = format!("/host/accounts/{username}/task-times");
+    state
+        .forward_agent_json(Some(caller), Method::POST, &path, Some(times))
+        .await
+}
+
+/// `times` under the ids the other server knows the tasks by; `tasks` pairs the two ids.
+pub(crate) fn times_there<'a>(
+    times: &Value,
+    tasks: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Value {
+    let there = |(here, there): (&str, &str)| Some((there.to_owned(), times.get(here)?.clone()));
+    Value::Object(tasks.filter_map(there).collect())
+}
+
+/// Ends what still runs as an account that was suspended: its services are stopped, and its tasks,
+/// shells and open mail connections are not services.
+pub(crate) async fn end_account_processes(state: &AppState, username: &str) -> Api<Value> {
+    state
+        .forward_agent_json(
+            None,
+            Method::POST,
+            "/host/monitoring/processes/kill-user",
+            Some(json!({ "username": username, "killConfirmed": true })),
+        )
+        .await
+}
+
 /// `POST /api/server/nodes/peer/live/<user>/<freeze|cutover|revert>` from linked node `from`.
 pub(crate) async fn peer(
     state: &AppState,
@@ -371,12 +445,12 @@ pub(crate) async fn peer(
             "unknown node peer route",
         ));
     }
-    let keys: &[&str] = if step == "cutover" {
-        &["session", "ipv4"]
-    } else {
-        &["session"]
+    let (keys, optional): (&[&str], &[&str]) = match step {
+        "cutover" => (&["session", "ipv4"], &[]),
+        "revert" => (&["session"], &["tasksRan"]),
+        _ => (&["session"], &[]),
     };
-    crate::server_nodes::exact(body, keys, &[]).map_err(api)?;
+    crate::server_nodes::exact(body, keys, optional).map_err(api)?;
     let session = body["session"]
         .as_str()
         .filter(|s| is_uuid(s))
@@ -414,6 +488,11 @@ pub(crate) async fn peer(
     let params = json!({
         "accountId": acc.id, "session": session, "node": from["id"], "hostname": hostname, "ipv4": ipv4,
     });
+    if acc.status == AccountStatus::Suspended && body["tasksRan"].is_object() {
+        // The other server ran the tasks since: each goes on from its last run there.
+        let ran = body["tasksRan"].clone();
+        save_task_times(state, caller, &acc.username, ran).await?;
+    }
     let mut out = state
         .store_mutate(caller, &format!("transfers.live.{step}"), params)
         .await?;
@@ -421,8 +500,22 @@ pub(crate) async fn peer(
         o.remove("_accountId");
     }
     if step == "freeze" {
-        // Mail Postfix accepted before the freeze would land after the final sync read the
-        // mailboxes, and be lost.
+        // What a task, a shell or an open mail connection of the account still writes after the
+        // final sync read the home would be lost, and so would the message a delivery still writes.
+        let ended = end_account_processes(state, &acc.username).await?;
+        if ended["remaining"] != json!(0) {
+            return Err(api(XpanelError::with_detail(
+                ErrorCode::PreconditionFailed,
+                "processes of this account still run here",
+                BTreeMap::from([
+                    ("stateChanged".to_owned(), json!(true)),
+                    ("reason".to_owned(), json!("live_processes_running")),
+                    ("remaining".to_owned(), ended["remaining"].clone()),
+                ]),
+            )));
+        }
+        // The new server's tasks go on from here: one that is due during the switch runs there.
+        out["tasksRan"] = task_times(state, caller, &acc.username).await?;
         let domains: Vec<String> = state
             .store
             .list_domains(Some(&acc.id))
@@ -441,7 +534,7 @@ pub(crate) async fn peer(
         if queue["drained"] != json!(true) {
             return Err(api(XpanelError::with_detail(
                 ErrorCode::PreconditionFailed,
-                "mail for this account is still queued here",
+                "mail for this account is still being delivered here",
                 BTreeMap::from([
                     ("stateChanged".to_owned(), json!(true)),
                     ("reason".to_owned(), json!("live_mail_queued")),
@@ -515,6 +608,49 @@ pub(crate) async fn step(
     Ok(reply)
 }
 
+/// How long a failed move goes on asking a source it cannot reach to open the account again.
+const TAKE_BACK_FOR: Duration = Duration::from_secs(300);
+
+/// Asks the source to take the account back after a failed step. The request may not get out at
+/// first, as when this server's agent is restarting, and the site is closed there until it does.
+pub(crate) async fn take_back(
+    state: &AppState,
+    node: &Value,
+    username: &str,
+    session: &str,
+) -> Option<Value> {
+    let asked = Instant::now();
+    loop {
+        let body = json!({ "session": session });
+        match step(state, node, username, "revert", body).await {
+            Ok(reply) => return Some(reply),
+            Err(e) => {
+                let again = may_pass(&e) && asked.elapsed() < TAKE_BACK_FOR;
+                tracing::warn!(
+                    session,
+                    username,
+                    again,
+                    waited = asked.elapsed().as_secs(),
+                    "the source did not open the account again: {}",
+                    e.message
+                );
+                if !again {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        }
+    }
+}
+
+/// The source was not reached, or could not do it now; its other refusals are final.
+fn may_pass(error: &ApiError) -> bool {
+    matches!(
+        error.detail.get("reason").and_then(Value::as_str),
+        Some("node_unreachable" | "peer_refused")
+    )
+}
+
 fn unconfirmed_step() -> ApiError {
     ApiError::with_detail(
         ErrorCode::PreconditionFailed,
@@ -570,7 +706,8 @@ fn edge_after(store: &StateStore, aid: &str, cutover_at: &str) -> Option<Vec<&'s
 /// What reverting the cutover of `account` would drop here, observed now: the mail and files the
 /// copy's home gained, its databases (their changes cannot be measured cheaply), the zones whose
 /// serial moved and the edge settings saved since. A category this server cannot read is
-/// `unknown`, never zero. `digest` binds a confirmation to exactly this observation.
+/// `unknown`, never zero. `digest` binds a confirmation to this observation; how many messages and
+/// files there are is left out of it, as they go on arriving on an account in use.
 async fn observe_impact(
     state: &AppState,
     caller: &CallerContext,
@@ -652,11 +789,19 @@ async fn observe_impact(
         "edgeNotCarriedBack": edge_after(&state.store, &target.id, cutover_at).map_or(json!("unknown"), |e| json!(e)),
     });
     let mut impact = observed.clone();
-    impact["digest"] = json!(hex::encode(Sha256::digest(observed.to_string().as_bytes())));
+    impact["digest"] = json!(impact_digest(observed));
     Ok((impact, target))
 }
 
-/// Confirm the impact, release the source, then retain the destination in account trash.
+fn impact_digest(mut observed: Value) -> String {
+    for counted in ["mail", "files"] {
+        observed[counted] = json!(observed[counted] != "unknown");
+    }
+    hex::encode(Sha256::digest(observed.to_string().as_bytes()))
+}
+
+/// Confirm the impact, stop the copy's scheduled tasks, release the source (its own tasks run from
+/// then on), then retain the destination in account trash.
 /// Any ambiguous step leaves the persistent recovery guard in place.
 pub(crate) async fn revert_cutover(
     state: &AppState,
@@ -721,12 +866,46 @@ pub(crate) async fn revert_cutover(
         return Err(api(e));
     }
     let node = source_node(&state.store, &session.auth.url).map_err(api)?;
+    let mut jobs = state.store.list_cron_jobs(Some(&target.id)).map_err(api)?;
+    jobs.retain(|job| job.enabled);
+    let jobs: Vec<String> = jobs.into_iter().map(|job| job.id).collect();
+    // Named when the source gave the times of its last runs; it takes the ones from here back.
+    let tasks = result["live"]["tasks"].as_object();
+    let switch_tasks = async |enabled: bool| -> Api<()> {
+        if !jobs.is_empty() {
+            let named = json!({ "accountId": target.id, "jobs": jobs, "enabled": enabled });
+            state
+                .store_mutate(caller, "transfers.accounts.tasks", named)
+                .await?;
+        }
+        Ok(())
+    };
+    switch_tasks(false).await?;
+    let mut release = json!({ "session": id });
+    if let Some(tasks) = tasks {
+        match task_times(state, caller, &target.username).await {
+            Ok(times) => {
+                let pairs = tasks
+                    .iter()
+                    .filter_map(|(here, at)| Some((here.as_str(), at.as_str()?)));
+                release["tasksRan"] = times_there(&times, pairs);
+            }
+            Err(e) => {
+                switch_tasks(true).await?;
+                return Err(e);
+            }
+        }
+    }
     let mut pending = result.clone();
     pending["recoveryRequired"] = json!(true);
     crate::transfer_runs::save_result(&state.store, id, account, &result, pending.clone())
         .map_err(api)?;
-    let reply = step(state, &node, account, "revert", json!({ "session": id })).await;
+    let reply = step(state, &node, account, "revert", release).await;
     if !reply.is_ok_and(|r| r["stage"] == "cutover") {
+        // The copy stays the account in use, and its tasks with it.
+        if let Err(e) = switch_tasks(true).await {
+            tracing::warn!(error = %e.message, "the copy's scheduled tasks were not switched on again");
+        }
         return Err(unconfirmed_step());
     }
     let revision = state.store.authority().map_err(api)?.revision;
@@ -744,6 +923,7 @@ pub(crate) async fn revert_cutover(
     let mut live = result["live"].clone();
     if let Some(o) = live.as_object_mut() {
         o.remove("zoneSerials");
+        o.remove("tasks");
         o.insert("revertedAt".to_owned(), json!(reverted_at));
         o.insert("retained".to_owned(), impact.clone());
     }
@@ -764,6 +944,7 @@ pub(crate) async fn revert_cutover(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xpanel_state::DnsRecordType;
 
     #[test]
     fn live_transfer_steps_require_positive_evidence_before_advancing_or_removing_a_copy() {
@@ -791,6 +972,32 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_source_out_of_reach_is_asked_again_and_a_final_answer_is_not() {
+        let refusal = |reply: Value| crate::server_nodes::read_outcome(&reply).unwrap_err();
+        let answered = |status: u16, reason: &str| json!({ "outcome": "answered", "status": status, "body": { "details": { "reason": reason } } });
+        assert!(may_pass(&refusal(json!({ "outcome": "node_unreachable" }))));
+        assert!(may_pass(&refusal(
+            json!({ "outcome": "answered", "status": 503, "body": {} })
+        )));
+        assert!(!may_pass(&refusal(answered(409, "live_transfer_running"))));
+        assert!(!may_pass(&refusal(
+            json!({ "outcome": "answered", "status": 401, "body": {} })
+        )));
+        assert!(!may_pass(&unconfirmed_step()));
+    }
+
+    #[test]
+    fn a_confirmed_return_holds_while_mail_and_files_go_on_arriving() {
+        let seen = |mail: Value, files: Value, zones: i64| {
+            impact_digest(json!({ "mail": mail, "files": files, "zones": { "changed": zones } }))
+        };
+        let confirmed = seen(json!(3), json!({ "count": 9 }), 0);
+        assert_eq!(confirmed, seen(json!(4), json!({ "count": 12 }), 0));
+        assert_ne!(confirmed, seen(json!("unknown"), json!({ "count": 9 }), 0));
+        assert_ne!(confirmed, seen(json!(3), json!({ "count": 9 }), 1));
+    }
+
     fn record(name: &str, kind: DnsRecordType, content: &str) -> DnsRecord {
         DnsRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -804,11 +1011,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_records_at_the_source_address_move_with_a_short_ttl() {
+    fn only_records_at_the_source_address_move_with_a_short_ttl() {
         let records = [
             record("@", DnsRecordType::A, "203.0.113.5"),
             record("@", DnsRecordType::Txt, "203.0.113.5"),
             record("elsewhere", DnsRecordType::A, "198.51.100.9"),
+            record("@", DnsRecordType::Txt, "v=spf1 mx ip4:203.0.113.5 ~all"),
         ];
         let moved = moved_zone_records(&records, "203.0.113.5", "192.0.2.10");
         let seen: Vec<(&str, u32)> = moved.iter().map(|r| (r.content.as_str(), r.ttl)).collect();
@@ -817,7 +1025,8 @@ mod tests {
             [
                 ("192.0.2.10", CUTOVER_TTL),
                 ("203.0.113.5", 14400),
-                ("198.51.100.9", 14400)
+                ("198.51.100.9", 14400),
+                ("v=spf1 mx ip4:192.0.2.10 ~all", CUTOVER_TTL)
             ]
         );
     }

@@ -10,11 +10,12 @@ use xpanel_core::{
 use xpanel_state::paths::{self, AccountSetting, Preference, Scope, ServerRecord};
 use xpanel_state::{
     AcmeChallenge, ApacheWorkers, CertificateSource, DnsRecord, DnsRecordType, DnsZoneState,
-    FpmSettings, GenerationStatus, IpOwnerKind, IpRole, Ipv6Range, MailIpConfig, MailOutboundMode,
-    MailRoutingState, MutationOptions, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
-    NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser, NginxWorkers,
-    PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry, ServerSettings,
-    ServerWebSettings, ServiceUserServices, StateStore, StoredFirewallState, TeamFile,
+    DomainPatch, FpmSettings, GenerationStatus, IpOwnerKind, IpRole, Ipv6Range, MailIpConfig,
+    MailOutboundMode, MailRoutingState, MutationOptions, NewAccount, NewCertificate,
+    NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller,
+    NewServiceUser, NginxWorkers, PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry,
+    ServerSettings, ServerWebSettings, ServiceUserServices, StateStore, StoredFirewallState,
+    TeamFile,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -392,6 +393,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
                 redirect: None,
                 php: default_php(),
                 wildcard: false,
+                wildcard_doc_root: None,
                 certificate_id: None,
                 suspended: false,
                 expires_at: None,
@@ -418,11 +420,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
                 domain_id: primary.id.clone(),
                 account_id: Some(acc.id.clone()),
                 domain_name: Some(primary.name.clone()),
-                nginx_include: "# custom".to_owned(),
-                apache_include: String::new(),
-                user_ini: BTreeMap::new(),
-                custom_headers: BTreeMap::new(),
-                cache_bypass_paths: Vec::new(),
+                responses: Default::default(),
                 updated_by: Some("user".to_owned()),
                 updated_at: None,
             },
@@ -965,6 +963,52 @@ fn an_adopted_account_keeps_the_uid_it_was_given() {
 }
 
 #[test]
+fn a_wildcards_folder_lives_only_while_the_wildcard_is_on() {
+    let (tmp, store, _) = with_alice_in_the_trash();
+    let opts = MutationOptions::default();
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let site = store.get_domain("bob.example.com").unwrap().unwrap();
+    let file = tmp.path().join("accounts/bob/domains/bob.example.com.json");
+    let saved =
+        || -> serde_json::Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    let change = |patch: serde_json::Value| {
+        let patch: DomainPatch = serde_json::from_value(patch).unwrap();
+        store.update_domain(&site.id, &patch, &opts)
+    };
+    // A file without the field is read, and a site without a folder of the kind writes none.
+    assert_eq!(site.wildcard_doc_root, None);
+    assert!(saved().get("wildcardDocRoot").is_none());
+
+    let wild = serde_json::json!({ "wildcardDocRoot": "wild" });
+    assert!(change(wild.clone()).is_err(), "the wildcard is off");
+    let on = serde_json::json!({ "wildcard": true, "wildcardDocRoot": "wild" });
+    let there = change(on).unwrap().wildcard_doc_root;
+    assert_eq!(there.as_deref(), Some("/home/bob/wild"));
+    assert_eq!(saved()["wildcardDocRoot"], "/home/bob/wild");
+    for outside in ["/home/alice/wild", "../alice", ".ssh"] {
+        let patch = serde_json::json!({ "wildcardDocRoot": outside });
+        assert!(change(patch).is_err(), "{outside}");
+    }
+
+    // It follows the home as the site's own folder does.
+    store.begin_home_move(&bob, "/home2/bob").unwrap();
+    store.end_home_move(&bob, true).unwrap();
+    let moved = store.get_domain("bob.example.com").unwrap().unwrap();
+    assert_eq!(moved.doc_root, "/home2/bob/public_html");
+    assert_eq!(moved.wildcard_doc_root.as_deref(), Some("/home2/bob/wild"));
+
+    // Another change leaves it, null clears it, and so does the wildcard going off.
+    let kept = change(serde_json::json!({ "forceHttps": true })).unwrap();
+    assert!(kept.wildcard_doc_root.is_some());
+    let none = change(serde_json::json!({ "wildcardDocRoot": null })).unwrap();
+    assert_eq!((none.wildcard, none.wildcard_doc_root), (true, None));
+    change(wild).unwrap();
+    let off = change(serde_json::json!({ "wildcard": false })).unwrap();
+    assert_eq!((off.wildcard, off.wildcard_doc_root), (false, None));
+    assert!(saved().get("wildcardDocRoot").is_none());
+}
+
+#[test]
 fn feature_list_cutover_keeps_originals_and_changes_each_scope_once() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());
@@ -1156,6 +1200,30 @@ fn the_firewalls_body_limit_waits_for_the_server_settings_and_then_moves() {
     assert!(store.migrate_upload_limit(&web_settings(128)).unwrap());
     let web = store.get_server_settings().unwrap().unwrap().settings.web;
     assert_eq!(web.unwrap().client_max_body_mb, 64);
+}
+
+#[test]
+fn a_saved_site_isolation_becomes_the_open_basedir_limit_once() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let rel = paths::account_domain("alice", "example.com");
+    let other = paths::account_domain("alice", "example.net");
+    let file = |site: serde_json::Value| serde_json::json!({ "name": "example.com", "site": site });
+    let opts = MutationOptions::default();
+    let old = file(serde_json::json!({ "isolated": true, "runDirectory": "public" }));
+    store.write_json(&rel, &old, 0o600, &opts).unwrap();
+    let plain = file(serde_json::Value::Null);
+    store.write_json(&other, &plain, 0o600, &opts).unwrap();
+    assert_eq!(store.migrate_site_isolation().unwrap(), 1);
+    let saved = |rel: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(tmp.path().join(rel)).unwrap()).unwrap()
+    };
+    let site = serde_json::json!({ "openBasedir": true, "runDirectory": "public" });
+    assert_eq!(saved(&rel), file(site));
+    assert_eq!(saved(&other), plain);
+    let revision = store.authority().unwrap().revision;
+    assert_eq!(store.migrate_site_isolation().unwrap(), 0);
+    assert_eq!(store.authority().unwrap().revision, revision);
 }
 
 #[test]
@@ -1854,7 +1922,7 @@ fn with_alice_in_the_trash() -> (TempStateDir, StateStore, String) {
             false,
             &MutationOptions {
                 expected_revision: Some(revision),
-                fencing_token: None,
+                ..MutationOptions::default()
             },
         )
         .unwrap();
@@ -1951,7 +2019,7 @@ fn names_held_in_the_trash_are_refused_by_name_until_the_account_is_purged() {
     // A restore the host has not confirmed is finished first.
     let revision = MutationOptions {
         expected_revision: Some(store.authority().unwrap().revision),
-        fencing_token: None,
+        ..MutationOptions::default()
     };
     store.set_account_trash(&alice, true, &revision).unwrap();
     assert!(store.purge_account(&alice, &opts).is_err());
@@ -1970,4 +2038,310 @@ fn names_held_in_the_trash_are_refused_by_name_until_the_account_is_purged() {
         .unwrap();
     let again = store.get_account("alice").unwrap().unwrap();
     assert!(again.trash.is_none() && again.uid != old_uid);
+}
+
+/// Bob's only site, with a way to change it, to read its file and to write one into it.
+fn bobs_site() -> (TempStateDir, StateStore, PathBuf) {
+    let (tmp, store, _) = with_alice_in_the_trash();
+    let file = tmp.path().join("accounts/bob/domains/bob.example.com.json");
+    (tmp, store, file)
+}
+
+fn change_bobs_site(
+    store: &StateStore,
+    patch: serde_json::Value,
+) -> xpanel_core::Result<xpanel_state::Domain> {
+    let site = store.get_domain("bob.example.com").unwrap().unwrap();
+    let patch: DomainPatch = serde_json::from_value(patch).unwrap();
+    store.update_domain(&site.id, &patch, &MutationOptions::default())
+}
+
+#[test]
+fn a_site_value_its_web_configuration_cannot_hold_is_refused_and_named() {
+    let (_tmp, store, _) = bobs_site();
+    let rule = |name: &str, directory: &str| {
+        serde_json::json!({ "site": { "denyRules": [
+            { "name": name, "directory": directory, "extensions": ["php"] },
+        ] } })
+    };
+    let proxy = |upstream: &str| serde_json::json!({ "siteType": "proxy", "upstream": upstream });
+    let traffic = |t: serde_json::Value| serde_json::json!({ "site": { "traffic": t } });
+    for (patch, field) in [
+        (rule("block php", "/uploads"), "denyRules"),
+        (rule("php", "uploads"), "denyRules"),
+        (rule("php", "/uploads/"), "denyRules"),
+        (traffic(serde_json::json!({})), "traffic"),
+        (
+            traffic(serde_json::json!({ "siteConnections": 0 })),
+            "traffic",
+        ),
+        (
+            traffic(serde_json::json!({ "ipConnections": 4_294_967_297u64 })),
+            "traffic",
+        ),
+        (
+            serde_json::json!({ "site": { "runDirectory": "../alice" } }),
+            "runDirectory",
+        ),
+        (
+            serde_json::json!({ "site": { "stoppedMessage": "one\ntwo" } }),
+            "stoppedMessage",
+        ),
+        (
+            serde_json::json!({ "site": { "expiryReminder": { "address": "nobody", "days": 7 } } }),
+            "expiryReminder",
+        ),
+        (
+            serde_json::json!({ "indexFiles": ["../index.php"] }),
+            "indexFiles",
+        ),
+        (
+            serde_json::json!({ "redirect": { "to": "ftp://example.org", "code": 301 } }),
+            "redirect",
+        ),
+        (
+            serde_json::json!({ "siteType": "proxy", "upstream": "http://127.0.0.1:3000", "proxy": {
+                "websocket": true, "hostHeader": "visitor",
+                "headers": [{ "name": "X A", "value": "1" }],
+            } }),
+            "proxy",
+        ),
+        (proxy("http://127.0.0.1:12083"), "upstream"),
+        (proxy("http://127.0.0.1:3306"), "upstream"),
+        (proxy("http://localhost:8080"), "upstream"),
+        (proxy("http://169.254.169.254:80"), "upstream"),
+    ] {
+        let refused = change_bobs_site(&store, patch.clone()).expect_err(&patch.to_string());
+        assert_eq!(refused.detail["field"], field, "{patch}: {refused}");
+    }
+    let site = store.get_domain("bob.example.com").unwrap().unwrap();
+    assert_eq!((site.site, site.upstream), (None, None), "nothing is saved");
+    change_bobs_site(&store, rule("block-php", "/uploads")).unwrap();
+    change_bobs_site(&store, proxy("http://127.0.0.1:3000")).unwrap();
+}
+
+#[test]
+fn a_site_that_already_holds_such_a_value_is_read_and_changed_one_value_at_a_time() {
+    let (tmp, store, file) = bobs_site();
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let rule =
+        serde_json::json!({ "name": "block php", "directory": "uploads/", "extensions": [] });
+    saved["site"] = serde_json::json!({
+        "denyRules": [rule],
+        "stoppedMessage": "&".repeat(1000),
+        "traffic": { "siteConnections": 0 },
+    });
+    saved["redirect"] = serde_json::json!({ "to": "https://example.org/$1", "code": 307 });
+    saved["proxy"] =
+        serde_json::json!({ "websocket": true, "hostHeader": "visitor", "headers": [] });
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let read = StateStore::from_root(tmp.path()).read_snapshot().unwrap();
+    assert_eq!(read.accounts.len(), 2);
+    change_bobs_site(&store, serde_json::json!({ "suspended": true })).unwrap();
+    let held = |patch: serde_json::Value| change_bobs_site(&store, patch).unwrap();
+    let good = serde_json::json!([
+        { "name": "php", "directory": "/uploads", "extensions": ["php"] },
+    ]);
+    let site = held(serde_json::json!({ "site": {
+        "denyRules": good, "stoppedMessage": "&".repeat(1000),
+        "traffic": { "siteConnections": 0 },
+    } }));
+    assert_eq!(site.site.unwrap().deny_rules.unwrap()[0].name, "php");
+    let id = store.get_domain("bob.example.com").unwrap().unwrap().id;
+    let cleared = DomainPatch {
+        redirect: Some(None),
+        ..Default::default()
+    };
+    let site = store.update_domain(&id, &cleared, &MutationOptions::default());
+    assert_eq!(site.unwrap().redirect, None);
+    let other = serde_json::json!({ "to": "https://example.org/$2", "code": 301 });
+    assert!(change_bobs_site(&store, serde_json::json!({ "redirect": other })).is_err());
+}
+
+#[test]
+fn a_header_or_cache_path_the_web_server_cannot_hold_is_refused_and_named() {
+    let (_tmp, store, _) = bobs_site();
+    let site = store.get_domain("bob.example.com").unwrap().unwrap();
+    let save = |mut input: serde_json::Value| {
+        input["domainId"] = site.id.clone().into();
+        let input: NewDomainCustomConfig = serde_json::from_value(input).unwrap();
+        store.upsert_domain_custom_config(&input, &MutationOptions::default())
+    };
+    let header = |name: &str, value: &str| {
+        let headers = serde_json::Map::from_iter([(name.to_owned(), value.into())]);
+        serde_json::json!({ "customHeaders": headers })
+    };
+    let twice = serde_json::json!({ "customHeaders": { "X-One": "1", "x-one": "2" } });
+    for input in [
+        header("X One", "1"),
+        header("", "1"),
+        header("Set-Cookie", "a=b"),
+        header("content-type", "text/plain"),
+        header("X-One", ""),
+        header("X-One", "one\ntwo"),
+        header("X-One", "$host"),
+        header("X-One", &"1".repeat(1025)),
+        twice,
+    ] {
+        let refused = save(input.clone()).expect_err(&input.to_string());
+        assert_eq!(refused.detail["field"], "customHeaders", "{input}");
+    }
+    for path in ["shop", "/a b", "/a;b", "/a$b", "/a\"b"] {
+        let refused = save(serde_json::json!({ "cacheBypassPaths": [path] })).unwrap_err();
+        assert_eq!(refused.detail["field"], "cacheBypassPaths", "{path}");
+    }
+    assert_eq!(store.get_domain_custom_config(&site.id).unwrap(), None);
+    save(header("X-Frame-Options", "SAMEORIGIN")).unwrap();
+}
+
+#[test]
+fn a_saved_site_file_with_web_server_text_is_read_without_it() {
+    let (tmp, store, _) = bobs_site();
+    let site = store.get_domain("bob.example.com").unwrap().unwrap();
+    let saved = serde_json::json!({
+        "domainId": site.id, "accountId": site.account_id, "domainName": site.name,
+        "nginxInclude": "location /old { return 410; }", "apacheInclude": "", "userIni": {},
+        "customHeaders": { "Set-Cookie": "a=b" }, "cacheBypassPaths": ["/shop"],
+        "updatedAt": "2026-01-01T00:00:00.000Z", "updatedBy": "user",
+    });
+    let path = tmp
+        .path()
+        .join(xpanel_state::paths::account_userdata("bob", &site.id));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, saved.to_string()).unwrap();
+    let read = store.get_domain_custom_config(&site.id).unwrap().unwrap();
+    assert_eq!(read.responses.cache_bypass_paths, ["/shop"]);
+    let shown = serde_json::to_value(&read).unwrap();
+    assert_eq!(shown.get("nginxInclude"), None);
+}
+
+#[test]
+fn a_smaller_plan_leaves_every_account_readable() {
+    let (_tmp, store, _) = bobs_site();
+    let opts = MutationOptions::default();
+    let mut php = serde_json::to_value(default_php()).unwrap();
+    php["fpm"]["maxChildren"] = 8.into();
+    change_bobs_site(
+        &store,
+        serde_json::json!({ "php": php, "pathQuotaMb": 5000 }),
+    )
+    .unwrap();
+    let plan = store.get_account("bob").unwrap().unwrap().plan_id;
+    let smaller =
+        serde_json::json!({ "resources": { "diskMb": 2000 }, "caps": { "phpWorkers": 2 } });
+    let smaller: xpanel_state::PlanPatch = serde_json::from_value(smaller).unwrap();
+    store.update_plan(&plan, &smaller, &opts).unwrap();
+
+    assert_eq!(store.read_snapshot().unwrap().domains.len(), 2);
+    change_bobs_site(&store, serde_json::json!({ "forceHttps": true })).unwrap();
+    let mut more = php.clone();
+    more["fpm"]["maxChildren"] = 9.into();
+    let refused = change_bobs_site(&store, serde_json::json!({ "php": more })).unwrap_err();
+    assert_eq!(refused.detail["field"], "php", "{refused}");
+}
+
+#[test]
+fn a_name_beside_one_of_another_holder_takes_the_administrator() {
+    let (tmp, store, alice) = with_alice_in_the_trash();
+    let owner = MutationOptions::default();
+    let administrator = MutationOptions::by_administrator();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let room = serde_json::json!({ "caps": { "addonDomains": "unlimited" } });
+    store
+        .update_plan(
+            &bob.plan_id,
+            &serde_json::from_value(room).unwrap(),
+            &administrator,
+        )
+        .unwrap();
+    let site = |account: &str, name: &str| -> NewDomain {
+        serde_json::from_value(serde_json::json!({
+            "accountId": account, "name": name, "kind": "addon",
+            "docRoot": format!("{}/{name}", bob.home), "siteType": "php",
+            "php": default_php(), "wildcard": false, "suspended": false,
+            "pathQuotaMb": "unlimited",
+        }))
+        .unwrap()
+    };
+    let refused = |name: &str, opts: &MutationOptions, why: &str| {
+        let e = store.create_domain(&site(&bob.id, name), opts).unwrap_err();
+        assert_eq!(e.code, xpanel_core::ErrorCode::Conflict, "{name}");
+        assert!(e.message.contains(why), "{name}: {}", e.message);
+        // The same name is refused to an account that is still to be made.
+        let mut account = new_account("carol", &bob.plan_id);
+        account.primary_domain = name.to_owned();
+        let e = store.create_account(&account, opts).unwrap_err();
+        assert!(e.message.contains(why), "{name}: {}", e.message);
+    };
+    let held = zone(
+        "77777777-7777-4777-8777-777777777777",
+        Some(&alice),
+        "zone.example.org",
+    );
+    let file = tmp
+        .path()
+        .join(paths::zone(Scope::Account("alice"), &held.name));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, serde_json::to_string(&held).unwrap()).unwrap();
+    let (account, server) = ("name of another account", "name of this server");
+    for (name, why) in [
+        ("shop.alice.example.com", account),
+        ("a.zone.example.org", account),
+        ("zone.example.org", account),
+        ("example.org", account),
+        ("panel.example.com", server),
+        ("a.panel.example.com", server),
+        ("www.panel.example.com", server),
+    ] {
+        refused(name, &owner, why);
+    }
+    // A name every site of the other account answers for stays that account's.
+    for opts in [&owner, &administrator] {
+        refused("www.alice.example.com", opts, "shares its www name");
+        refused("alice.example.com", opts, "Trash");
+    }
+    // Below its own name an account takes any name that is free.
+    for name in ["blog.bob.example.com", "bob-shop.net", "x.bob-shop.net"] {
+        store.create_domain(&site(&bob.id, name), &owner).unwrap();
+    }
+    for name in ["shop.alice.example.com", "panel.example.com", "example.com"] {
+        store
+            .create_domain(&site(&bob.id, name), &administrator)
+            .unwrap();
+    }
+    // The saved names load, and below the one the administrator gave the account goes on.
+    let below = site(&bob.id, "x.shop.alice.example.com");
+    store.create_domain(&below, &owner).unwrap();
+    assert_eq!(store.read_snapshot().unwrap().domains.len(), 9);
+
+    // Its wildcard would answer for alice's names too.
+    let wide = store.get_domain("example.com").unwrap().unwrap().id;
+    let on: DomainPatch = serde_json::from_value(serde_json::json!({ "wildcard": true })).unwrap();
+    let e = store.update_domain(&wide, &on, &owner).unwrap_err();
+    assert!(e.message.contains("*.example.com"), "{}", e.message);
+    store.update_domain(&wide, &on, &administrator).unwrap();
+    let ttl: DomainPatch =
+        serde_json::from_value(serde_json::json!({ "wildcard": true, "forceHttps": true }))
+            .unwrap();
+    store.update_domain(&wide, &ttl, &owner).unwrap();
+
+    // A rename takes a name as a new site does.
+    let renamed = |name: &str, opts: &MutationOptions| {
+        let plan = store.plan_primary_rename(&bob.id, name).unwrap();
+        store.rename_primary_domain(&plan, opts)
+    };
+    assert!(renamed("a.zone.example.org", &owner).is_err());
+    assert_eq!(
+        store.get_account("bob").unwrap().unwrap().primary_domain,
+        "bob.example.com"
+    );
+    renamed("a.zone.example.org", &administrator).unwrap();
+
+    // A proxy project holds its names as well.
+    let projects = paths::account_setting("alice", AccountSetting::EdgeProxyProjects);
+    let file = tmp.path().join(projects);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, r#"{"projects":[{"domains":["api.proxied.net"]}]}"#).unwrap();
+    refused("proxied.net", &owner, account);
 }

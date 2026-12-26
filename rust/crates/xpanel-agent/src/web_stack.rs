@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{Engine, ErrorCode, OsFamily, Result, StoredMessage};
 use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
-use xpanel_os::{PackageRole, XpanelOsProfile, profile_for_supported_os};
+use xpanel_os::{PackageRole, RenderedFile, XpanelOsProfile, profile_for_supported_os};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
@@ -138,10 +138,21 @@ pub const PROFILES: [Profile; 3] = [
     },
 ];
 
-fn profile_view(p: &Profile) -> Value {
+/// Those of `versions` this system has a build of; its newest one when it has none of them.
+fn php_built_here(versions: &[impl AsRef<str>], os: &XpanelOsProfile) -> Vec<String> {
+    let built = os.php_versions();
+    let mut here: Vec<&str> = versions.iter().map(AsRef::as_ref).collect();
+    here.retain(|v| built.contains(v));
+    if here.is_empty() {
+        here.extend(built.last());
+    }
+    here.into_iter().map(str::to_owned).collect()
+}
+
+fn profile_view(p: &Profile, os: &XpanelOsProfile) -> Value {
     json!({
         "id": p.id, "name": p.name, "engine": p.engine, "mpm": "itk", "edge": "nginx",
-        "modules": p.modules, "phpVersions": p.php_versions, "phpExtensions": p.php_extensions,
+        "modules": p.modules, "phpVersions": php_built_here(p.php_versions, os), "phpExtensions": p.php_extensions,
         "extraPackages": p.extra_packages, "summary": p.summary,
     })
 }
@@ -398,6 +409,13 @@ pub fn plan(sel: &Selection, profile: &XpanelOsProfile) -> Result<Plan> {
             }
         } else {
             names.extend(profile.lsphp_packages(v)?);
+            if sel.php_extensions.iter().any(|e| e == "imagick") {
+                let name = match family {
+                    OsFamily::Debian => "imagick",
+                    OsFamily::Rhel => "pecl-imagick",
+                };
+                names.insert(format!("lsphp{}-{name}", v.replace('.', "")));
+            }
         }
     }
     if !apache && !sel.php_extensions.is_empty() {
@@ -460,7 +478,7 @@ fn runtime_binaries(sel: &Selection, profile: &XpanelOsProfile) -> Result<Vec<(S
             let bin = if sel.engine == "apache" {
                 profile.php_binary(v)?
             } else {
-                profile.lsphp_binary(v)?
+                profile.lsphp_cli(v)?
             };
             Ok((v.clone(), bin))
         })
@@ -511,8 +529,9 @@ fn current_selection(
     state: &AgentAppState,
     engine: &str,
     installed: &BTreeMap<String, String>,
+    os: &XpanelOsProfile,
 ) -> Selection {
-    recorded(state).unwrap_or_else(|| {
+    let mut current = recorded(state).unwrap_or_else(|| {
         let base = if engine == "openlitespeed" {
             &PROFILES[2]
         } else {
@@ -524,7 +543,9 @@ fn current_selection(
             sel.php_versions = php;
         }
         sel
-    })
+    });
+    current.php_versions = php_built_here(&current.php_versions, os);
+    current
 }
 
 /// `GET /host/web-stack`.
@@ -535,7 +556,7 @@ pub async fn view(state: &AgentAppState) -> Result<Value> {
     let base = json!({
         "observedAt": now_iso_millis_utc(), "family": family_name(family), "engine": engine,
         "isolationPolicy": "mpm_itk",
-        "profiles": PROFILES.iter().map(profile_view).collect::<Vec<_>>(),
+        "profiles": PROFILES.iter().map(|p| profile_view(p, &profile)).collect::<Vec<_>>(),
         "availableModules": MODULES, "availablePhpVersions": profile.php_versions(),
         "availablePhpExtensions": PHP_EXTENSIONS,
     });
@@ -550,7 +571,7 @@ pub async fn view(state: &AgentAppState) -> Result<Value> {
             return Ok(out);
         }
     };
-    let current = current_selection(state, &engine, &installed);
+    let current = current_selection(state, &engine, &installed, &profile);
     let missing: Vec<String> = plan(&current, &profile)?
         .packages
         .into_iter()
@@ -579,7 +600,7 @@ async fn preview_inner(state: &AgentAppState, body: &Value) -> Result<Preview> {
     let profile = profile_for_supported_os(&state.os)?;
     let engine = saved_engine(state)?;
     let installed = installed_packages(&state.executor, family).await?;
-    let current = current_selection(state, &engine, &installed);
+    let current = current_selection(state, &engine, &installed, &profile);
     let rev = revision(&packages_revision(family, &installed), &current);
     if let Some(expected) = body.get("expectedRevision")
         && expected.as_str() != Some(rev.as_str())
@@ -593,7 +614,10 @@ async fn preview_inner(state: &AgentAppState, body: &Value) -> Result<Preview> {
             ],
         ));
     }
-    let selection = parse_selection(body, &current.profile_id)?;
+    let mut selection = parse_selection(body, &current.profile_id)?;
+    if body.get("phpVersions").is_none() {
+        selection.php_versions = php_built_here(&selection.php_versions, &profile);
+    }
     let mut planned = plan(&selection, &profile)?;
     let install: Vec<String> = planned
         .packages
@@ -705,6 +729,74 @@ async fn verify_and_record(
     Ok(json!({ "packages": packages, "selection": selection }))
 }
 
+/// What the packaged unit of the engine lacks. It leaves its processes running when it stops, and
+/// they keep the port of the sites. The engine's own script signals the process whose number its
+/// folder in `/tmp` holds, even when another program has that number after a restart of the server.
+/// Each update of the package enables and starts the engine, so the condition keeps it off while a
+/// file of the saved configuration says that Apache serves the sites.
+pub(crate) fn engine_dropin(profile: &XpanelOsProfile) -> RenderedFile {
+    RenderedFile {
+        path: "/etc/systemd/system/lshttpd.service.d/90-xpanel.conf".to_owned(),
+        content: format!(
+            "# Managed by xPanel. Changes are overwritten on the next config generation.
+[Unit]
+ConditionPathExists=!{}
+
+[Service]
+KillMode=mixed
+TimeoutStopSec=15
+SuccessExitStatus=255
+ExecStartPre=/bin/rm -rf /tmp/lshttpd
+ExecStop=
+ExecStop=/usr/local/lsws/bin/lswsctrl stop
+ExecStopPost=/bin/rm -rf /tmp/lshttpd
+",
+            crate::web_status::apache_include(profile)
+        ),
+        mode: 0o644,
+    }
+}
+
+/// Stops the engine its package starts with a sample site: ours starts with the switch of the
+/// engine.
+///
+/// On Debian the package brings only a script of the old kind, under the name `lsws`, and clears
+/// every folder of systemd but `/usr/local/lib` when it is updated. The unit it ships stands there,
+/// under both names.
+const STOP_ENGINE: &str = r#"set -e
+umask 022
+packaged=/usr/local/lsws/admin/misc/lshttpd.service
+[ -f "$packaged" ] || exit 0
+mkdir -p /etc/systemd/system/lshttpd.service.d
+cat > @DROPIN@ <<'EOF'
+@SETTINGS@EOF
+if [ -f /etc/init.d/lsws ]; then
+    systemctl daemon-reload
+    systemctl kill --signal=KILL lsws.service || :
+    systemctl stop lsws.service
+    mkdir -p /usr/local/lib/systemd/system
+    cp "$packaged" /usr/local/lib/systemd/system/lshttpd.service
+    ln -sfn lshttpd.service /usr/local/lib/systemd/system/lsws.service
+    rm -f /etc/init.d/lsws
+    update-rc.d lsws remove
+fi
+systemctl daemon-reload
+systemctl disable --now -- lshttpd.service
+systemctl reset-failed -- lshttpd.service || :"#;
+
+fn stop_engine(profile: &XpanelOsProfile) -> JobStep {
+    let dropin = engine_dropin(profile);
+    let script = STOP_ENGINE
+        .replace("@DROPIN@", &dropin.path)
+        .replace("@SETTINGS@", &dropin.content);
+    JobStep::new(
+        "stop-engine",
+        StoredMessage::new("Stop the engine until the server switches to it", json!({})),
+        ["/bin/sh".to_owned(), "-c".to_owned(), script].to_vec(),
+        120,
+    )
+}
+
 /// `POST /host/web-stack/apply`: queues the reviewed install as a host job.
 pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
     let preview = preview_inner(state, body).await?;
@@ -751,10 +843,9 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
             })
         }
     };
-    let steps = if preview.install.is_empty() {
-        Vec::new()
-    } else {
-        vec![
+    let mut steps = Vec::new();
+    if !preview.install.is_empty() {
+        steps.push(
             JobStep::new(
                 "install-packages",
                 StoredMessage::new("Install the stack packages", json!({})),
@@ -762,8 +853,13 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
                 1800,
             )
             .with_env(PACKAGE_ENV),
-        ]
-    };
+        );
+    }
+    let mut on_failure = Vec::new();
+    if saved_engine(state)? == "apache" && packages.iter().any(|p| p == "openlitespeed") {
+        steps.push(stop_engine(&profile));
+        on_failure.push(stop_engine(&profile));
+    }
     let plan = JobPlan {
         kind: "web_stack.apply".to_owned(),
         summary: StoredMessage::new(
@@ -773,7 +869,7 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
         account_id: None,
         detail: json!({ "family": family_name(family), "packages": preview.install, "selection": preview.selection }),
         steps,
-        on_failure: vec![],
+        on_failure,
         verify: Some(Box::new(verify)),
     };
     let job = state.jobs.submit(plan, actor).await?;
@@ -799,6 +895,26 @@ mod tests {
             codename: String::new(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_profile_offers_the_php_versions_its_system_has() {
+        for (id, version, wanted) in [
+            (SupportedOsId::Ubuntu, "26.04", ["8.5"].as_slice()),
+            (SupportedOsId::Ubuntu, "24.04", &["8.3", "8.4"]),
+            (SupportedOsId::Almalinux, "9.6", &["8.3", "8.4"]),
+        ] {
+            let os = os(id, version);
+            assert_eq!(
+                profile_view(&PROFILES[1], &os)["phpVersions"],
+                json!(wanted)
+            );
+            for profile in PROFILES.iter().filter(|p| p.engine == "apache") {
+                let mut selection = Selection::of(profile);
+                selection.php_versions = php_built_here(profile.php_versions, &os);
+                plan(&selection, &os).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -915,10 +1031,64 @@ mod tests {
                 && p.packages.contains(&"lsphp83".to_owned())
         );
         assert!(!p.packages.iter().any(|n| n.starts_with("httpd")));
+        // Every module the job then looks for has its package.
+        let needs = |id, version, wanted: &[&str]| {
+            let mut sel = ols.clone();
+            sel.php_extensions.push("imagick".to_owned());
+            let packages = plan(&sel, &os(id, version)).unwrap().packages;
+            for name in wanted {
+                assert!(
+                    packages.contains(&(*name).to_owned()),
+                    "{name}: {packages:?}"
+                );
+            }
+        };
+        needs(
+            SupportedOsId::Ubuntu,
+            "24.04",
+            &[
+                "lsphp83-curl",
+                "lsphp83-intl",
+                "lsphp83-opcache",
+                "lsphp83-imagick",
+            ],
+        );
+        needs(
+            SupportedOsId::Almalinux,
+            "9",
+            &[
+                "lsphp83-mbstring",
+                "lsphp83-gd",
+                "lsphp83-zip",
+                "lsphp83-pecl-imagick",
+            ],
+        );
         assert_eq!(
             runtime_binaries(&ols, &alma).unwrap()[0].1,
-            "/usr/local/lsws/lsphp83/bin/lsphp"
+            "/usr/local/lsws/lsphp83/bin/php"
         );
+    }
+
+    #[test]
+    fn the_installed_engine_stays_off_beside_apache_and_starts_without_an_old_process_number() {
+        for (id, version) in [
+            (SupportedOsId::Debian, "12"),
+            (SupportedOsId::Almalinux, "9.5"),
+        ] {
+            let profile = os(id, version);
+            let script = stop_engine(&profile).argv.pop().unwrap();
+            let line = format!(
+                "\nConditionPathExists=!{}\n",
+                crate::web_status::apache_include(&profile)
+            );
+            assert!(script.contains(&line), "{script}");
+            for step in ["ExecStartPre", "ExecStopPost"] {
+                let gone = format!("\n{step}=/bin/rm -rf /tmp/lshttpd\n");
+                assert!(script.contains(&gone), "{script}");
+            }
+            assert!(script.contains("lswsctrl stop\nExecStopPost"), "{script}");
+            assert!(script.contains("\nEOF\nif [ -f"), "{script}");
+        }
     }
 
     #[test]

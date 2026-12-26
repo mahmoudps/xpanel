@@ -19,6 +19,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { downloadTextFile } from '../../../lib/download.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyValueButton,
@@ -135,15 +136,17 @@ const ADDRESSES_IN_VIEW = 5
 export function WebDiskPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
+  const member = useAuth().principal?.kind === 'team'
 
   const { data, loading, error: rawLoadError, reload: loadWebDisk } = useLiveResource(async (signal) => {
     const [webDisk, dav] = await Promise.all([
       apiGet<WebDiskView>('/api/account/web-disk', { signal }),
       // Optional: without it the page only leaves out the calendar profile download link.
-      apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { silentAuth: true, signal }).catch(() => null),
+      // It is the owner's own, so a team member is not asked.
+      member ? null : apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { silentAuth: true, signal }).catch(() => null),
     ])
     return { view: webDisk, davProfileUrl: dav?.principals.find(p => p.kind === 'main')?.profile ?? null }
-  }, { topics: ['state', 'job'] })
+  }, { topics: ['state', 'job'], deps: [member] })
   const view = data?.view ?? null
   const davProfileUrl = data?.davProfileUrl ?? null
   const loadError = useMemo(

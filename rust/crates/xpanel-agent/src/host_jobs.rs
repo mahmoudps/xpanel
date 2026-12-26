@@ -194,7 +194,7 @@ impl StepRunner for HostStepRunner {
             }
             argv.extend(step.argv.iter().cloned());
             let argv = crate::systemd_run::host_argv(&argv);
-            let mut cmd = Command::new(&argv[0]);
+            let mut cmd = Command::from(crate::executor::host_program(&argv[0]));
             cmd.args(&argv[1..])
                 .env_clear()
                 .env("PATH", PATH)
@@ -247,8 +247,10 @@ impl StepRunner for HostStepRunner {
                     let Ok((status, interrupted)) = status else {
                         return failed("the command's exit status was unavailable".to_owned());
                     };
-                    if package.is_some() {
-                        output = format!("Package manager: {status}\n");
+                    if let Some(stream) = &package {
+                        let why = stream.failure().filter(|_| !status.success());
+                        output = why.unwrap_or_else(|| format!("Package manager: {status}"));
+                        output.push('\n');
                     }
                     StepOutput {
                         code: status.code(),
@@ -527,18 +529,19 @@ impl HostJobRunner {
         }
     }
 
-    /// The job's log: the live output while it runs, the saved tail afterwards.
-    pub fn log_text(&self, job: &DurableJobRecord) -> String {
+    /// The job's log: the live output while it runs, the saved tail afterwards. What the panel
+    /// itself says in it is in the reader's language; the output of a program stays as it is.
+    pub fn log_text(&self, job: &DurableJobRecord, locale: Locale) -> String {
         if let Some(entry) = self.live.lock().expect("job map").get(&job.id) {
             return tail(&entry.log).to_owned();
         }
         let output = job.detail["log"].as_str().unwrap_or_default();
         let error = job.error.as_deref();
         if output.is_empty() {
-            recorded_log(&job.detail, error)
+            recorded_log(&job.detail, error, locale)
         } else if error.is_some_and(|e| !output.contains(e)) {
             let end = if output.ends_with('\n') { "" } else { "\n" };
-            format!("{output}{end}{}", recorded_log(&Value::Null, error))
+            format!("{output}{end}{}", recorded_log(&Value::Null, error, locale))
         } else {
             output.to_owned()
         }
@@ -775,7 +778,7 @@ impl HostJobRunner {
                 recovery = json!({ "steps": ran, "ok": ok });
             }
         }
-        let log = self.log_text(&job);
+        let log = self.log_text(&job, Locale::En);
         if let Value::Object(m) = &mut job.detail {
             m.insert("logBytes".to_owned(), json!(log.len()));
             m.insert("log".to_owned(), json!(log));
@@ -1238,7 +1241,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let log = runner.log_text(&job);
+        let log = runner.log_text(&job, Locale::En);
         assert!(log.contains("pmstatus git 57.5%"));
         assert!(!log.contains(&"p".repeat(100)));
         assert!(log.len() <= LOG_TAIL_BYTES);
@@ -1310,7 +1313,7 @@ mod tests {
             .await
             .unwrap();
         let line = waiting(holder.id());
-        while !runner.log_text(&job).contains(&line) {
+        while !runner.log_text(&job, Locale::En).contains(&line) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(rec.calls.lock().unwrap().is_empty());
@@ -1354,7 +1357,7 @@ mod tests {
             .submit(plan(vec![step("install")], vec![]), "root")
             .await
             .unwrap();
-        while !runner.log_text(&job).contains("Waiting for") {
+        while !runner.log_text(&job, Locale::En).contains("Waiting for") {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         runner.cancel(&job.id, "root").await.unwrap();

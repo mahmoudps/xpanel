@@ -219,6 +219,23 @@ impl AccountFileRunner {
         res
     }
 
+    /// Removes for good the item a `Trash` request has just moved to the account's trash.
+    pub async fn purge_trashed(
+        &self,
+        account: &AccountRecord,
+        trashed: &serde_json::Value,
+    ) -> Result<()> {
+        let text = |key: &str| trashed[key].as_str().unwrap_or_default().to_owned();
+        let request = AccountFileRequest::PurgeTrash {
+            trash_id: text("id"),
+            original_path: text("originalPath"),
+            deleted_at: text("deletedAt"),
+        };
+        self.execute_request(account, &account.account.home, Limit::Unlimited, request)
+            .await?;
+        Ok(())
+    }
+
     async fn run_confined(
         &self,
         account: &AccountRecord,
@@ -243,7 +260,12 @@ impl AccountFileRunner {
 
         let hex32 = uuid::Uuid::new_v4().to_string().replace('-', "");
         let worker_unit = format!("xpanel-files-{uid}-{hex32}.service");
-        let timeout_ms = if is_archive {
+        // A mailbox or a folder in the trash can hold hundreds of thousands of files.
+        let empties = matches!(
+            request,
+            AccountFileRequest::EmptyTrash { .. } | AccountFileRequest::PurgeTrash { .. }
+        );
+        let timeout_ms = if is_archive || empties {
             ARCHIVE_HELPER_TIMEOUT_MS
         } else {
             DEFAULT_HELPER_TIMEOUT_MS

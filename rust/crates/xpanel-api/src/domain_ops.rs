@@ -145,14 +145,17 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 /// Applies the saved state to the host. A refused or failed apply puts the preimage back: a
-/// refused generation leaves the previous configuration running, so nothing changed.
+/// refused generation leaves the previous configuration running, so nothing changed. `account_id`
+/// is the account a change belongs to; the host goes past what does not work in the others.
 pub(crate) async fn apply_or_restore(
     state: &AppState,
     caller: &CallerContext,
+    account_id: Option<&str>,
     preimage: Preimage,
 ) -> Result<(), ApiError> {
+    let scope = json!({ "accountId": account_id });
     let Err(host) = state
-        .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
+        .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(scope))
         .await
     else {
         return Ok(());
@@ -299,19 +302,29 @@ fn compact(site: SiteOptions) -> Option<SiteOptions> {
 
 /// Fields of `PUT /api/domains/{id}/site-settings`; administrator fields (upstream, addresses,
 /// certificate, PHP, redirect) have their own routes and are refused here.
-const OWNER_SETTINGS_KEYS: [&str; 6] = [
+const OWNER_SETTINGS_KEYS: [&str; 7] = [
     "expectedRevision",
     "suspended",
     "docRoot",
+    "wildcardDocRoot",
     "expiresAt",
     "pathQuotaMb",
+    "site",
+];
+const OWNER_DOMAIN_KEYS: [&str; 7] = [
+    "expectedRevision",
+    "docRoot",
+    "php",
+    "forceHttps",
+    "wildcard",
+    "wildcardDocRoot",
     "site",
 ];
 /// Site options the owner edits; `stoppedByOwner` and `category` belong to the stop path and
 /// the administrator and are kept as saved.
 const OWNER_SITE_KEYS: [&str; 7] = [
     "runDirectory",
-    "isolated",
+    "openBasedir",
     "visitorLogOff",
     "denyRules",
     "traffic",
@@ -370,6 +383,12 @@ pub(crate) fn owner_site_patch(dom: &Domain, body: &Value) -> xpanel_core::Resul
             .ok_or_else(|| refused("the document root must be a path"))?;
         patch.doc_root = Some(root.to_owned());
     }
+    if let Some(v) = obj.get("wildcardDocRoot") {
+        if !v.is_string() && !v.is_null() {
+            return Err(refused("the folder of the wildcard must be a path"));
+        }
+        patch.wildcard_doc_root = Some(v.as_str().map(str::to_owned));
+    }
     if let Some(v) = obj.get("expiresAt") {
         patch.expires_at = Some(parse_expiry(v)?);
     }
@@ -380,20 +399,49 @@ pub(crate) fn owner_site_patch(dom: &Domain, body: &Value) -> xpanel_core::Resul
         );
     }
     if let Some(v) = obj.get("site") {
-        if !v
-            .as_object()
-            .is_some_and(|o| o.keys().all(|k| OWNER_SITE_KEYS.contains(&k.as_str())))
-        {
-            return Err(refused("unsupported site option"));
-        }
-        let mut site: SiteOptions = serde_json::from_value(v.clone())
-            .map_err(|e| refused(&format!("invalid site options: {e}")))?;
-        let saved = dom.site.clone().unwrap_or_default();
-        site.stopped_by_owner = saved.stopped_by_owner;
-        site.category = saved.category;
-        patch.site = Some(compact(site));
+        patch.site = Some(owner_site_options(dom, v)?);
     }
     Ok(patch)
+}
+
+fn owner_site_options(dom: &Domain, sent: &Value) -> xpanel_core::Result<Option<SiteOptions>> {
+    if !sent
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| OWNER_SITE_KEYS.contains(&k.as_str())))
+    {
+        return Err(refused("unsupported site option"));
+    }
+    let mut site: SiteOptions = serde_json::from_value(sent.clone())
+        .map_err(|e| refused(&format!("invalid site options: {e}")))?;
+    let saved = dom.site.clone().unwrap_or_default();
+    site.stopped_by_owner = saved.stopped_by_owner;
+    site.category = saved.category;
+    Ok(compact(site))
+}
+
+/// The general change of a domain by its owner. Stopping a site, its expiry, disk limit,
+/// redirect, proxy target and certificate have routes of their own with their own checks, and
+/// its address is the administrator's.
+pub(crate) fn owner_domain_patch(dom: &Domain, body: &Value) -> xpanel_core::Result<DomainPatch> {
+    if let Some(key) = body
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.keys())
+        .find(|k| !OWNER_DOMAIN_KEYS.contains(&k.as_str()))
+    {
+        return Err(refused(&format!(
+            "\"{key}\" of a domain is not changed by this request"
+        )));
+    }
+    let mut patch = domain_patch(body)?;
+    if let Some(v) = body.get("site") {
+        patch.site = Some(owner_site_options(dom, v)?);
+    }
+    Ok(patch)
+}
+
+pub(crate) fn domain_patch(body: &Value) -> xpanel_core::Result<DomainPatch> {
+    serde_json::from_value(body.clone()).map_err(|e| refused(&format!("invalid domain patch: {e}")))
 }
 
 /// The patch one action makes to one site; `None` when the site already has it.
@@ -532,7 +580,7 @@ async fn bulk_one(
                 Ok(pre)
             })
             .await?;
-            apply_or_restore(state, caller, pre).await?;
+            apply_or_restore(state, caller, Some(&dom.account_id), pre).await?;
         }
         _ => {
             let Some(patch) = bulk_patch(&dom, action, body)? else {
@@ -546,7 +594,7 @@ async fn bulk_one(
                 Ok(pre)
             })
             .await?;
-            apply_or_restore(state, caller, pre).await?;
+            apply_or_restore(state, caller, Some(&dom.account_id), pre).await?;
         }
     }
     audit(
@@ -703,6 +751,10 @@ pub(crate) async fn rename_primary(
 
     let store = state.store.clone();
     let aid = account_id.to_owned();
+    let opts = MutationOptions {
+        by_administrator: caller.is_root(),
+        ..MutationOptions::default()
+    };
     let (plan, username, pre) = blocking(move || {
         let acc = store
             .get_account_by_id(&aid)?
@@ -715,7 +767,7 @@ pub(crate) async fn rename_primary(
         }
         let plan = store.plan_primary_rename(&aid, &new_name)?;
         let pre = Preimage::capture(&store, &plan.files)?;
-        store.rename_primary_domain(&plan, &MutationOptions::default())?;
+        store.rename_primary_domain(&plan, &opts)?;
         Ok((plan, acc.username, pre))
     })
     .await?;
@@ -769,6 +821,7 @@ pub(crate) async fn rename_primary(
                     redirect: None,
                     php: primary.php,
                     wildcard: false,
+                    wildcard_doc_root: None,
                     certificate_id: None,
                     suspended: false,
                     expires_at: None,
@@ -780,7 +833,8 @@ pub(crate) async fn rename_primary(
                     force_https: None,
                     site: None,
                 },
-                &MutationOptions::default(),
+                // The account held this name until now.
+                &MutationOptions::by_administrator(),
             )
         })
         .await
@@ -790,7 +844,7 @@ pub(crate) async fn rename_primary(
         }
     }
 
-    if let Err(e) = apply_or_restore(state, caller, pre).await {
+    if let Err(e) = apply_or_restore(state, caller, Some(account_id), pre).await {
         if !move_maildirs_back(state, caller, &username, &moved).await {
             let mut err = e;
             err.detail.insert("stateChanged".into(), json!(true));

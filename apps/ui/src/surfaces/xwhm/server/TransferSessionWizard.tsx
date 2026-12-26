@@ -147,6 +147,7 @@ interface ReviewAccount {
   readonly domains: readonly string[]
   readonly droppedDomains: readonly string[]
   readonly databases: readonly string[]
+  readonly renamedDatabases: readonly { readonly source: string; readonly target: string }[]
   readonly mailboxes: number
   readonly diskBytes: number
   readonly phpFallback: readonly string[]
@@ -402,6 +403,12 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       cell: row => (
         <span className="tabular-nums text-text-2">
           {formatCount(row.databases.length, locale)} / {formatCount(row.mailboxes, locale)}
+          {row.renamedDatabases.length > 0 && (
+            <p className="text-[12px] text-warn">
+              {translate(locale, 'xwhmServer.transferSessionWizard.databasesRenamed')}{' '}
+              <Bdi className="font-mono">{row.renamedDatabases.map(d => `${d.source} → ${d.target}`).join(', ')}</Bdi>
+            </p>
+          )}
           {row.leftBehind.length > 0 && (
             <p className="text-[12px] text-warn">
               {translate(locale, 'xwhmServer.transferSessionWizard.settingsLeftBehind')}{' '}

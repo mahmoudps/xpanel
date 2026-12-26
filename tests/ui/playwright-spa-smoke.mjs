@@ -45,8 +45,6 @@ function buildContextPayload(surface) {
       productName: surface === 'xwhm' ? 'xWHM' : surface === 'xmail' ? 'xMail' : 'xPanel',
       footerText: '',
       hidePoweredBy: false,
-      primaryColor: '',
-      accentColor: '',
       defaultTheme: 'light',
       defaultDensity: 'comfortable',
       logoUrl: null,
@@ -77,9 +75,7 @@ function buildMePayload(surface, state) {
     impersonation: null,
     personalPreferences: {
       locale: state.locale,
-      noticePosition: 'top-end',
-      notifications: { disk: true, bandwidth: true, announcements: false },
-      onboardingDismissed: false,
+      notifications: { announcements: true },
       revision: state.prefRevision,
     },
     adminPreferences: {
@@ -970,6 +966,8 @@ export async function runSpaSmoke({
   const axePath = fileURLToPath(import.meta.resolve('axe-core/axe.min.js'))
   const axeSource = readFileSync(axePath, 'utf8')
 
+  // Before the panel's programs start: they would go on running after a browser that does not.
+  const browser = await chromium.launch({ headless: true, executablePath: chromium.executablePath() })
   let ownedServer = null
   let rustFixture = null
   let resolvedCredentials = credentials ?? { username: 'owner', password: 'SmokePassword123!' }
@@ -991,7 +989,6 @@ export async function runSpaSmoke({
     ownedServer = await createSpaSmokeServer({ distDir, surface })
     targetOrigin = ownedServer.baseUrl
   }
-  const browser = await chromium.launch({ headless: true, executablePath: chromium.executablePath() })
   const report = {
     baseUrl: targetOrigin,
     surface,

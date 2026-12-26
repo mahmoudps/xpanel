@@ -8,6 +8,7 @@ import {
   buildAuditUrl,
   checkRouteNavigation,
   classifySpacingScale,
+  countNotRead,
   evaluateVisualBaseline,
   isDeclaredUnavailable,
   pickEffectiveTouchTarget,
@@ -24,6 +25,15 @@ describe('design-qa-gates static compliance & scale checks', () => {
     assert.deepEqual(res.gates, { G1: true, G2: true, G4: true, G6: true, G8: true })
   })
 
+  it('counts a placeholder for an unread value and not a sentence that says why one is missing', () => {
+    for (const text of ['Load: Not read', 'Not observed', 'not read yet', 'الحمل: غير مقروء']) {
+      assert.equal(countNotRead(text), 1, text)
+    }
+    for (const text of ['The disk could not be read', 'the settings were not read', 'Do not read this', 'Notes']) {
+      assert.equal(countNotRead(text), 0, text)
+    }
+  })
+
   it('enforces zero-debt ratchet ceilings identical to strict scope across apps/ui/src', () => {
     const ratchet = scanStaticDesignCompliance({ scope: 'ratchet' })
     const strict = scanStaticDesignCompliance({ scope: 'strict' })
@@ -33,7 +43,6 @@ describe('design-qa-gates static compliance & scale checks', () => {
     assert.deepEqual(strict.gates, ratchet.gates)
     assert.deepEqual(ratchet.metrics, {
       notReadCount: 0,
-      notObservedCount: 0,
       importantCount: 0,
       inlineStyleCount: 0,
       rawHexCount: 0,

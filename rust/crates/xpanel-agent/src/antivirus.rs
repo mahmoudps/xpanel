@@ -14,8 +14,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::protocol::AccountFileRequest;
-use xpanel_core::{AccountStatus, ErrorCode, Limit, Result, StoredMessage, XpanelError};
+use xpanel_core::{AccountStatus, ErrorCode, Limit, Locale, Result, StoredMessage, XpanelError};
 
+use crate::account_files::AccountFileRunner;
 use crate::error::xpanel_err;
 use crate::host_jobs::{JobPlan, JobStep};
 use crate::host_security_tools::{read_tool_state, write_tool_state};
@@ -308,7 +309,7 @@ fn scan_view(state: &AgentAppState, job: &DurableJobRecord) -> Value {
     let target = job.detail["target"].as_str().unwrap_or_default();
     let account = job.detail["username"].as_str();
     let report = matches!(result, "clean" | "infected" | "error")
-        .then(|| parse_report(&state.jobs.log_text(job), target));
+        .then(|| parse_report(&state.jobs.log_text(job, Locale::En), target));
     let summary = report.as_ref().and_then(|r| r.summary.clone());
     // The exit code is authoritative; a summary that contradicts it is not shown.
     let infected_files = summary.as_ref().and_then(|s| s["infectedFiles"].as_u64());
@@ -580,19 +581,22 @@ pub async fn update(state: &AgentAppState, actor: &str) -> Result<Value> {
     Ok(json!({ "job": { "id": job.id, "status": job.status, "kind": job.kind } }))
 }
 
+fn files(state: &AgentAppState) -> Result<&AccountFileRunner> {
+    state.file_runner.as_deref().ok_or_else(|| {
+        unchanged(
+            ErrorCode::PreconditionFailed,
+            "Confined account file helper is unavailable on this host",
+        )
+    })
+}
+
 /// Runs one confined file operation as the account.
 async fn helper(
     state: &AgentAppState,
     acc: &AccountRecord,
     request: AccountFileRequest,
 ) -> Result<Value> {
-    let runner = state.file_runner.as_ref().ok_or_else(|| {
-        unchanged(
-            ErrorCode::PreconditionFailed,
-            "Confined account file helper is unavailable on this host",
-        )
-    })?;
-    runner
+    files(state)?
         .execute_request(acc, &acc.account.home, Limit::Unlimited, request)
         .await
 }
@@ -616,7 +620,7 @@ async fn reported_path(
         .and_then(|j| j.detail["target"].as_str())
         .unwrap_or_default();
     let signature = latest.and_then(|j| {
-        parse_report(&state.jobs.log_text(j), target)
+        parse_report(&state.jobs.log_text(j, Locale::En), target)
             .infected
             .into_iter()
             .find(|(p, _)| p == path)
@@ -804,28 +808,7 @@ pub async fn delete(state: &AgentAppState, body: &Value) -> Result<Value> {
     if let Some((entries, _)) = &entry {
         save_quarantine(state, entries)?;
     }
-    let (Some(trash_id), Some(original), Some(deleted_at)) = (
-        trashed["id"].as_str(),
-        trashed["originalPath"].as_str(),
-        trashed["deletedAt"].as_str(),
-    ) else {
-        let mut e = xpanel_err(
-            ErrorCode::ServiceUnavailable,
-            "the file was moved to the account trash, but it could not be purged; review the trash",
-        );
-        e.detail.insert("stateChanged".to_owned(), json!(true));
-        return Err(e);
-    };
-    helper(
-        state,
-        &acc,
-        AccountFileRequest::PurgeTrash {
-            trash_id: trash_id.to_owned(),
-            original_path: original.to_owned(),
-            deleted_at: deleted_at.to_owned(),
-        },
-    )
-    .await?;
+    files(state)?.purge_trashed(&acc, &trashed).await?;
     Ok(json!({ "deleted": { "account": acc.account.username, "path": rel } }))
 }
 

@@ -31,7 +31,7 @@ import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { useLiveForm, useLiveResource, type LiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { FolderPathField, withoutHome } from '../files/FolderPathField.tsx'
-import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
+import { DOMAIN_KIND_LABELS, SITE_TYPE_LABELS, TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainCustomConfig,
   DomainWorkspaceResponse,
@@ -46,23 +46,22 @@ import type {
 import './messages.ts'
 
 
-function parseKeyValueLines(raw: string, separator: '=' | ':'): Record<string, string> {
+function parseHeaderLines(raw: string): Record<string, string> {
   const result: Record<string, string> = {}
   for (const line of raw.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    const idx = trimmed.indexOf(separator)
-    if (idx <= 0) continue
-    const key = trimmed.slice(0, idx).trim()
-    const value = trimmed.slice(idx + 1).trim()
-    if (key) result[key] = value
+    const idx = trimmed.indexOf(':')
+    // A line without a name or a value goes to the server too, which says what is wrong with it.
+    const end = idx < 0 ? trimmed.length : idx
+    result[trimmed.slice(0, end).trim()] = trimmed.slice(end + 1).trim()
   }
   return result
 }
 
-function formatKeyValueLines(obj: Readonly<Record<string, string>> | undefined, separator: ' = ' | ': '): string {
+function formatHeaderLines(obj: Readonly<Record<string, string>> | undefined): string {
   if (!obj) return ''
-  return Object.entries(obj).map(([k, v]) => `${k}${separator}${v}`).join('\n')
+  return Object.entries(obj).map(([k, v]) => `${k}: ${v}`).join('\n')
 }
 
 /** What the server enforces now, which can differ from the saved limit. */
@@ -146,6 +145,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             domainId: selectedDomain.id,
             revision,
             docRoot: withoutHome(selectedDomain.docRoot, home ?? ''),
+            wildcardDocRoot: withoutHome(selectedDomain.wildcardDocRoot ?? '', home ?? ''),
             runDirectory: selectedDomain.site?.runDirectory ?? '',
             unlimitedQuota: selectedDomain.pathQuotaMb === 'unlimited',
             pathQuotaMb: typeof selectedDomain.pathQuotaMb === 'number' ? String(selectedDomain.pathQuotaMb) : '1024',
@@ -160,6 +160,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     domainId: '',
     revision: '',
     docRoot: '',
+    wildcardDocRoot: '',
     runDirectory: '',
     unlimitedQuota: true,
     pathQuotaMb: '1024',
@@ -167,8 +168,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     recordVisitorLog: true,
     stoppedMessage: '',
   })
-  const { docRoot, runDirectory, unlimitedQuota, pathQuotaMb, expiresAt, recordVisitorLog, stoppedMessage } = generalForm.values
+  const { docRoot, wildcardDocRoot, runDirectory, unlimitedQuota, pathQuotaMb, expiresAt, recordVisitorLog, stoppedMessage } = generalForm.values
   const setDocRoot = (value: string) => generalForm.set('docRoot', value)
+  const setWildcardDocRoot = (value: string) => generalForm.set('wildcardDocRoot', value)
   const setRunDirectory = (value: string) => generalForm.set('runDirectory', value)
   const setUnlimitedQuota = (value: boolean) => generalForm.set('unlimitedQuota', value)
   const setPathQuotaMb = (value: string) => generalForm.set('pathQuotaMb', value)
@@ -176,7 +178,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
   const setRecordVisitorLog = (value: boolean) => generalForm.set('recordVisitorLog', value)
   const setStoppedMessage = (value: string) => generalForm.set('stoppedMessage', value)
 
-  // PHP & Isolation form state
+  // PHP form state
   const savedPhp = useMemo(
     () =>
       selectedDomain
@@ -189,7 +191,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             fpmMaxChildren: String(selectedDomain.php?.fpm?.maxChildren ?? 4),
             fpmMaxRequests: String(selectedDomain.php?.fpm?.maxRequests ?? 500),
             fpmIdleTimeout: String(selectedDomain.php?.fpm?.processIdleTimeoutSec ?? 10),
-            isolated: selectedDomain.site?.isolated === true,
+            openBasedir: selectedDomain.site?.openBasedir === true,
           }
         : null,
     [selectedDomain, revision],
@@ -203,42 +205,33 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     fpmMaxChildren: '4',
     fpmMaxRequests: '500',
     fpmIdleTimeout: '10',
-    isolated: false,
+    openBasedir: false,
   })
-  const { phpVersion, phpHandler, fpmMode, fpmMaxChildren, fpmMaxRequests, fpmIdleTimeout, isolated } = phpForm.values
+  const { phpVersion, phpHandler, fpmMode, fpmMaxChildren, fpmMaxRequests, fpmIdleTimeout, openBasedir } = phpForm.values
   const setPhpVersion = (value: string) => phpForm.set('phpVersion', value)
   const setPhpHandler = (value: PhpHandler) => phpForm.set('phpHandler', value)
   const setFpmMode = (value: FpmMode) => phpForm.set('fpmMode', value)
   const setFpmMaxChildren = (value: string) => phpForm.set('fpmMaxChildren', value)
   const setFpmMaxRequests = (value: string) => phpForm.set('fpmMaxRequests', value)
   const setFpmIdleTimeout = (value: string) => phpForm.set('fpmIdleTimeout', value)
-  const setIsolated = (value: boolean) => phpForm.set('isolated', value)
+  const setOpenBasedir = (value: boolean) => phpForm.set('openBasedir', value)
 
-  // Server Directives form state
+  // Response headers & cache form state
   const savedDirectives = useMemo(() => {
     if (!selectedId || (detailData?.domainId !== selectedId && !detailError)) return null
     const cfg: DomainCustomConfig | undefined = siteDetail?.customConfigView
     return {
       domainId: selectedId,
-      nginxInclude: cfg?.nginxInclude ?? '',
-      apacheInclude: cfg?.apacheInclude ?? '',
-      userIniText: formatKeyValueLines(cfg?.userIni, ' = '),
-      customHeadersText: formatKeyValueLines(cfg?.customHeaders, ': '),
+      customHeadersText: formatHeaderLines(cfg?.customHeaders),
       cacheBypassText: (cfg?.cacheBypassPaths ?? []).join('\n'),
     }
   }, [selectedId, detailData?.domainId, detailError, siteDetail])
   const directivesForm = useDomainForm(savedDirectives, {
     domainId: '',
-    nginxInclude: '',
-    apacheInclude: '',
-    userIniText: '',
     customHeadersText: '',
     cacheBypassText: '',
   })
-  const { nginxInclude, apacheInclude, userIniText, customHeadersText, cacheBypassText } = directivesForm.values
-  const setNginxInclude = (value: string) => directivesForm.set('nginxInclude', value)
-  const setApacheInclude = (value: string) => directivesForm.set('apacheInclude', value)
-  const setUserIniText = (value: string) => directivesForm.set('userIniText', value)
+  const { customHeadersText, cacheBypassText } = directivesForm.values
   const setCustomHeadersText = (value: string) => directivesForm.set('customHeadersText', value)
   const setCacheBypassText = (value: string) => directivesForm.set('cacheBypassText', value)
 
@@ -275,17 +268,17 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
   const [newDenyDir, setNewDenyDir] = useState('')
   const [newDenyExt, setNewDenyExt] = useState('')
 
-  const buildSiteOptionsPatch = useCallback((overrides: Partial<SiteOptions> & { clearIsolated?: boolean; clearRunDir?: boolean; clearVisitorLogOff?: boolean; clearStoppedMsg?: boolean; clearTraffic?: boolean; clearDeny?: boolean } = {}): SiteOptions => {
+  const buildSiteOptionsPatch = useCallback((overrides: Partial<SiteOptions> & { clearOpenBasedir?: boolean; clearRunDir?: boolean; clearVisitorLogOff?: boolean; clearStoppedMsg?: boolean; clearTraffic?: boolean; clearDeny?: boolean } = {}): SiteOptions => {
     const existing = selectedDomain?.site ?? {}
     const nextRunDir = overrides.clearRunDir ? undefined : (overrides.runDirectory ?? existing.runDirectory)
-    const nextIsolated = overrides.clearIsolated ? undefined : (overrides.isolated ?? existing.isolated)
+    const nextOpenBasedir = overrides.clearOpenBasedir ? undefined : (overrides.openBasedir ?? existing.openBasedir)
     const nextVisitorLogOff = overrides.clearVisitorLogOff ? undefined : (overrides.visitorLogOff ?? existing.visitorLogOff)
     const nextStoppedMsg = overrides.clearStoppedMsg ? undefined : (overrides.stoppedMessage ?? existing.stoppedMessage)
     const nextTraffic = overrides.clearTraffic ? undefined : (overrides.traffic ?? existing.traffic)
     const nextDeny = overrides.clearDeny ? undefined : (overrides.denyRules ?? existing.denyRules)
     return {
       ...(nextRunDir ? { runDirectory: nextRunDir } : {}),
-      ...(nextIsolated ? { isolated: true as const } : {}),
+      ...(nextOpenBasedir ? { openBasedir: true as const } : {}),
       ...(nextVisitorLogOff ? { visitorLogOff: true as const } : {}),
       ...(nextStoppedMsg ? { stoppedMessage: nextStoppedMsg } : {}),
       ...(nextTraffic ? { traffic: nextTraffic } : {}),
@@ -313,6 +306,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         {
           expectedRevision: generalForm.values.revision,
           docRoot: docRoot.trim(),
+          ...(selectedDomain.wildcard && { wildcardDocRoot: wildcardDocRoot.trim() || null }),
           expiresAt: expiresAt.trim() ? expiresAt.trim() : null,
           pathQuotaMb: parsedQuota,
           site: sitePatch,
@@ -350,12 +344,11 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     }
   }
 
-  const handleSavePhpAndIsolation = async () => {
+  const handleSavePhp = async () => {
     if (!selectedDomain || !workspace) return
     setSaving(true)
     setActionError(null)
     try {
-      let latestRevision = phpForm.values.revision
       const nextPhp = {
         ...selectedDomain.php,
         version: phpVersion,
@@ -369,23 +362,14 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         },
       }
       const phpChanged = JSON.stringify(nextPhp) !== JSON.stringify(selectedDomain.php)
-      if (phpChanged) {
-        const res = await apiPatch<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}`, {
-          expectedRevision: latestRevision,
-          php: nextPhp,
-        })
-        if (res.revision) latestRevision = res.revision
-      }
-
-      const isolationChanged = isolated !== (selectedDomain.site?.isolated === true)
-      if (isolationChanged) {
-        const sitePatch = buildSiteOptionsPatch({
-          isolated: isolated ? true : undefined,
-          clearIsolated: !isolated,
-        })
-        await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
-          expectedRevision: latestRevision,
-          site: sitePatch,
+      const openBasedirChanged = openBasedir !== (selectedDomain.site?.openBasedir === true)
+      if (phpChanged || openBasedirChanged) {
+        await apiPatch<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}`, {
+          expectedRevision: phpForm.values.revision,
+          ...(phpChanged ? { php: nextPhp } : {}),
+          ...(openBasedirChanged
+            ? { site: buildSiteOptionsPatch({ openBasedir: openBasedir ? true : undefined, clearOpenBasedir: !openBasedir }) }
+            : {}),
         })
       }
       phpForm.markSaved()
@@ -405,11 +389,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     setSaving(true)
     setActionError(null)
     try {
-      await apiPut<{ config: DomainCustomConfig }>(`/api/domains/${selectedDomain.id}/custom-config`, {
-        nginxInclude,
-        apacheInclude,
-        userIni: parseKeyValueLines(userIniText, '='),
-        customHeaders: parseKeyValueLines(customHeadersText, ':'),
+      await apiPut<{ customConfig: DomainCustomConfig }>(`/api/domains/${selectedDomain.id}/custom-config`, {
+        customHeaders: parseHeaderLines(customHeadersText),
         cacheBypassPaths: cacheBypassText.split('\n').map(s => s.trim()).filter(Boolean),
       })
       directivesForm.markSaved()
@@ -519,6 +500,21 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
+                    {selectedDomain.wildcard && (
+                      <div className="md:col-span-2">
+                        <FolderPathField
+                          label={t('xpanelDomains.siteSettings.wildcardDocRootLabel')}
+                          hint={t('xpanelDomains.siteSettings.wildcardDocRootHint')}
+                          expect="any"
+                          value={wildcardDocRoot}
+                          onChange={setWildcardDocRoot}
+                          home={home}
+                          placeholder={docRoot}
+                          emptyNote={t('xpanelDomains.siteSettings.wildcardDocRootSame')}
+                          disabled={isAlias || saving}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -723,8 +719,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   <Switch
                     label={t('xpanelDomains.siteSettings.openBasedirLabel')}
                     description={t('xpanelDomains.siteSettings.openBasedirDesc')}
-                    checked={isolated}
-                    onCheckedChange={setIsolated}
+                    checked={openBasedir}
+                    onCheckedChange={setOpenBasedir}
                     disabled={isAlias || saving || selectedDomain.siteType !== 'php'}
                   />
                 </div>
@@ -736,7 +732,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 loading={saving}
                 disabled={isAlias}
                 onClick={() => {
-                  void handleSavePhpAndIsolation()
+                  void handleSavePhp()
                 }}
               >
                 {t('xpanelDomains.siteSettings.savePhp')}
@@ -750,58 +746,28 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         label: t('xpanelDomains.siteSettings.tabDirectives'),
         content: (
           <Card>
-            <CardHeader
-              title={t('xpanelDomains.siteSettings.tabDirectives')}
-              subtitle={t('xpanelDomains.siteSettings.directivesSecurityNote')}
-            />
+            <CardHeader title={t('xpanelDomains.siteSettings.tabDirectives')} />
             <CardBody>
               <div className="ds-form">
                 <LiveFormNotice form={directivesForm} />
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <TextareaField
-                    label={t('xpanelDomains.siteSettings.nginxIncludeLabel')}
-                    value={nginxInclude}
-                    onChange={setNginxInclude}
-                    rows={6}
-                    technicalLtr
-                    disabled={saving}
-                  />
-                  <TextareaField
-                    label={t('xpanelDomains.siteSettings.apacheIncludeLabel')}
-                    value={apacheInclude}
-                    onChange={setApacheInclude}
-                    rows={6}
-                    technicalLtr
-                    disabled={saving}
-                  />
-                </div>
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  <TextareaField
-                    label={t('xpanelDomains.siteSettings.userIniLabel')}
-                    hint={t('xpanelDomains.siteSettings.userIniHint')}
-                    value={userIniText}
-                    onChange={setUserIniText}
-                    rows={4}
-                    technicalLtr
-                    disabled={saving}
-                  />
-                  <TextareaField
                     label={t('xpanelDomains.siteSettings.customHeadersLabel')}
                     hint={t('xpanelDomains.siteSettings.customHeadersHint')}
                     value={customHeadersText}
                     onChange={setCustomHeadersText}
-                    rows={4}
+                    rows={6}
                     technicalLtr
-                    disabled={saving}
+                    disabled={isAlias || saving}
                   />
                   <TextareaField
                     label={t('xpanelDomains.siteSettings.cacheBypassLabel')}
                     hint={t('xpanelDomains.siteSettings.cacheBypassHint')}
                     value={cacheBypassText}
                     onChange={setCacheBypassText}
-                    rows={4}
+                    rows={6}
                     technicalLtr
-                    disabled={saving}
+                    disabled={isAlias || saving}
                   />
                 </div>
               </div>
@@ -809,7 +775,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             <CardFooter>
               <Button
                 variant="secondary"
-                disabled={saving}
+                disabled={isAlias || saving}
                 onClick={() => setResetCustomOpen(true)}
               >
                 {t('xpanelDomains.siteSettings.resetDirectives')}
@@ -817,6 +783,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
               <Button
                 variant="primary"
                 loading={saving}
+                disabled={isAlias}
                 onClick={() => {
                   void handleSaveDirectives()
                 }}
@@ -985,6 +952,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     selectedDomain,
     t,
     docRoot,
+    wildcardDocRoot,
     runDirectory,
     pathQuotaMb,
     unlimitedQuota,
@@ -1001,10 +969,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     fpmMaxChildren,
     fpmMaxRequests,
     fpmIdleTimeout,
-    isolated,
-    nginxInclude,
-    apacheInclude,
-    userIniText,
+    openBasedir,
     customHeadersText,
     cacheBypassText,
     siteConnections,
@@ -1071,7 +1036,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
               <div className="space-y-1">
                 <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.common.type')}</span>
                 <div className="text-[14px] leading-[22px] font-medium text-text">
-                  <Bdi>{`${selectedDomain.kind} · ${selectedDomain.siteType}`}</Bdi>
+                  {t(DOMAIN_KIND_LABELS[selectedDomain.kind])} · {t(SITE_TYPE_LABELS[selectedDomain.siteType])}
                 </div>
               </div>
               <div className="space-y-1">

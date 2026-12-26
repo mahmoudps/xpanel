@@ -8,6 +8,7 @@ import {
   DataTable,
   Select,
   StatusBadge,
+  TableSkeleton,
   Tabs,
   useToast,
   type DataTableColumn,
@@ -53,6 +54,10 @@ type PendingAction =
   | { readonly kind: 'unit'; readonly action: 'restart' | 'disable'; readonly unit: string }
   | { readonly kind: 'reboot' }
 
+const SERVICE_TOPICS = ['state', 'job', 'host:services'] as const
+
+const readUnits = (signal?: AbortSignal) => apiGet<ServiceManagerResponse>('/api/server/service-manager', { signal })
+
 export function ServicesPage(props: WorkspacePageProps) {
   const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
@@ -63,25 +68,17 @@ export function ServicesPage(props: WorkspacePageProps) {
   const [starting, setStarting] = useState<string | null>(null)
 
   const { data, loading, error, reload: loadData } = useLiveResource(
-    async (signal) => {
-      const [coreRes, mgrRes] = await Promise.allSettled([
-        apiGet<HostServicesResponse>('/api/server/services', { signal }),
-        apiGet<ServiceManagerResponse>('/api/server/service-manager', { signal }),
-      ])
-      if (coreRes.status === 'rejected' && mgrRes.status === 'rejected') throw coreRes.reason
-      return {
-        coreServices:
-          coreRes.status === 'fulfilled' && Array.isArray(coreRes.value?.services) ? coreRes.value.services : [],
-        manager: mgrRes.status === 'fulfilled' ? mgrRes.value : null,
-        managerError: mgrRes.status === 'rejected' ? (mgrRes.reason as unknown) : null,
-      }
-    },
-    { topics: ['state', 'job', 'host:services'] },
+    (signal) => apiGet<HostServicesResponse>('/api/server/services', { signal }),
+    { topics: SERVICE_TOPICS },
   )
-  const coreServices: readonly HostServiceRow[] = data?.coreServices ?? []
-  const manager = data?.manager ?? null
-  const managerUnavailable =
-    data && data.managerError !== null ? describeApiError(data.managerError, locale).message : null
+  const coreServices: readonly HostServiceRow[] = data?.services ?? []
+  // systemd reads every unit file for this list, seconds of its time on a server with many sites.
+  const showsUnits = tab === 'units'
+  const units = useLiveResource(
+    async (signal) => (showsUnits ? readUnits(signal) : null),
+    { topics: SERVICE_TOPICS, deps: [showsUnits] },
+  )
+  const manager = units.data
 
   const filteredCore = useMemo(() => {
     if (stateFilter === 'all') return coreServices
@@ -102,11 +99,13 @@ export function ServicesPage(props: WorkspacePageProps) {
     await apiPost('/api/server/service-manager/action', { action, unit, expectedRevision: manager.revision })
     pushToast({
       tone: 'ok',
-      title: t('xwhmSecurity.services.serviceActionSubmitted'),
+      title: action === 'restart' ? t('xwhmSecurity.services.serviceRestarted')
+        : action === 'enable' ? t('xwhmSecurity.services.serviceStartsBoot')
+          : t('xwhmSecurity.services.serviceNoLongerStartsBoot'),
       description: unit,
     })
-    await loadData()
-  }, [loadData, manager?.revision, pushToast, t])
+    await Promise.all([loadData(), units.reload()])
+  }, [loadData, manager?.revision, pushToast, t, units.reload])
 
   const enableOnBoot = useCallback(async (unit: string) => {
     try {
@@ -152,13 +151,11 @@ export function ServicesPage(props: WorkspacePageProps) {
       return
     }
     if (pendingAction.kind === 'reboot') {
-      if (!manager?.revision) {
+      const { revision } = await readUnits()
+      if (!revision) {
         throw new Error(t('xwhmSecurity.services.serviceInventoryRevisionUnavailable'))
       }
-      await apiPost('/api/server/service-manager/action', {
-        action: 'reboot',
-        expectedRevision: manager.revision,
-      })
+      await apiPost('/api/server/service-manager/action', { action: 'reboot', expectedRevision: revision })
       pushToast({
         tone: 'warn',
         title: t('xwhmSecurity.services.serverRebootRequested'),
@@ -368,7 +365,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         onClick: () => void loadData(),
       }}
       secondaryActions={
-        manager?.manage
+        data
           ? [
               {
                 id: 'reboot',
@@ -418,11 +415,11 @@ export function ServicesPage(props: WorkspacePageProps) {
           },
           {
             value: 'units',
-            label: t('xwhmSecurity.services.systemdUnitsCount', {
-              count: formatNum(manager?.units.length ?? 0),
-            }),
+            label: t('xwhmSecurity.services.systemdUnits'),
             content:
-              manager && manager.state === 'read' ? (
+              units.loading ? (
+                <TableSkeleton rows={8} columns={5} />
+              ) : manager?.state === 'read' ? (
                 <DataTable
                   rows={manager.units}
                   columns={unitColumns}
@@ -448,10 +445,10 @@ export function ServicesPage(props: WorkspacePageProps) {
                 <HostNoticeCard
                   title={t('xwhmSecurity.services.systemdUnitInventoryUnavailable')}
                   message={
-                    managerUnavailable ??
+                    (units.error && describeApiError(units.error, locale).message) ??
                     t('xwhmSecurity.services.connectHostAgentInspectManage')
                   }
-                  onRefresh={() => void loadData()}
+                  onRefresh={() => void units.reload()}
                 />
               ),
           },

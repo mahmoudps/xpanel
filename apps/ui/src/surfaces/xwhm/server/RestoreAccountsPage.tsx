@@ -27,7 +27,7 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { isJobStarted, useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
-import { formatBytes } from '../../../lib/formatters.ts'
+import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import {
   extractErrorInfo,
   formatCount,
@@ -46,6 +46,15 @@ interface ArchiveRef {
   readonly file: string
   readonly bytes: number
   readonly integrity: 'unverified' | 'rejected'
+}
+
+/** The archives of an account that was deleted for good. */
+interface RemovedBackups {
+  readonly folder: string
+  readonly username: string
+  readonly removedAt: string
+  readonly archives: number
+  readonly bytes: number
 }
 
 interface InventoryResponse {
@@ -126,6 +135,11 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     () => (archivesResource.data?.user === selectedUser ? archivesResource.data.archives : []),
     [archivesResource.data, selectedUser],
   )
+  const removedResource = useLiveResource((signal) =>
+    apiGet<{ removed: readonly RemovedBackups[] }>('/api/backups/workspace/removed', { signal }),
+  )
+  const removed = removedResource.data?.removed.filter(r => r.username === selectedUser) ?? []
+  const [giving, setGiving] = useState('')
   const [archiveChoice, setSelectedArchive] = useState('')
   const selectedArchive = archiveChoice ? archives.find(a => a.file === archiveChoice)?.file ?? '' : archives[0]?.file ?? ''
   const inspection = useArchiveInspection<InventoryResponse>(selectedUser, selectedArchive)
@@ -255,6 +269,21 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     }
   }
 
+  const giveArchives = async (folder: string) => {
+    setGiving(folder)
+    try {
+      await apiPost<RemovedBackups>('/api/backups/workspace/removed', { folder })
+      pushToast({ title: translate(locale, 'xwhmServer.restoreAccounts.archivesGiven'), tone: 'ok' })
+      removedResource.reload()
+      archivesResource.reload()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: translate(locale, 'xwhmServer.restoreAccounts.archivesNotGiven'), description: info.message, tone: 'bad' })
+    } finally {
+      setGiving('')
+    }
+  }
+
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'source',
@@ -294,6 +323,25 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
               )}
             </Field>
           </div>
+          {removed.map(waiting => (
+            <div key={waiting.folder} className="flex flex-wrap items-center gap-3 text-[13px] text-muted">
+              <p className="min-w-0 flex-1 basis-64">
+                {translate(locale, 'xwhmServer.restoreAccounts.removedAccountArchives', {
+                  count: waiting.archives,
+                  size: formatBytes(waiting.bytes, locale),
+                  date: formatDateTime(waiting.removedAt, locale),
+                })}
+              </p>
+              <Button
+                variant="secondary"
+                loading={giving === waiting.folder}
+                disabled={submitting || giving !== ''}
+                onClick={() => void giveArchives(waiting.folder)}
+              >
+                {translate(locale, 'xwhmServer.restoreAccounts.giveArchives')}
+              </Button>
+            </div>
+          ))}
           <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="secondary"
@@ -436,7 +484,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t, accounts, selectedUser, archives, selectedArchive, submitting, inventory, selectedMailboxes, selectedDbs, selectedZones, preview, refresh, canRestore, hasSelection])
+  ], [locale, t, accounts, selectedUser, archives, selectedArchive, submitting, inventory, selectedMailboxes, selectedDbs, selectedZones, preview, refresh, canRestore, hasSelection, removedResource.data, giving])
 
   return (
     <div className="space-y-6">

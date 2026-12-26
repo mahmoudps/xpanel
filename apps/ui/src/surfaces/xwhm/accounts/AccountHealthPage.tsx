@@ -1,5 +1,5 @@
 import { RefreshCw, Wrench } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import {
   Bdi,
@@ -87,17 +87,22 @@ const CHECK_LABELS: Readonly<Record<string, string>> = {
   certificates: 'xwhmAccounts.accountHealth.checkLabels.certificates',
   dns: 'xwhmAccounts.accountHealth.checkLabels.dns',
   php: 'xwhmAccounts.accountHealth.checkLabels.php',
+  services: 'xwhmAccounts.accountHealth.checkLabels.services',
 }
 
 const FIX_LINKS: Readonly<Record<string, { readonly to: string; readonly label: string }>> = {
   suspended: { to: '/whm/accounts', label: 'xwhmAccounts.accountHealth.fixLinks.suspended' },
   plan_missing: { to: '/whm/plans', label: 'xwhmAccounts.accountHealth.fixLinks.planMissing' },
   feature_list_missing: { to: '/whm/plans/features', label: 'xwhmAccounts.accountHealth.fixLinks.featureListMissing' },
+  limit_not_in_force: { to: '/whm/server/setup', label: 'xwhmAccounts.accountHealth.fixLinks.diskQuotas' },
   over_quota: { to: '/whm/plans', label: 'xwhmAccounts.accountHealth.fixLinks.overQuota' },
   certificates: { to: '/whm/ssl', label: 'xwhmAccounts.accountHealth.fixLinks.certificates' },
   dns: { to: '/whm/dns', label: 'xwhmAccounts.accountHealth.fixLinks.dns' },
   php: { to: '/whm/software/php', label: 'xwhmAccounts.accountHealth.fixLinks.php' },
 }
+
+/** How long a page waits before it asks a busy server again for the checks it left out. */
+const HOST_RETRY_MS = 30_000
 
 export default function AccountHealthPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -117,13 +122,15 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
   const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
     const first = await apiGet<HealthReport>('/api/accounts/health', { signal })
     const accounts = [...first.accounts]
+    let host = first.host
     for (let i = 0; i < first.pending.length; i += 50) {
       const chunk = first.pending.slice(i, i + 50)
       const q = chunk.map(u => `username=${encodeURIComponent(u)}`).join('&')
       const next = await apiGet<HealthReport>(`/api/accounts/health?${q}`, { signal })
       accounts.push(...next.accounts)
+      if (next.host === 'unavailable') host = next.host
     }
-    return { accounts, observedAt: first.observedAt, host: first.host }
+    return { accounts, observedAt: first.observedAt, host }
   })
 
   // Rechecks of chosen accounts apply on top of the full report they were run against; a newer full report replaces them.
@@ -141,6 +148,12 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
   }, [data, currentRecheck])
   const observedAt = currentRecheck ? currentRecheck.observedAt : (data?.observedAt ?? null)
   const hostState = currentRecheck?.host ?? data?.host ?? 'read'
+  // A busy server leaves its own checks out of a report that is otherwise good: read again until they are there.
+  useEffect(() => {
+    if (hostState !== 'unavailable') return
+    const timer = window.setTimeout(() => { void reload() }, HOST_RETRY_MS)
+    return () => window.clearTimeout(timer)
+  }, [data, hostState, reload])
   const error = checkError ?? (loadError ? extractErrorMessage(loadError, locale) : null)
 
   const runHealthCheck = useCallback(async (usernames?: readonly string[]) => {
@@ -240,7 +253,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
         <button
           type="button"
           onClick={() => setSelectedAccount(row)}
-          className="font-mono font-semibold text-accent hover:underline cursor-pointer text-start"
+          className="font-mono font-semibold text-accent hover:underline cursor-pointer text-start max-sm:-my-3 max-sm:py-3"
         >
           <Bdi>{row.username}</Bdi>
         </button>

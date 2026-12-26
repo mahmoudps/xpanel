@@ -25,8 +25,10 @@ use xpanel_state::backup_target::{
 };
 use xpanel_state::types::BackupDestination;
 
+use crate::cpanel_fetch::Removed;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::executor::LinuxHostExecutor;
+use crate::executor::{CommandResult, LinuxHostExecutor, TIMED_OUT};
+use crate::job_progress;
 use crate::ports::now_iso_utc;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
@@ -37,14 +39,21 @@ const RSYNC: &str = "/usr/bin/rsync";
 const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 const SSH_KEYSCAN: &str = "/usr/bin/ssh-keyscan";
 const PROBE_BYTES: usize = 256;
-/// ListObjectsV2 answers at most 1000 keys a page; past this many pages the listing stops.
-const MAX_LIST_PAGES: usize = 10;
+/// ListObjectsV2 answers at most 1000 keys a page; a listing of more pages is refused, since
+/// retention must never decide on a part of the archives.
+const MAX_LIST_PAGES: usize = 1000;
 const MAX_PROFILES: usize = 50;
+/// S3 storages take at most 5 GiB in one `PUT`, so a larger archive goes in parts of this size.
+/// They take 10,000 parts, which is more than the largest archive the panel makes.
+const S3_PART_BYTES: u64 = 128 * 1024 * 1024;
+/// How often one part is sent before the whole upload is given up.
+const S3_PART_TRIES: u32 = 3;
 /// One upload may take as long as a large archive needs on a slow link.
 const TRANSFER_TIMEOUT_SECS: u32 = 6 * 60 * 60;
 const PROBE_TIMEOUT_SECS: u32 = 30;
-/// rsync gives up when a connection stays silent this long.
-const RSYNC_IO_TIMEOUT_SECS: u32 = 300;
+/// A transfer gives up when its connection stays silent this long, so a dead destination does not
+/// keep the backup lock for [`TRANSFER_TIMEOUT_SECS`]. ssh asks three times before it gives up.
+const SILENCE_SECS: u32 = 300;
 /// Owner of every local destination folder: the agent runs as root.
 const ROOT_UID: u32 = 0;
 const LOCAL_DISK_LABEL: &str = "This server (separate disk)";
@@ -299,7 +308,7 @@ pub fn profiles_view(paths: &TransportPaths) -> Result<Value> {
     Ok(json!({ "profiles": profiles }))
 }
 
-fn ensure_dir(path: &Path) -> Result<()> {
+pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path)
         .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)))
@@ -417,7 +426,11 @@ pub async fn create_profile(
         let created = StoredCredential::S3 {
             r#ref: r.to_owned(),
             label,
-            kinds: vec![text("kind").to_owned()],
+            // Backblaze B2 is reached over the same S3 interface with the same kind of key.
+            kinds: match text("kind") {
+                "s3" => vec!["s3".to_owned(), "backblaze".to_owned()],
+                other => vec![other.to_owned()],
+            },
             access_key_id: text("accessKeyId").to_owned(),
             secret_access_key: text("secretAccessKey").to_owned(),
         };
@@ -568,25 +581,48 @@ fn amz_now() -> String {
     )
 }
 
-fn file_sha256(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut f =
-        std::fs::File::open(path).map_err(|_| unavailable("the archive to send cannot be read"))?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
+/// The file that carries an archive's sha256 beside it at a destination, as `sha256sum` prints
+/// it. It is no archive name, so no listing shows it.
+pub fn checksum_name(file: &str) -> String {
+    format!("{file}.sha256")
+}
+
+/// Copies the next `limit` bytes of `from` over the file `to`; answers how many there were and
+/// their sha256.
+fn cut_part(from: &mut File, limit: u64, to: &Path) -> std::io::Result<(u64, String)> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(to)?;
+    let mut from = from.take(limit);
+    let (mut sum, mut bytes, mut buf) = (Sha256::new(), 0, vec![0u8; 1 << 16]);
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|_| unavailable("the archive to send cannot be read"))?;
+        let n = from.read(&mut buf)?;
         if n == 0 {
-            return Ok(hex(&h.finalize()));
+            return Ok((bytes, hex(&sum.finalize())));
         }
-        h.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        sum.update(&buf[..n]);
+        bytes += n as u64;
     }
 }
 
+/// What a signed request carries.
+pub enum Body<'a> {
+    None,
+    Upload(&'a Path, String),
+    /// The answer goes to this file.
+    Output(&'a Path),
+    /// An upload whose answer is wanted with its headers, where a part's `ETag` is.
+    Part(&'a Path, String),
+}
+
 /// The curl argv for one signed request; headers go on its standard input (`--header @-`).
-pub fn curl_argv(method: &str, url: &str, upload: Option<&Path>, timeout: u32) -> Vec<String> {
+pub fn curl_argv(method: &str, url: &str, body: &Body<'_>, timeout: u32) -> Vec<String> {
     let mut argv: Vec<String> = [
         CURL,
         "--silent",
@@ -599,6 +635,10 @@ pub fn curl_argv(method: &str, url: &str, upload: Option<&Path>, timeout: u32) -
         "0",
         "--max-time",
         &timeout.to_string(),
+        "--speed-limit",
+        "1",
+        "--speed-time",
+        &SILENCE_SECS.to_string(),
         "--request",
         method,
         "--header",
@@ -608,9 +648,17 @@ pub fn curl_argv(method: &str, url: &str, upload: Option<&Path>, timeout: u32) -
     ]
     .map(str::to_owned)
     .to_vec();
-    if let Some(p) = upload {
-        argv.push("--upload-file".into());
-        argv.push(p.to_string_lossy().into_owned());
+    if let Body::Part(..) = body {
+        argv.extend(["--dump-header", "-"].map(str::to_owned));
+    }
+    let file = match body {
+        Body::None => None,
+        Body::Upload(p, _) | Body::Part(p, _) => Some(("--upload-file", p)),
+        Body::Output(p) => Some(("--output", p)),
+    };
+    if let Some((option, path)) = file {
+        argv.push(option.into());
+        argv.push(path.to_string_lossy().into_owned());
     }
     argv.push("--".into());
     argv.push(url.to_owned());
@@ -633,12 +681,11 @@ impl S3<'_> {
         executor: &LinuxHostExecutor,
         method: &str,
         key: &str,
-        upload: Option<(&Path, String)>,
+        body: Body<'_>,
         timeout: u32,
     ) -> Result<(u16, Vec<u8>)> {
         let path = format!("/{}/{}/{key}", self.bucket, self.prefix);
-        self.send(executor, method, &path, "", upload, timeout)
-            .await
+        self.send(executor, method, &path, "", body, timeout).await
     }
 
     /// Sends one signed request; `query` is already in canonical (sorted, encoded) form.
@@ -648,12 +695,13 @@ impl S3<'_> {
         method: &str,
         path: &str,
         query: &str,
-        upload: Option<(&Path, String)>,
+        body: Body<'_>,
         timeout: u32,
     ) -> Result<(u16, Vec<u8>)> {
-        let payload = upload
-            .as_ref()
-            .map_or_else(|| EMPTY_SHA256.to_owned(), |(_, sha)| sha.clone());
+        let payload = match &body {
+            Body::Upload(_, sha) | Body::Part(_, sha) => sha,
+            Body::None | Body::Output(_) => EMPTY_SHA256,
+        };
         let headers = sign_s3(
             method,
             self.authority,
@@ -661,27 +709,34 @@ impl S3<'_> {
             self.region,
             self.access,
             self.secret,
-            &payload,
+            payload,
             &amz_now(),
             &[],
             query,
         );
-        let input: String = headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+        let mut input: String = headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+        if method == "POST" && matches!(body, Body::None) {
+            input.push_str("content-length: 0\n");
+        }
         let url = if query.is_empty() {
             format!("https://{}{path}", self.authority)
         } else {
             format!("https://{}{path}?{query}", self.authority)
         };
-        let argv = curl_argv(method, &url, upload.as_ref().map(|(p, _)| *p), timeout);
+        let argv = curl_argv(method, &url, &body, timeout);
         let out = executor
             .run_command_input(&argv, None, Some(input.as_bytes()))
             .await?;
-        let body = out.stdout.into_bytes();
+        let body = out.stdout.as_bytes();
         let split = body.iter().rposition(|b| *b == b'\n').unwrap_or(0);
         let code = std::str::from_utf8(&body[split..])
             .ok()
             .and_then(|s| s.trim().parse::<u16>().ok())
             .unwrap_or(0);
+        // curl may end before the whole answer; a refusal it did receive says more than that.
+        if !out.ok && code < 300 {
+            return Err(unavailable(&curl_failure(&out)));
+        }
         Ok((code, body[..split].to_vec()))
     }
 
@@ -700,7 +755,14 @@ impl S3<'_> {
             ));
             let path = format!("/{}", self.bucket);
             let (code, body) = self
-                .send(executor, "GET", &path, &query, None, PROBE_TIMEOUT_SECS)
+                .send(
+                    executor,
+                    "GET",
+                    &path,
+                    &query,
+                    Body::None,
+                    PROBE_TIMEOUT_SECS,
+                )
                 .await?;
             if code != 200 {
                 return Err(unavailable(&format!(
@@ -726,11 +788,128 @@ impl S3<'_> {
                 .filter(|_| xml_text(&body, "IsTruncated") == Some("true"))
                 .map(str::to_owned);
             if token.is_none() {
-                break;
+                return Ok(out);
             }
         }
-        Ok(out)
+        Err(unavailable("the destination holds too many files to list"))
     }
+}
+
+/// One object of an S3 storage, which takes signed requests: the method, the query and the body.
+trait S3Object: Sync {
+    fn send(
+        &self,
+        method: &str,
+        query: &str,
+        body: Body<'_>,
+    ) -> impl Future<Output = Result<(u16, Vec<u8>)>> + Send;
+}
+
+struct StoredObject<'a> {
+    s3: S3<'a>,
+    executor: &'a LinuxHostExecutor,
+    path: String,
+}
+
+impl S3Object for StoredObject<'_> {
+    async fn send(&self, method: &str, query: &str, body: Body<'_>) -> Result<(u16, Vec<u8>)> {
+        let (executor, path) = (self.executor, &self.path);
+        self.s3
+            .send(executor, method, path, query, body, TRANSFER_TIMEOUT_SECS)
+            .await
+    }
+}
+
+/// Sends `local` as an S3 multipart upload of parts of `part` bytes. An upload that does not end
+/// whole is removed at the storage, which would keep and bill its parts otherwise.
+async fn send_in_parts(
+    object: &impl S3Object,
+    local: &Path,
+    work_dir: &Path,
+    part: u64,
+) -> Result<()> {
+    let refused =
+        |code: u16| unavailable(&format!("the storage answered HTTP {code} to the upload"));
+    let (code, answer) = object.send("POST", "uploads=", Body::None).await?;
+    let id = xml_text(&String::from_utf8_lossy(&answer), "UploadId")
+        .filter(|_| code == 200)
+        .map(uri_encode)
+        .ok_or_else(|| refused(code))?;
+    let upload = format!("uploadId={id}");
+    let cut = crate::cpanel_fetch::Removed(
+        work_dir.join(format!("part-{}", uuid::Uuid::new_v4().simple())),
+    );
+    let parts = async {
+        let unread = || unavailable("the archive to send cannot be read");
+        let mut from = File::open(local).map_err(|_| unread())?;
+        let total = from.metadata().map_err(|_| unread())?.len();
+        let (mut sent, mut list) = (0, String::new());
+        for number in 1.. {
+            crate::backups::stop_point("the upload was stopped")?;
+            let to = cut.0.clone();
+            let (bytes, sha, back) = job_progress::blocking(move || {
+                cut_part(&mut from, part, &to).map(|(bytes, sha)| (bytes, sha, from))
+            })
+            .await
+            .map_err(|_| unread())?
+            .map_err(|_| unavailable("a part of the archive could not be prepared"))?;
+            from = back;
+            if bytes == 0 {
+                break;
+            }
+            let query = format!("partNumber={number}&{upload}");
+            let mut tries = 1;
+            let tag = loop {
+                let answer = object
+                    .send("PUT", &query, Body::Part(&cut.0, sha.clone()))
+                    .await;
+                match answer {
+                    Ok((200, headers)) => break etag(&headers).ok_or_else(|| refused(200))?,
+                    _ if tries < S3_PART_TRIES && !job_progress::cancel_requested() => tries += 1,
+                    Ok((code, _)) => return Err(refused(code)),
+                    Err(e) => return Err(e),
+                }
+            };
+            list.push_str(&format!(
+                "<Part><PartNumber>{number}</PartNumber><ETag>{tag}</ETag></Part>"
+            ));
+            sent += bytes;
+            job_progress::bytes(sent, Some(total));
+        }
+        let list = format!("<CompleteMultipartUpload>{list}</CompleteMultipartUpload>");
+        crate::state_store::atomic_write_bytes(&cut.0, list.as_bytes(), 0o600)?;
+        let sum = hex(&Sha256::digest(list.as_bytes()));
+        let (code, answer) = object
+            .send("POST", &upload, Body::Upload(&cut.0, sum))
+            .await?;
+        // The storage may answer 200 first and name an error in the body after it.
+        if code == 200
+            && String::from_utf8_lossy(&answer).contains("<CompleteMultipartUploadResult")
+        {
+            Ok(())
+        } else {
+            Err(refused(code))
+        }
+    }
+    .await;
+    let Err(e) = parts else { return Ok(()) };
+    match object.send("DELETE", &upload, Body::None).await {
+        Ok((200..300 | 404, _)) => Err(e),
+        _ => Err(unavailable(&format!(
+            "{}; its unfinished upload could not be removed from the storage",
+            e.message
+        ))),
+    }
+}
+
+/// The `ETag` among the response headers curl printed; the last one, after any interim answer.
+fn etag(headers: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(headers)
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("etag"))
+        .map(|(_, tag)| tag.trim().to_owned())
+        .rfind(|tag| !tag.is_empty() && !tag.contains(['<', '>', '&']))
 }
 
 /// AWS URI encoding of a query value: unreserved characters stay, every other byte is `%XX`.
@@ -772,6 +951,7 @@ pub fn sftp_argv(host: &str, port: u16, user: &str, key: &str, known_hosts: &str
         format!("UserKnownHostsFile={known_hosts}"),
         "GlobalKnownHostsFile=none".to_owned(),
         "ConnectTimeout=15".to_owned(),
+        format!("ServerAliveInterval={}", SILENCE_SECS / 3),
     ] {
         argv.push("-o".into());
         argv.push(o);
@@ -785,10 +965,18 @@ pub fn sftp_argv(host: &str, port: u16, user: &str, key: &str, known_hosts: &str
     argv
 }
 
-/// Batch lines of a binary upload; `-mkdir` continues when the folder exists.
+/// The name an SFTP or FTP upload has until it is whole. One that broke off is written over by
+/// the next upload to its folder.
+const UPLOAD_PART: &str = ".xpanel-part";
+
+/// Batch lines of a binary upload; a `-` line may fail: the folder exists, or no file of that
+/// name does. The file takes its name once it is whole.
 pub fn sftp_upload_batch(base: &str, folder: &str, local: &str, file: &str) -> String {
     let (mut lines, dir) = sftp_make_folders(base, folder);
-    lines.push(format!("put \"{local}\" \"{dir}/{file}\""));
+    let dir = dir.trim_end_matches('/');
+    lines.push(format!("put \"{local}\" \"{dir}/{UPLOAD_PART}\""));
+    lines.push(format!("-rm \"{dir}/{file}\""));
+    lines.push(format!("rename \"{dir}/{UPLOAD_PART}\" \"{dir}/{file}\""));
     lines.join("\n") + "\n"
 }
 
@@ -899,12 +1087,14 @@ pub fn rsync_argv(port: u16, key: &str, known_hosts: &str, from: &str, to: &str)
     let ssh = format!(
         "{SSH} -F none -i {key} -o IdentitiesOnly=yes -o BatchMode=yes \
          -o StrictHostKeyChecking=yes -o UserKnownHostsFile={known_hosts} \
-         -o GlobalKnownHostsFile=none -o ConnectTimeout=15 -p {port}"
+         -o GlobalKnownHostsFile=none -o ConnectTimeout=15 \
+         -o ServerAliveInterval={} -p {port}",
+        SILENCE_SECS / 3
     );
     [
         RSYNC,
         "--protect-args",
-        &format!("--timeout={RSYNC_IO_TIMEOUT_SECS}"),
+        &format!("--timeout={SILENCE_SECS}"),
         "-e",
         &ssh,
         "--",
@@ -916,11 +1106,14 @@ pub fn rsync_argv(port: u16, key: &str, known_hosts: &str, from: &str, to: &str)
 }
 
 /// The last non-empty stderr line of a failed command, bounded, as the operator's hint.
+/// The line that says why a program failed. sftp ends with "Connection closed" after its reason.
 fn last_error_line(stderr: &str, fallback: &str) -> String {
-    stderr
-        .lines()
-        .rfind(|l| !l.trim().is_empty())
-        .unwrap_or(fallback)
+    let mut lines = stderr.lines().map(str::trim).filter(|l| !l.is_empty());
+    let last = lines.next_back().unwrap_or(fallback);
+    Some(last)
+        .filter(|l| l.trim_end_matches('.') != "Connection closed")
+        .or_else(|| lines.next_back())
+        .unwrap_or(last)
         .chars()
         .take(300)
         .collect()
@@ -930,6 +1123,7 @@ fn last_error_line(stderr: &str, fallback: &str) -> String {
 
 /// What one curl run does at an FTP path.
 pub enum FtpAction<'a> {
+    /// Under a passing name first; the file takes its own once it is whole.
     Upload(&'a Path),
     Download(&'a Path),
     Delete,
@@ -977,12 +1171,11 @@ impl Ftp<'_> {
             Some(abs) => format!("%2F{abs}"),
             None => p.to_owned(),
         };
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         let target = match action {
+            FtpAction::Upload(_) => format!("{}/{UPLOAD_PART}", url_path(dir)),
             // The listing of the folder is the request the DELE command rides on.
-            FtpAction::Delete => format!(
-                "{}/",
-                url_path(path.rsplit_once('/').map_or("", |(d, _)| d))
-            ),
+            FtpAction::Delete => format!("{}/", url_path(dir)),
             FtpAction::List => format!("{}/", url_path(path)),
             _ => url_path(path),
         };
@@ -1001,6 +1194,8 @@ impl Ftp<'_> {
             ),
             format!("proto = \"={scheme}\""),
             "ssl-reqd".to_owned(),
+            // With TLS 1.3 some servers (vsftpd 3.0.5) lose the end of a large upload.
+            "tls-max = 1.2".to_owned(),
             "ftp-skip-pasv-ip".to_owned(),
             format!(
                 "user = {}",
@@ -1008,6 +1203,8 @@ impl Ftp<'_> {
             ),
             format!("max-time = {timeout}"),
             "connect-timeout = 15".to_owned(),
+            "speed-limit = 1".to_owned(),
+            format!("speed-time = {SILENCE_SECS}"),
             "silent".to_owned(),
             "show-error".to_owned(),
         ];
@@ -1018,6 +1215,14 @@ impl Ftp<'_> {
                     "upload-file = {}",
                     config_value(&local.to_string_lossy())
                 ));
+                // After the transfer, in its folder; `*` lets a command fail.
+                for command in [
+                    format!("*DELE {name}"),
+                    format!("RNFR {UPLOAD_PART}"),
+                    format!("RNTO {name}"),
+                ] {
+                    lines.push(format!("quote = {}", config_value(&format!("-{command}"))));
+                }
             }
             FtpAction::Download(local) => {
                 lines.push(format!(
@@ -1040,7 +1245,7 @@ impl Ftp<'_> {
         path: &str,
         action: FtpAction<'_>,
         timeout: u32,
-    ) -> Result<crate::executor::CommandResult> {
+    ) -> Result<CommandResult> {
         let config = self.config(path, &action, timeout);
         executor
             .run_command_input(&ftp_argv(), None, Some(config.as_bytes()))
@@ -1053,17 +1258,26 @@ pub fn ftp_argv() -> Vec<String> {
     [CURL, "-q", "--config", "-"].map(str::to_owned).to_vec()
 }
 
-/// Why an FTP step failed, from curl's exit code; curl's own text is not shown, since it is
-/// not needed and could echo server replies.
-fn ftp_failure(code: i32) -> String {
+/// Why a transfer failed, from how curl ended; curl's own text is not shown, since it is not
+/// needed and could echo server replies.
+fn curl_failure(out: &CommandResult) -> String {
+    let code = out.code;
     let why = match code {
-        6 | 7 => "the FTP server could not be reached",
-        28 => "the FTP server did not answer in time",
-        35 | 60 | 64 => "the FTP server did not complete a verified TLS session",
-        67 => "the FTP server refused the login",
+        -1 if out.stderr == TIMED_OUT => {
+            return "the transfer was stopped at its time limit".to_owned();
+        }
+        6 => "the name of the remote server was not found",
+        7 => "the remote server refused the connection or could not be reached",
         9 | 78 => "the remote folder or file could not be reached",
-        25 => "the FTP server refused the upload",
-        _ => "the FTP transfer failed",
+        18 | 52 | 55 | 56 => "the connection to the remote server broke",
+        21 => "the remote server refused to rename or remove the file",
+        23 => "the file could not be written on this server; its disk may be full",
+        25 => "the remote server refused the upload",
+        26 => "the file to send could not be read on this server",
+        28 => "the remote server did not answer in time",
+        35 | 60 | 64 => "the remote server did not complete a verified TLS session",
+        67 => "the remote server refused the login",
+        _ => "the transfer failed",
     };
     format!("{why} (curl exit {code})")
 }
@@ -1150,6 +1364,20 @@ fn write_local(dir: &File, name: &str, src: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&part);
     }
     written
+}
+
+/// Copies the regular file `name` in `dir` over the file `into`, until the job is asked to stop.
+fn read_local(dir: &File, name: &str, into: &Path) -> std::io::Result<()> {
+    use std::io::{Error, Read};
+    let mut from = crate::peer_auth::open_nofollow_readonly(&in_dir(dir, name))
+        .map_err(|e| Error::other(e.message))?;
+    let mut out = std::fs::OpenOptions::new().write(true).open(into)?;
+    while std::io::copy(&mut Read::take(&mut from, 1 << 23), &mut out)? > 0 {
+        if job_progress::cancel_requested() {
+            return Err(Error::other("stopped as asked"));
+        }
+    }
+    Ok(())
 }
 
 /// Writes, reads back and removes the probe file; answers (matched, cleaned, error).
@@ -1263,10 +1491,30 @@ fn is_destination_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// Random text, not raw bytes: an S3 read-back comes through the command output, which is text.
 fn probe_bytes() -> Vec<u8> {
-    (0..PROBE_BYTES / 16)
-        .flat_map(|_| *uuid::Uuid::new_v4().as_bytes())
-        .collect()
+    (0..PROBE_BYTES / 32)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// The first step of an S3 probe that failed, from the HTTP status of each and whether the read
+/// returned what was written.
+fn s3_probe_failure(put: u16, got: u16, same: bool, del: u16, gone: u16) -> Option<String> {
+    let answered = |code: u16, step: &str| {
+        Some(format!(
+            "the storage answered HTTP {code} to the probe {step}"
+        ))
+    };
+    match () {
+        () if put != 200 => answered(put, "write"),
+        () if got != 200 => answered(got, "read"),
+        () if !same => Some("the storage returned other bytes than the probe wrote".to_owned()),
+        () if !(200..300).contains(&del) => answered(del, "delete"),
+        () if gone != 404 => answered(gone, "read after the delete"),
+        () => None,
+    }
 }
 
 /// Writes, reads back and deletes a random probe object at the destination. On success the
@@ -1324,27 +1572,39 @@ pub async fn probe(
                 secret: secret_access_key,
             };
             let sha = hex(&Sha256::digest(&payload));
-            let put = s3
-                .request(
+            // Every step is tried, so that the probe object does not stay; the first cause is kept.
+            let mut why = None;
+            let mut answer = |step: Result<(u16, Vec<u8>)>| {
+                step.unwrap_or_else(|e| {
+                    why.get_or_insert(e.message);
+                    (0, Vec::new())
+                })
+            };
+            let put = answer(
+                s3.request(
                     executor,
                     "PUT",
                     &key,
-                    Some((&local, sha)),
+                    Body::Upload(&local, sha),
                     PROBE_TIMEOUT_SECS,
                 )
-                .await?;
-            let got = s3
-                .request(executor, "GET", &key, None, PROBE_TIMEOUT_SECS)
-                .await?;
-            let del = s3
-                .request(executor, "DELETE", &key, None, PROBE_TIMEOUT_SECS)
-                .await?;
-            let gone = s3
-                .request(executor, "GET", &key, None, PROBE_TIMEOUT_SECS)
-                .await?;
-            let matched = put.0 == 200 && got.0 == 200 && got.1 == payload;
-            let error = (!matched)
-                .then(|| format!("the storage answered HTTP {} to the probe write", put.0));
+                .await,
+            );
+            let got = answer(
+                s3.request(executor, "GET", &key, Body::None, PROBE_TIMEOUT_SECS)
+                    .await,
+            );
+            let del = answer(
+                s3.request(executor, "DELETE", &key, Body::None, PROBE_TIMEOUT_SECS)
+                    .await,
+            );
+            let gone = answer(
+                s3.request(executor, "GET", &key, Body::None, PROBE_TIMEOUT_SECS)
+                    .await,
+            );
+            let same = got.1 == payload;
+            let matched = put.0 == 200 && got.0 == 200 && same;
+            let error = why.or_else(|| s3_probe_failure(put.0, got.0, same, del.0, gone.0));
             (matched, (200..300).contains(&del.0) && gone.0 == 404, error)
         }
         (
@@ -1366,10 +1626,10 @@ pub async fn probe(
                 private_key_path,
                 &known_hosts_path(paths, &digest).to_string_lossy(),
             );
-            let local_s = local.to_string_lossy();
             let remote = format!("{base}/{key}");
+            let put = sftp_upload_batch(base, "", &local.to_string_lossy(), &key);
             let batch = format!(
-                "put \"{local_s}\" \"{remote}\"\nget \"{remote}\" \"{}\"\nrm \"{remote}\"\n",
+                "{put}get \"{remote}\" \"{}\"\nrm \"{remote}\"\n",
                 back.to_string_lossy()
             );
             let out = executor
@@ -1489,7 +1749,7 @@ pub async fn probe(
                     PROBE_TIMEOUT_SECS,
                 )
                 .await?;
-            let error = (!matched).then(|| ftp_failure(if put.ok { got.code } else { put.code }));
+            let error = (!matched).then(|| curl_failure(if put.ok { &got } else { &put }));
             (matched, del.ok && gone.code == 78, error)
         }
         (Transport::Local { directory }, None) => probe_local(
@@ -1553,7 +1813,8 @@ fn verified(
     Ok((target, cred))
 }
 
-/// Sends one archive to `<prefix>/<folder>/<file>`; refuses a destination whose proof is stale.
+/// Sends one archive to `<prefix>/<folder>/<file>`, then its checksum beside it, which proves the
+/// archive when it is fetched back; refuses a destination whose proof is stale.
 pub async fn upload(
     executor: &LinuxHostExecutor,
     paths: &TransportPaths,
@@ -1561,6 +1822,35 @@ pub async fn upload(
     dest: &BackupDestination,
     folder: &str,
     local: &Path,
+) -> Result<()> {
+    let executor = &executor.for_account_data();
+    let sha = crate::backups::sha256_of(executor, local).await?;
+    let file = local.file_name().unwrap_or_default().to_string_lossy();
+    let line = format!("{sha}  {file}\n");
+    put(executor, paths, state_root, dest, folder, local, sha).await?;
+    ensure_dir(&paths.work_dir)?;
+    let beside = Removed(paths.work_dir.join(checksum_name(&file)));
+    crate::state_store::atomic_write_bytes(&beside.0, line.as_bytes(), 0o600)?;
+    let sum = hex(&Sha256::digest(line.as_bytes()));
+    put(executor, paths, state_root, dest, folder, &beside.0, sum)
+        .await
+        .map_err(|e| {
+            unavailable(&format!(
+                "the archive was sent without its checksum: {}",
+                e.message
+            ))
+        })
+}
+
+/// Sends the file `local`, whose sha256 is `sha`, to `<prefix>/<folder>/`.
+async fn put(
+    executor: &LinuxHostExecutor,
+    paths: &TransportPaths,
+    state_root: &Path,
+    dest: &BackupDestination,
+    folder: &str,
+    local: &Path,
+    sha: String,
 ) -> Result<()> {
     let file = local
         .file_name()
@@ -1600,13 +1890,23 @@ pub async fn upload(
                 access: access_key_id,
                 secret: secret_access_key,
             };
-            let sha = file_sha256(local)?;
+            let key = format!("{folder}/{file}");
+            let size = std::fs::metadata(local).map_or(0, |m| m.len());
+            if size > S3_PART_BYTES {
+                ensure_dir(&paths.work_dir)?;
+                let object = StoredObject {
+                    path: format!("/{bucket}/{prefix}/{key}"),
+                    s3,
+                    executor,
+                };
+                return send_in_parts(&object, local, &paths.work_dir, S3_PART_BYTES).await;
+            }
             let (code, _) = s3
                 .request(
                     executor,
                     "PUT",
-                    &format!("{folder}/{file}"),
-                    Some((local, sha)),
+                    &key,
+                    Body::Upload(local, sha),
                     TRANSFER_TIMEOUT_SECS,
                 )
                 .await?;
@@ -1639,9 +1939,10 @@ pub async fn upload(
                 .run_command_input(&argv, None, Some(batch.as_bytes()))
                 .await?;
             if !out.ok {
-                return Err(unavailable(
-                    "the SFTP upload failed; read the destination test",
-                ));
+                return Err(unavailable(&format!(
+                    "the SFTP upload failed: {}",
+                    last_error_line(&out.stderr, "no detail")
+                )));
             }
         }
         (
@@ -1703,7 +2004,7 @@ pub async fn upload(
                 )
                 .await?;
             if !out.ok {
-                return Err(unavailable(&ftp_failure(out.code)));
+                return Err(unavailable(&curl_failure(&out)));
             }
         }
         (Transport::Local { directory }, None) => {
@@ -1717,8 +2018,12 @@ pub async fn upload(
             tokio::task::spawn_blocking(move || {
                 let dir = open_local_target(&directory, &root, ROOT_UID)?;
                 let sub = local_subfolder(&dir, &folder, ROOT_UID)?;
-                write_local(&sub, &file, &local)
-                    .map_err(|_| "the archive could not be written to the local folder")
+                write_local(&sub, &file, &local).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                        "the local folder has no space left for the archive"
+                    }
+                    _ => "the archive could not be written to the local folder",
+                })
             })
             .await
             .map_err(|_| unavailable("the local copy stopped unexpectedly"))?
@@ -1758,7 +2063,7 @@ fn is_archive_folder(name: &str) -> bool {
 
 /// The archive `file` in `folder`, when its name is an archive name of that folder. Any other
 /// file is never listed, so retention never touches it.
-fn archive_in(folder: &str, file: &str, bytes: u64) -> Option<RemoteArchive> {
+pub(crate) fn archive_in(folder: &str, file: &str, bytes: u64) -> Option<RemoteArchive> {
     let fits = if folder == crate::backups::PANEL_BACKUP_SUBDIR {
         crate::backups::is_valid_control_snapshot_name(file)
     } else {
@@ -1956,7 +2261,7 @@ impl Remote {
                             .run(executor, &dir, FtpAction::List, PROBE_TIMEOUT_SECS)
                             .await?;
                         if !out.ok {
-                            return Err(unavailable(&ftp_failure(out.code)));
+                            return Err(unavailable(&curl_failure(&out)));
                         }
                         Ok(out.stdout)
                     }
@@ -2021,7 +2326,7 @@ impl Remote {
         }
     }
 
-    /// Deletes one archive.
+    /// Deletes one archive, then the checksum beside it, which an older archive does not have.
     pub async fn delete(
         &self,
         executor: &LinuxHostExecutor,
@@ -2029,6 +2334,107 @@ impl Remote {
     ) -> Result<()> {
         let RemoteArchive { folder, file, .. } = archive;
         let refused = |why: &str| Err(unavailable(why));
+        match self {
+            Self::S3 {
+                authority,
+                bucket,
+                region,
+                prefix,
+                access,
+                secret,
+            } => {
+                let s3 = S3 {
+                    authority,
+                    bucket,
+                    region,
+                    prefix,
+                    access,
+                    secret,
+                };
+                let key = format!("{folder}/{file}");
+                let (code, _) = s3
+                    .request(executor, "DELETE", &key, Body::None, PROBE_TIMEOUT_SECS)
+                    .await?;
+                if !(200..300).contains(&code) {
+                    return refused(&format!("the storage answered HTTP {code} to the delete"));
+                }
+                let key = checksum_name(&key);
+                let _ = s3
+                    .request(executor, "DELETE", &key, Body::None, PROBE_TIMEOUT_SECS)
+                    .await;
+                Ok(())
+            }
+            Self::Ftp {
+                implicit_tls,
+                host,
+                port,
+                address,
+                user,
+                password,
+                base,
+            } => {
+                let ftp = Ftp {
+                    implicit_tls: *implicit_tls,
+                    host,
+                    port: *port,
+                    address: *address,
+                    user,
+                    password,
+                };
+                let path = format!("{base}/{folder}/{file}");
+                let out = ftp
+                    .run(executor, &path, FtpAction::Delete, PROBE_TIMEOUT_SECS)
+                    .await?;
+                if !out.ok {
+                    return refused(&curl_failure(&out));
+                }
+                let path = checksum_name(&path);
+                let _ = ftp
+                    .run(executor, &path, FtpAction::Delete, PROBE_TIMEOUT_SECS)
+                    .await;
+                Ok(())
+            }
+            Self::Ssh { argv, base } => {
+                let path = format!("{base}/{folder}/{file}");
+                let batch = format!("rm \"{path}\"\n-rm \"{}\"\n", checksum_name(&path));
+                let out = run_sftp(executor, argv, &batch).await?;
+                if out.ok {
+                    Ok(())
+                } else {
+                    refused(&last_error_line(&out.stderr, "the remote delete failed"))
+                }
+            }
+            Self::Local {
+                directory,
+                archive_root,
+                owner,
+            } => {
+                let (directory, root, owner) = (directory.clone(), archive_root.clone(), *owner);
+                let (folder, file) = (folder.clone(), file.clone());
+                tokio::task::spawn_blocking(move || {
+                    let dir = open_local_target(&directory, &root, owner)?;
+                    let sub = open_owned_dir(&in_dir(&dir, &folder), owner)?;
+                    std::fs::remove_file(in_dir(&sub, &file))
+                        .map_err(|_| "the archive could not be removed from the local folder")?;
+                    let _ = std::fs::remove_file(in_dir(&sub, &checksum_name(&file)));
+                    Ok(())
+                })
+                .await
+                .map_err(|_| unavailable("the local delete stopped unexpectedly"))?
+                .map_err(unavailable)
+            }
+        }
+    }
+
+    /// Copies the file `folder/file` of the destination over the empty private file `into`.
+    pub async fn fetch(
+        &self,
+        executor: &LinuxHostExecutor,
+        folder: &str,
+        file: &str,
+        into: &Path,
+    ) -> Result<()> {
+        let executor = &executor.for_account_data();
         match self {
             Self::S3 {
                 authority,
@@ -2048,16 +2454,18 @@ impl Remote {
                 }
                 .request(
                     executor,
-                    "DELETE",
+                    "GET",
                     &format!("{folder}/{file}"),
-                    None,
-                    PROBE_TIMEOUT_SECS,
+                    Body::Output(into),
+                    TRANSFER_TIMEOUT_SECS,
                 )
                 .await?;
-                if (200..300).contains(&code) {
+                if code == 200 {
                     Ok(())
                 } else {
-                    refused(&format!("the storage answered HTTP {code} to the delete"))
+                    Err(unavailable(&format!(
+                        "the storage answered HTTP {code} to the download"
+                    )))
                 }
             }
             Self::Ftp {
@@ -2081,23 +2489,29 @@ impl Remote {
                     .run(
                         executor,
                         &format!("{base}/{folder}/{file}"),
-                        FtpAction::Delete,
-                        PROBE_TIMEOUT_SECS,
+                        FtpAction::Download(into),
+                        TRANSFER_TIMEOUT_SECS,
                     )
                     .await?;
                 if out.ok {
                     Ok(())
                 } else {
-                    refused(&ftp_failure(out.code))
+                    Err(unavailable(&curl_failure(&out)))
                 }
             }
             Self::Ssh { argv, base } => {
-                let out =
-                    run_sftp(executor, argv, &format!("rm \"{base}/{folder}/{file}\"\n")).await?;
+                let batch = format!(
+                    "get \"{base}/{folder}/{file}\" \"{}\"\n",
+                    into.to_string_lossy()
+                );
+                let out = run_sftp(executor, argv, &batch).await?;
                 if out.ok {
                     Ok(())
                 } else {
-                    refused(&last_error_line(&out.stderr, "the remote delete failed"))
+                    Err(unavailable(&last_error_line(
+                        &out.stderr,
+                        "the remote file could not be read",
+                    )))
                 }
             }
             Self::Local {
@@ -2106,15 +2520,15 @@ impl Remote {
                 owner,
             } => {
                 let (directory, root, owner) = (directory.clone(), archive_root.clone(), *owner);
-                let (folder, file) = (folder.clone(), file.clone());
-                tokio::task::spawn_blocking(move || {
+                let (folder, file, into) = (folder.to_owned(), file.to_owned(), into.to_path_buf());
+                job_progress::blocking(move || {
                     let dir = open_local_target(&directory, &root, owner)?;
                     let sub = open_owned_dir(&in_dir(&dir, &folder), owner)?;
-                    std::fs::remove_file(in_dir(&sub, &file))
-                        .map_err(|_| "the archive could not be removed from the local folder")
+                    read_local(&sub, &file, &into)
+                        .map_err(|_| "the file could not be read from the local folder")
                 })
                 .await
-                .map_err(|_| unavailable("the local delete stopped unexpectedly"))?
+                .map_err(|_| unavailable("the local copy stopped unexpectedly"))?
                 .map_err(unavailable)
             }
         }
@@ -2156,13 +2570,15 @@ impl Remote {
     }
 }
 
-/// One sftp(1) batch on the destination's pinned connection.
+/// One sftp(1) batch on the destination's pinned connection: a listing of every account's folder
+/// takes some round trips for each and prints a line a file.
 async fn run_sftp(
     executor: &LinuxHostExecutor,
     argv: &[String],
     batch: &str,
-) -> Result<crate::executor::CommandResult> {
+) -> Result<CommandResult> {
     executor
+        .for_file_listing()
         .run_command_input(argv, None, Some(batch.as_bytes()))
         .await
 }
@@ -2218,6 +2634,22 @@ mod tests {
 
     /// The GET Object example of the AWS SigV4 documentation (header-based auth).
     #[test]
+    fn a_failure_is_told_by_its_reason_not_by_the_closed_connection() {
+        let timed_out = "ssh: connect to host 192.0.2.9 port 22: Connection timed out";
+        for (stderr, told) in [
+            (
+                format!("{timed_out}\r\nConnection closed.  \r\n"),
+                timed_out,
+            ),
+            (format!("{timed_out}\nConnection closed\n"), timed_out),
+            ("Connection closed\n".to_owned(), "Connection closed"),
+            ("\n".to_owned(), "no detail"),
+        ] {
+            assert_eq!(last_error_line(&stderr, "no detail"), told);
+        }
+    }
+
+    #[test]
     fn signature_matches_the_aws_example() {
         let headers = sign_s3(
             "GET",
@@ -2244,14 +2676,79 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_survives_the_text_a_command_answers_with_and_names_the_step_that_failed() {
+        let payload = probe_bytes();
+        assert_eq!(payload.len(), PROBE_BYTES);
+        assert_eq!(
+            String::from_utf8_lossy(&payload).as_bytes(),
+            payload.as_slice()
+        );
+        assert_ne!(payload, probe_bytes());
+
+        assert_eq!(s3_probe_failure(200, 200, true, 204, 404), None);
+        for (answers, said) in [
+            ((403, 404, false, 204, 404), "HTTP 403 to the probe write"),
+            ((200, 403, false, 204, 404), "HTTP 403 to the probe read"),
+            ((200, 200, false, 204, 404), "other bytes"),
+            ((200, 200, true, 403, 200), "HTTP 403 to the probe delete"),
+            (
+                (200, 200, true, 204, 200),
+                "HTTP 200 to the probe read after the delete",
+            ),
+        ] {
+            let (put, got, same, del, gone) = answers;
+            let error = s3_probe_failure(put, got, same, del, gone).unwrap();
+            assert!(error.contains(said), "{error}");
+        }
+    }
+
+    /// A transfer curl ends without an answer names the cause, and the reader has it in Arabic.
+    #[tokio::test]
+    async fn an_s3_request_without_an_answer_says_why() {
+        let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // The first takes connections and never answers; the second is gone at once.
+        let waiting = listen();
+        let closed = listen().local_addr().unwrap();
+        for (authority, limit, said) in [
+            (closed.to_string(), 20_000, "refused the connection"),
+            ("storage.invalid".to_owned(), 20_000, "was not found"),
+            (
+                waiting.local_addr().unwrap().to_string(),
+                700,
+                "stopped at its time limit",
+            ),
+        ] {
+            let s3 = S3 {
+                authority: &authority,
+                bucket: "b",
+                region: "r",
+                prefix: "p",
+                access: "a",
+                secret: "s",
+            };
+            let executor = LinuxHostExecutor::with_limits(limit, 4096);
+            let err = s3
+                .request(&executor, "GET", "k", Body::None, 15)
+                .await
+                .unwrap_err();
+            assert!(err.message.contains(said), "{}", err.message);
+        }
+    }
+
+    #[test]
     fn no_secret_or_signature_reaches_argv() {
         let argv = curl_argv(
             "PUT",
             "https://s3.example.test/b/p/alice/a.tar.gz",
-            Some(Path::new("/var/lib/xpanel/backups/alice/a.tar.gz")),
+            &Body::Part(
+                Path::new("/var/lib/xpanel/backups/alice/a.tar.gz"),
+                EMPTY_SHA256.to_owned(),
+            ),
             60,
         );
         assert!(argv.windows(2).any(|w| w == ["--header", "@-"]));
+        // A part's ETag is only in the answer's headers.
+        assert!(argv.windows(2).any(|w| w == ["--dump-header", "-"]));
         assert!(argv.windows(2).any(|w| w == ["--proto", "=https"]));
         assert!(
             !argv
@@ -2279,6 +2776,7 @@ mod tests {
             "IdentityFile=/etc/xpanel/backup-keys/k",
             "BatchMode=yes",
             "GlobalKnownHostsFile=none",
+            "ServerAliveInterval=100",
         ] {
             assert!(argv.windows(2).any(|w| w[0] == "-o" && w[1] == o), "{o}");
         }
@@ -2291,8 +2789,12 @@ mod tests {
                 "/var/lib/xpanel/backups/alice/a.tar.gz",
                 "a.tar.gz"
             ),
-            "-mkdir \"/srv\"\n-mkdir \"/srv/backups\"\n-mkdir \"/srv/backups/alice\"\nput \"/var/lib/xpanel/backups/alice/a.tar.gz\" \"/srv/backups/alice/a.tar.gz\"\n"
+            "-mkdir \"/srv\"\n-mkdir \"/srv/backups\"\n-mkdir \"/srv/backups/alice\"\nput \"/var/lib/xpanel/backups/alice/a.tar.gz\" \"/srv/backups/alice/.xpanel-part\"\n\
+             -rm \"/srv/backups/alice/a.tar.gz\"\nrename \"/srv/backups/alice/.xpanel-part\" \"/srv/backups/alice/a.tar.gz\"\n"
         );
+        // The probe goes to the folder of the destination itself, and makes it.
+        let probe = sftp_upload_batch("backups", "", "/p", "x");
+        assert!(probe.starts_with("-mkdir \"backups\"\nput \"/p\" \"backups/.xpanel-part\"\n"));
     }
 
     #[test]
@@ -2344,7 +2846,8 @@ mod tests {
                 "/usr/bin/ssh -F none -i /etc/xpanel/backup-keys/k -o IdentitiesOnly=yes \
                  -o BatchMode=yes -o StrictHostKeyChecking=yes \
                  -o UserKnownHostsFile=/var/lib/xpanel/backup-known-hosts/d \
-                 -o GlobalKnownHostsFile=none -o ConnectTimeout=15 -p 2200",
+                 -o GlobalKnownHostsFile=none -o ConnectTimeout=15 \
+                 -o ServerAliveInterval=100 -p 2200",
                 "--",
                 "/var/lib/xpanel/backups/alice/a.tar.gz",
                 "bk@backup.example.test:/srv/backups/alice/a.tar.gz",
@@ -2375,18 +2878,24 @@ mod tests {
         );
         assert_eq!(
             up,
-            "url = \"ftp://ftp.example.test:21/%2Fsrv/backups/alice/a.tar.gz\"\n\
+            "url = \"ftp://ftp.example.test:21/%2Fsrv/backups/alice/.xpanel-part\"\n\
              resolve = \"ftp.example.test:21:203.0.113.7\"\n\
              proto = \"=ftp\"\n\
              ssl-reqd\n\
+             tls-max = 1.2\n\
              ftp-skip-pasv-ip\n\
              user = \"backup:p\\\"w\\\\x:y\"\n\
              max-time = 60\n\
              connect-timeout = 15\n\
+             speed-limit = 1\n\
+             speed-time = 300\n\
              silent\n\
              show-error\n\
              ftp-create-dirs\n\
-             upload-file = \"/var/lib/xpanel/backups/alice/a.tar.gz\"\n"
+             upload-file = \"/var/lib/xpanel/backups/alice/a.tar.gz\"\n\
+             quote = \"-*DELE a.tar.gz\"\n\
+             quote = \"-RNFR .xpanel-part\"\n\
+             quote = \"-RNTO a.tar.gz\"\n"
         );
         let implicit = Ftp {
             implicit_tls: true,
@@ -2408,10 +2917,18 @@ mod tests {
         );
         assert!(get.contains("url = \"ftps://ftp.example.test:990/backups/x\"\n"));
         assert!(get.ends_with("output = \"/var/lib/xpanel/backup-transfer/x.back\"\n"));
-        assert_eq!(
-            ftp_failure(67),
-            "the FTP server refused the login (curl exit 67)"
-        );
+        let arabic = xpanel_core::i18n::translator(xpanel_core::i18n::Locale::Ar);
+        for code in [-1, 6, 7, 9, 18, 21, 23, 25, 26, 28, 35, 67, 99] {
+            for stderr in ["", TIMED_OUT] {
+                let why = curl_failure(&CommandResult {
+                    ok: false,
+                    code,
+                    stdout: String::new(),
+                    stderr: stderr.to_owned(),
+                });
+                assert!(arabic.translation(&why).is_some(), "{why}");
+            }
+        }
     }
 
     fn temp_paths() -> (crate::test_dir::TestDir, TransportPaths) {
@@ -2717,6 +3234,205 @@ mod tests {
         assert!(!config.contains("list-only") && !config.contains("quote"));
     }
 
+    #[tokio::test]
+    async fn a_saved_access_key_serves_s3_and_backblaze_and_shows_no_secret() {
+        let (_dir, paths) = temp_paths();
+        let body = json!({ "ref": "offsite", "label": "Offsite", "kind": "s3",
+            "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+            "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" });
+        let made = create_profile(&LinuxHostExecutor::default(), &paths, &body)
+            .await
+            .unwrap();
+        assert_eq!(made["profile"]["kinds"], json!(["s3", "backblaze"]));
+        assert!(!made.to_string().contains("wJalrXUtnFEMI"));
+    }
+
+    /// A server slower than the limit of an ordinary command must not cut a transfer: an archive
+    /// takes as long as the link needs.
+    #[tokio::test]
+    async fn a_transfer_outlives_the_limit_of_an_ordinary_command() {
+        let hold = std::time::Duration::from_millis(600);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for peer in listener.incoming() {
+                std::thread::sleep(hold);
+                drop(peer);
+            }
+        });
+        let (dir, paths) = temp_paths();
+        let credential = StoredCredential::S3 {
+            r#ref: "offsite".into(),
+            label: "Offsite".into(),
+            kinds: vec!["s3".into()],
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+        };
+        let file = CredentialFile {
+            version: 1,
+            profiles: vec![credential.clone()],
+        };
+        atomic_write_json(&paths.credentials, &file, 0o600).unwrap();
+        let dest = BackupDestination {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            name: "Offsite".into(),
+            protocol: "s3".into(),
+            host: format!("https://127.0.0.1:{port}"),
+            bucket_or_path: "my-bucket".into(),
+            enabled: true,
+            retention_days: 30,
+            updated_at: String::new(),
+            region: Some("us-east-1".into()),
+            path_prefix: "backups".into(),
+            username: None,
+            credential_ref: Some("offsite".into()),
+            created_at: String::new(),
+        };
+        let proof = DestinationProof {
+            target_digest: target_digest(&dest),
+            credential_ref: "offsite".into(),
+            credential_revision: revision(&credential),
+            verified_at: now_iso_utc(),
+            host_keys: Vec::new(),
+        };
+        let proof_file = proof_path(&dir, &dest.id);
+        std::fs::create_dir_all(proof_file.parent().unwrap()).unwrap();
+        atomic_write_json(&proof_file, &proof, 0o600).unwrap();
+        let archive = dir.join("a.tar.gz");
+        std::fs::write(&archive, b"archive").unwrap();
+
+        let executor = LinuxHostExecutor::with_limits(100, 65_536);
+        let started = std::time::Instant::now();
+        let err = upload(&executor, &paths, &dir, &dest, "alice", &archive)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("TLS session"), "{}", err.message);
+        assert!(started.elapsed() >= hold, "{:?}", started.elapsed());
+
+        let known = dir.join("known").to_string_lossy().into_owned();
+        let remote = Remote::Ssh {
+            argv: sftp_argv("127.0.0.1", port, "bk", "/nonexistent", &known),
+            base: "/srv/backups".into(),
+        };
+        let started = std::time::Instant::now();
+        remote.list(&executor).await.unwrap_err();
+        assert!(started.elapsed() >= hold, "{:?}", started.elapsed());
+    }
+
+    /// A storage that takes no `PUT` over 1000 bytes and answers 503 to the first try of part 2.
+    #[derive(Default)]
+    struct SmallPuts {
+        parts: std::collections::BTreeMap<u32, Vec<u8>>,
+        open: bool,
+        whole: Option<Vec<u8>>,
+        puts: u32,
+        broken: bool,
+    }
+
+    impl SmallPuts {
+        fn answer(&mut self, method: &str, query: &str, body: &Body<'_>) -> (u16, Vec<u8>) {
+            let carried = match body {
+                Body::Upload(p, sha) | Body::Part(p, sha) => {
+                    let bytes = std::fs::read(p).unwrap();
+                    assert_eq!(*sha, hex(&Sha256::digest(&bytes)));
+                    bytes
+                }
+                Body::None | Body::Output(_) => Vec::new(),
+            };
+            match (method, query) {
+                ("POST", "uploads=") => {
+                    self.open = true;
+                    (200, b"<R><UploadId>a/b+c</UploadId></R>".to_vec())
+                }
+                ("PUT", query) => {
+                    self.puts += 1;
+                    let number = query
+                        .strip_prefix("partNumber=")
+                        .and_then(|q| q.strip_suffix("&uploadId=a%2Fb%2Bc"))
+                        .unwrap();
+                    if carried.len() > 1000 {
+                        return (400, Vec::new());
+                    }
+                    if self.broken || self.puts == 2 {
+                        return (503, Vec::new());
+                    }
+                    self.parts.insert(number.parse().unwrap(), carried);
+                    let headers = format!(
+                        "HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\nETag: \"t{number}\"\r\n\r\n"
+                    );
+                    (200, headers.into_bytes())
+                }
+                ("POST", "uploadId=a%2Fb%2Bc") => {
+                    let list: String = self
+                        .parts
+                        .keys()
+                        .map(|n| {
+                            format!(
+                                "<Part><PartNumber>{n}</PartNumber><ETag>\"t{n}\"</ETag></Part>"
+                            )
+                        })
+                        .collect();
+                    assert_eq!(
+                        String::from_utf8(carried).unwrap(),
+                        format!("<CompleteMultipartUpload>{list}</CompleteMultipartUpload>")
+                    );
+                    self.open = false;
+                    self.whole = Some(self.parts.values().flatten().copied().collect());
+                    (200, b"<CompleteMultipartUploadResult/>".to_vec())
+                }
+                ("DELETE", "uploadId=a%2Fb%2Bc") => {
+                    self.open = false;
+                    (204, Vec::new())
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    impl S3Object for std::sync::Mutex<SmallPuts> {
+        async fn send(&self, method: &str, query: &str, body: Body<'_>) -> Result<(u16, Vec<u8>)> {
+            Ok(self.lock().unwrap().answer(method, query, &body))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_archive_reaches_s3_in_parts_or_leaves_nothing_there() {
+        let (dir, _) = temp_paths();
+        let archive = dir.join("a.tar.gz");
+        let work = dir.join("work");
+        std::fs::create_dir(&work).unwrap();
+        // The second length ends on a part's edge: no empty part follows.
+        for (length, puts) in [(2500_usize, 4), (3000, 4)] {
+            let whole: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+            std::fs::write(&archive, &whole).unwrap();
+            let storage = std::sync::Mutex::new(SmallPuts::default());
+            send_in_parts(&storage, &archive, &work, 1000)
+                .await
+                .unwrap();
+            let storage = storage.into_inner().unwrap();
+            assert_eq!(storage.whole, Some(whole));
+            assert_eq!((storage.puts, storage.open), (puts, false));
+        }
+        let storage = std::sync::Mutex::new(SmallPuts {
+            broken: true,
+            ..SmallPuts::default()
+        });
+        let err = send_in_parts(&storage, &archive, &work, 1000)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("HTTP 503"), "{}", err.message);
+        let storage = storage.into_inner().unwrap();
+        assert_eq!((storage.puts, storage.open), (S3_PART_TRIES, false));
+        assert!(storage.whole.is_none());
+        assert_eq!(
+            std::fs::read_dir(&work).unwrap().count(),
+            0,
+            "no part stays here"
+        );
+        // The largest archive the panel makes fits in the 10,000 parts an upload may have.
+        const { assert!(S3_PART_BYTES * 10_000 > crate::backups::MAX_BACKUP_BYTES) };
+    }
+
     /// Retention at a local destination deletes only that destination's expired archives.
     #[tokio::test]
     async fn retention_deletes_only_the_expired_archives_of_its_destination() {
@@ -2769,7 +3485,14 @@ mod tests {
             weekly: 0,
             monthly: 0,
         };
-        let (rows, _) = crate::backups::plan_retention(&listed, 30, keep, &Default::default(), now);
+        let (rows, _) = crate::backups::plan_retention(
+            &listed,
+            30,
+            keep,
+            &Default::default(),
+            &Default::default(),
+            now,
+        );
         for archive in listed.iter().filter(|x| {
             rows.iter()
                 .any(|r| r.action == "delete" && r.name == format!("{}/{}", x.folder, x.file))

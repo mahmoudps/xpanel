@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { setReaderLocale } from './api-client.ts'
 import { toAsciiDigits } from './formatters.ts'
 import { replacePlurals } from './plural-messages.ts'
@@ -199,7 +199,8 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
     return entry?.dir ?? (locale === 'ar' ? 'rtl' : 'ltr')
   }, [locale, offeredLocales])
 
-  useEffect(() => {
+  // Before the paint: a frame in the other direction would move everything on it.
+  useLayoutEffect(() => {
     document.documentElement.lang = locale
     document.documentElement.dir = dir
   }, [locale, dir])

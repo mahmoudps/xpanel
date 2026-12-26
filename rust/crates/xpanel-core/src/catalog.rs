@@ -1,5 +1,5 @@
 //! Embedded catalog manifest and loader (`204` canonical pages,
-//! `602` catalog tools / `517` qualification-eligible tools, disposition lookup, and visibility rules).
+//! `602` catalog tools / `533` qualification-eligible tools, disposition lookup, and visibility rules).
 
 use crate::authz::{Reseller, ResellerAcl};
 use crate::{ErrorCode, Principal, Result, XpanelError};
@@ -376,6 +376,18 @@ impl Catalog {
 
     pub fn navigation(&self) -> &[NavSurface] {
         &self.navigation
+    }
+
+    /// Every page of xPanel with its section.
+    pub fn xpanel_pages(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.navigation
+            .iter()
+            .filter(|surface| surface.surface == NavSurfaceId::Xpanel)
+            .flat_map(|surface| &surface.sections)
+            .flat_map(|section| {
+                let id = section.id.as_str();
+                section.pages.iter().map(move |page| (id, page.id.as_str()))
+            })
     }
 
     pub fn counts(&self) -> CatalogCounts {

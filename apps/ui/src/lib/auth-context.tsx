@@ -38,8 +38,6 @@ export const DEFAULT_AUTH_CONTEXT: AuthContextResponse = {
     productName: '',
     footerText: '',
     hidePoweredBy: false,
-    primaryColor: '',
-    accentColor: '',
     defaultTheme: 'light',
     defaultDensity: 'comfortable',
     logoUrl: null,
@@ -289,19 +287,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           expectedRevision: current.revision,
         }, { silentAuth: true })
       } else if (surface === 'xpanel') {
-        const current = await apiGet<{
-          revision: string
-          noticePosition: string
-          notifications: { disk: boolean; bandwidth: boolean; announcements: boolean }
-          onboardingDismissed: boolean
-          timeZone?: string | null
-        }>('/api/auth/personal-preferences', { silentAuth: true })
+        const current = await apiGet<{ revision: string }>('/api/auth/personal-preferences', { silentAuth: true })
         await apiPut('/api/auth/personal-preferences', {
           locale: nextLang,
-          noticePosition: current.noticePosition,
-          notifications: current.notifications,
-          onboardingDismissed: current.onboardingDismissed,
-          ...(current.timeZone !== undefined ? { timeZone: current.timeZone } : {}),
           expectedRevision: current.revision,
         }, { silentAuth: true })
       } else if (surface === 'xmail') {
@@ -439,8 +427,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const canAccessRoles = useCallback((roles: readonly NavRole[]): boolean => {
     if (!me) return false
     const kind = me.principal.kind
-    if (kind === 'team') return roles.includes('team')
-    if (kind === 'user') return roles.includes('owner')
+    // A member's roles close pages through `disabledPages`, which the server decides.
+    if (kind === 'user' || kind === 'team') return roles.includes('owner')
     if (kind === 'root') {
       return roles.some(role => role === 'root' || role === 'reseller' || role.startsWith('reseller:'))
     }

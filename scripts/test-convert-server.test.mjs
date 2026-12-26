@@ -272,7 +272,7 @@ test('DirectAdmin is recognised and refused by every step', linux, t => {
   const got = run('survey')
   assert.equal(got.status, 2)
   assert.match(got.stdout, /^Panel +DirectAdmin$/m)
-  assert.match(got.stdout, /DirectAdmin is recognised and not converted: its layout was not read on a licensed server/)
+  assert.match(got.stdout, /DirectAdmin is recognised and not converted in place/)
   for (const step of [['capture'], ['convert', '--dry-run']]) assert.match(run(...step).stderr, /DirectAdmin is recognised and not converted/)
   assert.ok(!existsSync(join(root, 'var/xpanel-conversion')))
 })
@@ -390,7 +390,7 @@ test('capture proves each backup readable, names a failed account and keeps what
   assert.deepEqual(readdirSync(join(root, 'backup')), ['alice.2026-12-01_00-00-00.tar'])
   assert.equal(state(root).accounts.alice.file, 'hestia-alice.tar.gz')
   assert.equal(statSync(join(work, 'accounts/hestia-alice.tar.gz')).mode & 0o777, 0o600)
-  assert.match(read(root, 'backups.log'), /^stream hestia alice 0 700\nstream hestia carol 0 700\n$/)
+  assert.match(read(root, 'backups.log'), /^stream hestia alice whole 700\nstream hestia carol whole 700\n$/)
   // The export's private folder, and the database sign-in in it, go with the run; its log stays.
   assert.deepEqual(readdirSync(work).filter(name => name.startsWith('.')), [])
   assert.equal(read(work, 'accounts/carol.log'), 'the archive of carol was not written\n')
@@ -749,7 +749,7 @@ test('a suspended HestiaCP account and a CyberPanel site are taken by the stream
   const suspended = hestiaServer.run('capture')
   assert.equal(suspended.status, 0, suspended.stdout + suspended.stderr)
   assert.equal(state(hestiaServer.root).accounts.alice.capture, 'done')
-  assert.match(read(hestiaServer.root, 'backups.log'), /^stream hestia alice 0 700\n$/)
+  assert.match(read(hestiaServer.root, 'backups.log'), /^stream hestia alice whole 700\n$/)
 
   // A CyberPanel site is named by its domain, in the stream and in the archive's name.
   const { root, run, work } = server(t)
@@ -759,7 +759,7 @@ test('a suspended HestiaCP account and a CyberPanel site are taken by the stream
   stub(root, 'usr/bin/mariadb', `[[ "$*" != *websiteFunctions_websites* ]] || printf 'shop.test\\tshop1234\\n'`)
   const site = run('capture')
   assert.equal(site.status, 0, site.stdout + site.stderr)
-  assert.match(read(root, 'backups.log'), /^stream cyberpanel shop\.test 0 700\n$/)
+  assert.match(read(root, 'backups.log'), /^stream cyberpanel shop\.test whole 700\n$/)
   assert.deepEqual([state(root).accounts['shop.test'].capture, state(root).accounts['shop.test'].file], ['done', 'cyberpanel-shop.test.tar.gz'])
   assert.deepEqual(readdirSync(join(work, 'accounts')), ['cyberpanel-shop.test.tar.gz', 'shop.test.log'])
   for (const { root: r } of [hestiaServer, { root }]) {

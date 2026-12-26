@@ -9,7 +9,7 @@ pub mod schema;
 pub mod sql_lexer;
 pub mod validation;
 
-pub use client::{Db, StrictDatabaseIdentity, verify_strict_connection};
+pub use client::{Db, StrictDatabaseIdentity, copy_database, verify_strict_connection};
 pub use errors::to_xpanel_error;
 pub use migrate::{
     MIGRATIONS_TABLE, Migration, assert_migration_allowed, assert_sequence, checksum_of,
@@ -119,7 +119,7 @@ impl Default for DbConfig {
         Self {
             path: PathBuf::from(":memory:"),
             durability: DurabilityMode::Normal,
-            busy_timeout_ms: 5000,
+            busy_timeout_ms: client::BUSY_TIMEOUT_MS,
             wal: false,
             migrations: OperationalMigrationMode::Complete,
         }

@@ -1689,10 +1689,11 @@ fn domain_of(d: &Value, home: &Path, zones: &[Value], dkim_kept: &[String]) -> O
     } else {
         kind
     };
-    let doc_root = text(&d["docRoot"]).map(|r| {
-        let r = PathBuf::from(r);
-        if r.is_absolute() { r } else { home.join(r) }
-    });
+    let folder = |field: &str| {
+        let r = PathBuf::from(text(&d[field])?);
+        let r = if r.is_absolute() { r } else { home.join(r) };
+        safe_path(&r).then_some(r)
+    };
     let dkim_selector = if dkim_kept.contains(&name) {
         dkim_selector(zones, &name)
     } else {
@@ -1700,8 +1701,10 @@ fn domain_of(d: &Value, home: &Path, zones: &[Value], dkim_kept: &[String]) -> O
     };
     Some(Domain {
         parent: text(&d["parent"]).map(|p| p.to_ascii_lowercase()),
-        doc_root: doc_root.filter(|p| safe_path(p)),
+        doc_root: folder("docRoot"),
         wildcard: d["wildcard"] == Value::Bool(true),
+        wildcard_doc_root: folder("wildcardDocRoot"),
+        suspended: d["suspended"] == Value::Bool(true),
         php: text(&d["phpVersion"]),
         dkim_selector,
         kind,

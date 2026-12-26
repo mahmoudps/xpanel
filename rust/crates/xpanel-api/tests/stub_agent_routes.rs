@@ -1,75 +1,80 @@
-//! The contract tests answer agent calls from a stub. A stub path the real agent does not serve
-//! lets a wrong API call pass every test while the live agent answers 404, so each stubbed path
-//! must match a route of the agent's router.
+//! The contract tests answer agent calls from a stub, and many calls have no test at all. A call
+//! the real agent does not serve answers 404 or 405 on a server only, so each call the API makes
+//! and each one the stub answers must match a route of the agent's router, method included.
 
-const AGENT_SOURCES: [&str; 6] = [
-    include_str!("../../xpanel-agent/src/routes.rs"),
-    include_str!("../../xpanel-agent/src/listener.rs"),
-    include_str!("../../xpanel-agent/src/host_access.rs"),
-    include_str!("../../xpanel-agent/src/host_daemons.rs"),
-    include_str!("../../xpanel-agent/src/host_scheduler.rs"),
-    include_str!("../../xpanel-agent/src/process_killer.rs"),
-];
-const STUB_SOURCE: &str = include_str!("phase4b_contract_rbac.rs");
-const METHODS: [&str; 5] = ["GET ", "POST ", "PUT ", "DELETE ", "PATCH "];
+mod route_table;
 
-fn agent_routes() -> Vec<String> {
-    let mut routes = Vec::new();
-    for src in AGENT_SOURCES {
-        for (i, _) in src.match_indices(".route(") {
-            let rest = src[i + ".route(".len()..].trim_start();
-            if let Some(path) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
-                routes.push(path.to_owned());
+use route_table::{METHODS, crate_sources, routes, serves};
+
+/// The calls the stub matches with `head.starts_with("METHOD /path ")`; a trailing `/` is a
+/// prefix.
+fn stubbed_calls() -> Vec<(&'static str, String)> {
+    let src = include_str!("phase4b_contract_rbac.rs");
+    let mut calls = Vec::new();
+    for (i, call) in src.match_indices("head.starts_with(\"") {
+        let line = src[i + call.len()..].split('"').next().unwrap_or("");
+        let Some((method, path)) = line.split_once(' ') else {
+            continue;
+        };
+        if let Some(method) = METHODS.into_iter().find(|m| *m == method) {
+            calls.push((method, path.split([' ', '?']).next().unwrap().to_owned()));
+        }
+    }
+    calls
+}
+
+/// The agent calls of the API's own code: a method, then the path as text or in a `format!`.
+fn api_calls() -> Vec<(&'static str, String)> {
+    let src = crate_sources("xpanel-api");
+    let mut calls = Vec::new();
+    for method in METHODS {
+        let named = format!("Method::{method},");
+        for (i, _) in src.match_indices(&named) {
+            let rest = src[i + named.len()..].trim_start();
+            let rest = rest.strip_prefix('&').unwrap_or(rest);
+            let rest = rest.strip_prefix("format!(").unwrap_or(rest).trim_start();
+            let Some(path) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else {
+                continue;
+            };
+            // A value set directly behind a word is the query string.
+            let path = path.split('?').next().unwrap();
+            let end = path.rfind('{').filter(|at| !path[..*at].ends_with('/'));
+            let path = &path[..end.unwrap_or(path.len())];
+            // The panel's own routes read the same way.
+            if path.starts_with('/') && !path.starts_with("/api/") {
+                calls.push((method, path.to_owned()));
             }
         }
     }
-    routes
+    calls
 }
 
-/// Paths the stub matches with `head.starts_with("METHOD /path ")`; a trailing `/` is a prefix.
-fn stub_paths() -> Vec<String> {
-    let mut paths = Vec::new();
-    for (i, _) in STUB_SOURCE.match_indices("head.starts_with(\"") {
-        let quoted = &STUB_SOURCE[i + "head.starts_with(\"".len()..];
-        let Some(line) = quoted.split('"').next() else {
-            continue;
-        };
-        if let Some(path) = METHODS.iter().find_map(|m| line.strip_prefix(m)) {
-            let path = path.split([' ', '?']).next().unwrap_or(path);
-            paths.push(path.to_owned());
-        }
-    }
-    paths
-}
-
-fn served(route: &str, path: &str) -> bool {
-    let prefix = path.ends_with('/');
-    let wanted: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let pattern: Vec<&str> = route.trim_matches('/').split('/').collect();
-    for (i, seg) in pattern.iter().enumerate() {
-        if seg.starts_with("{*") {
-            return true;
-        }
-        let Some(have) = wanted.get(i) else {
-            return prefix;
-        };
-        if !(seg.starts_with('{') || seg == have) {
-            return false;
-        }
-    }
-    pattern.len() == wanted.len() || prefix && pattern.len() > wanted.len()
+fn unserved(calls: &[(&str, String)]) -> Vec<String> {
+    let routes = routes("xpanel-agent");
+    assert!(routes.len() > 300, "the agent router was not read");
+    let refused =
+        |(method, path): &&(&str, String)| !routes.iter().any(|r| serves(r, method, path));
+    let refused = calls.iter().filter(refused);
+    refused
+        .map(|(method, path)| format!("{method} {path}"))
+        .collect()
 }
 
 #[test]
-fn every_stubbed_agent_path_is_a_route_of_the_real_agent() {
-    let routes = agent_routes();
-    assert!(routes.len() > 100, "the agent router was not read");
-    let stubbed = stub_paths();
-    assert!(stubbed.len() > 100, "the stub paths were not read");
-    let missing: Vec<&String> = stubbed
-        .iter()
-        .filter(|p| !routes.iter().any(|r| served(r, p)))
-        .collect();
-    assert!(missing.is_empty(), "the agent serves none of {missing:?}");
-    assert!(!routes.iter().any(|r| served(r, "/backups/runs")));
+fn the_agent_serves_every_call_the_stub_answers() {
+    let calls = stubbed_calls();
+    assert!(calls.len() > 100, "the stub was not read");
+    assert_eq!(unserved(&calls), Vec::<String>::new());
+}
+
+#[test]
+fn the_agent_serves_every_call_the_api_makes() {
+    let calls = api_calls();
+    assert!(calls.len() > 300, "the API's calls were not read");
+    assert_eq!(unserved(&calls), Vec::<String>::new());
+    let wrong = [
+        ("GET", "/backups/runs".to_owned()),
+        ("DELETE", "/state/apply".to_owned()),
+    ];
+    assert_eq!(unserved(&wrong).len(), 2);
 }

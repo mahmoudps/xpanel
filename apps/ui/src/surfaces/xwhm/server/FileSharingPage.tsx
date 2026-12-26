@@ -124,7 +124,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       })
       setCreateOpen(false)
       setFilePath('')
-      setCreatedSharePath(`${window.location.origin}${res.path}`)
+      setCreatedSharePath(new URL(res.path, window.location.origin).href)
       pushToast({ title: translate(locale, 'xwhmServer.fileSharing.shareLinkCreated'), tone: 'ok' })
       await loadAll()
     } catch (err) {

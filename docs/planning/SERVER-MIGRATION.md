@@ -20,7 +20,7 @@ exists; nothing here is a second transfer path.
   and its mail rules: forwarders, domain forwarders, default addresses, filters, vacation messages, autoresponders,
   mailing lists (without their owner password) and spam settings. A rule of a dropped domain stays behind. An account suspended
   on the source is suspended here after its copy. The other kinds of settings an account has (`leftBehind` of the inventory: IP blocks and redirects, Git, team, staging, proxy
-  rules, NGINX cache, BoxTrapper, shell access, remote database hosts, custom directives, running applications and the
+  rules, NGINX cache, BoxTrapper, shell access, remote database hosts, response headers and cache paths, running applications and the
   source server's own PHP settings) are named per account in the review, before anything moves.
 - **Source routes** on the source server: `GET /api/transfers/source/inventory`, `POST|GET|DELETE
   /api/transfers/source/accounts/{u}/package[/{id}]`, archive download. They need a root API token with
@@ -98,6 +98,14 @@ The pasted root API token stays for sources that are not linked.
 - An interrupted package download goes on from the bytes already here (`Range: bytes=N-`), with growing pauses that
   outlast a panel restart on the source. The signed size and digest are checked on the whole file.
 - Every account keeps its own log: each phase with its time, and each failure, earlier attempts included.
+- The freeze suspends the account on the source, ends what still runs as it there (a task, a shell, an open mail
+  connection) and sends its queued mail on, and only then is the home read for the last time. Its sites answer 503 with
+  "This site is being moved", in English and Arabic, and `Retry-After: 60` until the switch. A process that does not
+  end, or mail that does not leave the queue, stops the move and the source is asked to revert.
+- The scheduled tasks of the copy stay off until the source has confirmed the switch, so no task runs on both servers.
+  Those that were on at the source are then switched on. If that fails, the log of the account names it and the
+  operator switches them on. A copy that is kept for a review has its tasks off.
+- A mailbox gets a new id on the destination; its reply and its spam preferences follow it to that id.
 - Before asking the source to freeze, the destination saves the copy's account ID with `recoveryRequired`.
   The guard survives an interruption during the freeze, final sync, verification or switch. A live switch
   requires the host to confirm the final configuration (`applied` or `noop`) and the source to confirm cutover.
@@ -105,7 +113,8 @@ The pasted root API token stays for sources that are not linked.
   any cutover request allows automatic removal of the partial copy. After a cutover request, traffic may
   have reached the destination even if a reversal was confirmed. A missing or ambiguous reply also protects
   the copy. The result records `sourceRevertConfirmed` when the worker observed a reversal outcome.
-- A manual revert requires a direct root session and a reviewed impact preview. The destination records the pending revert before
+- A manual revert requires a direct root session and a reviewed impact preview. The confirmation stays good while mail
+  and files go on arriving on the copy; a changed zone, edge setting or database asks for a new preview. The destination records the pending revert before
   sending it and requires `reverted: true` with `stage: "cutover"` before moving the destination to [Account trash](../operations/account-trash.md). The retained copy keeps changes that were never copied back to the source. An interrupted or
   unconfirmed reversal retains the recovery guard and blocks repeated confirmation.
 
@@ -141,9 +150,11 @@ A mismatch or incomplete check blocks cutover. A successful live transfer retain
 the first verification and reports the final one separately. Archive comparison covers restored members,
 including changed members in the final archive. The database check compares the reported loaded names with
 the saved, non-trashed destination databases, MariaDB and PostgreSQL. The mail check compares expected logins with email-enabled
-service users. The DNS check compares imported zones and their A, AAAA and MX records after address mapping.
-Missing reads are unverified even for empty lists. These checks do not test database sign-in or table
-contents, count messages or query public DNS.
+service users. The right names alone do not pass: right after a load the host counts the tables of each database and the
+rows of each table against its dump, and the messages of each mailbox against what Dovecot opens, with the counts of an
+import (`cpanel_import/proof.rs`; `databaseChecks` and `mailboxChecks` of the restore). The DNS check compares imported zones and their A, AAAA and MX records after address mapping.
+Missing reads are unverified even for empty lists. These checks do not test database sign-in, compare
+the contents of rows or query public DNS.
 
 Web probes run sequentially, primary domain first, for every imported domain (up to 5,000 per account).
 Each pass has a 300-second budget per account. A timeout leaves the remaining domains unverified. A source
@@ -157,8 +168,8 @@ An import counts what it restored against the source and keeps one line for each
 
 | Kind | Compared | `failed` means |
 |---|---|---|
-| `files` | The files of the home that were sent and are here | A file is missing |
-| `database` | The tables of each database, its dump against the server | A table is missing |
+| `files` | The files of the home that were sent and are here; after a sync, every file name of the source | A file is missing |
+| `database` | The tables of each database and the rows of each table, its dump against the server | A table or a row is missing |
 | `mailbox` | The messages of each mailbox, the source's folders against what Dovecot reads here | Messages are missing |
 | `site` | The page of each domain here and at the source, by address and without DNS | The site does not answer here, or answers 4xx or 5xx |
 
@@ -255,7 +266,12 @@ sections of section 7 came on 2026-12-20.
   error to check a later sync.
 - Root enters the source host and SSH port in the Transfer tool. Compare a scanned fingerprint with the source
   before trusting it. The transfer key must already be authorized there. `POST /api/transfers/cpanel-imports/ssh`
-  without a fingerprint only scans keys. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
+  without a fingerprint only asks for the host key. A scan is a connection that never signs in, and OpenSSH 9.8 and
+  later shut an address out for up to ten minutes after a few of them: the key types are asked for one after the
+  other up to the first that fits, and the key is kept with its host and port
+  (`/var/lib/xpanel/transfer-known-hosts`), so later calls scan nothing. The file alone makes no key trusted: each
+  call names the confirmed fingerprint. Another key on the source, and a source that closes the connection, are
+  errors of their own. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
   the operating system, panel, tools, free space and account inventory over pinned SSH. A cPanel source supplies
   domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
 - A DirectAdmin, Plesk, HestiaCP or CyberPanel source lists its own accounts (a subscription on Plesk, a website on
@@ -266,6 +282,10 @@ sections of section 7 came on 2026-12-20.
   its domain. `sourceAccount` is its name on the source. HestiaCP deletes its oldest backup at the package's limit, and
   may send backups to another host, so an account at the limit, suspended, or on a server with remote backups blocks
   the review (`panelBackup`). These panels only make whole backups, so there is no **Sync changes** for them.
+  HestiaCP and DirectAdmin count an account's disk in a nightly job; until it has run the home is measured.
+  DirectAdmin writes parts of a backup as the account and ends with 0 when it wrote nothing, so its export folder lies
+  in `/home` (the folder and the one inside it with a random name, both mode 0711), its free space is measured there,
+  and an export without an archive answers with what DirectAdmin said.
 - Changing the host or SSH port clears the trusted key, discovered accounts, packages and settings. A new scan
   requires fresh key confirmation. Changing the fingerprint or inspecting the source again clears the previous
   selection and review, even if the usernames match. The source controls stay locked during a request. A missing
@@ -278,8 +298,9 @@ sections of section 7 came on 2026-12-20.
   another review. Only an approved plan without blockers creates queued records. Each archive still needs inspection
   and separate approval before an account is created here.
 - The queue takes the smallest known accounts first. It uses two slots only when both servers have at least four
-  CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
-  Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval.
+  CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Each server needs a 256 MiB reserve. The destination also needs the estimated total plus 10 percent, because an archive goes when its account is in place, and room for the largest account of known size twice more: the copy its home is unpacked from, and that home beside its archive. Where `/home` is a disk of its own, the homes are checked there (`homeSpace`). This counts one restore at a time; each restore checks its own room again when it starts.
+  Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval, and the
+  refusal names each check with the space it needs and finds, and what to do.
   The review shows the required free space here (`stagingRequiredBytes`), including the reserve. It checks free space again at approval. A queued account can be removed before
   its turn. A panel restart records unfinished fetches as failed.
 - WHM reports rounded usage. A missing, zero or unreadable account size stays unknown (`diskBytes: null`).
@@ -302,11 +323,28 @@ sections of section 7 came on 2026-12-20.
   ownership, exports only the selected databases through its local socket, and reads only `public_html` as its
   owner. Create database users here and update the application configuration after import. No shell, mail, grant
   or other home data is included in this method.
-- Use **Sync changes** on an account fetched over SSH before cut-over. It copies home files changed since
-  the last successfully restored archive (`tar --newer-mtime`) and fresh dumps of the databases in the
-  original transfer. Files are extracted as the account and compared. Certificates stay as the import placed
-  them. A file or table deleted on the source after the first copy stays here. Uploaded archives have no
-  source to sync from.
+- Use **Sync changes** on an account fetched over SSH before cut-over. It copies fresh dumps of the databases
+  in the original transfer and every home file whose name is missing here, or whose size, time or link target
+  differs, whatever its date (`cpanel_import/home_list.rs`). A file whose content changed while its size and
+  its time to the second stayed the same looks unchanged, as it does to rsync; save it again at the source to
+  send it. A date alone does not show a file unpacked from an
+  archive, copied with its date or renamed with its folder. tar lists both homes with the options that pack
+  them (`--file=/dev/null`, which reads no content), this server compares the lists, and a second tar on the
+  source packs the names it is given. The source needs GNU tar 1.24 or newer (EL 7 has 1.26) and is not
+  written to outside the private export folder. A home file edited here before the cut-over gets the source's
+  version again. A file is compared by its name, size and time in whole seconds, as an archive holds them, so
+  one replaced within the same second by another of the same size is not seen as changed.
+- A message keeps its name in a Maildir until its flags: one that was read, flagged or taken out of `new` is
+  the same message and is not sent again. Flags that changed at the source are set here by a rename.
+  Dovecot's own files in a mailbox are not compared; one that is newer than the last copy comes along.
+- After the restore the names at both ends are compared again. A file of the source that is not here makes
+  the `files` line `failed`, with the first names. A file that was here at the last copy and that the source no
+  longer has is counted and named on a line of its own (`differs`). Nothing is deleted: remove what should not
+  stay. Logs, caches and the files this server writes are left out of that count. A table deleted on the
+  source stays here too. A folder here where the source now has a file or a link stops the sync before the
+  restore, with its name.
+- Files are extracted as the account and compared. Certificates stay as the import placed them. Uploaded
+  archives have no source to sync from.
 - Every restore and sync uses the account ID recorded by the import. The agent checks that ID against
   the destination username before staging and again immediately before extraction. A replacement account
   using the same username cannot receive the archive even after approval to retry a partial sync.
@@ -447,7 +485,7 @@ the review names each other host with its users (`remote-mysql-hosts`). Cron job
 
 | Panel | Moves | Does not move |
 |---|---|---|
-| DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
+| DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits, contact and suspension from `backup/user.conf`; its `$6$` password (`backup/.shadow`); domains, alias pointers, and subdomains with the folder and PHP slot of their own (`domain.subdomains.docroot.override`); the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all (`email/email.conf`); the account's own inbox `~/Maildir` as the mailbox `<account>@<main domain>` when it holds a message; autoresponders and vacation messages (`email/reply/`); zones, those of the pointers included; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); Majordomo lists (named, to be set up again); the copy of each automatic reply; DKIM keys and mail filters, which the backup does not hold |
 | HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
 | Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail, quotas, filters and autoresponder (14.5); forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; the service plan's name, which only a stream has (its limits come along); mailing lists; symmetric or plain passwords |
 | CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail, filters and autoresponder (14.5); domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out (`database-objects-not-dumped` names each dump); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
@@ -585,9 +623,9 @@ A hosting customer has a cPanel username and password and nothing else. Root sig
    the home (`/getbackup/`) and writes it here as the archive's second part, the form the SSH low-space method
    produces. Nothing of the home is written on the source, and nothing is lost against the full backup. An account
    with no room even for its database dumps is told so; space is freed there first.
-6. **Sync changes** always streams: a fresh backup without the home (settings and dumps), and of the home only the
-   files changed since the last fetch. The comparison is made here, because cPanel's home stream has no "since"
-   option; the time is the source's own, taken from the backup it lists.
+6. **Sync changes** always streams: a fresh backup without the home (settings and dumps), and of the home the
+   files this server lacks or holds with another size or time. cPanel's home stream has no way to name files, so it
+   is read whole and each entry is compared here as it arrives.
 7. **Start.** `POST .../account` with the confirmed fingerprint, the sign-in, `mode` (`backup` or `stream`) and an
    optional `targetUsername` makes the import record (`origin: "account"`) and starts the fetch. The record keeps
    the host, port, username, fingerprint and mode for a later sync, never the sign-in. If the source would not
@@ -618,6 +656,11 @@ has no "changed since". For HestiaCP and Plesk the fetch over SSH therefore has 
 A backup the panel's tool then fails to make does not end the fetch for these two panels: the same fetch reads the
 account as a stream, and names both failures when the stream fails too.
 
+Plesk's backup leaves out a file the subscription's system user cannot read itself (seen in a trial: mode 0000). Before
+it runs, the export looks as that user for one such file or folder among what the stream would take. When there is one
+the backup is not made, and the account comes as a stream, which root reads: the file arrives with its mode. HestiaCP's
+backup packs the sites as root. A Plesk backup the operator uploads does not say what it left out.
+
 A CyberPanel website is always streamed (`panelStream`), with any amount of room on the source. Its own backup has
 no place for the site's forwarders and catch-all, FTP accounts, cron jobs and suspension, for the mailboxes and mail
 of its child domains or for what each database user is granted, and its dumps leave routines and events out
@@ -631,16 +674,22 @@ One bash script (`PANEL_STREAM` in `cpanel_fetch/export.rs`) runs on the pinned 
 settings into `settings/` of the private export folder in the layout of that panel's own backup, stages a gzip dump
 of each MariaDB or MySQL database there, and writes one gzip tar to the connection: the settings at their backup
 places, then the content folders read straight from the source disk. The export folder is removed afterwards, as
-after every fetch. `changedSince` adds `tar --newer-mtime` for the content; settings and dumps are always fresh.
+after every fetch. A sync runs it twice: `list` writes the settings and the names of the content, `named` packs
+fresh settings and dumps with the names this server asks for.
 tar's exit 1 (a file changed while it was read) is accepted, as for cPanel. The stream has no digest to compare
 on the source: the script's exit tells that the tar is whole, and its last words are the error when it is not.
-Every dump of a stream holds the database's routines and events.
+Every dump this product runs takes one list of options (`xpanel_os::db::DUMP_OPTIONS`), so the dumps of a stream
+and of a plain server hold the database's routines, triggers and events. A login of a plain server or HestiaCP that
+may not read all of them does not end the dump: the script asks for them alone first, sends the routines the login
+may read, and leaves out the rest. mysqldump names each routine it could not read, and the review repeats the
+names (`database-objects-not-dumped`); events that may not be read have no names, so the review says that they
+are missing.
 
 | Panel | Settings | Dumps | Content in the stream |
 |---|---|---|---|
-| HestiaCP | the account's records below `/usr/local/hestia/data/users/<user>/`, copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below) | `mariadb-dump --routines --events` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | `/home/<user>` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
-| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords; `plan`, the name of the service plan | `plesk db dump --routines --events` of each MySQL database of the subscription (without the two options the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83): `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
-| CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record) and written without its `token`, the owner's key to the old panel's API; the vhost files and certificates as its backup copies them; `stream.json` (below) | the panel's own `mysqlUtilities.createDatabaseBackup`, whose dump command is given `--routines --events`, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), `/home/vmail/<domain>` as `vmail/`, and `/home/vmail/<child domain>` of each child domain that has mail as `child-vmail/<child domain>/` |
+| HestiaCP | the account's records below `/usr/local/hestia/data/users/<user>/`, copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below) | `mariadb-dump` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | `/home/<user>` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
+| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords; `plan`, the name of the service plan | `plesk db dump` with those options of each MySQL database of the subscription (without `--routines --events` the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83): `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
+| CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record) and written without its `token`, the owner's key to the old panel's API; the vhost files and certificates as its backup copies them; `stream.json` (below) | the panel's own `mysqlUtilities.createDatabaseBackup`, whose dump command is given those options, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), `/home/vmail/<domain>` as `vmail/`, and `/home/vmail/<child domain>` of each child domain that has mail as `child-vmail/<child domain>/` |
 
 What a panel's own tool writes outside the export folder: `pleskbackup` keeps its working files in Plesk's dump
 folders while it runs; CyberPanel's description is written to `/tmp` and moved into the export folder at once, and
@@ -668,7 +717,7 @@ no place for.
 | Cron jobs | yes | yes | yes (`scheduled-task`); not read yet | the same | no | yes |
 | Mail of every domain of the account | yes | yes | yes | yes | the main domain only | yes (`child-vmail/`) |
 | The plan's name and limits | yes | yes | the limits only | yes (`plan`) | no | yes (`package` of `stream.json`) |
-| Suspension | a suspended user is not packed | yes; not applied | yes; not applied | the same | no (`state` is the panel user's, not the website's) | yes; a notice (`site-suspended`) |
+| Suspension | a suspended user is not packed | yes; not applied | yes; not applied | the same | no (`state` is the panel user's, not the website's) | yes; each site arrives suspended (`site-suspended`) |
 | Sieve scripts | not measured | not measured | as rules and autoresponder | as rules and autoresponder | as rules and autoresponder | as rules and autoresponder |
 
 "Not read yet" names what the archive holds and the reader of that panel does not take: the HestiaCP reader gives
@@ -691,7 +740,9 @@ reader maps them as follows:
 - A cron job's paths below `/home/<domain>` name the new home; jobs arrive paused, as from every source.
 - The grants go through the reader of cPanel's `mysql.sql`: a user keeps exactly the privileges and hosts the
   server grants it on the account's databases; global, wildcard and table grants are dropped with a notice.
-- The website's suspension is a notice: the import does not suspend the new account.
+- A suspended website arrives with its site and each child domain suspended, and so does a child domain switched off
+  alone (`state` 0 in `meta.xml`, which a backup of a CyberPanel that has this state holds too). The account stays
+  active: CyberPanel's suspension leaves the mail and the logins as they are.
 - Sieve scripts lie beside each Maildir (`<mailbox>/sieve/`), and `.dovecot.sieve` names the one that runs. This
   server writes its own scripts from the filters and autoresponders saved here, so each rule of a script is read
   (`xpanel-os/src/mail_sieve_read.rs`) and saved as an Email Filters rule, in the same order; an unconditional
@@ -706,7 +757,7 @@ A suspended account is streamed with its state as the panel keeps it: HestiaCP's
 `suspended` in `stream.json`, Plesk's status in the description. The import does not suspend the new account, from
 a stream or from any backup: the plan warns that the selection holds suspended accounts.
 
-DirectAdmin has no stream and no sync: there is no licensed DirectAdmin server to measure one against. Its accounts
+DirectAdmin has no stream and no sync. Its accounts
 come from its own backup; the plan blocks on `panelBackup` or `sourceSpace` as before, and a sync of such an import
 is refused in plain words.
 
@@ -730,7 +781,11 @@ xwhmapi import report
 ```
 
 `import start` takes every row of the cleanup review unless `cleanup:=[...]` names some.
-`import sync alice` brings over what changed since the fetch of an account that came over SSH.
+Once an import has finished and its files, databases and mail were read back whole, its archive is removed from this
+server, one taken from the import folder too, so keep your own copy of a backup you still need. The record stays with
+its result and its report. An import that failed, left something out or could not be read back keeps its archive, and
+`import start` runs a failed one again from it; `import discard` removes the archive with the record.
+`import sync alice` brings an account that came over SSH up to its source: fresh databases and every file it lacks.
 
 A suspended cPanel account keeps folders closed to everyone, its owner too (`public_ftp`, mode 0000). They are
 restored with that mode. The comparison runs as the account, so it cannot read inside them: those entries are not
@@ -755,6 +810,10 @@ then backed up with the panel's own tool and imported. What the readers and the 
   at once when the dump created no such object. A collation this server lacks (`utf8mb4_uca1400_*` of MariaDB 11,
   `utf8mb4_0900_*` of MySQL 8) is mapped to the nearest one it has, only when it lacks it; the review says so
   (`database-collations`, `database-definers`). Data rows are never edited.
+- **The character set of a dump.** Every dump this product runs names `utf8mb4`. The mysqldump of
+  MySQL 5.7 and older takes `utf8` when none is named (its manual says so; no such client was tried), and an option
+  file may name it to a newer one, which was: it then writes `?` for each emoji and other 4-byte character. An archive whose dump says `SET NAMES utf8` over `utf8mb4` tables is named in the
+  review (`database-characters`): the characters are lost in that file, so the database is dumped again.
 - **What a dump was made without.** mysqldump writes `-- Dumping routines for database` with `--routines` and
   `-- Dumping events for database` with `--events`, even for a database that has none. A dump that opens with
   mysqldump's header and lacks one of them was made without it, and the review names the database and what it
@@ -794,9 +853,9 @@ then backed up with the panel's own tool and imported. What the readers and the 
   survey reads `pam/passwd` of HestiaCP and `backup/user.conf` of DirectAdmin first). An `.htaccess` of up to
   64 KiB that names that home by its full path names the new home instead (`htaccess-home-path`), so a password
   file or include it points at is found again; a longer folder name is never touched. Other files are not edited:
-  a site's own configuration still names the old database prefix after a rename.
-- **Autoresponders** of cPanel, HestiaCP and Plesk are imported (14.8); the DirectAdmin reader says once that its
-  autoresponders and vacation messages are not (`autoresponders-not-imported`).
+  a site's own configuration still names a database the review renamed by its old name.
+- **Autoresponders** of cPanel, HestiaCP, Plesk and DirectAdmin are imported (14.8). DirectAdmin's own backup holds a
+  vacation's text and dates without its subject, format and pause; the review names the subject it gets here.
 - **HestiaCP.** An alias other than `www.` becomes an alias domain of its site; a wildcard alias makes its site
   answer every name below it (14.8).
 - **Plesk.** One `backup_domainmail` archive holds every mailbox of a domain and each mailbox names its folder
@@ -850,8 +909,8 @@ then backed up with the panel's own tool and imported. What the readers and the 
   refuses it with its real reason (that backup has no "changed since"; 14.5 removes the limit); `importMailRouting`
   sent as true for an archive without mail routing is refused in those words.
 
-Not verified against a real source yet: DirectAdmin (needs a licence), a cPanel server with a valid licence (the
-account sign-in of 14.3, the SSH methods, AutoSSL certificates, subdomains and addon domains).
+Not verified against a real source yet: a cPanel server with a valid licence (the account sign-in of 14.3, the SSH
+methods, AutoSSL certificates, subdomains and addon domains).
 
 ### 14.8 What the first matrix round changed in the readers and the apply step (2026-12-21)
 
@@ -888,8 +947,9 @@ The same plan fields carry these for every panel; a reader fills them from what 
 - **PHP version of a HestiaCP site.** `BACKEND` names a pool template, often `default`. The version is then read
   from the PHP-FPM socket the site's own `conf/apache2.conf` or `conf/nginx.conf` names (`php8.3-fpm-…sock`).
 - **Wildcards.** A HestiaCP alias `*.<domain>` and a Plesk site `*.<domain>` set `wildcard` on that domain. A Plesk
-  wildcard site has a folder of its own; here the wildcard serves its domain's folder and the review says so
-  (`wildcard-docroot`). A zone here holds no wildcard owner name, so a `*` record is named and left
+  or cPanel wildcard with a folder of its own keeps it as `wildcardDocRoot`. The review names a folder that cannot be
+  kept, such as one outside the home (`wildcard-docroot`), and a PHP version that was not the domain's
+  (`wildcard-php-version`). A zone here holds no wildcard owner name, so a `*` record is named and left
   (`dns-wildcard-not-imported`).
 - **Redirects.** `domains[].redirect` is `{ to, code, keepPath }` for a HestiaCP `REDIRECT` with its
   `REDIRECT_CODE`, a Plesk forwarding site (`shosting`) and a Plesk alias with its search-engine redirect
@@ -1104,7 +1164,7 @@ folders) is one set of lists beside the table, because xPanel installs those fro
 server keeps one stack.
 
 Each list was read on a lab server of that panel and the table says which (`P_MEASURED`). DirectAdmin has no table:
-its program file is detected and every step refuses it, because no licensed server was available to read.
+its program file is detected and every step refuses it, because the conversion does not read it.
 
 ### 15.3 Decisions
 
@@ -1215,7 +1275,7 @@ Open: `capture` by the stream on a lab server of HestiaCP, Plesk and CyberPanel 
 a source over SSH, and in the converter only as the fixture's stand-in); a whole `convert` on a lab server of each
 panel from a snapshot, which is the qualification of the freeze, the retire lists and the packages' removal scripts on
 a live system, of the installer on a host that had a panel, and of the comparison against xPanel's own mail layout;
-DirectAdmin against a licensed server; translating firewall rules into xPanel's firewall.
+translating firewall rules into xPanel's firewall.
 
 ## 16. PHP versions of a moved server (2026-12-21)
 
@@ -1328,9 +1388,13 @@ with prefixing off name them freely, so an import that moved every name into `<a
 - The store asks whether a name is taken inside the locked write that saves it, so two writers cannot both keep it.
 - A new account may not take a username that is, or is the part before the first `_` of, a MariaDB name another
   account's state records.
-- On an import or a transfer that renames the account, `<source>_x` becomes `<target>_x` with no notice, as before.
-  That name is asked of the server like every other: a schema left under `<target>_` is not adopted, the archive's
-  database becomes `<target>_<target>_x` with the notice.
+- An import that gives the account another name keeps its database and user names too: `pwp1_wp` of a Plesk system
+  user `pwp1` stays `pwp1_wp` in the account `wp1`, since `wp-config.php` names it. Only a name with no room moves,
+  and the review says so: `<source>_x` becomes `<target>_x`, or `<target>_<source>_x` when that one is taken as well.
+  An account imported before this rule keeps the names it was given: `import sync` reads them from its saved plan.
+- A transfer between xPanel servers renames an account only when its name is another account's here or a reserved
+  one, so conditions 3 or 5 already refuse `<source>_x`. It becomes `<target>_x`, and the review lists each such
+  database with its new name (`renamedDatabases`).
 - The three validators (`xpanel-core`, `xpanel-os`, `xpanel-state`) accept the same names, with no trimming; one
   table of names in each crate's tests holds them together.
 - PostgreSQL names are unchanged: every one carries the account prefix.
@@ -1340,10 +1404,10 @@ with prefixing off name them freely, so an import that moved every name into `<a
 | Place | What it does |
 |---|---|
 | State store (`keep_database`, `keep_database_user`) | Conditions 1, 2, 3 and 5, and under its lock a name no account records. `create_database`, `create_database_user` and `rename_database` keep the prefix. `create_account` refuses a username that heads a recorded name. |
-| Import review (`cpanel_import/db_names.rs`) | Reads the saved state and MariaDB. A name with no room becomes `<target>_<name>` with `database-renamed` or `database-user-renamed`, which names the old name, the new one and says the site's configuration must use the new one; grants follow the database. When the prefixed name has no room either, the name is left out with `database-skipped` or `database-user-skipped`. Every name of the plan is asked, and of two names that differ only in capitals the second one moves. A name the server reserves (condition 3) is given the prefix when the archive is read. With MariaDB unread the review is refused while the archive names a database or a database user. |
-| Import and transfer build (`server_databases::assert_kept_name_free`) | The API reads `GET /host/databases/names` again just before the state write and asks every name of it, prefixed or not. A name MariaDB holds by then, or an unread MariaDB, stops the build with nothing changed. A transfer has no review notices, so a name with no room fails that account with the name in the message; it is not renamed. |
-| Import batch (`server_databases::plan_name_conflicts`) | A review lists a database or database user name as a conflict when the saved state records it or an import read earlier and not built yet names it too; the import step refuses it before anything is saved. Reading the archive again after the earlier import is built gives the name its prefix. |
-| Database rename (`mariadb_ops::rename_leftover`) | After the copy and the saved rename, the host drops the old copy: the one beside the account's saved database that no account records. The same step removes the new copy when the saved rename failed. |
+| Import review (`cpanel_import/db_names.rs`) | Reads the saved state and MariaDB. A name with no room moves into the prefix of the account with `database-renamed` or `database-user-renamed`, which names the old name, the new one and says the site's configuration must use the new one; grants follow the database. When the prefixed name has no room either, the name is left out with `database-skipped` or `database-user-skipped`. Every name of the plan is asked, and of two names that differ only in capitals the second one moves. A name the server reserves (condition 3) is given the prefix when the archive is read. With MariaDB unread the review is refused while the archive names a database or a database user. |
+| Import and transfer build (`server_databases::assert_kept_name_free`) | The API reads `GET /host/databases/names` again just before the state write and asks every name of it, prefixed or not. A name MariaDB holds by then, or an unread MariaDB, stops the build with nothing changed. A transfer renames only what its review lists, so any other name with no room fails that account with the name in the message. |
+| Import batch (`server_databases::plan_name_conflicts`) | A review lists a database or database user name as a conflict when the saved state records it or an import read earlier and not built yet names it too; the import step refuses it before anything is saved. It lists the recorded name in the same way when the archive's own account name heads it. Reading the archive again after the earlier import is built gives the name its prefix. |
+| Database rename (`mariadb_ops::check_rename`, `inplace_adopt::db::rename`) | The host moves the tables to the new name (`RENAME TABLE`; with triggers, `ALTER TABLE ... RENAME` under a write lock that begins before the triggers go), so no row a site writes meanwhile is lost: a query that finds its table gone fails. Views, routines, triggers, events and grants are made again under the new name, and the empty old database goes last. One of the two names is the account's saved database and no account records the other. The record follows; when it cannot be saved the database moves back. A move that fails is put back, and one that was cut off goes on when the same rename is asked again (`/var/lib/xpanel/database-renames`). A query that holds a table longer than 30 seconds stops the rename before anything moved. |
 | Transfer restore (`transfer_tasks::restore`) | Checks that the account's state records every target of the database map before the first statement. |
 | Host | The SQL builders take any name MariaDB can hold. The drop route, the cleanup of a removed account and the phpMyAdmin sign-on decide by the saved state, not by the prefix. |
 
@@ -1645,8 +1709,8 @@ output names counts only, never a hash.
   those of a server with no panel (nginx `server` blocks and Apache `VirtualHost` sections whose root is in the
   user's home) are laid out as pkgacct or a DirectAdmin backup lays them out and read by that reader. HestiaCP,
   Plesk and CyberPanel run the stream script's settings part, which lists the databases instead of dumping them and
-  names the folders the stream would take. DirectAdmin's layout and the no-panel reader come from their documentation;
-  no such server has been read.
+  names the folders the stream would take. DirectAdmin's layout is the one of version 1.718 on a lab server; the
+  no-panel reader comes from the programs' documentation, no such server has been read.
 - **Files.** The folders are walked with `openat` and `lstat`, never through a link and never into another
   filesystem; a name that is not UTF-8, a device, socket or FIFO, and a link out of the home stay where they are and
   are named. Each change the copy would make is an edit instead.

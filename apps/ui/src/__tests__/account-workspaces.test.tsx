@@ -10,14 +10,14 @@ import { matchesEditorRead } from '../surfaces/xpanel/files/FileManagerPage.tsx'
 import { HomePage } from '../surfaces/xpanel/general/HomePage.tsx'
 import { ResourcesPage } from '../surfaces/xpanel/general/ResourcesPage.tsx'
 
-const view = vi.hoisted(() => ({ data: null as unknown, stale: false, settings: false }))
+const view = vi.hoisted(() => ({ data: null as unknown, stale: false, closed: ['site-settings'], announcements: true, kind: 'user' }))
 vi.mock('../lib/live-resource.ts', () => ({
   useLiveResource: () => ({ data: view.data, stale: view.stale, loading: false, error: null, reload: vi.fn() }),
 }))
 vi.mock('../lib/auth-context.tsx', () => ({
   useAuth: () => ({
-    me: { disabledFeatures: [] },
-    canAccessPage: (page: { id: string }) => view.settings || page.id !== 'site-settings',
+    me: { principal: { kind: view.kind }, disabledFeatures: [], personalPreferences: { notifications: { announcements: view.announcements } } },
+    canAccessPage: (page: { id: string }) => !view.closed.includes(page.id),
   }),
 }))
 
@@ -46,8 +46,10 @@ function renderPage(path: string, data: unknown) {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  view.settings = false
+  view.closed = ['site-settings']
   view.stale = false
+  view.announcements = true
+  view.kind = 'user'
 })
 
 describe('account workspaces', () => {
@@ -81,10 +83,18 @@ describe('account workspaces', () => {
     expect(restricted).toContain('site.example')
     expect(restricted).not.toContain('/domains/site-settings')
     expect(restricted).not.toContain('SSL active')
-    view.settings = true
+    view.closed = []
     expect(renderPage('/home', home)).toContain('/domains/site-settings')
     view.stale = true
     expect(renderPage('/home', home)).not.toContain('site.example')
+  })
+
+  it('shows the announcements of the provider unless the owner turned them off', () => {
+    const item = { id: 'n1', severity: 'maintenance', title: { en: 'Work tonight', ar: 'صيانة' }, body: { en: 'At ten.', ar: 'العاشرة.' } }
+    const announced = { ...home, announcements: [item] }
+    expect(renderPage('/home', announced)).toContain('Work tonight')
+    view.announcements = false
+    expect(renderPage('/home', announced)).not.toContain('Work tonight')
   })
 
   it('names a recent event in the words the server gives, never by its code', () => {
@@ -95,6 +105,19 @@ describe('account workspaces', () => {
     const page = renderPage('/home', { ...home, recentAudit: [entry] })
     expect(page).toContain(entry.label)
     expect(page).not.toContain(entry.action)
+  })
+
+  it('shows a team member no count of a page its roles do not open, and not the activity of the owner', () => {
+    const counts = ['>Addon domains<', '>Databases<', '>Mailboxes<', '>Email accounts<']
+    const shown = (data: unknown) => { const page = renderPage('/home', data); return counts.filter(text => page.includes(text)) }
+    expect(renderPage('/home', home)).toContain('Recent activity')
+    expect(shown(home)).toEqual(counts)
+    view.kind = 'team'
+    view.closed = ['email-accounts', 'mariadb', 'postgresql']
+    expect(renderPage('/home', home)).not.toContain('Recent activity')
+    expect(shown({ ...home, databases: null })).toEqual(['>Addon domains<'])
+    view.closed = ['domains', 'email-accounts']
+    expect(shown({ ...home, serviceUsers: null })).toEqual(['>Databases<'])
   })
 
   it('only displays the slice returned by the host', () => {

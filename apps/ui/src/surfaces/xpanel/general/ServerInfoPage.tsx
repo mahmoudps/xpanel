@@ -72,14 +72,14 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
 
   const { data, loading, stale, error: loadError, reload } = useLiveResource(async (signal) => {
-    const homeRes = await apiGet<AccountHomePayload>('/api/account/home', { signal })
-    try {
-      const infoRes = await apiGet<ServerInformationPayload>('/api/account/server-information', { signal })
-      return { home: homeRes, serverInfo: infoRes, hostFailure: null }
-    } catch (infoErr) {
-      if (infoErr instanceof DOMException && infoErr.name === 'AbortError') throw infoErr
-      return { home: homeRes, serverInfo: null, hostFailure: infoErr }
-    }
+    const [home, info] = await Promise.allSettled([
+      apiGet<AccountHomePayload>('/api/account/home', { signal }),
+      apiGet<ServerInformationPayload>('/api/account/server-information', { signal }),
+    ])
+    if (home.status === 'rejected') throw home.reason
+    if (info.status === 'fulfilled') return { home: home.value, serverInfo: info.value, hostFailure: null }
+    if (info.reason instanceof DOMException && info.reason.name === 'AbortError') throw info.reason
+    return { home: home.value, serverInfo: null, hostFailure: info.reason }
   })
   const home = stale ? null : data?.home ?? null
   const serverInfo = stale ? null : data?.serverInfo ?? null

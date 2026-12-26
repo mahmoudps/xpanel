@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::future::poll_fn;
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::process::Command as TokioCommand;
 use url::Url;
+use xpanel_lifecycle::safe_path;
 
 pub const LOG_MAX: usize = 1024 * 1024;
 pub const OUTPUT_MAX: usize = 64 * 1024;
@@ -40,6 +42,8 @@ const SANITIZED_ENV: [(&str, &str); 3] = [
 pub struct HostTaskStep {
     pub argv: Option<Vec<String>>,
     pub url: Option<String>,
+    /// Opened for the step, whose `{folder}` then is the open folder.
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -635,10 +639,28 @@ pub async fn run_main(
         if let Some(ref url) = step.url {
             code = run_url(url, &mut sink).await;
         } else if let Some(ref argv) = step.argv {
-            let resolved: Vec<String> = if spec.stamped {
+            let mut resolved: Vec<String> = if spec.stamped {
                 argv.iter().map(|v| v.replace("{stamp}", &stamp)).collect()
             } else {
                 argv.clone()
+            };
+            // Open until the step ends, so the name `/proc` gives it stays the same folder.
+            let _open = match &step.folder {
+                None => None,
+                Some(path) => match safe_path::folder(Path::new(path), false) {
+                    Ok(dir) => {
+                        let at = format!("/proc/{}/fd/{}", std::process::id(), dir.as_raw_fd());
+                        for arg in &mut resolved {
+                            *arg = arg.replace("{folder}", &at);
+                        }
+                        Some(dir)
+                    }
+                    Err(e) => {
+                        sink.write(format!("could not open {path}: {e}\n").as_bytes());
+                        code = 1;
+                        break;
+                    }
+                },
             };
             code = run_argv(&resolved, &mut sink).await;
         }

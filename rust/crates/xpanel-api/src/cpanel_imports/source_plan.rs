@@ -2,8 +2,9 @@
 //! The client selects accounts, never a command, a path, a method or a worker count.
 
 use super::{fetch_users, invalid, only_keys, target_username, unchanged};
+use crate::transfer_preflight::gib;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use xpanel_core::validation::{
     assert_db_name_owned, is_cpanel_user, is_host_key_fingerprint, is_source_host,
     validate_domain_name, validate_username,
@@ -124,6 +125,8 @@ pub(crate) struct Review {
     pub view: Value,
     pub queue: Value,
     pub workers: usize,
+    /// What each blocking check found and what to do about it.
+    checks: Vec<String>,
 }
 
 impl Review {
@@ -134,10 +137,11 @@ impl Review {
                 "the transfer plan changed; review it again",
             ));
         }
-        if self.view["blocking"] != json!([]) {
+        if !self.checks.is_empty() {
+            let checks = self.checks.join("; ");
             return Err(unchanged(
                 ErrorCode::PreconditionFailed,
-                "resolve the transfer checks before fetching the accounts",
+                format!("these transfer checks do not allow the fetch yet: {checks}"),
             ));
         }
         Ok(())
@@ -168,27 +172,37 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     if plain != selection.sites.is_some() {
         return Err(invalid("choose one domain for each selected site"));
     }
-    let mut blocking = BTreeSet::new();
+    // The code of each blocking check with the accounts it is about.
+    let mut blocking: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut warnings = BTreeSet::new();
     let mut domains = BTreeSet::new();
     let mut entries = Vec::new();
     let mut total = 0u64;
+    let mut largest = 0u64;
     let limit = source["importLimit"]
         .as_u64()
         .filter(|n| *n > 0)
         .ok_or_else(bad)?;
     let free = source["freeBytes"].as_u64().unwrap_or_default();
     if free < RESERVE {
-        blocking.insert("sourceSpace");
+        blocking.entry("sourceSpace").or_default();
     }
-    if !["tar", "gzip", "sha256sum", "nice", "ionice"]
-        .iter()
-        .all(|t| has(t))
-        || (plain && !has("runuser"))
-        || (own_backup && !has("account-backup"))
-        || (!plain && !own_backup && (!has("pkgacct") || !has("whmapi1")))
-    {
-        blocking.insert("tools");
+    let mut needed_tools = vec!["tar", "gzip", "sha256sum", "nice", "ionice"];
+    needed_tools.extend(match (plain, own_backup) {
+        (true, _) => &["runuser"][..],
+        (_, true) => &["account-backup"],
+        _ => &["pkgacct", "whmapi1"],
+    });
+    needed_tools.retain(|t| !has(t));
+    if let Some(tool) = needed_tools.iter_mut().find(|t| **t == "account-backup") {
+        *tool = match source["panel"].as_str() {
+            Some("hestia") => "v-backup-user",
+            Some(panel) => panel,
+            None => return Err(bad()),
+        };
+    }
+    if !needed_tools.is_empty() {
+        blocking.insert("tools", needed_tools);
     }
     let mut largest_export = 0;
     let mut largest_packed = 0;
@@ -213,21 +227,21 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
                 return Err(invalid("choose a different domain for each site"));
             }
             if site["databases"] != json!([]) && !has("mariadb-dump") && !has("mysqldump") {
-                blocking.insert("dump");
+                blocking.entry("dump").or_default();
             }
             if source["databasesRead"] != true {
                 warnings.insert("databases");
             }
             if bytes.is_none() && db_bytes.is_some_and(|size| size > limit) {
                 // An unreadable site directory cannot hide an oversized dump.
-                blocking.insert("limit");
+                blocking.entry("limit").or_default().push(user);
             }
             if let Some(size) = db_bytes {
                 export_bytes = size.saturating_mul(2);
             } else {
                 // Plain SQL dumps occupy the source before compression. The
                 // destination archive cap cannot bound that temporary data.
-                blocking.insert("databaseSize");
+                blocking.entry("databaseSize").or_default().push(user);
             }
             bytes = bytes.zip(db_bytes).map(|(a, b)| a.saturating_add(b));
             domain = site["domain"].clone();
@@ -249,7 +263,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
                 "panelStream"
             } else {
                 if row["exportable"] != true {
-                    blocking.insert("panelBackup");
+                    blocking.entry("panelBackup").or_default().push(user);
                 }
                 export_bytes = packed;
                 "panel"
@@ -261,7 +275,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             warnings.insert("size");
         }
         if bytes.is_some_and(|size| size > limit) {
-            blocking.insert("limit");
+            blocking.entry("limit").or_default().push(user);
         }
         if row["suspended"] == true {
             warnings.insert("suspended");
@@ -272,22 +286,70 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             largest_packed = largest_packed.max(bytes.unwrap_or_default().saturating_mul(2));
         }
         // A missing measurement stays null in the review.
-        total = total.saturating_add(bytes.unwrap_or(limit.min(UNKNOWN_BYTES)));
+        let size = bytes.unwrap_or(limit.min(UNKNOWN_BYTES));
+        total = total.saturating_add(size);
+        largest = largest.max(bytes.unwrap_or_default());
         largest_export = largest_export.max(export_bytes);
         job["method"] = json!(method);
         let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"], "sourceAccount": row["sourceAccount"]});
         entries.push((entry, job));
     }
     if largest_export > free.saturating_sub(RESERVE) {
-        blocking.insert("sourceSpace");
+        blocking.entry("sourceSpace").or_default();
     }
-    let required = total.saturating_add(total / 10).saturating_add(RESERVE);
+    // Every archive waits here for its import and goes when the account is in place, so archives
+    // and homes hold each account once. The account being restored is here again as the copy its
+    // home is unpacked from and, on the same disk, as the home itself; what an unknown size is
+    // counted as has room for that.
+    let own_disk = source.get("homeFreeBytes");
+    let accounts_once = total.saturating_add(total / 10).saturating_add(RESERVE);
+    let copies = if own_disk.is_some() { 1 } else { 2 };
+    let required = accounts_once.saturating_add(largest.saturating_mul(copies));
+    if own_disk.is_some_and(|free| free.as_u64().is_none_or(|n| n < accounts_once)) {
+        blocking.entry("homeSpace").or_default();
+    }
     if source["stagingFreeBytes"]
         .as_u64()
         .is_none_or(|n| n < required)
     {
-        blocking.insert("stagingSpace");
+        blocking.entry("stagingSpace").or_default();
     }
+    let checks = blocking
+        .iter()
+        .map(|(code, about)| {
+            let about = about.join(", ");
+            let space = |needed: u64, free: &Value| {
+                let free = free
+                    .as_u64()
+                    .map_or_else(|| "an unknown amount".to_owned(), gib);
+                (gib(needed), free)
+            };
+            match *code {
+                "sourceSpace" => {
+                    let needed = largest_export.saturating_add(RESERVE);
+                    let (needed, free) = space(needed, &source["freeBytes"]);
+                    format!("the source needs {needed} of free space for its export and has {free}: free some there, or upload a backup made elsewhere")
+                }
+                "stagingSpace" => {
+                    let (needed, free) = space(required, &source["stagingFreeBytes"]);
+                    format!("this server needs {needed} of free space for the archives and has {free}: free some or choose fewer accounts")
+                }
+                "homeSpace" => {
+                    let (needed, free) = space(accounts_once, &source["homeFreeBytes"]);
+                    format!("the disk of the home folders here needs {needed} of free space and has {free}: free some or choose fewer accounts")
+                }
+                "limit" => {
+                    let limit = gib(limit);
+                    format!("{about} exceeds {limit}, the most an import takes: make it smaller on the source or leave it out")
+                }
+                "panelBackup" => format!("the source panel can make no backup of {about}: raise its backup limit there or lift its suspension, or upload a backup made elsewhere"),
+                "tools" => format!("the source lacks {about}: install what is missing there"),
+                "dump" => "the source has no tool that dumps databases: install mariadb-dump there or leave the databases out".to_owned(),
+                _ => format!("the size of a selected database of {about} is not known: check it on the source or leave that database out"),
+            }
+        })
+        .collect();
+    let blocking: Vec<&str> = blocking.into_keys().collect();
     entries.sort_by(|(a, _), (b, _)| {
         let order = |v: &Value| v["diskBytes"].as_u64().unwrap_or(u64::MAX);
         order(a)
@@ -320,6 +382,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         view,
         queue,
         workers,
+        checks,
     })
 }
 
@@ -360,7 +423,7 @@ mod tests {
         let limit = 1u64 << 30;
         inventory["source"]["importLimit"] = json!(limit);
         inventory["accounts"][1]["diskBytes"] = Value::Null;
-        let required = limit + 1000 + (limit + 1000) / 10 + RESERVE;
+        let required = limit + 1000 + (limit + 1000) / 10 + 2 * 1000 + RESERVE;
         inventory["source"]["stagingFreeBytes"] = json!(required - 1);
         let short = plan(&inventory);
         assert_eq!(short.view["stagingRequiredBytes"], required);
@@ -385,6 +448,99 @@ mod tests {
         let changed = plan(&inventory);
         assert_eq!(changed.view["blocking"], json!([]));
         assert!(changed.confirm(&fits.view["digest"]).is_err());
+    }
+
+    #[test]
+    fn a_batch_needs_the_room_its_archives_homes_and_the_running_restore_hold_together() {
+        let mut inventory = inventory();
+        let gb = 1_000_000_000u64;
+        inventory["accounts"][0]["diskBytes"] = json!(gb);
+        inventory["accounts"][1]["diskBytes"] = json!(4 * gb);
+        let mut plan = |archives: u64, homes: Option<Value>| {
+            inventory["source"]["stagingFreeBytes"] = json!(archives);
+            if let Some(homes) = homes {
+                inventory["source"]["homeFreeBytes"] = homes;
+            }
+            let plan = review(Selection::parse(&request()).unwrap(), &inventory).unwrap();
+            plan.view["blocking"].clone()
+        };
+        let once = 5 * gb + gb / 2 + RESERVE;
+        // One disk: the larger account is there as its archive, its unpacked copy and its home.
+        assert_eq!(plan(once + 8 * gb, None), json!([]));
+        assert_eq!(plan(once + 8 * gb - 1, None), json!(["stagingSpace"]));
+        // Homes on a disk of their own are measured there.
+        assert_eq!(plan(once + 4 * gb, Some(json!(once))), json!([]));
+        assert_eq!(
+            plan(once + 4 * gb - 1, Some(json!(once - 1))),
+            json!(["homeSpace", "stagingSpace"])
+        );
+        assert_eq!(plan(once + 4 * gb, Some(Value::Null)), json!(["homeSpace"]));
+    }
+
+    #[test]
+    fn a_refused_fetch_names_each_check_with_its_numbers_in_both_languages() {
+        use xpanel_core::i18n::{Locale, translator};
+        let told = |request: &Value, inventory: &Value| {
+            let plan = review(Selection::parse(request).unwrap(), inventory).unwrap();
+            let refused = plan.confirm(&plan.view["digest"]).unwrap_err();
+            assert_eq!(refused.status(), 412);
+            let arabic = translator(Locale::Ar)
+                .translation(&refused.message)
+                .unwrap();
+            for word in [" the ", " free", "install", " make "] {
+                assert!(!arabic.contains(word), "{arabic}");
+            }
+            refused.message
+        };
+
+        // An account of unknown size on a small server is counted as 50 GiB.
+        let mut one = request();
+        one["cpanelUsers"] = json!(["bob"]);
+        let mut unknown = inventory();
+        unknown["accounts"][0]["diskBytes"] = Value::Null;
+        unknown["source"]["importLimit"] = json!(1u64 << 40);
+        assert_eq!(
+            told(&one, &unknown),
+            "these transfer checks do not allow the fetch yet: this server needs 55.2 GiB of free \
+             space for the archives and has 18.6 GiB: free some or choose fewer accounts"
+        );
+
+        let mut many = inventory();
+        many["source"]["tools"] = json!(["tar", "gzip", "nice", "ionice", "whmapi1"]);
+        many["source"]["freeBytes"] = Value::Null;
+        many["source"]["homeFreeBytes"] = json!(0);
+        many["source"]["importLimit"] = json!(1500);
+        let all = told(&request(), &many);
+        for part in [
+            "the disk of the home folders here needs 0.3 GiB of free space and has 0.0 GiB: ",
+            "dave exceeds 0.0 GiB, the most an import takes: ",
+            "the source needs 0.2 GiB of free space for its export and has an unknown amount: ",
+            "the source lacks sha256sum, pkgacct: ",
+        ] {
+            assert!(all.contains(part), "{all}");
+        }
+
+        let mut panel = inventory();
+        panel["source"]["panel"] = json!("hestia");
+        panel["accounts"][0]["sourceAccount"] = json!("bob");
+        assert!(told(&one, &panel).contains("the source lacks v-backup-user: "));
+        panel["source"]["panel"] = json!("directadmin");
+        assert!(told(&one, &panel).contains("the source panel can make no backup of bob: "));
+
+        let mut plain = inventory();
+        plain["source"]["panel"] = json!("linux");
+        plain["accounts"][0]["uid"] = json!(1002);
+        plain["accounts"][0]["databases"] = json!([{"name":"bob_shop","bytes":null}]);
+        one["sites"] = json!({"bob":{"domain":"shop.example.test","databases":["bob_shop"]}});
+        let site = told(&one, &plain);
+        assert!(
+            site.contains("the size of a selected database of bob is not known: "),
+            "{site}"
+        );
+        assert!(
+            site.contains("the source has no tool that dumps databases: "),
+            "{site}"
+        );
     }
 
     #[test]

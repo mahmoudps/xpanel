@@ -16,17 +16,19 @@ use crate::time_util::{now_epoch_millis, parse_iso_millis};
 use crate::types::{
     AccountEdgePolicyExt, AccountRenderExt, Certificate, CertificateSource, ConfigTest,
     DefaultSitePolicy, DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode,
-    ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, ProxyOptions, RatePer,
-    ServerSettings, SiteOptions, WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
+    ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, ProxyOptions,
+    RatePer, ServerSettings, SiteOptions, SiteResponses, WafGlobalPolicy, WafSitePolicy,
+    XpanelOsProfile,
 };
 use crate::validate::{
-    MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, Upstream, UpstreamAddressClass,
+    MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, NOFILE_MAX, Upstream, UpstreamAddressClass,
     UpstreamHostKind, assert_account, assert_backend_port, assert_domain_belongs,
     assert_domain_name, assert_id, assert_include_glob, assert_proxy_options, assert_redirect_url,
-    assert_regex, assert_safe_abs_path, assert_site_options, assert_system_user,
-    assert_web_directives, cidr_contains, classify_ip, format_cidr, include_lines, invalid,
-    is_domain_name, is_proxy_rule_path, nginx_quote, nginx_regex_quote, normalize_hostname,
-    parse_cidr_strict, parse_ip, parse_upstream,
+    assert_regex, assert_safe_abs_path, assert_site_options, assert_site_responses,
+    assert_site_upstream, assert_system_user, assert_web_directives, cidr_contains, classify_ip,
+    format_cidr, include_lines, invalid, is_domain_name, is_proxy_rule_path, nginx_quote,
+    nginx_regex_quote, normalize_hostname, of_site, page_text_escape, parse_cidr_strict, parse_ip,
+    parse_upstream, reserved_loopback_ports,
 };
 
 pub const XP_ACME_DIR: &str = "/var/lib/xpanel/acme";
@@ -42,6 +44,8 @@ pub const XP_APACHE_LOG_DIR: &str = "/var/log/xpanel/apache";
 pub const XP_SSL_DIR: &str = "/etc/xpanel/ssl";
 pub const XP_MODSEC_DIR: &str = "/etc/xpanel/modsecurity";
 pub const XP_SUSPENDED_DIR: &str = "/usr/share/xpanel/suspended";
+/// The page of an account a live transfer is moving away, among the pages of suspended ones.
+pub const MOVING_PAGE_SCOPE: &str = "moving";
 pub const XP_DEFAULT_SITE_DIR: &str = "/usr/share/xpanel/default";
 
 pub const DEFAULT_TLS_CERT: &str = "/etc/xpanel/ssl/default/fullchain.pem";
@@ -51,8 +55,6 @@ pub const MODSEC_MAIN_PATH: &str = "/etc/xpanel/modsecurity/main.conf";
 pub const MODSEC_CUSTOM_RULES_PATH: &str = "/etc/xpanel/modsecurity/custom-rules.conf";
 pub const MODSEC_VENDOR_DIR: &str = "/etc/xpanel/modsecurity/vendors";
 pub const MODSEC_AUDIT_LOG: &str = "/var/log/xpanel/nginx/modsec_audit.log";
-
-pub const LOCAL_SERVICE_PORTS: &[u16] = &[3306, 5432, 6379, 11211, 8081, 4190, 7080, 8088];
 
 pub const BANDWIDTH_LIMIT_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Bandwidth limit exceeded</title></head><body><h1>Bandwidth limit exceeded</h1><p>This website has used its monthly bandwidth. It will be available again at the start of next month (UTC) or when the hosting administrator raises the limit.</p></body></html>";
 
@@ -149,7 +151,7 @@ fn joins_parent(d: &Domain) -> bool {
 pub fn group_sites(account: &Account, domains: &[Domain]) -> Result<Vec<SiteGroup>> {
     assert_account(account)?;
     for d in domains {
-        assert_domain_belongs(account, d)?;
+        assert_domain_belongs(account, d).map_err(|e| of_site(&d.name, e))?;
     }
     let mut by_id = BTreeMap::new();
     for d in domains {
@@ -265,68 +267,15 @@ pub fn site_mode(account: &Account, d: &Domain, now_ms: Option<i64>) -> SiteMode
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct UpstreamPolicy {
-    pub allow_private_upstreams: bool,
-    pub reserved_ports: Vec<u16>,
-}
-
-pub fn site_upstream(
-    d: &Domain,
-    settings: &ServerSettings,
-    policy: &UpstreamPolicy,
-) -> Result<Upstream> {
-    let raw = d
-        .upstream
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            invalid(
-                "upstream",
-                "",
-                &format!("{:?} site {} needs an upstream", d.site_type, d.name),
-            )
-        })?;
-    let u = parse_upstream(raw, "upstream")?;
-    if u.address_class == UpstreamAddressClass::Forbidden {
-        return Err(invalid(
-            "upstream",
-            raw,
-            "targets a forbidden address range",
-        ));
-    }
-    if d.site_type != SiteType::Proxy && u.address_class != UpstreamAddressClass::Loopback {
-        return Err(invalid(
-            "upstream",
-            raw,
-            &format!("{:?} apps must listen on loopback", d.site_type),
-        ));
-    }
-    if u.address_class == UpstreamAddressClass::Private && !policy.allow_private_upstreams {
-        return Err(invalid("upstream", raw, "targets a private address range"));
-    }
-    if u.address_class == UpstreamAddressClass::Loopback {
-        let backend_p = assert_backend_port(settings)?;
-        let is_reserved = u.port == backend_p
-            || u.port == settings.backend_tls_port
-            || u.port == settings.panel_port
-            || u.port == settings.ssh_port
-            || MANAGEMENT_PUBLIC_PORTS.contains(&u.port)
-            || MANAGEMENT_BACKEND_PORTS.contains(&u.port)
-            || LOCAL_SERVICE_PORTS.contains(&u.port)
-            || policy.reserved_ports.contains(&u.port);
-        if is_reserved {
-            return Err(invalid("upstream", raw, "targets a reserved local port"));
-        }
-        if u.port < 1024 {
-            return Err(invalid(
-                "upstream",
-                raw,
-                "loopback apps must use an unprivileged port",
-            ));
-        }
-    }
-    Ok(u)
+fn site_upstream(d: &Domain, settings: &ServerSettings) -> Result<Upstream> {
+    let raw = d.upstream.as_deref().unwrap_or("");
+    let reserved = reserved_loopback_ports([
+        settings.backend_port,
+        settings.backend_tls_port,
+        settings.panel_port,
+        settings.ssh_port,
+    ]);
+    assert_site_upstream(d.site_type, raw, &reserved)
 }
 
 pub fn cert_covers(cert: &Certificate, host: &str) -> bool {
@@ -1028,6 +977,15 @@ pub fn text_account_page(title: &str, body: &str) -> String {
     account_page_frame(&escape(title), &paragraphs)
 }
 
+/// The page of a site whose live transfer takes its last changes. Nobody can edit it, so it speaks
+/// to a visitor in both languages.
+pub fn moving_page() -> String {
+    account_page_frame(
+        "This site is being moved",
+        "<p>It will be back in a few minutes.</p><section lang=\"ar\" dir=\"rtl\"><h2>يجري نقل هذا الموقع</h2><p>سيعود خلال بضع دقائق.</p></section>",
+    )
+}
+
 pub fn account_page_dir(kind: AccountPageKind, scope: Option<&str>) -> Result<String> {
     let base = match kind {
         AccountPageKind::Default => XP_DEFAULT_SITE_DIR,
@@ -1108,10 +1066,15 @@ pub struct SiteEdgeRender {
 }
 
 pub fn render_site_edge(domain: &Domain, serving: bool) -> Result<SiteEdgeRender> {
-    let site = match &domain.site {
-        Some(s) => assert_site_options(s)?,
-        None => SiteOptions::default(),
-    };
+    // Only what is written here is read here: a wrong rule never keeps a site from being stopped.
+    let saved = domain.site.clone().unwrap_or_default();
+    let site = assert_site_options(&SiteOptions {
+        deny_rules: saved.deny_rules.filter(|_| serving),
+        traffic: saved.traffic.filter(|_| serving),
+        stopped_message: None,
+        expiry_reminder: None,
+        ..saved
+    })?;
     let mut http = Vec::new();
     let has_settled = domain.expires_at.is_some()
         || !matches!(domain.path_quota_mb, Limit::Unlimited)
@@ -1384,6 +1347,8 @@ pub fn render_nginx_main(
         "server_names_hash_bucket_size 512;".to_string(),
         "server_names_hash_max_size 16384;".to_string(),
         "variables_hash_max_size 2048;".to_string(),
+        // The name of a site's own header has up to 64 characters.
+        "proxy_headers_hash_bucket_size 128;".to_string(),
         "map_hash_bucket_size 128;".to_string(),
         format!("client_max_body_size {}m;", w.client_max_body_mb),
         String::new(),
@@ -1516,6 +1481,25 @@ pub fn nginx_status_socket() -> String {
     format!("{}/status.sock", nginx_status_directory())
 }
 
+/// The open files nginx gets: what root saved, and never less than what it needs. That is a client
+/// and an upstream for every connection, and the access and the error log of each site, which a
+/// reload holds twice while the old workers end. The step to the next power of two keeps the
+/// restarts for a new limit rare.
+pub fn nginx_open_files(n: &NginxWorkers, sites: usize) -> u32 {
+    let logs = u32::try_from(sites).unwrap_or(u32::MAX).saturating_mul(4);
+    let needed = n
+        .worker_connections
+        .saturating_mul(2)
+        .saturating_add(logs)
+        .saturating_add(256);
+    if needed <= n.worker_rlimit_nofile {
+        return n.worker_rlimit_nofile;
+    }
+    needed
+        .checked_next_power_of_two()
+        .map_or(NOFILE_MAX, |files| files.min(NOFILE_MAX))
+}
+
 pub const NGINX_LIMITS_DROPIN: &str = "/etc/systemd/system/nginx.service.d/90-xpanel-limits.conf";
 
 /// nginx starts with the open-file limit `worker_rlimit_nofile` names, so it never raises its
@@ -1531,6 +1515,19 @@ pub fn nginx_limits_dropin(settings: &ServerSettings) -> Result<RenderedFile> {
         ),
         mode: 0o644,
     })
+}
+
+/// `unit` starts again `after` seconds after it ended by itself or could not start, for as long as
+/// it takes. The packages leave nginx down after that, Apache and MariaDB too unless they aborted,
+/// and the PostgreSQL of Debian and Ubuntu always.
+pub fn restart_dropin(unit: &str, after: u8) -> RenderedFile {
+    RenderedFile {
+        path: format!("/etc/systemd/system/{unit}.service.d/90-xpanel-restart.conf"),
+        content: format!(
+            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Unit]\nStartLimitIntervalSec=0\n\n[Service]\nRestart=on-failure\nRestartSec={after}\n"
+        ),
+        mode: 0o644,
+    }
 }
 
 pub fn nginx_edge_dirs(os: &XpanelOsProfile) -> Result<Vec<HostAction>> {
@@ -1700,8 +1697,6 @@ impl ProxyRulesRecord {
 
 #[derive(Debug, Clone, Default)]
 pub struct NginxSiteOptions {
-    pub allow_private_upstreams: bool,
-    pub reserved_ports: Vec<u16>,
     pub waf: BTreeMap<String, WafSitePolicy>,
     pub cache: Option<bool>,
     pub now_ms: Option<i64>,
@@ -1714,7 +1709,7 @@ pub struct NginxSiteOptions {
     pub claimed_names: BTreeSet<String>,
     /// Owners of the server's names; a proxy project on a name another owner holds, or under
     /// one, is never rendered.
-    pub name_owners: crate::proxy_projects::NameOwners,
+    pub name_owners: xpanel_core::domain_names::NameOwners,
     pub loopback_port_sockets: BTreeMap<u16, String>,
     pub account_edge: Option<AccountEdgePolicyExt>,
     pub mail_autoconfig: Option<MailAutoconfigOption>,
@@ -1723,6 +1718,8 @@ pub struct NginxSiteOptions {
     pub panel_redirects: Vec<PanelRedirect>,
     pub page_scope: Option<String>,
     pub edge: Option<EdgeExtras>,
+    /// Response headers and cache paths of the account's sites, by site name.
+    pub responses: BTreeMap<String, SiteResponses>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1777,16 +1774,43 @@ fn acme_location() -> Vec<String> {
 
 fn suspended_locations(page_scope: Option<&str>) -> Result<Vec<String>> {
     let dir = account_page_dir(AccountPageKind::Suspended, page_scope)?;
+    let retry = if page_scope == Some(MOVING_PAGE_SCOPE) {
+        60
+    } else {
+        3600
+    };
     let mut out = vec!["error_page 404 503 /index.html;".to_string()];
     out.extend(nginx_block(
         "location = /index.html",
         &[
             format!("root {dir};"),
             "internal;".to_string(),
-            "add_header Retry-After 3600 always;".to_string(),
+            format!("add_header Retry-After {retry} always;"),
         ],
     ));
     out.extend(nginx_block("location /", &["return 503;".to_string()]));
+    Ok(out)
+}
+
+/// Closes the sites of the copy a live transfer makes: what a visitor writes there before the
+/// switch, the last sync undoes. This server itself still reaches them, to compare the copy. The
+/// address is the connection's own, which no header changes.
+fn arriving_lines() -> Result<Vec<String>> {
+    let page = nginx_quote(moving_page().trim_end(), "nginx value")?;
+    let mut out = nginx_block(
+        "if ($realip_remote_addr != 127.0.0.1)",
+        &["return 503;".to_string()],
+    );
+    out.push("error_page 503 @moving;".to_string());
+    out.extend(nginx_block(
+        "location @moving",
+        &[
+            "default_type text/html;".to_string(),
+            "add_header Cache-Control \"no-store\" always;".to_string(),
+            "add_header Retry-After 60 always;".to_string(),
+            format!("return 503 {page};"),
+        ],
+    ));
     Ok(out)
 }
 
@@ -1814,7 +1838,37 @@ struct ProxyTarget {
     ssl_name: Option<String>,
 }
 
-fn proxy_location(t: &ProxyTarget, cache: bool, at: &str) -> Result<Vec<String>> {
+/// The headers a site adds to its answers. nginx adds those of a server block only in a location
+/// that adds none itself.
+fn site_header_lines(site: &SiteResponses) -> Result<Vec<String>> {
+    let line = |(name, value): (&String, &String)| {
+        let value = nginx_quote(value, "header value")?;
+        Ok(format!("add_header {name} {value} always;"))
+    };
+    site.custom_headers.iter().map(line).collect()
+}
+
+/// A site's headers and cache paths in its server blocks. A header the site's program sends too
+/// is left out, so the browser gets one value.
+fn site_response_lines(site: &SiteResponses) -> Result<Vec<String>> {
+    assert_site_responses(site)?;
+    let names = site.custom_headers.keys();
+    let mut out: Vec<String> = names.map(|n| format!("proxy_hide_header {n};")).collect();
+    out.extend(site_header_lines(site)?);
+    if !site.cache_bypass_paths.is_empty() {
+        out.push("set $xpanel_nocache_path \"\";".to_string());
+    }
+    for path in &site.cache_bypass_paths {
+        let start = nginx_regex_quote(&format!("^{}", regex_literal(path)), "nginx pattern")?;
+        out.push(format!(
+            "if ($uri ~ {start}) {{ set $xpanel_nocache_path 1; }}"
+        ));
+    }
+    Ok(out)
+}
+
+/// `cache` is the site whose answers may come from the cache; without one nothing is cached.
+fn proxy_location(t: &ProxyTarget, cache: Option<&SiteResponses>, at: &str) -> Result<Vec<String>> {
     let mut body = t.pre.clone();
     body.push(format!("proxy_pass {};", t.url));
     if let Some(h) = &t.host {
@@ -1859,17 +1913,23 @@ fn proxy_location(t: &ProxyTarget, cache: bool, at: &str) -> Result<Vec<String>>
             body.push(format!("proxy_ssl_name {sn};"));
         }
     }
-    if cache {
+    if let Some(site) = cache {
+        let path = if site.cache_bypass_paths.is_empty() {
+            ""
+        } else {
+            " $xpanel_nocache_path"
+        };
         body.extend([
             "proxy_cache xpanel_cache;".to_string(),
             "proxy_cache_key $xpanel_cache_epoch$scheme$host$request_uri;".to_string(),
             "proxy_cache_methods GET HEAD;".to_string(),
-            "proxy_cache_bypass $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization;".to_string(),
-            "proxy_no_cache $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization $upstream_http_set_cookie;".to_string(),
+            format!("proxy_cache_bypass $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization{path};"),
+            format!("proxy_no_cache $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization $upstream_http_set_cookie{path};"),
             "proxy_cache_use_stale error timeout updating http_502 http_503 http_504;".to_string(),
             "proxy_cache_lock on;".to_string(),
             "add_header X-Cache-Status $upstream_cache_status always;".to_string(),
         ]);
+        body.extend(site_header_lines(site)?);
     }
     let head = if at == "/" {
         "location /".to_string()
@@ -1911,29 +1971,20 @@ fn app_locations(routes: &[AppRoute]) -> Result<(Vec<String>, Option<Vec<String>
             ssl_name: None,
         };
         if r.path == "/" {
-            root = Some(proxy_location(&target, false, "/")?);
+            root = Some(proxy_location(&target, None, "/")?);
         } else {
             paths.extend(nginx_block(
                 &format!("location = {}", r.path),
                 &[format!("return 308 {}/$is_args$args;", r.path)],
             ));
-            paths.extend(proxy_location(&target, false, &r.path)?);
+            paths.extend(proxy_location(&target, None, &r.path)?);
         }
     }
     Ok((paths, root))
 }
 
-fn upstream_target(
-    d: &Domain,
-    settings: &ServerSettings,
-    e: &EdgeExtras,
-    opts: &NginxSiteOptions,
-) -> Result<ProxyTarget> {
-    let policy = UpstreamPolicy {
-        allow_private_upstreams: opts.allow_private_upstreams,
-        reserved_ports: opts.reserved_ports.clone(),
-    };
-    let u = site_upstream(d, settings, &policy)?;
+fn upstream_target(d: &Domain, settings: &ServerSettings, e: &EdgeExtras) -> Result<ProxyTarget> {
+    let u = site_upstream(d, settings)?;
     let tls = u.scheme == "https";
     let options = if d.site_type == SiteType::Proxy {
         d.proxy.as_ref().map(assert_proxy_options).transpose()?
@@ -2022,19 +2073,6 @@ fn site_compression_lines(choice: Option<&SiteCompression>) -> Vec<String> {
     }
 }
 
-fn page_text_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' | '<' | '>' | '"' | '\'' | '$' => {
-                out.push_str(&format!("&#{};", c as u32));
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 fn site_stopped_locations(account: &Account, domain: &Domain) -> Result<Option<Vec<String>>> {
     let Some(msg) = domain
         .site
@@ -2046,6 +2084,10 @@ fn site_stopped_locations(account: &Account, domain: &Domain) -> Result<Option<V
     if account.status != AccountStatus::Active {
         return Ok(None);
     }
+    assert_site_options(&SiteOptions {
+        stopped_message: Some(msg.to_owned()),
+        ..Default::default()
+    })?;
     let page = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>This website is stopped</title></head><body><h1>This website is stopped</h1><p dir=\"auto\">{}</p></body></html>",
         page_text_escape(msg)
@@ -2135,7 +2177,7 @@ fn site_body(
                 host: None,
                 ssl_name: None,
             };
-            body.extend(proxy_location(&target, false, "/")?);
+            body.extend(proxy_location(&target, None, "/")?);
             return Ok(body);
         }
         if let Some(stopped) = site_stopped_locations(&account.account, &g.main)? {
@@ -2144,6 +2186,10 @@ fn site_body(
             body.extend(suspended_locations(opts.page_scope.as_deref())?);
         }
         return Ok(body);
+    }
+
+    if opts.account_edge.as_ref().is_some_and(|ae| ae.arriving) {
+        body.extend(arriving_lines()?);
     }
 
     if account.bandwidth_limited_month.is_some() {
@@ -2185,7 +2231,9 @@ fn site_body(
         return Ok(body);
     }
 
-    let cache = opts.cache != Some(false);
+    let plain = SiteResponses::default();
+    let site = opts.responses.get(&g.main.name).unwrap_or(&plain);
+    let cache = (opts.cache != Some(false)).then_some(site);
     let routes = opts
         .app_routes
         .get(&g.main.name)
@@ -2242,7 +2290,7 @@ fn site_body(
     }
 
     if mode == SiteMode::Upstream {
-        let target = upstream_target(&g.main, settings, e, opts)?;
+        let target = upstream_target(&g.main, settings, e)?;
         body.extend(app_paths);
         body.extend(proxy_location(&target, cache, "/")?);
         return Ok(body);
@@ -2452,12 +2500,17 @@ fn render_proxy_project(
         .to_string(),
     ];
     body.extend(acme_location());
+    if opts.account_edge.as_ref().is_some_and(|ae| ae.arriving) {
+        body.extend(arriving_lines()?);
+    }
     if acc.status != AccountStatus::Active {
         body.extend(suspended_locations(opts.page_scope.as_deref())?);
     } else if account.bandwidth_limited_month.is_some() {
         body.extend(bandwidth_limit_locations()?);
     } else {
         let mut root = None;
+        let plain = SiteResponses::default();
+        let cache = project.cache.then_some(&plain);
         for rule in &project.rules {
             let unpinned = rule.pinned_address.is_none()
                 && parse_upstream(&rule.target, "proxy rule target")
@@ -2483,13 +2536,13 @@ fn render_proxy_project(
                 continue;
             };
             if rule.path == "/" {
-                root = Some(proxy_location(&target, project.cache, "/")?);
+                root = Some(proxy_location(&target, cache, "/")?);
             } else {
                 body.extend(nginx_block(
                     &format!("location = {}", rule.path),
                     &[format!("return 308 {}/$is_args$args;", rule.path)],
                 ));
-                body.extend(proxy_location(&target, project.cache, &rule.path)?);
+                body.extend(proxy_location(&target, cache, &rule.path)?);
             }
         }
         body.extend(
@@ -2641,107 +2694,106 @@ pub fn render_nginx_site(
     let mut parts = Vec::new();
     for (idx, g) in groups.iter().enumerate() {
         let name = &g.main.name;
-        let deny_status = e.waf.as_ref().and_then(|w| w.deny_status).unwrap_or(403);
-        let waf = render_waf_site(
-            name,
-            opts.waf.get(name),
-            e.modsecurity.is_some(),
-            deny_status,
-        )?;
-        let site = render_site_edge(
-            &g.main,
-            site_mode(&account.account, &g.main, opts.now_ms) != SiteMode::Suspended,
-        )?;
-        let acc_edge = render_account_edge_server(opts.account_edge.as_ref(), cache)?;
-        let acc_log = account_logs::nginx_access_log(&account.account.username, name)?;
-        let err_log = account_logs::nginx_error_log(&account.account.username, name)?;
-
-        let head = |names: &[String]| -> Vec<String> {
-            let mut h = vec![
-                format!("server_name {};", names.join(" ")),
-                format!("access_log {acc_log} {};", site.log_format),
-                format!("error_log {err_log} warn;"),
-            ];
-            h.extend(waf.server.clone());
-            h.extend(site.server.clone());
-            h.extend(acc_edge.clone());
-            h
-        };
-
-        let cert_parts = partition_by_cert(g, &certs);
-        let alias_note = if g.aliases.is_empty() {
-            String::new()
-        } else {
-            let anames: Vec<&str> = g.aliases.iter().map(|a| a.name.as_str()).collect();
-            format!(" (+ {})", anames.join(", "))
-        };
-        let mut out = vec![format!("# site {name}{alias_note}")];
-        out.extend(waf.http);
-        out.extend(site.http);
-
-        if g.main.force_https == Some(true) {
-            let tls_names: Vec<String> = cert_parts
-                .iter()
-                .filter(|p| p.cert.is_some())
-                .flat_map(|p| p.names.iter().cloned())
-                .collect();
-            let plain_names: Vec<String> = cert_parts
-                .iter()
-                .filter(|p| p.cert.is_none())
-                .flat_map(|p| p.names.iter().cloned())
-                .collect();
-            if !tls_names.is_empty() {
-                let b80 = make_bind(idx, 80);
-                let mut srv = listen_lines(80, &e, "", Some(&b80));
-                srv.extend(head(&tls_names));
-                srv.extend(site_body(g, account, settings, &e, opts, &backend, true)?);
-                out.extend(nginx_block("server", &srv));
+        let mut blocks = || -> Result<Vec<String>> {
+            let deny_status = e.waf.as_ref().and_then(|w| w.deny_status).unwrap_or(403);
+            let waf = render_waf_site(
+                name,
+                opts.waf.get(name),
+                e.modsecurity.is_some(),
+                deny_status,
+            )?;
+            let serving = site_mode(&account.account, &g.main, opts.now_ms) != SiteMode::Suspended;
+            let mut site = render_site_edge(&g.main, serving)?;
+            if let Some(responses) = opts.responses.get(name).filter(|_| serving) {
+                site.server.extend(site_response_lines(responses)?);
             }
-            if !plain_names.is_empty() {
+            let acc_edge = render_account_edge_server(opts.account_edge.as_ref(), cache)?;
+            let acc_log = account_logs::nginx_access_log(&account.account.username, name)?;
+            let err_log = account_logs::nginx_error_log(&account.account.username, name)?;
+
+            let head = |names: &[String]| -> Vec<String> {
+                let mut h = vec![
+                    format!("server_name {};", names.join(" ")),
+                    format!("access_log {acc_log} {};", site.log_format),
+                    format!("error_log {err_log} warn;"),
+                ];
+                h.extend(waf.server.clone());
+                h.extend(site.server.clone());
+                h.extend(acc_edge.clone());
+                h
+            };
+
+            let cert_parts = partition_by_cert(g, &certs);
+            // nginx reads a comment into the same 4096 bytes as a value: a list has no place in one.
+            let mut out = vec![format!("# site {name}")];
+            out.extend(waf.http);
+            out.extend(site.http);
+
+            if g.main.force_https == Some(true) {
+                let tls_names: Vec<String> = cert_parts
+                    .iter()
+                    .filter(|p| p.cert.is_some())
+                    .flat_map(|p| p.names.iter().cloned())
+                    .collect();
+                let plain_names: Vec<String> = cert_parts
+                    .iter()
+                    .filter(|p| p.cert.is_none())
+                    .flat_map(|p| p.names.iter().cloned())
+                    .collect();
+                if !tls_names.is_empty() {
+                    let b80 = make_bind(idx, 80);
+                    let mut srv = listen_lines(80, &e, "", Some(&b80));
+                    srv.extend(head(&tls_names));
+                    srv.extend(site_body(g, account, settings, &e, opts, &backend, true)?);
+                    out.extend(nginx_block("server", &srv));
+                }
+                if !plain_names.is_empty() {
+                    let b80 = make_bind(idx, 80);
+                    let mut srv = listen_lines(80, &e, "", Some(&b80));
+                    srv.extend(head(&plain_names));
+                    srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
+                    out.extend(nginx_block("server", &srv));
+                }
+            } else {
+                let all_names: Vec<String> =
+                    g.names.iter().chain(g.wildcards.iter()).cloned().collect();
                 let b80 = make_bind(idx, 80);
                 let mut srv = listen_lines(80, &e, "", Some(&b80));
-                srv.extend(head(&plain_names));
+                srv.extend(head(&all_names));
                 srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
                 out.extend(nginx_block("server", &srv));
             }
-        } else {
-            let all_names: Vec<String> =
-                g.names.iter().chain(g.wildcards.iter()).cloned().collect();
-            let b80 = make_bind(idx, 80);
-            let mut srv = listen_lines(80, &e, "", Some(&b80));
-            srv.extend(head(&all_names));
-            srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
-            out.extend(nginx_block("server", &srv));
-        }
 
-        // A name no certificate covers answers with the server's own: a browser warns, and a proxy
-        // in front of the server, or an address saved as HTTPS, still reaches the site.
-        for p in &cert_parts {
-            let (cert_f, key_f) = match p.cert {
-                Some(cert) => cert_paths(&cert.id)?,
-                None if refuse_https => continue,
-                None => (DEFAULT_TLS_CERT.to_string(), DEFAULT_TLS_KEY.to_string()),
-            };
-            let b443 = make_bind(idx, 443);
-            let mut srv = listen_lines(443, &e, "", Some(&b443));
-            srv.extend(head(&p.names));
-            srv.push(format!("ssl_certificate {cert_f};"));
-            srv.push(format!("ssl_certificate_key {key_f};"));
-            srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
-            out.extend(nginx_block("server", &srv));
-        }
-
-        for d in std::iter::once(&g.main).chain(g.aliases.iter()) {
-            if let Some(cid) = &d.certificate_id
-                && !certs.iter().any(|c| &c.id == cid)
-            {
-                out.push(format!(
-                        "# tls: certificate {cid} of {} was not supplied; names without a covering certificate answer with the server's own",
-                        d.name
-                    ));
+            // A name no certificate covers answers with the server's own: a browser warns, and a proxy
+            // in front of the server, or an address saved as HTTPS, still reaches the site.
+            for p in &cert_parts {
+                let (cert_f, key_f) = match p.cert {
+                    Some(cert) => cert_paths(&cert.id)?,
+                    None if refuse_https => continue,
+                    None => (DEFAULT_TLS_CERT.to_string(), DEFAULT_TLS_KEY.to_string()),
+                };
+                let b443 = make_bind(idx, 443);
+                let mut srv = listen_lines(443, &e, "", Some(&b443));
+                srv.extend(head(&p.names));
+                srv.push(format!("ssl_certificate {cert_f};"));
+                srv.push(format!("ssl_certificate_key {key_f};"));
+                srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
+                out.extend(nginx_block("server", &srv));
             }
-        }
-        parts.push(out.join("\n"));
+
+            for d in std::iter::once(&g.main).chain(g.aliases.iter()) {
+                if let Some(cid) = &d.certificate_id
+                    && !certs.iter().any(|c| &c.id == cid)
+                {
+                    out.push(format!(
+                            "# tls: certificate {cid} of {} was not supplied; names without a covering certificate answer with the server's own",
+                            d.name
+                        ));
+                }
+            }
+            Ok(out)
+        };
+        parts.push(blocks().map_err(|e| of_site(name, e))?.join("\n"));
     }
 
     let mut claimed = opts.claimed_names.clone();
@@ -2946,7 +2998,7 @@ pub fn render_default_site(
                 host: Some(assert_domain_name(site, "default site")?),
                 ssl_name: None,
             };
-            body.extend(proxy_location(&target, false, "/")?);
+            body.extend(proxy_location(&target, None, "/")?);
         }
         Some(DefaultSiteResponse::Redirect) => {
             let redir = policy.unwrap().redirect_to.as_deref().unwrap();

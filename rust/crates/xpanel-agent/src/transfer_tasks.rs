@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_state::{CertificateSource, StateStore};
 
+use crate::cpanel_import::proof;
 use crate::crypto_util::{Sha256, hex_encode};
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
@@ -563,6 +564,50 @@ pub fn extract_argv(staged: &str, home: &str, incremental: bool) -> Vec<String> 
     argv
 }
 
+/// Removes from the first copy what the source removed before it gave the name to a renamed
+/// folder, as the account; tar then has a free name to rename to.
+async fn clear_replaced(
+    executor: &LinuxHostExecutor,
+    archive: &Path,
+    home: &str,
+    user: Option<&str>,
+) -> Result<()> {
+    use std::os::unix::ffi::OsStringExt;
+    let records = crate::backup_restore::read_dumpdirs(executor, archive, ARCHIVE).await?;
+    let mut paths = Vec::new();
+    for place in &records.replaced {
+        let Some(place) = place.strip_prefix("./").filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        // What the restore leaves out stays.
+        if matches!(
+            place.split('/').next(),
+            Some("etc" | crate::backup_restore::BACKUP_DATA_DIR)
+        ) {
+            continue;
+        }
+        paths.extend_from_slice(home.as_bytes());
+        paths.push(b'/');
+        paths.extend(crate::cpanel_import::tar_unquote(place).into_vec());
+        paths.push(0);
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let argv = ["/usr/bin/xargs", "-0", "/usr/bin/rm", "-rf", "--"].map(str::to_owned);
+    let removed = executor
+        .for_account_data()
+        .run_command_input(&argv, user, Some(&paths))
+        .await?;
+    if removed.ok {
+        return Ok(());
+    }
+    Err(xpanel_err(
+        ErrorCode::PreconditionFailed,
+        "a folder the source replaced could not be removed from the first copy",
+    ))
+}
+
 fn extract_base_argv(staged: &str, home: &str) -> Vec<String> {
     vec![
         "/usr/bin/tar".to_owned(),
@@ -771,8 +816,8 @@ fn settle_argv(staged: &str, home: &str) -> Vec<String> {
     .to_vec()
 }
 
-/// The statements that empty database `db` of the tables and views `listing` names (one
-/// `name<TAB>type` line each), so a reloaded dump leaves nothing the source dropped.
+/// The statements that empty database `db` of what `listing` names (one `name<TAB>type` line
+/// each), so a reloaded dump leaves nothing the source dropped.
 pub fn empty_database_sql(db: &str, listing: &str) -> Result<String> {
     let mut sql = vec!["SET FOREIGN_KEY_CHECKS=0;".to_owned()];
     for line in listing.lines().filter(|l| !l.is_empty()) {
@@ -784,11 +829,11 @@ pub fn empty_database_sql(db: &str, listing: &str) -> Result<String> {
             xpanel_os::db::quote_ident(db)?,
             xpanel_os::db::quote_ident(name)?
         );
-        sql.push(if kind == "VIEW" {
-            format!("DROP VIEW IF EXISTS {target};")
-        } else {
-            format!("DROP TABLE IF EXISTS {target};")
-        });
+        let kind = match kind {
+            "VIEW" | "PROCEDURE" | "FUNCTION" | "EVENT" => kind,
+            _ => "TABLE",
+        };
+        sql.push(format!("DROP {kind} IF EXISTS {target};"));
     }
     Ok(sql.join("\n"))
 }
@@ -796,8 +841,11 @@ pub fn empty_database_sql(db: &str, listing: &str) -> Result<String> {
 async fn empty_database(executor: &LinuxHostExecutor, db: &str) -> Result<()> {
     let listing = executor
         .run_mariadb(&format!(
-            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = {};",
-            xpanel_os::db::quote_string(db)?
+            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = {db}\n\
+             UNION ALL SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES \
+             WHERE ROUTINE_SCHEMA = {db} AND ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION')\n\
+             UNION ALL SELECT EVENT_NAME, 'EVENT' FROM information_schema.EVENTS WHERE EVENT_SCHEMA = {db};",
+            db = xpanel_os::db::quote_string(db)?
         ))
         .await?;
     executor
@@ -909,6 +957,9 @@ pub async fn restore(
             None,
         )
         .await?;
+        if incremental {
+            clear_replaced(executor, &archive, &acc.home, Some(user)).await?;
+        }
         exec(
             executor,
             extract_argv(&staged, &acc.home, incremental),
@@ -967,7 +1018,11 @@ pub async fn restore(
         .run_action(&HostAction::RemovePath { path: staged })
         .await;
     home?;
-    let mut loaded = Vec::new();
+    let dumps = map.iter().zip(&engines);
+    let dumps =
+        dumps.map(|((source, _), engine)| crate::backup_restore::dump_member(engine, source));
+    let dumps = proof::read_archived_dumps(&archive, dumps.collect()).await?;
+    let (mut loaded, mut database_checks) = (Vec::new(), Vec::new());
     for ((source, target), engine) in map.iter().zip(engines) {
         let reader = dump_reader_argv(&archive_s, engine, source);
         if engine == "postgresql" {
@@ -983,8 +1038,24 @@ pub async fn restore(
             )
             .await?;
         }
+        let dump = dumps
+            .get(&crate::backup_restore::dump_member(engine, source))
+            .ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("the archive holds no dump of {source}"),
+                )
+            })?;
+        database_checks.push(proof::database(executor, engine, dump, target).await);
         loaded.push(json!({ "name": target }));
     }
+    let mailboxes: Vec<String> = store
+        .list_service_users(Some(&acc.id))?
+        .into_iter()
+        .filter(|user| user.services.email)
+        .map(|user| user.login)
+        .collect();
+    let mailbox_checks = proof::mailboxes(executor, account, &mailboxes).await?;
     let (certificates, certificates_left) = match listed.iter().find(|a| a.name == CERTIFICATES) {
         Some(signed) => {
             let file = dir.join(CERTIFICATES);
@@ -1008,6 +1079,8 @@ pub async fn restore(
     Ok(json!({
         "home": { "bytes": signed.bytes, "compared": true, "incremental": incremental },
         "databases": loaded,
+        "databaseChecks": database_checks,
+        "mailboxChecks": mailbox_checks,
         "certificates": certificates,
         "certificatesLeft": certificates_left,
     }))
@@ -1017,7 +1090,7 @@ pub async fn restore(
 
 /// Folders of the home that do not count as written content: logs, temporary files, caches and the
 /// panel's own mount point.
-const NOT_CONTENT: [&str; 5] = [
+pub(crate) const NOT_CONTENT: [&str; 5] = [
     "logs",
     "tmp",
     ".cache",
@@ -1026,7 +1099,8 @@ const NOT_CONTENT: [&str; 5] = [
 ];
 
 /// `find` as the account: every regular file of the home modified after `since` (seconds since
-/// the epoch), relative to the home, leaving out logs, temporary files and caches.
+/// the epoch), relative to the home, leaving out logs, temporary files, caches and what Podman
+/// builds again.
 pub fn home_changes_argv(home: &str, since: u64) -> Vec<String> {
     let mut argv: Vec<String> = [
         "/usr/bin/nice",
@@ -1042,11 +1116,15 @@ pub fn home_changes_argv(home: &str, since: u64) -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    for (i, dir) in NOT_CONTENT.iter().enumerate() {
+    let left_out = NOT_CONTENT.iter().map(|dir| format!("{home}/{dir}"));
+    for (i, path) in left_out
+        .chain(crate::container_data::rebuilt(home))
+        .enumerate()
+    {
         if i > 0 {
             argv.push("-o".to_owned());
         }
-        argv.extend(["-path".to_owned(), format!("{home}/{dir}")]);
+        argv.extend(["-path".to_owned(), path]);
     }
     argv.extend(
         [
@@ -1099,10 +1177,9 @@ pub async fn home_changes(
     account: &AccountRecord,
     since: u64,
 ) -> Result<Value> {
-    let acc = &account.account;
-    let out = executor
-        .run_command_as(&home_changes_argv(&acc.home, since), Some(&acc.username))
-        .await?;
+    let argv = home_changes_argv(&account.account.home, since);
+    let (argv, user) = crate::container_data::as_account(account, argv, executor.timeout)?;
+    let out = executor.run_command_as(&argv, user).await?;
     if !out.ok {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -1405,6 +1482,7 @@ mod tests {
             path: path.to_owned(),
             bytes: 0,
             regular,
+            link: None,
         });
         // A directory that holds files the archive does not list is not a difference.
         let out = ".: Contents differ\n./public_html: Contents differ\n".repeat(12)
@@ -1415,11 +1493,54 @@ mod tests {
         );
     }
 
+    /// The real tar over a first copy, with the renames a site owner makes.
+    #[tokio::test]
+    async fn a_final_sync_renames_a_folder_to_the_name_of_a_removed_one() {
+        let dir = crate::test_dir::TestDir::new("xpanel-renamed");
+        let sh = |script: &str| {
+            let out = std::process::Command::new("/bin/bash")
+                .args(["-ec", script])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        sh(
+            "mkdir -p src/{new,old,'ملف قديم',next,left,right,etc} src/top/{sub,gone} home
+            echo 1 >src/new/a; echo 2 >src/old/b; echo 3 >'src/ملف قديم/c'; echo 4 >src/next/d
+            echo 5 >src/left/e; echo 6 >src/right/f; echo 7 >src/top/sub/g; echo 8 >src/top/gone/h
+            tar -czf first.tar.gz --listed-incremental=level -C src .
+            tar -xzf first.tar.gz --incremental -C home
+            cd src; rm -r old 'ملف قديم'; mv new old; mv next 'ملف قديم'
+            mv left x; mv right left; mv x right
+            mv top moved; rm -r moved/gone; mv moved/sub moved/gone
+            cd ..; tar -czf account.tar.gz --listed-incremental=level -C src . 2>/dev/null",
+        );
+        let (archive, home) = (dir.join("account.tar.gz"), dir.join("home"));
+        let (archive_s, home_s) = (archive.to_string_lossy(), home.to_string_lossy());
+        let executor = LinuxHostExecutor::default();
+        clear_replaced(&executor, &archive, &home_s, None)
+            .await
+            .unwrap();
+        // A folder that only changed its place is never removed first.
+        assert!(home.join("left/e").exists() && home.join("top/sub/g").exists());
+        let out = executor
+            .run_command(&extract_argv(&archive_s, &home_s, true))
+            .await
+            .unwrap();
+        assert!(out.ok, "{}", out.stderr);
+        sh("diff -r src home");
+    }
+
     #[test]
     fn a_final_sync_empties_each_database_before_it_loads_again() {
         assert_eq!(
-            empty_database_sql("carol2_shop", "orders\tBASE TABLE\nlatest\tVIEW\n").unwrap(),
-            "SET FOREIGN_KEY_CHECKS=0;\nDROP TABLE IF EXISTS `carol2_shop`.`orders`;\nDROP VIEW IF EXISTS `carol2_shop`.`latest`;"
+            empty_database_sql(
+                "carol2_shop",
+                "orders\tBASE TABLE\nlatest\tVIEW\ntotal\tPROCEDURE\ntwice\tFUNCTION\ntidy\tEVENT\n"
+            )
+            .unwrap(),
+            "SET FOREIGN_KEY_CHECKS=0;\nDROP TABLE IF EXISTS `carol2_shop`.`orders`;\nDROP VIEW IF EXISTS `carol2_shop`.`latest`;\nDROP PROCEDURE IF EXISTS `carol2_shop`.`total`;\nDROP FUNCTION IF EXISTS `carol2_shop`.`twice`;\nDROP EVENT IF EXISTS `carol2_shop`.`tidy`;"
         );
         assert!(empty_database_sql("carol2_shop", "orders\n").is_err());
     }

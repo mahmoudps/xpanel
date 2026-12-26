@@ -48,6 +48,24 @@ test('every reason code a reply carries has words in both languages', () => {
   }
 })
 
+test('every state and outcome a reply carries has words in both languages', () => {
+  const written = /"(?:outcome|state)"(?:\]\s*=\s*(?:serde_json::)?json!\(|:\s*)"([a-z0-9_-]+)"/g
+  const codes = ['xpanel-agent', 'xpanel-api', 'xpanel-os', 'xpanel-state']
+    .flatMap(name => rustSources(crate(name)))
+    .flatMap(file => [...production(file).matchAll(written)].map(match => match[1]))
+  assert.ok(codes.length > 200, `only ${codes.length} found: the pattern no longer reads the sources`)
+  for (const locale of ['en', 'ar']) {
+    assert.deepEqual(withoutWords(codes, locale), [], `add these to lib/locales/stateLabels/${locale}.json`)
+  }
+})
+
+test('every state of a generation has words in both languages', () => {
+  const body = /pub enum GenerationStatus \{([^}]*)\}/.exec(readFileSync(crate('xpanel-state', 'lib.rs'), 'utf8'))?.[1] ?? ''
+  const states = [...body.matchAll(/(?:rename = "([a-z_]+)"\)\]\s*)?\b([A-Z][A-Za-z]+),/g)].map(([, renamed, name]) => renamed ?? name.toLowerCase())
+  assert.ok(states.includes('superseded') && states.includes('rolled_back'), states.join())
+  for (const locale of ['en', 'ar']) assert.deepEqual(withoutWords(states, locale), [])
+})
+
 // Modules that pass their codes on in other ways: each code they can send, by the form it is written in.
 const CODE = '"([a-z0-9]+(?:[_-][a-z0-9]+)+)"'
 const PASSED_ON = {
@@ -55,7 +73,7 @@ const PASSED_ON = {
   'host_packages.rs': [`Some\\(${CODE}\\.to_owned\\(\\)\\)`, `then\\(\\|\\| ${CODE}\\.to_owned\\(\\)\\)`],
   'site_software.rs': [`bad\\(${CODE}\\)`, `Some\\(\\s*${CODE},?\\s*\\)`, `=> ${CODE}\\.to_owned\\(\\)`, `"reason", json!\\(${CODE}\\)`],
   'dns_host.rs': [`drift\\.push\\(${CODE}\\)`, `"result": ${CODE}`],
-  'dns_cluster.rs': [`^ +state: ${CODE}\\.into\\(\\)`, `state\\.state = if [^{]*\\{\\s*${CODE}`, `^ +${CODE} \\|`],
+  'dns_cluster.rs': [`Conflict\\(${CODE}\\)`, `failed\\(m, state, ${CODE}\\)`, `=> Some\\(${CODE}\\)`, `Some\\(${CODE}\\)$`, `^ +state: ${CODE}\\.into\\(\\)`, `state\\.state = if [^{]*\\{\\s*${CODE}`, `^ +${CODE} \\|`],
   'db_tuning.rs': [`^ {12}${CODE},$`, `else \\{ ${CODE} \\}`],
 }
 
@@ -74,7 +92,7 @@ test('every code a report passes on has words in both languages', () => {
 test('every reason of an account health check has words in both languages', () => {
   const literals = ['xpanel-agent', 'xpanel-api'].flatMap(name =>
     [...production(crate(name, 'account_health.rs')).matchAll(/"([a-z]+(?:_[a-z]+)+)"/g)].map(match => match[1]))
-  const listed = ['mailboxes', 'php', 'certificates', 'dns'].flatMap(id => [`${id}_ok`, `${id}_problem`, `${id}_unread`])
+  const listed = ['mailboxes', 'php', 'services', 'certificates', 'dns'].flatMap(id => [`${id}_ok`, `${id}_problem`, `${id}_unread`])
   const reasons = [...new Set([...literals, ...listed, 'active', 'suspended', 'terminating'])].sort()
   for (const locale of ['en', 'ar']) {
     assert.deepEqual(Object.keys(catalog('xwhmAccounts', locale).accountHealth.reasons).sort(), reasons)

@@ -1,0 +1,98 @@
+//! The packed list of setting names follows the types, and names what an older release drops.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use xpanel_state::state_keys::{STATE_KEYS, UnknownSetting, settings_unknown_to};
+
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn camel(field: &str) -> String {
+    let mut words = field.split('_');
+    let mut out = words.next().unwrap_or_default().to_owned();
+    for word in words {
+        let mut letters = word.chars();
+        if let Some(first) = letters.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(letters);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_list_holds_every_saved_field() {
+    let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_sources(&krate.join("src"), &mut files);
+    rust_sources(&krate.parent().unwrap().join("xpanel-os/src"), &mut files);
+    let saved =
+        regex::Regex::new(r"(?s)derive\([^)]*\bDeserialize\b[^)]*\).*?\{\n(.*?)\n\}").unwrap();
+    let field = regex::Regex::new(r"(?m)^\s+(?:pub(?:\([a-z]+\))? )?([a-z][a-z0-9_]*): ").unwrap();
+    let rename = regex::Regex::new(r#"rename = "([^"]+)""#).unwrap();
+    let marks: BTreeMap<&str, &str> = STATE_KEYS
+        .lines()
+        .map(|line| (line.trim_end_matches(" +"), line))
+        .collect();
+    let mut lines: BTreeMap<String, String> = BTreeMap::new();
+    for file in files {
+        let text = fs::read_to_string(file).unwrap();
+        let source: String = saved
+            .captures_iter(&text)
+            .map(|c| format!("{}\n", &c[1]))
+            .collect();
+        let fields = field.captures_iter(&source).map(|c| camel(&c[1]));
+        let renamed = rename.captures_iter(&source).map(|c| c[1].to_owned());
+        for name in fields.chain(renamed) {
+            let line = marks
+                .get(name.as_str())
+                .map_or_else(|| format!("{name} +"), |line| (*line).to_owned());
+            lines.insert(name, line);
+        }
+    }
+    let list: String = lines.values().map(|line| format!("{line}\n")).collect();
+    if std::env::var_os("XPANEL_WRITE_STATE_KEYS").is_some() {
+        fs::write(krate.join("state-keys.txt"), &list).unwrap();
+        return;
+    }
+    assert!(
+        list == STATE_KEYS,
+        "state-keys.txt is out of date: run XPANEL_WRITE_STATE_KEYS=1 cargo test -p xpanel-state --test state_keys"
+    );
+}
+
+#[test]
+fn a_setting_the_older_release_does_not_know_is_named_with_its_files() {
+    let root = std::env::temp_dir().join(format!("xpanel-state-keys-{}", std::process::id()));
+    let file = "accounts/alice/domains/example.test.json";
+    fs::create_dir_all(root.join("accounts/alice/domains")).unwrap();
+    fs::write(
+        root.join(file),
+        r#"{"name":"example.test","wildcardDocRoot":"any"}"#,
+    )
+    .unwrap();
+    let dropped = vec![UnknownSetting {
+        setting: "wildcardDocRoot".to_owned(),
+        files: 1,
+        examples: vec![file.to_owned()],
+    }];
+    assert_eq!(settings_unknown_to(&root, None).unwrap(), dropped);
+    let without: String = STATE_KEYS
+        .lines()
+        .filter(|line| !line.starts_with("wildcardDocRoot"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(settings_unknown_to(&root, Some(&without)).unwrap(), dropped);
+    assert_eq!(settings_unknown_to(&root, Some(STATE_KEYS)).unwrap(), []);
+    fs::remove_dir_all(&root).unwrap();
+}

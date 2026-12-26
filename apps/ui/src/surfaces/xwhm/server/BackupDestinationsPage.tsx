@@ -1,4 +1,4 @@
-import { KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { Download, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   ActionMenu,
@@ -23,8 +23,10 @@ import {
   type DataTableColumn,
   type RowAction,
 } from '../../../components/index.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
@@ -92,6 +94,11 @@ interface RetentionPreviewResponse {
 }
 
 const DEST_KINDS: readonly DestinationKind[] = ['s3', 'backblaze', 'sftp', 'rsync', 'ftp', 'local']
+
+/** What a fetch of one archive answers; `proven` says its bytes match the checksum sent with it. */
+interface FetchedArchive {
+  readonly proven: boolean
+}
 
 /** The built-in profile of a local destination (a separate disk of this server). */
 const LOCAL_DISK_REF = 'local-disk'
@@ -162,6 +169,10 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const [ftpRef, setFtpRef] = useState('')
   const [ftpLabel, setFtpLabel] = useState('')
   const [ftpPassword, setFtpPassword] = useState('')
+  const [s3Ref, setS3Ref] = useState('')
+  const [s3Label, setS3Label] = useState('')
+  const [s3KeyId, setS3KeyId] = useState('')
+  const [s3Secret, setS3Secret] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<BackupDestinationRow | null>(null)
   const [profileDeleteTarget, setProfileDeleteTarget] = useState<CredentialProfile | null>(null)
@@ -171,6 +182,26 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     space: { freeBytes: number; totalBytes: number } | null
     revision: string
   } | null>(null)
+
+  const fetchJob = useJobRun()
+
+  const fetchArchive = async (dest: BackupDestinationRow, archive: string) => {
+    setRetentionDialog(null)
+    try {
+      const res = await fetchJob.follow<FetchedArchive>(apiPost<JobStarted>(
+        `/api/backups/workspace/destinations/${dest.id}/recover`,
+        { archive },
+      ))
+      pushToast({
+        title: t('xwhmServer.backupDestinations.archiveFetched'),
+        description: t(res.proven ? 'xwhmServer.backupDestinations.archiveFetchedProven' : 'xwhmServer.backupDestinations.archiveFetchedUnproven'),
+        tone: res.proven ? 'ok' : 'warn',
+      })
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.fetchArchive') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    }
+  }
 
   const openCreate = () => {
     setEditing(null)
@@ -305,6 +336,30 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.generateSshKeyPair') }), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleCreateS3Key = async () => {
+    setSubmitting(true)
+    try {
+      await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
+        ref: s3Ref.trim(),
+        label: s3Label.trim(),
+        kind: 's3',
+        accessKeyId: s3KeyId.trim(),
+        secretAccessKey: s3Secret.trim(),
+      })
+      setS3Ref('')
+      setS3Label('')
+      setS3KeyId('')
+      setS3Secret('')
+      pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.s3KeySaved'), tone: 'ok' })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.saveS3Key') }), description: info.message, tone: 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -447,6 +502,9 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           },
         ]}
       />
+
+      {fetchJob.job && <JobProgress job={fetchJob.job} />}
+      <RunningJobs kindPrefix="backup.fetch" except={fetchJob.job?.id} />
 
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAll()} />
@@ -640,6 +698,29 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </Button>
           </section>
 
+          <section className="space-y-4" aria-labelledby="backup-s3-key-heading">
+            <h3 id="backup-s3-key-heading" className="text-[14px] font-semibold text-text">
+              {translate(locale, 'xwhmServer.backupDestinations.s3KeyPair')}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')}>
+                {({ id }) => <Input id={id} technicalLtr value={s3Ref} onChange={(e) => setS3Ref(e.target.value)} placeholder="s3-offsite" />}
+              </Field>
+              <Field label={translate(locale, 'xwhmServer.common.label')}>
+                {({ id }) => <Input id={id} value={s3Label} onChange={(e) => setS3Label(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.offsiteS3')} />}
+              </Field>
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.accessKeyId')}>
+                {({ id }) => <Input id={id} autoComplete="off" technicalLtr value={s3KeyId} onChange={(e) => setS3KeyId(e.target.value)} />}
+              </Field>
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.secretAccessKey')}>
+                {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={s3Secret} onChange={(e) => setS3Secret(e.target.value)} />}
+              </Field>
+            </div>
+            <Button variant="primary" loading={submitting} disabled={!s3Ref.trim() || !s3Label.trim() || !s3KeyId.trim() || !s3Secret.trim()} onClick={() => void handleCreateS3Key()}>
+              {translate(locale, 'xwhmServer.backupDestinations.saveS3Key')}
+            </Button>
+          </section>
+
           {credentials.length > 0 && (
             <Card flush>
               <CardHeader title={translate(locale, 'xwhmServer.backupDestinations.availableProfiles')} className="px-4 pt-4" />
@@ -712,8 +793,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                 <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.backupDestinations.noRemoteArchivesListed')}</p>
               ) : (
                 retentionDialog.preview?.rows.map(item => (
-                  <div key={item.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
+                  <div key={item.name} className="rounded-control border border-line p-3 flex flex-wrap items-center gap-3">
+                    <div className="min-w-0 grow basis-60">
                       <div className="font-mono text-[13px] text-text wrap-anywhere">
                         <Bdi>{item.name}</Bdi>
                       </div>
@@ -722,6 +803,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                       </div>
                     </div>
                     <StatusBadge tone={item.action === 'delete' ? 'bad' : 'ok'} label={`${stateLabel(locale, item.action)} · ${stateLabel(locale, item.reason)}`} />
+                    <Button
+                      variant="secondary"
+                      leadingIcon={<Download className="size-4" />}
+                      aria-label={`${t('xwhmServer.backupDestinations.fetchArchive')}: ${item.name}`}
+                      onClick={() => void fetchArchive(retentionDialog.dest, item.name)}
+                    >
+                      {t('xwhmServer.backupDestinations.fetchArchive')}
+                    </Button>
                   </div>
                 ))
               )}

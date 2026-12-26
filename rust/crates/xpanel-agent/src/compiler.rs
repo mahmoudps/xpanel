@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::{
     Account, AccountStatus, Engine, ErrorCode, Limit, OsFamily, PhpHandler, ResourceLimits, Result,
     ShellAccess, SiteType, XpanelError,
@@ -15,27 +16,29 @@ use xpanel_os::dns::{published_zone_records, render_bind_zone};
 use xpanel_os::mail;
 use xpanel_os::profiles::profile_for_supported_os;
 use xpanel_os::systemd::{
-    CronJobInput, CronMail, cron_unit_names, render_cron_notify, render_cron_units,
+    CRON_MAIL_FILE, CronJobInput, CronMail, cron_unit_names, render_cron_notify, render_cron_units,
 };
 use xpanel_os::time_util::now_epoch_millis;
 use xpanel_os::types::{
     AccountRenderExt, Certificate, CertificateSource, Domain, HostAction as OsHostAction,
     ServerSettings, XpanelOsProfile,
 };
-use xpanel_os::validate::{assert_web_directives, limit_upload_sizes};
+use xpanel_os::validate::{MANAGEMENT_BACKEND_PORTS, assert_web_directives, limit_upload_sizes};
 use xpanel_os::web::{
     NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_LIMITS_DROPIN, NGINX_PANEL_ACCESS_LOG,
     NginxSiteOptions, PanelRedirect, PanelTlsPolicy, account_probe_paths, default_site_file,
     nginx_accounts_include_file, nginx_config_test, nginx_edge_dirs, nginx_limits_dropin,
     nginx_site_file, render_modsecurity_custom_rules, render_modsecurity_main, render_nginx_main,
-    validate_panel_tls_policy,
+    restart_dropin, validate_panel_tls_policy,
 };
 use xpanel_os::web_backend::{
-    ApacheMpmOptions, ApacheVhostOptions, FpmIniDefault, FpmPoolOptions, OlsAccountRender,
-    OlsPhpOptions, PhpIsolationOptions, apache_accounts_include_file, apache_config_test,
-    apache_log_dirs, apache_mpm_file, fpm_config_test, fpm_instance_dirs, fpm_paths,
-    ols_config_test, render_apache_base, render_apache_post_vhost_include, render_apache_vhosts,
-    render_fpm_master, render_fpm_pool, render_ols_account, render_ols_server_config,
+    ApacheMpmOptions, ApacheVhostOptions, FPM_BACKLOG, FPM_PAGE_GRACE_SECS, FpmIniDefault,
+    FpmPoolOptions, OlsAccountRender, OlsPhpOptions, PhpIsolationOptions,
+    apache_accounts_include_file, apache_config_test, apache_log_dirs, apache_mpm_file,
+    fpm_config_test, fpm_instance_dirs, fpm_paths, ols_config_test, ols_memory_dir,
+    ols_server_config_path, ols_vhconf_path, render_apache_base, render_apache_post_vhost_include,
+    render_apache_vhosts, render_fpm_master, render_fpm_pool, render_ols_account,
+    render_ols_server_config,
 };
 use xpanel_os::{SupportedOs, ZoneRecord, ZoneRecordType, db as os_db};
 use xpanel_state::paths::AccountSetting;
@@ -48,6 +51,7 @@ use xpanel_state::validate::{
     validate_firewall_rule_set, validate_stored_firewall_state,
 };
 
+use crate::account_parts::PartFailures;
 use crate::executor::{ConfigTestSpec, HostAction};
 use crate::ports::{
     AccountRecord, DnsZoneRecord, DomainRecord, IpPoolEntry, ServerSettingsRecord,
@@ -150,7 +154,7 @@ mod unit_config_tests {
             (
                 format!(
                     "RuntimeDirectory=xpanel-unit-config/caldav-alice\nRuntimeDirectoryMode=0700\n\
-                     ExecStartPre=+/usr/bin/install -m 0444 /etc/xpanel/c.conf {path}"
+                     ExecStartPre=+/usr/bin/install -T -m 0444 /etc/xpanel/c.conf {path}"
                 ),
                 path.to_owned()
             )
@@ -212,7 +216,7 @@ if sys.argv[1] == '--webdisk-dirs':
             print('web disk directory not created:', path, error, file=sys.stderr)
     sys.exit(0)
 
-import json, re, socket, socketserver, threading, time
+import json, re, socket, socketserver, stat, threading, time
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 config, folder, idle = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -223,6 +227,7 @@ DEFAULTS = (('calendar', {'tag': 'VCALENDAR', 'D:displayname': 'Calendar', 'C:su
             ('addressbook', {'tag': 'VADDRESSBOOK', 'D:displayname': 'Contacts'}))
 GRANTEES = '{urn:xpanel:dav}grantees'
 MAX_ITEM = 16 * 1024 * 1024
+MAX_PROPS = 256 * 1024
 MAX_PAGE = 6 * 1024 * 1024
 AFTER = re.compile(r'^after=([0-9a-f]+)$')
 PHOTO = re.compile(r'^(?:[^:\r\n]*\.)?PHOTO[;:].*(?:\r?\n[ \t].*)*\r?\n?', re.I | re.M)
@@ -253,11 +258,19 @@ def forward(environ, start_response):
     return radicale_application(environ, start_response)
 
 
+def read_text(path, limit):
+    # A pipe or a huge file in the account's store must neither hold a request nor fill the memory.
+    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), encoding='utf-8', errors='replace', newline='') as handle:
+        found = os.fstat(handle.fileno())
+        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
+            return None
+        return handle.read(limit)
+
+
 def read_item(entry):
-    if entry.stat().st_size > MAX_ITEM:
+    text = read_text(entry.path, MAX_ITEM)
+    if text is None:
         return None, 0
-    with open(entry.path, encoding='utf-8', errors='replace', newline='') as handle:
-        text = handle.read()
     if entry.name.endswith('.vcf'):
         text = PHOTO.sub('', text)
     size = len(json.dumps(text, ensure_ascii=False).encode('utf-8', 'replace'))
@@ -284,12 +297,13 @@ def store_page(principal, after):
             if name.startswith('.') or not os.path.isdir(path) or os.path.islink(path) or (owner, name) < (after[0], after[1]):
                 continue
             try:
-                with open(os.path.join(path, '.Radicale.props'), encoding='utf-8') as handle:
-                    props = json.load(handle)
-            except (OSError, ValueError):
+                props = json.loads(read_text(os.path.join(path, '.Radicale.props'), MAX_PROPS) or 'null')
+            except (OSError, ValueError, RecursionError):
                 continue
             if not isinstance(props, dict) or owner != principal and principal not in str(props.get(GRANTEES, '')).split(','):
                 continue
+            # Radicale keeps text only.
+            props = {key: value for key, value in props.items() if isinstance(value, str)}
             if room <= 0:
                 return page(cursor(owner, name, ''))
             room -= len(json.dumps(props, ensure_ascii=False).encode('utf-8', 'replace'))
@@ -513,28 +527,38 @@ pub(crate) fn to_os_server_settings(srv: &ServerSettingsRecord) -> ServerSetting
     }
 }
 
-/// A domain that keeps the built-in FPM process settings runs with the server's pool defaults,
-/// held within the account plan's PHP worker cap.
+/// The PHP settings a pool runs with: a domain that keeps the built-in process settings takes
+/// the server's pool defaults, held within the account's plan.
 fn pool_php_settings(
     domain_php: &xpanel_os::PhpSettings,
     settings: &ServerSettings,
     worker_cap: Option<Limit>,
+    memory_mb: Limit,
 ) -> xpanel_os::PhpSettings {
     let mut php = domain_php.clone();
     if let Some(defaults) = &settings.php_pool_defaults
         && php.fpm == xpanel_os::FpmSettings::default()
     {
-        let mut fpm = defaults.clone();
-        if let Some(Limit::Bounded(cap)) = worker_cap {
-            let cap = u32::try_from(cap).unwrap_or(u32::MAX);
-            fpm.max_children = fpm.max_children.min(cap);
-            fpm.max_spare_servers = fpm.max_spare_servers.min(fpm.max_children);
-            fpm.start_servers = fpm.start_servers.min(fpm.max_spare_servers);
-            fpm.min_spare_servers = fpm.min_spare_servers.min(fpm.start_servers);
-        }
-        php.fpm = fpm;
+        php.fpm = defaults.clone();
     }
+    hold_in_plan(&mut php, worker_cap, memory_mb);
     php
+}
+
+/// The plan can be smaller than when a site's workers and `memory_limit` were saved.
+fn hold_in_plan(php: &mut xpanel_os::PhpSettings, worker_cap: Option<Limit>, memory_mb: Limit) {
+    if let Some(Limit::Bounded(cap)) = worker_cap {
+        let fpm = &mut php.fpm;
+        fpm.max_children = fpm.max_children.min(u32::try_from(cap).unwrap_or(u32::MAX));
+        fpm.max_spare_servers = fpm.max_spare_servers.min(fpm.max_children);
+        fpm.start_servers = fpm.start_servers.min(fpm.max_spare_servers);
+        fpm.min_spare_servers = fpm.min_spare_servers.min(fpm.start_servers);
+    }
+    if let (Limit::Bounded(mb), Some(memory)) = (memory_mb, php.ini.get_mut("memory_limit"))
+        && xpanel_os::validate::parse_ini_size(memory).is_some_and(|b| b > mb * BYTES_PER_MB)
+    {
+        *memory = format!("{mb}M");
+    }
 }
 
 /// The server php.ini values for one PHP version, inherited where a domain sets no value.
@@ -583,6 +607,7 @@ pub(crate) fn to_os_domain(dom: &DomainRecord) -> Domain {
         redirect: dom.redirect.clone(),
         php,
         wildcard: dom.wildcard,
+        wildcard_doc_root: dom.wildcard_doc_root.clone(),
         certificate_id: dom.certificate_id.clone(),
         suspended: dom.suspended,
         expires_at: dom.expires_at.clone(),
@@ -611,17 +636,24 @@ pub(crate) fn to_os_certificates(certs: &[crate::ports::CertificateRecord]) -> V
         .collect()
 }
 
-fn parse_api_env_origins() -> (Vec<PanelRedirect>, Vec<String>, Option<String>) {
+fn parse_api_env_origins() -> Result<(Vec<PanelRedirect>, Vec<String>, Option<String>)> {
     let mut env_map = BTreeMap::new();
-    if let Ok(raw) = fs::read_to_string(API_ENV_PATH) {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once('=') {
-                env_map.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
-            }
+    let raw = match fs::read_to_string(API_ENV_PATH) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("read {API_ENV_PATH}: {e}"),
+            ));
+        }
+        raw => raw.unwrap_or_default(),
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            env_map.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
         }
     }
     for key in [
@@ -678,7 +710,22 @@ fn parse_api_env_origins() -> (Vec<PanelRedirect>, Vec<String>, Option<String>) 
             origin: mail.trim_end_matches('/').to_string(),
         });
     }
-    (redirects, excluded_hosts, panel_host)
+    Ok((redirects, excluded_hosts, panel_host))
+}
+
+/// The server's own names: its host name, the panel's addresses and the domain forwards.
+pub(crate) fn server_names(
+    hostname: Option<&String>,
+    state_root: Option<&Path>,
+) -> Result<Vec<String>> {
+    let forwards = read_domain_forwards(state_root)?;
+    let (_, panel_hosts, _) = parse_api_env_origins()?;
+    Ok(hostname
+        .cloned()
+        .into_iter()
+        .chain(panel_hosts)
+        .chain(forwards.into_iter().map(|f| f.domain))
+        .collect())
 }
 
 fn escape_html_text(text: &str) -> String {
@@ -686,6 +733,32 @@ fn escape_html_text(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+pub(crate) const PHP_COMMAND: &str = "/usr/local/bin/php";
+const PHP_COMMAND_HEAD: &str = "#!/bin/sh\n# Managed by xPanel: the server's default PHP version\n";
+
+/// Whether the program at `at` is one someone else put there.
+pub(crate) fn php_command_taken(at: &Path) -> bool {
+    fs::read(at).is_ok_and(|b| !b.starts_with(PHP_COMMAND_HEAD.as_bytes()))
+}
+
+/// `php` for tasks and shells on Enterprise Linux, whose packages install `php83` and the like
+/// alone; Debian's give the plain name themselves. A program someone else put there stays.
+fn php_command(
+    os: &XpanelOsProfile,
+    version: Option<&str>,
+    at: &Path,
+) -> Option<RenderedConfigFile> {
+    let version = version.filter(|_| os.family == OsFamily::Rhel)?;
+    let binary = os.php_binary(version).ok()?;
+    (!php_command_taken(at)).then(|| {
+        root_file(
+            PHP_COMMAND.to_string(),
+            format!("{PHP_COMMAND_HEAD}exec {binary} \"$@\"\n"),
+            0o755,
+        )
+    })
 }
 
 /// Pages saved by the Web Template Editor (`server/accounts/web-templates/<scope>.json`).
@@ -799,6 +872,22 @@ fn account_pages(
     let mut dirs = Vec::new();
     let mut scope_of = BTreeMap::new();
     let mut rendered = BTreeSet::new();
+    if let Ok(dir) = xpanel_os::web::account_page_dir(
+        xpanel_os::web::AccountPageKind::Suspended,
+        Some(xpanel_os::web::MOVING_PAGE_SCOPE),
+    ) {
+        files.push(root_file(
+            format!("{dir}/index.html"),
+            xpanel_os::web::moving_page(),
+            0o644,
+        ));
+        dirs.push(HostAction::EnsureDir {
+            path: dir,
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+    }
     let reseller_pages: BTreeMap<&str, BTreeMap<&'static str, String>> = snapshot
         .resellers
         .iter()
@@ -806,6 +895,14 @@ fn account_pages(
         .filter(|(_, pages)| !pages.is_empty())
         .collect();
     for acc in &snapshot.accounts {
+        // The source of a live transfer is closed for the minute its last changes take.
+        if acc.account.status == AccountStatus::Suspended
+            && matches!(account_moved(state_root, &acc.account), Ok(Some(None)))
+        {
+            let scope = xpanel_os::web::MOVING_PAGE_SCOPE.to_string();
+            scope_of.insert(acc.account.id.clone(), scope);
+            continue;
+        }
         let owner = acc
             .account
             .owner_id
@@ -941,6 +1038,26 @@ fn hosts_line(hostname: &str, ip_pool: &[IpPoolEntry]) -> String {
         .unwrap_or("127.0.1.1");
     let short = hostname.split('.').next().unwrap_or(hostname);
     format!("{primary_ipv4} {hostname} {short}")
+}
+
+/// A hosts file whose line of ours still names an address that was the server's primary one, with
+/// `line` in its place.
+fn hosts_line_moved(text: &str, line: &str, ip_pool: &[IpPoolEntry]) -> String {
+    let (primary, names) = line.split_once(' ').unwrap_or((line, ""));
+    let earlier = |l: &str| {
+        l.trim().split_once(' ').is_some_and(|(ip, rest)| {
+            rest == names && ip != primary && ip_pool.iter().any(|e| e.address == ip)
+        })
+    };
+    (text.split_inclusive('\n'))
+        .map(|l| {
+            if earlier(l) {
+                format!("{line}\n")
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect()
 }
 
 /// A hosts file with the server's line: kept as it is when a line already names the server.
@@ -1136,7 +1253,7 @@ fn account_edge_cache(
 
 /// A live transfer's mark on its source: `Some(None)` while the account is frozen (its mail
 /// waits), `Some(Some(ipv4))` once it is cut over to that address. Only a suspended account
-/// honours it. A malformed mark refuses the generation.
+/// honours it. A malformed mark fails the account's nginx file.
 pub(crate) fn account_moved(
     state_root: Option<&Path>,
     account: &Account,
@@ -1151,6 +1268,12 @@ pub(crate) fn account_moved(
             format!("the live transfer mark of account {account_id} is invalid"),
         )
     })
+}
+
+/// Whether the account is the copy a live transfer makes: until the switch it is closed to visitors,
+/// mail and sign-ins, because the last sync undoes what they write.
+fn account_arriving(state_root: Option<&Path>, account: &Account) -> Result<bool> {
+    Ok(account_setting(state_root, account, AccountSetting::EdgeArriving)?.is_some())
 }
 
 /// `{ version: 1, ipv4: null | "a.b.c.d", hostname, movedAt }`, exactly.
@@ -1177,7 +1300,7 @@ pub(crate) fn parse_moved(saved: &serde_json::Value) -> Option<Option<String>> {
 }
 
 /// The account's IP Blocker entries, refused by every site of the account at the nginx edge. A
-/// malformed entry refuses the generation rather than dropping it.
+/// malformed entry fails the account's nginx file rather than being dropped.
 fn account_ip_blocks(state_root: Option<&Path>, account: &Account) -> Result<Option<Vec<String>>> {
     let account_id = &account.id;
     let Some(extras) = account_setting(state_root, account, AccountSetting::WebExtras)? else {
@@ -1210,6 +1333,53 @@ fn account_ip_blocks(state_root: Option<&Path>, account: &Account) -> Result<Opt
         deny.push(xpanel_os::validate::format_cidr(cidr));
     }
     Ok((!deny.is_empty()).then_some(deny))
+}
+
+/// What the account saved for the nginx blocks of all its sites.
+struct AccountEdge {
+    proxy_projects: Vec<xpanel_os::proxy_projects::ProxyProject>,
+    policy: Option<xpanel_os::types::AccountEdgePolicyExt>,
+    cache: Option<bool>,
+}
+
+/// The account's part of the OpenLiteSpeed configuration on the host, less the names other
+/// accounts have since.
+fn kept_ols_account(
+    snapshot: &StateSnapshot,
+    account: &Account,
+    os: &XpanelOsProfile,
+) -> Option<OlsAccountRender> {
+    let last = fs::read_to_string(ols_server_config_path(os)).ok()?;
+    let others = snapshot
+        .domains
+        .iter()
+        .filter(|d| d.account_id != account.id);
+    let served: Vec<String> = others
+        .flat_map(|d| ["", "www.", "*."].map(|label| format!("{label}{}", d.name)))
+        .collect();
+    let served = served.iter().map(String::as_str).collect();
+    xpanel_os::web_backend::kept_ols_account(&last, &account.username, &served)
+}
+
+fn saved_account_edge(state_root: Option<&Path>, account: &Account) -> Result<AccountEdge> {
+    let deny = account_ip_blocks(state_root, account)?;
+    let (cache, cache_epoch) = account_edge_cache(state_root, account)?;
+    let moved_to = match account.status {
+        AccountStatus::Suspended => account_moved(state_root, account)?.flatten(),
+        _ => None,
+    };
+    let arriving = account_arriving(state_root, account)?;
+    let any = deny.is_some() || cache_epoch.is_some() || moved_to.is_some() || arriving;
+    Ok(AccountEdge {
+        proxy_projects: account_proxy_projects(state_root, account)?,
+        policy: any.then(|| xpanel_os::types::AccountEdgePolicyExt {
+            deny: deny.unwrap_or_default(),
+            cache_epoch,
+            moved_to,
+            arriving,
+        }),
+        cache,
+    })
 }
 
 /// The account's NGINX Reverse Proxy Manager rules by site; a record that does not read as a
@@ -1438,8 +1608,8 @@ fn stored_firewall(
 /// nftables ruleset for the whole host, owned as `table inet xpanel` and swapped atomically by
 /// `nft -f`. The management ports (SSH, HTTP, HTTPS and the panel entry points) are accepted
 /// before any operator rule, so no saved rule can lock the operator out; banned addresses are
-/// dropped before that accept. Operator rules follow top-down, then the hosted services, then the
-/// drop policy. With the firewall off the policy is accept and no operator rule is loaded.
+/// dropped before that accept. Operator rules follow top-down, then ping unless it is blocked and
+/// the hosted services, then the drop policy. With the firewall off the policy is accept and no operator rule is loaded.
 /// Clients of the applied NFS exports the firewall can name: IPv4 addresses or CIDRs, or `*`.
 /// Host names and wildcard names stay out; without a client TCP/2049 stays closed.
 fn applied_nfs_clients(state_root: Option<&Path>) -> Result<Vec<String>> {
@@ -1563,8 +1733,10 @@ pub(crate) fn render_nftables_file(
     input_lines.extend(limits.packets);
     input_lines.extend([
         "ct state established,related accept".to_string(),
+        // OpenLiteSpeed's console and sample site, 7080 and 8088, listen on every address from the
+        // moment its package is installed, whichever engine serves the sites.
         format!(
-            "tcp dport {{ {}, {}, 12083, 12087, 12096 }} drop comment \"xpanel: backend is loopback-only\"",
+            "tcp dport {{ {}, {}, 12083, 12087, 12096, 7080, 8088 }} drop comment \"xpanel: backend is loopback-only\"",
             settings.backend_port, settings.backend_tls_port
         ),
         "icmp type { destination-unreachable, time-exceeded, parameter-problem } accept".to_string(),
@@ -1589,6 +1761,11 @@ pub(crate) fn render_nftables_file(
             .filter(|r| r.kind != FirewallRuleKind::Forward)
         {
             input_lines.extend(nft_input_lines(rule, &lists));
+        }
+        if !block_ping {
+            input_lines.push("icmp type echo-request accept comment \"xpanel: ping\"".to_string());
+            input_lines
+                .push("icmpv6 type echo-request accept comment \"xpanel: ping\"".to_string());
         }
         input_lines.push(
             "tcp dport { 21, 25, 53, 465, 587, 993, 995, 2078, 2080 } accept comment \"xpanel: service ports\""
@@ -1633,31 +1810,46 @@ pub(crate) fn render_nftables_file(
             ));
         }
     }
-    let mut rules: Vec<String> = app_ports
-        .iter()
-        .flat_map(|(port, uid, _, protocol)| {
+    // The web server behind nginx takes the visitor address from the connection's sender, so only
+    // nginx and the server's own checks connect to it.
+    // An account's process on the port of a stopped service gets no answer out, so no request
+    // ever reaches it. The sub-ids of rootless containers count as the account.
+    let ports = [
+        &[settings.backend_port, settings.backend_tls_port][..],
+        MANAGEMENT_BACKEND_PORTS,
+    ]
+    .concat()
+    .iter()
+    .map(u16::to_string)
+    .collect::<Vec<_>>()
+    .join(", ");
+    let mut rules = vec![
+        format!(
+            "oif \"lo\" tcp dport {} meta skuid != {{ \"root\", \"{}\" }} reject with tcp reset comment \"xpanel: web backend\"",
+            settings.backend_port, os_prof.paths.nginx_user
+        ),
+        format!(
+            "oif \"lo\" tcp sport {{ {ports} }} meta skuid {{ 1000-60000, 100000-4294967294 }} drop comment \"xpanel: port of a service\""
+        ),
+    ];
+    rules.extend(app_ports.iter().flat_map(|(port, uid, _, protocol)| {
             let refuse = if *protocol == "tcp" { "reject with tcp reset" } else { "drop" };
             [
                 format!("oif \"lo\" {protocol} dport {port} meta skuid != {uid} {refuse} comment \"xpanel: app port\""),
                 format!("oif \"lo\" {protocol} sport {port} meta skuid != {uid} drop comment \"xpanel: app port\""),
             ]
-        })
-        .collect();
+        }));
     if smtp_restricted {
         rules.extend(crate::host_access::smtp_rules());
     }
-    let output = if rules.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n{}",
-            nft_chain(
-                "output",
-                "type filter hook output priority filter; policy accept;",
-                &rules
-            )
+    let output = format!(
+        "\n{}",
+        nft_chain(
+            "output",
+            "type filter hook output priority filter; policy accept;",
+            &rules
         )
-    };
+    );
     let forwards: Vec<(&FirewallRule, (ParsedIp, u16))> = active
         .iter()
         .filter(|r| r.kind == FirewallRuleKind::Forward)
@@ -1972,12 +2164,55 @@ fn render_login_slice_dropin_file(
     )
 }
 
+/// Every folder that holds homes, but `/home`, which `ProtectHome=` empties.
+fn home_roots(accounts: &[&AccountRecord]) -> BTreeSet<String> {
+    accounts
+        .iter()
+        .filter_map(|a| a.account.home.rsplit_once('/'))
+        .map(|(root, _)| root.to_owned())
+        .filter(|root| root != "/home")
+        .collect()
+}
+
+/// Opens the socket of a pool again when its file is gone.
+pub(crate) fn open_fpm_socket(paths: &xpanel_os::web_backend::FpmPaths) -> HostAction {
+    HostAction::OpenSocket {
+        socket: paths.socket_unit.clone(),
+        service: paths.unit.clone(),
+        path: paths.socket.clone(),
+    }
+}
+
+/// The socket of a pool, with the owner and mode its settings name. It stays open while the pool
+/// restarts, so visitors wait instead of getting an error.
+fn render_fpm_socket_unit(acc: &AccountRecord, version: &str) -> Option<RenderedConfigFile> {
+    let user = &acc.account.username;
+    let paths = fpm_paths(user, version).ok()?;
+    Some(root_file(
+        format!("/etc/systemd/system/{}", paths.socket_unit),
+        format!(
+            "# Generated by xPanel (socket of PHP {version} FPM for {user}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel socket of PHP-FPM {version} for {user}\n\n\
+[Socket]\n\
+ListenStream={}\n\
+SocketUser={user}\n\
+SocketGroup={user}\n\
+SocketMode=0660\n\
+DirectoryMode=0755\n\
+Backlog={FPM_BACKLOG}\n",
+            paths.socket
+        ),
+        0o644,
+    ))
+}
+
 fn render_fpm_service_unit(
     acc: &AccountRecord,
     version: &str,
     os_prof: &XpanelOsProfile,
-    has_probe: bool,
     tuning: &xpanel_os::HostTuning,
+    home_roots: &BTreeSet<String>,
 ) -> Option<RenderedConfigFile> {
     let bin = os_prof.php_fpm_binary(version).ok()?;
     let opcache = xpanel_os::host_tuning::opcache_options(tuning);
@@ -1985,29 +2220,42 @@ fn render_fpm_service_unit(
     let user = &acc.account.username;
     let uid = acc.account.uid;
     let home = &acc.account.home;
-    let probe_binds = if has_probe {
-        let (runtime, target) = account_probe_paths(&acc.account).ok()?;
-        format!(
-            "\nBindReadOnlyPaths={ACCOUNT_PROBE_ASSET_DIR}:{target}\nBindReadOnlyPaths={runtime}:{target}/runtime"
-        )
-    } else {
-        String::new()
-    };
+    // The panel's own folders are empty to PHP but for the pool's settings and log folder, and so
+    // is every folder of homes but for this home. The folders above a part are named too: systemd
+    // 239 makes a missing one under the unit's umask, and the pool could not enter it.
+    let hidden: String = [
+        "/etc/xpanel",
+        account_config::ACCOUNTS_ROOT,
+        &account_config::account_dir(user),
+        "/var/lib/xpanel",
+        "/var/log/xpanel",
+        account_logs::ACCOUNTS_ROOT,
+        &account_logs::account_dir(user),
+    ]
+    .into_iter()
+    .chain(home_roots.iter().map(String::as_str))
+    .map(|folder| format!("TemporaryFileSystem={folder}:ro\n"))
+    .collect();
+    let settings = account_config::part_dir(user, Part::PhpFpm);
     // The pool listens on a unix socket; PHP code may bind no TCP port.
     let guard = bind_guard(None).join(" ");
     let content = format!(
         "# Generated by xPanel (PHP {version} FPM for {user}). Manual edits are overwritten.\n\
 [Unit]\n\
 Description=xPanel PHP-FPM {version} for {user}\n\
-After=network.target\n\n\
+Wants={socket_unit}\n\
+After=network.target {socket_unit}\n\
+StartLimitIntervalSec=0\n\n\
 [Service]\n\
 Type=notify\n\
 ExecStart={guard} {bin}{opcache} --nodaemonize --fpm-config {}\n\
 ExecReload=/bin/kill -USR2 $MAINPID\n\
+Environment=FPM_SOCKETS={socket}=3\n\
+KillMode=mixed\n\
+KillSignal=SIGQUIT\n\
+TimeoutStopSec={stop_secs}s\n\
 Restart=on-failure\n\
 RestartSec=2s\n\
-RuntimeDirectory=xpanel-fpm/{user}-{version}\n\
-RuntimeDirectoryMode=0750\n\
 LogsDirectory={}\n\
 LogsDirectoryMode=0750\n\
 LimitNOFILE=65536\n\
@@ -2021,8 +2269,11 @@ PrivateTmp=yes\n\
 PrivateDevices=yes\n\
 ProtectSystem=strict\n\
 ProtectHome=tmpfs\n\
+{hidden}\
 BindPaths={home}\n\
-ReadWritePaths={home} /run/xpanel-fpm/{user}-{version} {}\n\
+BindPaths={log_dir}\n\
+BindReadOnlyPaths={settings}\n\
+ReadWritePaths={home} {log_dir}\n\
 ProtectProc=invisible\n\
 ProtectKernelTunables=yes\n\
 ProtectKernelModules=yes\n\
@@ -2038,13 +2289,19 @@ LockPersonality=yes\n\
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n\
 SystemCallArchitectures=native\n\
 CapabilityBoundingSet=\n\
-AmbientCapabilities={probe_binds}\n\n\
+AmbientCapabilities=\n\n\
 [Install]\n\
 WantedBy=multi-user.target\n",
-        paths.config, paths.logs_directory, paths.log_dir
+        paths.config,
+        paths.logs_directory,
+        log_dir = paths.log_dir,
+        socket = paths.socket,
+        socket_unit = paths.socket_unit,
+        // PHP-FPM ends the pages itself first.
+        stop_secs = FPM_PAGE_GRACE_SECS + 5,
     );
     Some(root_file(
-        format!("/etc/systemd/system/xpanel-php-fpm-{user}-{version}.service"),
+        format!("/etc/systemd/system/{}", paths.unit),
         content,
         0o644,
     ))
@@ -2087,7 +2344,7 @@ pub(crate) fn unit_config(
         format!(
             "RuntimeDirectory={folder}\n\
 RuntimeDirectoryMode=0700\n\
-ExecStartPre=+/usr/bin/install -m 0444 {source} {path}"
+ExecStartPre=+/usr/bin/install -T -m 0444 {source} {path}"
         ),
         path,
     )
@@ -2223,7 +2480,8 @@ pub(crate) fn account_dav_names(
         })
         .map(|f| f.disabled.as_slice())
         .unwrap_or(&[]);
-    if snapshot.server.is_none() || parse_api_env_origins().2.is_none() || !dav_enabled(disabled) {
+    let on_panel = parse_api_env_origins().is_ok_and(|(_, _, host)| host.is_some());
+    if snapshot.server.is_none() || !on_panel || !dav_enabled(disabled) {
         return Vec::new();
     }
     let domains: Vec<Domain> = snapshot
@@ -2498,7 +2756,8 @@ webdav.sqlite-db-name = \"{state_path}/webdav.sqlite\"\n{ro_line}"
                 "webdisk.conf",
                 &conf_path,
             );
-            let back_iso = account_isolation_lines(user, uid, &root_dir, &state_path, read_only);
+            // The home, whose parent is root's: systemd would follow a link in place of a folder below it.
+            let back_iso = account_isolation_lines(user, uid, home, &state_path, read_only);
             files.push(root_file(
                 format!("/etc/systemd/system/{back_svc}"),
                 format!(
@@ -2633,6 +2892,7 @@ WantedBy=sockets.target\n"
         proxy_request_buffering off;\n\
         proxy_buffering off;\n\
         proxy_set_header X-Remote-User \"\";\n\
+        proxy_set_header Destination $xpanel_webdisk_destination;\n\
         proxy_http_version 1.1;\n\
         proxy_set_header Connection \"\";\n\
         proxy_set_header Host $http_host;\n\
@@ -2718,6 +2978,11 @@ WantedBy=sockets.target\n"
 map $xpanel_webdisk_instance $xpanel_webdisk_target {{\n\
     \"~^[0-9a-f]{{12}}$\" $xpanel_webdisk_instance;\n\
     default unavailable;\n\
+}}\n\
+# The Web Disk service takes the target of MOVE and COPY as a path. Another host's stays whole and is refused.\n\
+map \"$http_host|$http_destination\" $xpanel_webdisk_destination {{\n\
+    \"~*^(?<xpanel_dav_host>[^|]+)\\|https?://\\k<xpanel_dav_host>(?<xpanel_dav_path>/.*)$\" $xpanel_dav_path;\n\
+    default $http_destination;\n\
 }}\n\n\
 server {{\n\
     listen 2078 ssl default_server;\n\
@@ -3033,11 +3298,17 @@ pub(crate) fn compile_mail_stack(
         let suspended = owner.is_some_and(|a| a.account.status != AccountStatus::Active);
         // A live transfer's source: suspension defers its mail while it is frozen; once cut
         // over, mail is relayed to the destination and logins pass through to it.
-        let moved_to = match owner {
-            Some(a) if suspended => account_moved(state_root, &a.account)?.flatten(),
+        let moved = match owner {
+            Some(a) if suspended => account_moved(state_root, &a.account)?,
             _ => None,
         };
-        let locked = suspended && moved_to.is_none();
+        let arriving = match owner {
+            Some(a) => account_arriving(state_root, &a.account)?,
+            None => false,
+        };
+        let waits = arriving || moved == Some(None);
+        let moved_to = moved.flatten();
+        let locked = arriving || (suspended && moved_to.is_none());
         let mut boxes: BTreeSet<String> = BTreeSet::new();
         if let Some((acc, mailboxes)) = domains_with_mail.get(dom_name) {
             let mut passwd_lines = vec![format!("# managed by xPanel: mailboxes of {dom_name}")];
@@ -3092,6 +3363,9 @@ pub(crate) fn compile_mail_stack(
         }
         if let Some(ip) = &moved_to {
             transport.push(mail::moved_domain_transport(dom_name, ip));
+        }
+        if waits {
+            transport.push(mail::waiting_domain_transport(dom_name));
         }
         let maps = xpanel_os::mail_routing::domain_maps(
             dom_name,
@@ -3273,8 +3547,8 @@ pub(crate) fn compile_mail_stack(
     // a chosen certificate is used once its pair is on disk; the API admits only unexpired ones
     let policy_tls = |id: &Option<String>| {
         id.as_deref()
+            .filter(|id| crate::autossl::pair_on_disk(id))
             .and_then(|id| xpanel_os::web::cert_paths(id).ok())
-            .filter(|(c, k)| Path::new(c).is_file() && Path::new(k).is_file())
             .map(|(cert_file, key_file)| mail::MailTls {
                 cert_file,
                 key_file,
@@ -3670,19 +3944,51 @@ const FTP_EXTAUTH_LINK: &str = "/etc/pure-ftpd/auth/60extauth";
 /// The overflow uid: anonymous sessions never run as the account.
 const FTP_ANONYMOUS_ID: u32 = 65534;
 
-struct AnonymousView {
+const FTP_VIEWS: &str = "/run/xpanelftp";
+
+/// A bind mount of a folder of homes that follows no links, in a folder only root can change. The
+/// daemon enters a login's folder as root, so a login below a home gets there through a view.
+struct FtpView {
     unit: String,
     what: String,
     place: String,
     writable: bool,
 }
 
-/// The anonymous FTP files and units of active accounts with saved access; `None` when no login exists.
+/// Each view once, by its unit.
+type FtpViews = BTreeMap<String, FtpView>;
+
+fn ftp_view(what: &str, writable: bool) -> FtpView {
+    let mode = if writable { "rw" } else { "ro" };
+    // No folder of homes has `+` in its name.
+    let name = what.trim_start_matches('/').replace('/', "+");
+    let escaped = name.replace('-', "\\x2d").replace('+', "\\x2b");
+    FtpView {
+        unit: format!("run-xpanelftp-{mode}-{escaped}.mount"),
+        what: what.to_string(),
+        place: format!("{FTP_VIEWS}/{mode}/{name}"),
+        writable,
+    }
+}
+
+/// The path in the home for `path`, which the daemon may name through a view.
+pub(crate) fn outside_ftp_view(path: &str) -> String {
+    let inside = path
+        .strip_prefix(FTP_VIEWS)
+        .and_then(|p| p.strip_prefix("/rw/").or_else(|| p.strip_prefix("/ro/")))
+        .and_then(|p| p.split_once('/'));
+    match inside {
+        Some((name, rest)) => format!("/{}/{rest}", name.replace('+', "/")),
+        None => path.to_string(),
+    }
+}
+
+/// The anonymous FTP files and views of active accounts with saved access; `None` when no login exists.
 fn compile_ftp_anonymous(
     snapshot: &StateSnapshot,
     state_root: Option<&Path>,
     ftp: Option<&xpanel_os::types::ServerFtpSettings>,
-) -> Result<Option<(Vec<RenderedConfigFile>, Vec<String>)>> {
+) -> Result<Option<(Vec<RenderedConfigFile>, FtpViews)>> {
     let Some(ftp) = ftp.filter(|f| f.enabled && f.anonymous) else {
         return Ok(None);
     };
@@ -3698,7 +4004,7 @@ fn compile_ftp_anonymous(
         return Ok(None);
     };
     let mut lines = Vec::new();
-    let mut views: BTreeMap<String, AnonymousView> = BTreeMap::new();
+    let mut views = FtpViews::new();
     for acc in snapshot
         .accounts
         .iter()
@@ -3725,9 +4031,8 @@ fn compile_ftp_anonymous(
         {
             continue;
         }
-        let mode = if uploads { "rw" } else { "ro" };
-        let place = format!("/run/xpanelftp/{mode}/{base}");
-        let dir = format!("{place}/{user}/public_ftp/./");
+        let view = ftp_view(what, uploads);
+        let dir = format!("{}/{user}/public_ftp/./", view.place);
         for d in snapshot
             .domains
             .iter()
@@ -3738,22 +4043,14 @@ fn compile_ftp_anonymous(
                 d.name.to_ascii_lowercase()
             ));
         }
-        views.insert(
-            place.clone(),
-            AnonymousView {
-                unit: format!("run-xpanelftp-{mode}-{base}.mount"),
-                what: what.to_string(),
-                place,
-                writable: uploads,
-            },
-        );
+        views.insert(view.unit.clone(), view);
     }
     if lines.is_empty() {
         return Ok(None);
     }
     lines.sort();
     let unit_dir = xpanel_os::systemd::UNIT_DIR;
-    let mut files = vec![
+    let files = vec![
         root_file(FTP_ANONYMOUS_MAP, lines.concat(), 0o644),
         root_file(
             FTP_ANONYMOUS_AUTH,
@@ -3777,25 +4074,25 @@ Restart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
             0o644,
         ),
     ];
-    let mut units = Vec::new();
-    for view in views.values() {
-        // nosymfollow is the account boundary: a public_ftp replaced by a symlink fails chroot(2).
-        files.push(root_file(
-            format!("{unit_dir}/{}", view.unit),
-            format!(
-                "[Unit]\nDescription=xPanel anonymous FTP view of {}\n\n[Mount]\nWhat={}\nWhere={}\nType=none\n\
-Options=bind,{},nosymfollow,nosuid,nodev,noexec\n\n[Install]\nWantedBy=multi-user.target\n",
-                view.what,
-                view.what,
-                view.place,
-                if view.writable { "rw" } else { "ro" }
-            ),
-            0o644,
-        ));
-        units.push(view.unit.clone());
-    }
-    units.push(FTP_ANONYMOUS_UNIT.to_string());
-    Ok(Some((files, units)))
+    Ok(Some((files, views)))
+}
+
+fn ftp_view_file(view: &FtpView) -> RenderedConfigFile {
+    // nosymfollow is the account boundary: a folder replaced by a symlink fails chdir(2) and chroot(2).
+    // LazyUnmount: the view goes with its last login though a session still runs in it.
+    root_file(
+        format!("{}/{}", xpanel_os::systemd::UNIT_DIR, view.unit),
+        format!(
+            "[Unit]\nDescription=xPanel FTP view of {}\nBefore=pure-ftpd.service\n\n\
+[Mount]\nWhat={}\nWhere={}\nType=none\n\
+Options=bind,{},nosymfollow,nosuid,nodev,noexec\nLazyUnmount=yes\n\n[Install]\nWantedBy=multi-user.target\n",
+            view.what,
+            view.what,
+            view.place,
+            if view.writable { "rw" } else { "ro" }
+        ),
+        0o644,
+    )
 }
 
 /// The pure-ftpd directives the saved FTP settings ask for: on Debian one file each under
@@ -3963,6 +4260,7 @@ fn compile_ftp_stack(
     let ftp = settings.ftp.as_ref();
     let anonymous = compile_ftp_anonymous(snapshot, state_root, ftp)?;
     let ext_auth = anonymous.is_some();
+    let (anon_files, mut views) = anonymous.unwrap_or_default();
     // pure-ftpd reads its options, its authentication methods and its certificate only at start, and
     // the package starts it before xPanel configures it: any change to them restarts the daemon.
     let mut start_changed = fs::read(PURE_FTPD_TLS_KEY)
@@ -4060,10 +4358,16 @@ fn compile_ftp_stack(
             .as_deref()
             .unwrap_or("public_html")
             .trim_matches('/');
-        let home_dir = if rel_dir.is_empty() {
-            acc.account.home.clone()
-        } else {
-            format!("{}/{rel_dir}", acc.account.home)
+        let home = &acc.account.home;
+        let home_dir = match home.rsplit_once('/') {
+            _ if rel_dir.is_empty() => home.clone(),
+            Some((what, name)) if os_prof.mounts_follow_no_links() => {
+                let view = ftp_view(what, true);
+                let dir = format!("{}/{name}/{rel_dir}", view.place);
+                views.insert(view.unit.clone(), view);
+                dir
+            }
+            _ => format!("{home}/{rel_dir}"),
         };
         passwd_lines.push(format!(
             "{}:{clean_hash}:{}:{}::{home_dir}::::::::::::",
@@ -4076,25 +4380,30 @@ fn compile_ftp_stack(
         format!("{}\n", passwd_lines.join("\n"))
     };
     files.push(root_file(PURE_FTPD_PASSWD_FILE, pw_content, 0o600));
+
+    // Views and sign-in are up before the logins that need them and the daemon that serves them.
+    files.extend(views.values().map(ftp_view_file));
+    files.extend(anon_files);
+    let units = views
+        .into_keys()
+        .chain(ext_auth.then(|| FTP_ANONYMOUS_UNIT.to_string()));
+    for (i, unit) in units.enumerate() {
+        if i == 0 {
+            post_actions.push(HostAction::SystemdDaemonReload);
+        }
+        for verb in ["enable", "start"] {
+            post_actions.push(HostAction::Systemd {
+                verb: verb.to_string(),
+                unit: unit.clone(),
+            });
+        }
+    }
     post_actions.push(HostAction::Exec {
         argv: vec![PURE_PW.to_string(), "mkdb".to_string()],
         run_as_user: None,
     });
     post_actions.push(pure_ftpd_tls_pem_action(os_prof));
 
-    // Sign-in and views are up before the daemon that hands sessions to them.
-    if let Some((anon_files, units)) = anonymous {
-        files.extend(anon_files);
-        post_actions.push(HostAction::SystemdDaemonReload);
-        for unit in units {
-            for verb in ["enable", "start"] {
-                post_actions.push(HostAction::Systemd {
-                    verb: verb.to_string(),
-                    unit: unit.clone(),
-                });
-            }
-        }
-    }
     let ftp_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Ftp);
     if !ftp_unit.is_empty() {
         if enabled && start_changed {
@@ -4190,9 +4499,10 @@ fn compile_dns_zones(
     caldav_names: &[String],
     files: &mut Vec<RenderedConfigFile>,
     post_actions: &mut Vec<HostAction>,
-) {
+    failures: &mut PartFailures,
+) -> Result<()> {
     if snapshot.zones.is_empty() {
-        return;
+        return Ok(());
     }
     // Behind 1:1 NAT a zone keeps the local address the site is bound to and publishes its public one.
     let nat: BTreeMap<&str, &str> = snapshot
@@ -4203,7 +4513,6 @@ fn compile_dns_zones(
     let mut active_zone_names = Vec::new();
     for (zone_name, z) in published_zones(snapshot) {
         let zone_path = format!("{ZONE_DIR}/{zone_name}.zone");
-        active_zone_names.push(zone_name.clone());
 
         let saved = z
             .records
@@ -4286,9 +4595,23 @@ fn compile_dns_zones(
             });
         }
 
-        if let Ok(zone_body) = render_bind_zone(&zone_name, &records) {
-            files.push(root_file(zone_path, zone_body, 0o644));
+        let owner = snapshot
+            .accounts
+            .iter()
+            .find(|a| Some(a.account.id.as_str()) == z.account_id.as_deref());
+        let body = render_bind_zone(&zone_name, &records);
+        let body = match owner {
+            Some(owner) => {
+                let part = vec![zone_path.clone()];
+                failures.rendered_or_kept(&owner.account, part, true, body)
+            }
+            None => Some(body?),
+        };
+        // The catalog names a zone only with its file: PowerDNS refuses to load one without.
+        if body.is_some() || Path::new(&zone_path).exists() {
+            active_zone_names.push(zone_name);
         }
+        files.extend(body.map(|body| root_file(zone_path, body, 0o644)));
     }
 
     files.push(root_file(
@@ -4305,16 +4628,7 @@ fn compile_dns_zones(
             ],
             run_as_user: None,
         });
-        for zn in active_zone_names {
-            post_actions.push(HostAction::Exec {
-                argv: vec![
-                    "/usr/bin/pdns_control".to_string(),
-                    "bind-reload-now".to_string(),
-                    zn,
-                ],
-                run_as_user: None,
-            });
-        }
+        // Every zone is read again at the next question for it.
         post_actions.push(HostAction::Exec {
             argv: vec!["/usr/bin/pdns_control".to_string(), "reload".to_string()],
             run_as_user: None,
@@ -4324,6 +4638,7 @@ fn compile_dns_zones(
             run_as_user: None,
         });
     }
+    Ok(())
 }
 
 /// WHM server settings the generation renders, each from its saved file under
@@ -4386,6 +4701,32 @@ pub(crate) fn served_php_handler(engine: Engine, saved: PhpHandler) -> PhpHandle
     }
 }
 
+/// The web folders of an account and the ones above them, up to its home, for the workers of
+/// OpenLiteSpeed.
+pub(crate) fn engine_access(account: &Account, roots: impl Iterator<Item = String>) -> HostAction {
+    let home = Path::new(&account.home);
+    let folders: BTreeSet<String> = roots
+        .filter(|root| root.as_str() != account.home && Path::new(root).starts_with(home))
+        .collect();
+    let above: BTreeSet<String> = folders
+        .iter()
+        .flat_map(|folder| Path::new(folder).ancestors().skip(1))
+        .filter(|dir| dir.starts_with(home))
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .filter(|dir| {
+            !folders
+                .iter()
+                .any(|folder| Path::new(dir).starts_with(folder))
+        })
+        .collect();
+    HostAction::LetEngineRead {
+        home: account.home.clone(),
+        above: above.into_iter().collect(),
+        folders: folders.into_iter().collect(),
+        user: account.username.clone(),
+    }
+}
+
 /// The engine's backend unit runs, reloaded gracefully, and the other installed engine stops:
 /// both listen on the same loopback backend port.
 pub(crate) fn web_backend_actions(
@@ -4425,6 +4766,10 @@ pub fn compile_full_generation(
     let mut tests = Vec::new();
     let mut pre_actions = Vec::new();
     let mut post_actions = Vec::new();
+    // What a closed account or a job that is off still runs ends last: by then its sites answer
+    // with the page that says why.
+    let mut ends = Vec::new();
+    let mut failures = PartFailures::default();
     let mut needs_daemon_reload = false;
     let host_tuning = snapshot
         .server
@@ -4451,6 +4796,7 @@ pub fn compile_full_generation(
     {
         files.push(conf);
     }
+    files.extend(crate::ctr_policy::render_network_conf(os));
 
     // 1. Symlink & kernel hardening + home base permissions
     files.push(root_file(
@@ -4516,12 +4862,14 @@ kernel.kptr_restrict = 2\n",
     }
 
     let os_certs = to_os_certificates(&snapshot.certificates);
-    let (panel_redirects, management_hosts, panel_host) = parse_api_env_origins();
+    let (panel_redirects, management_hosts, panel_host) = parse_api_env_origins()?;
 
-    let server_settings = snapshot
-        .server
-        .as_ref()
-        .map(|s| to_os_server_settings(&s.settings));
+    let server_settings = snapshot.server.as_ref().map(|s| {
+        let mut settings = to_os_server_settings(&s.settings);
+        settings.nginx.worker_rlimit_nofile =
+            xpanel_os::web::nginx_open_files(&settings.nginx, snapshot.domains.len());
+        settings
+    });
     // The largest upload to a site: nginx, the web engine and every PHP pool hold this one value.
     let upload_mb = server_settings
         .as_ref()
@@ -4575,17 +4923,25 @@ kernel.kptr_restrict = 2\n",
         .map(|s| account_pages(snapshot, state_root, &s.admin_email))
         .unwrap_or_default();
     pre_actions.extend(page_dirs);
+    let default_php = server_settings
+        .as_ref()
+        .and_then(|s| s.default_php_version.as_deref());
+    if let Some(file) = php_command(&os_prof, default_php, Path::new(PHP_COMMAND)) {
+        files.push(file);
+    }
     if let Some(ref settings) = server_settings {
         let mut jail = state_root
             .map(crate::shell_jail::read)
             .transpose()?
             .unwrap_or_default();
         // A host that lost sudo keeps its sites: the jail is left out and its screen says so.
-        if crate::shell_jail::require_host(&jail, |p| Path::new(p).exists()).is_err() {
+        let exists = |p: &str| Path::new(p).exists();
+        if crate::shell_jail::require_host(&jail, exists).is_err() {
             tracing::warn!("sudo is missing: account shells are not isolated");
             jail = Default::default();
         }
-        let (jail_files, jail_tests) = crate::shell_jail::render(&jail, &home_bases)?;
+        let (jail_files, jail_tests) =
+            crate::shell_jail::render(&jail, &home_bases, crate::shell_jail::sudo(exists))?;
         files.extend(jail_files);
         tests.extend(jail_tests);
         if state_root
@@ -4611,7 +4967,9 @@ kernel.kptr_restrict = 2\n",
             0o644,
         ));
         let hosts_line = hosts_line(&settings.hostname, &snapshot.ip_pool);
-        let hosts_now = fs::read_to_string("/etc/hosts").ok();
+        let hosts_now = fs::read_to_string("/etc/hosts")
+            .ok()
+            .map(|t| hosts_line_moved(&t, &hosts_line, &snapshot.ip_pool));
         let hosts = render_hosts_content(hosts_now.as_deref(), &settings.hostname, &hosts_line);
         files.push(root_file(
             "/etc/hosts",
@@ -4621,6 +4979,7 @@ kernel.kptr_restrict = 2\n",
         if let Some(template) = hosts_now.as_deref().and_then(cloud_init_hosts_template)
             && let Ok(text) = fs::read_to_string(template)
         {
+            let text = hosts_line_moved(&text, &hosts_line, &snapshot.ip_pool);
             let kept = hosts_template_content(&text, &hosts, &settings.hostname, &hosts_line);
             files.push(root_file(
                 template,
@@ -4664,13 +5023,8 @@ kernel.kptr_restrict = 2\n",
         }
 
         // Nginx main + default + status
-        if let Ok(edge_dirs) = nginx_edge_dirs(&os_prof) {
-            for a in edge_dirs {
-                if let Some(conv) = convert_host_action(a) {
-                    pre_actions.push(conv);
-                }
-            }
-        }
+        let edge_dirs = nginx_edge_dirs(&os_prof)?;
+        pre_actions.extend(edge_dirs.into_iter().filter_map(convert_host_action));
         let edge_extras = edge_waf.as_ref().map(|w| &w.extras);
         // A directory created by the agent inherits the label of /run. The nginx config
         // test must be able to bind its socket before systemd starts the service.
@@ -4694,21 +5048,39 @@ kernel.kptr_restrict = 2\n",
             edge_extras,
         )?;
         push_rendered(&mut files, nginx_main, "root", "root");
-        if let Ok(limits) = nginx_limits_dropin(settings) {
+        let apache = os_prof.service_unit(xpanel_os::types::ServiceRole::Apache);
+        let postgresql = match os_prof.family {
+            OsFamily::Rhel => "postgresql",
+            _ => "postgresql@",
+        };
+        // A database that a full disk stopped needs the longer pause: it checks its files first.
+        for (unit, after) in [
+            ("nginx", 2),
+            (apache, 2),
+            (
+                os_prof.service_unit(xpanel_os::types::ServiceRole::Mariadb),
+                30,
+            ),
+            (postgresql, 30),
+        ] {
+            if unit == apache && settings.engine != Engine::Apache {
+                continue;
+            }
             pre_actions.push(HostAction::EnsureDir {
-                path: "/etc/systemd/system/nginx.service.d".to_string(),
+                path: format!("/etc/systemd/system/{unit}.service.d"),
                 mode: 0o755,
                 owner: "root".to_string(),
                 group: "root".to_string(),
             });
-            push_rendered(&mut files, limits, "root", "root");
-            needs_daemon_reload = true;
-            post_actions.push(HostAction::RestartOnChange {
-                unit: "nginx.service".to_string(),
-                inputs: vec![NGINX_LIMITS_DROPIN.to_string()],
-            });
+            push_rendered(&mut files, restart_dropin(unit, after), "root", "root");
         }
-        for f in xpanel_os::stock_awstats_files(&os_prof).unwrap_or_default() {
+        push_rendered(&mut files, nginx_limits_dropin(settings)?, "root", "root");
+        needs_daemon_reload = true;
+        post_actions.push(HostAction::RestartOnChange {
+            unit: "nginx.service".to_string(),
+            inputs: vec![NGINX_LIMITS_DROPIN.to_string()],
+        });
+        for f in xpanel_os::stock_awstats_files(&os_prof)? {
             push_rendered(&mut files, f, "root", "root");
         }
         push_rendered(
@@ -4746,9 +5118,8 @@ kernel.kptr_restrict = 2\n",
             .iter()
             .flat_map(|d| [d.name.clone(), format!("www.{}", d.name)]);
         let taken: Vec<String> = management_hosts.iter().cloned().chain(hosted).collect();
-        if let Ok(def_site) = default_site_file(&os_prof, Some(settings), None, &taken, None) {
-            push_rendered(&mut files, def_site, "root", "root");
-        }
+        let def_site = default_site_file(&os_prof, Some(settings), None, &taken, None)?;
+        push_rendered(&mut files, def_site, "root", "root");
         files.push(root_file(
             format!("{}/000-xpanel-status.conf", os_prof.paths.nginx_vhost_dir),
             format!(
@@ -4765,6 +5136,7 @@ server {{\n\
             0o644,
         ));
         if settings.engine == Engine::Apache {
+            pre_actions.extend(crate::web_status::unload_server_pages(&os_prof));
             files.push(root_file(
                 crate::web_status::apache_include(&os_prof),
                 format!(
@@ -4779,13 +5151,12 @@ server {{\n\
             &snapshot.certificates,
             &os_prof.paths.nginx_vhost_dir,
         )?);
-        if let Ok(t) = nginx_config_test(&os_prof) {
-            tests.push(ConfigTestSpec {
-                name: t.name,
-                argv: t.argv,
-                inputs: Vec::new(),
-            });
-        }
+        let t = nginx_config_test(&os_prof)?;
+        tests.push(ConfigTestSpec {
+            name: t.name,
+            argv: t.argv,
+            inputs: Vec::new(),
+        });
 
         // Apache base + MPM
         if settings.engine == Engine::Apache {
@@ -4814,13 +5185,12 @@ server {{\n\
             if let Some(post_inc) = render_apache_post_vhost_include(settings, &os_prof)? {
                 push_rendered(&mut files, post_inc, "root", "root");
             }
-            if let Ok(t) = apache_config_test(&os_prof) {
-                tests.push(ConfigTestSpec {
-                    name: t.name,
-                    argv: t.argv,
-                    inputs: Vec::new(),
-                });
-            }
+            let t = apache_config_test(&os_prof)?;
+            tests.push(ConfigTestSpec {
+                name: t.name,
+                argv: t.argv,
+                inputs: Vec::new(),
+            });
         }
 
         // phpMyAdmin access: rendered only where the package and a PHP-FPM are present.
@@ -4970,25 +5340,16 @@ server {{\n\
         .collect();
     // Owners of every name, so a saved proxy project never takes another account's or the
     // server's name, nor a name under one.
-    let mut name_owners = xpanel_os::proxy_projects::NameOwners::default();
+    let mut name_owners = xpanel_core::domain_names::NameOwners::default();
     for d in &snapshot.domains {
         name_owners.add(&d.name, Some(&d.account_id));
     }
+    let hostname = snapshot.server.as_ref().map(|s| &s.settings.hostname);
+    for name in server_names(hostname, state_root)? {
+        name_owners.add(&name, None);
+    }
     for z in &snapshot.zones {
         name_owners.add(&z.name, z.account_id.as_deref());
-    }
-    let server_names = snapshot
-        .server
-        .iter()
-        .map(|s| s.settings.hostname.clone())
-        .chain(management_hosts.iter().cloned())
-        .chain(
-            read_domain_forwards(state_root)?
-                .into_iter()
-                .map(|f| f.domain),
-        );
-    for name in server_names {
-        name_owners.add(&name, None);
     }
     let default_io_dev = if Path::new("/dev/block/8:0").exists() {
         Some("/dev/block/8:0")
@@ -5016,6 +5377,7 @@ server {{\n\
         .flatten();
     let pear_versions = crate::pear::versions_with_packages();
     let mut probe_folders = vec![ACCOUNT_PROBE_RUNTIME.to_owned()];
+    let home_roots = home_roots(&snapshot.accounts.iter().collect::<Vec<_>>());
     for acc in &active_accounts {
         let plan = plans_by_id.get(acc.account.plan_id.as_str()).copied();
         let res = plan
@@ -5074,18 +5436,28 @@ server {{\n\
                     group: acc.account.username.clone(),
                 });
             }
-            // A domain's own document root: created by the account, so nothing in its tree is root's.
+            // A domain's own document root, and its run directory in it: created by the account, so
+            // nothing in its tree is root's. A site whose folder was deleted serves an empty one,
+            // never the folder around it.
             let public_html = format!("{}/public_html", acc.account.home);
-            for dom in snapshot.domains.iter().filter(|d| {
-                d.account_id == acc.account.id
-                    && d.doc_root != public_html
-                    && d.doc_root.starts_with(&format!("{}/", acc.account.home))
-            }) {
+            for root in snapshot
+                .domains
+                .iter()
+                .filter(|d| d.account_id == acc.account.id)
+                .flat_map(|d| {
+                    let run = d.site.as_ref().and_then(|s| s.run_directory.as_ref());
+                    let served = run.map(|_| d.served_folder());
+                    d.doc_roots().cloned().chain(served)
+                })
+                .filter(|root| {
+                    *root != public_html && root.starts_with(&format!("{}/", acc.account.home))
+                })
+            {
                 pre_actions.push(HostAction::MakeAccountDir {
-                    path: dom.doc_root.clone(),
+                    path: root.clone(),
                     user: acc.account.username.clone(),
                 });
-                dirs.push(dom.doc_root.clone());
+                dirs.push(root.clone());
             }
             // The folder of an FTP or Web Disk login: Pure-FTPd refuses a login whose folder is missing, and the
             // Web Disk unit cannot bind one. Created by the account, as a document root is.
@@ -5102,6 +5474,18 @@ server {{\n\
                     user: acc.account.username.clone(),
                 });
                 dirs.push(folder);
+            }
+            if server_settings
+                .as_ref()
+                .is_some_and(|s| s.engine == Engine::Openlitespeed)
+            {
+                let roots = snapshot
+                    .domains
+                    .iter()
+                    .filter(|d| d.account_id == acc.account.id)
+                    .flat_map(|d| d.doc_roots().cloned())
+                    .chain([public_html.clone()]);
+                pre_actions.push(engine_access(&acc.account, roots));
             }
             if Path::new("/usr/sbin/restorecon").exists()
                 && Path::new("/sys/fs/selinux/enforce").exists()
@@ -5211,6 +5595,7 @@ server {{\n\
                                 &mut files,
                                 &mut pre_actions,
                                 &mut post_actions,
+                                &mut failures,
                             ),
                         );
                     }
@@ -5227,27 +5612,16 @@ server {{\n\
                         );
                     }
                 }
-                let proxy_projects = account_proxy_projects(state_root, &acc.account)?;
+                let edge = saved_account_edge(state_root, &acc.account);
                 // An account without domains still serves its proxy projects.
-                if !account_domains.is_empty() || !proxy_projects.is_empty() {
-                    let project_names: Vec<String> = proxy_projects
-                        .iter()
-                        .flat_map(|p| p.domains.iter().cloned())
-                        .collect();
+                if !account_domains.is_empty()
+                    || edge.as_ref().map_or(true, |e| !e.proxy_projects.is_empty())
+                {
                     let page_scope = page_scope_of
                         .get(&acc.account.id)
                         .cloned()
                         .unwrap_or_default();
-                    let deny = account_ip_blocks(state_root, &acc.account)?;
-                    let (cache_enabled, cache_epoch) =
-                        account_edge_cache(state_root, &acc.account)?;
-                    let moved_to = match acc.account.status {
-                        AccountStatus::Suspended => {
-                            account_moved(state_root, &acc.account)?.flatten()
-                        }
-                        _ => None,
-                    };
-                    let nginx_opts = NginxSiteOptions {
+                    let mut nginx_opts = NginxSiteOptions {
                         waf: edge_waf
                             .as_ref()
                             .map(|w| {
@@ -5263,20 +5637,17 @@ server {{\n\
                         cal_dav_names: cal_names,
                         panel_redirects: panel_redirects.clone(),
                         proxy_rules: account_proxy_rules(state_root, &acc.account),
-                        account_edge: (deny.is_some()
-                            || cache_epoch.is_some()
-                            || moved_to.is_some())
-                        .then(|| xpanel_os::types::AccountEdgePolicyExt {
-                            deny: deny.unwrap_or_default(),
-                            cache_epoch,
-                            moved_to,
-                        }),
-                        cache: cache_enabled,
                         page_scope: Some(page_scope.clone()),
+                        responses: account_domains
+                            .iter()
+                            .filter_map(|d| {
+                                let saved = snapshot.site_responses.get(&d.id)?;
+                                Some((d.name.clone(), saved.clone()))
+                            })
+                            .collect(),
                         app_routes: runtime.routes,
                         loopback_port_sockets: runtime.port_sockets,
                         compression,
-                        proxy_projects,
                         claimed_names: claimed_names.clone(),
                         name_owners: name_owners.clone(),
                         ..Default::default()
@@ -5286,16 +5657,24 @@ server {{\n\
                         &mut pre_actions,
                         account_logs::nginx_dirs(&acc.account.username, &os_prof.paths.nginx_user),
                     );
-                    if let Ok(site_file) = nginx_site_file(
-                        &acc_ext,
-                        &account_domains,
-                        settings,
-                        &os_certs,
-                        &nginx_opts,
-                    ) {
+                    let site_file = edge.and_then(|edge| {
+                        nginx_opts.account_edge = edge.policy;
+                        nginx_opts.cache = edge.cache;
+                        nginx_opts.proxy_projects = edge.proxy_projects;
+                        nginx_site_file(
+                            &acc_ext,
+                            &account_domains,
+                            settings,
+                            &os_certs,
+                            &nginx_opts,
+                        )
+                    });
+                    let part = vec![account_config::nginx_site(&acc.account.username)];
+                    if let Some(site_file) = failures.rendered(&acc.account, part, site_file) {
                         push_rendered(&mut files, site_file, "root", "root");
                     }
-                    claimed_names.extend(project_names);
+                    let projects = &nginx_opts.proxy_projects;
+                    claimed_names.extend(projects.iter().flat_map(|p| p.domains.clone()));
 
                     let allowed_fns: Vec<String> = settings
                         .php_function_exceptions
@@ -5305,22 +5684,31 @@ server {{\n\
                         .filter(|e| e.account == acc.account.username)
                         .flat_map(|e| e.functions.iter().cloned())
                         .collect();
+                    let isolation = PhpIsolationOptions {
+                        global_disabled_functions: disabled_php_functions.clone(),
+                        allowed_functions: allowed_fns,
+                        include_system_php_lib: false,
+                        pear_versions: pear_versions.clone(),
+                    };
                     if settings.engine == Engine::Apache {
                         let vhost_opts = ApacheVhostOptions {
                             page_scope: Some(page_scope),
+                            isolation: isolation.clone(),
                             ..Default::default()
                         };
                         ensure_account_dirs(&mut pre_actions, &acc.account.username, Part::Apache);
-                        if let Ok(vhosts) = render_apache_vhosts(
+                        let vhosts = render_apache_vhosts(
                             &acc.account,
                             &account_domains,
                             settings,
                             &os_prof,
                             &vhost_opts,
-                        ) {
-                            for vf in vhosts {
-                                push_rendered(&mut files, vf, "root", "root");
-                            }
+                        );
+                        let part = account_config::part_dir(&acc.account.username, Part::Apache);
+                        let part = vec![format!("{part}/")];
+                        let vhosts = failures.rendered(&acc.account, part, vhosts);
+                        for vf in vhosts.into_iter().flatten() {
+                            push_rendered(&mut files, vf, "root", "root");
                         }
                     } else if !account_domains.is_empty() {
                         // lsphp has no pool file: the server php.ini fills what a site leaves unset.
@@ -5331,31 +5719,36 @@ server {{\n\
                                 for dflt in server_php_ini_defaults(settings, &d.php.version) {
                                     d.php.ini.entry(dflt.key).or_insert(dflt.value);
                                 }
+                                let workers = plan.map(|p| p.caps.php_workers);
+                                hold_in_plan(&mut d.php, workers, res.memory_mb);
                                 d
                             })
                             .collect();
-                        // A site OpenLiteSpeed cannot serve fails the generation, never a silent skip.
                         let ols = render_ols_account(
                             &acc.account,
                             &ols_domains,
                             settings,
                             &os_prof,
                             &OlsPhpOptions {
-                                isolation: PhpIsolationOptions {
-                                    global_disabled_functions: disabled_php_functions.clone(),
-                                    allowed_functions: allowed_fns.clone(),
-                                    include_system_php_lib: false,
-                                    pear_versions: pear_versions.clone(),
-                                },
+                                isolation: isolation.clone(),
                                 worker_cap: plan.map(|p| p.caps.php_workers),
                                 now_ms: None,
                                 page_scope: Some(page_scope),
                             },
-                        )?;
-                        for vf in ols.vhconfs.iter().cloned() {
+                        );
+                        let kept = (ols.is_err() && acc.account.status == AccountStatus::Active)
+                            .then(|| kept_ols_account(snapshot, &acc.account, &os_prof))
+                            .flatten();
+                        let vhosts = kept.iter().flat_map(|k| &k.maps).map(|m| &m.vhost);
+                        let part = vhosts
+                            .chain([&acc.account.primary_domain])
+                            .map(|vhost| ols_vhconf_path(&os_prof, vhost))
+                            .collect();
+                        let ols = failures.rendered(&acc.account, part, ols).or(kept);
+                        for vf in ols.iter().flat_map(|ols| ols.vhconfs.iter().cloned()) {
                             push_rendered(&mut files, vf, "root", "root");
                         }
-                        ols_accounts.push(ols);
+                        ols_accounts.extend(ols);
                     }
 
                     // PHP-FPM per distinct FPM version used by account domains
@@ -5385,53 +5778,65 @@ server {{\n\
                             domain_php,
                             settings,
                             plan.map(|p| p.caps.php_workers),
+                            res.memory_mb,
                         );
-                        if let Ok(dirs) = fpm_instance_dirs(&acc.account, &ver) {
-                            ensure_dirs(&mut pre_actions, dirs);
-                        }
                         let pool_opts = FpmPoolOptions {
-                            isolation: PhpIsolationOptions {
-                                global_disabled_functions: disabled_php_functions.clone(),
-                                allowed_functions: allowed_fns.clone(),
-                                include_system_php_lib: false,
-                                pear_versions: pear_versions.clone(),
-                            },
+                            isolation: isolation.clone(),
                             max_memory_mb: Some(res.memory_mb),
-                            narrowable_basedir: account_domains.iter().any(|d| {
-                                d.php.version == ver
-                                    && d.site.as_ref().and_then(|s| s.isolated) == Some(true)
-                            }),
                             worker_cap: plan.map(|p| p.caps.php_workers),
                             request_terminate_timeout_sec: None,
                             apache_mpm: Some(settings.apache_mpm),
                             ini_defaults: server_php_ini_defaults(settings, &ver),
+                            limited_sites: account_domains
+                                .iter()
+                                .filter(|d| d.php.version == ver)
+                                .filter(|d| {
+                                    d.site.as_ref().and_then(|s| s.open_basedir) == Some(true)
+                                })
+                                .map(|d| d.name.clone())
+                                .collect(),
                         };
-                        let mut pool_inputs = Vec::new();
-                        if let Ok(pool_file) =
-                            render_fpm_pool(&acc.account, php_cfg, &os_prof, &pool_opts)
-                        {
-                            pool_inputs.push(pool_file.path.clone());
-                            push_rendered(&mut files, pool_file, "root", &acc.account.username);
-                        }
-                        if let Ok(master_file) = render_fpm_master(&acc.account, &ver, &os_prof) {
-                            pool_inputs.push(master_file.path.clone());
-                            push_rendered(&mut files, master_file, "root", &acc.account.username);
-                        }
-                        if let Ok(t) = fpm_config_test(&acc.account, &ver, &os_prof) {
-                            tests.push(ConfigTestSpec {
-                                name: t.name,
-                                argv: t.argv,
-                                inputs: pool_inputs.clone(),
+                        let user = &acc.account.username;
+                        let unit = format!("xpanel-php-fpm-{user}-{ver}.service");
+                        let socket_unit = unit.replace(".service", ".socket");
+                        let instance = render_fpm_pool(&acc.account, php_cfg, &os_prof, &pool_opts)
+                            .and_then(|pool| {
+                                Ok((
+                                    fpm_instance_dirs(&acc.account, &ver)?,
+                                    [pool, render_fpm_master(&acc.account, &ver, &os_prof)?],
+                                    fpm_config_test(&acc.account, &ver, &os_prof)?,
+                                ))
                             });
+                        let part = vec![
+                            account_config::fpm_pool(user, &ver),
+                            account_config::fpm_config(user, &ver),
+                            format!("/etc/systemd/system/{unit}"),
+                            format!("/etc/systemd/system/{socket_unit}"),
+                        ];
+                        let Some((dirs, rendered, test)) =
+                            failures.rendered(&acc.account, part, instance)
+                        else {
+                            continue;
+                        };
+                        ensure_dirs(&mut pre_actions, dirs);
+                        let mut pool_inputs: Vec<String> =
+                            rendered.iter().map(|f| f.path.clone()).collect();
+                        for f in rendered {
+                            push_rendered(&mut files, f, "root", user);
                         }
+                        tests.push(ConfigTestSpec {
+                            name: test.name,
+                            argv: test.argv,
+                            inputs: pool_inputs.clone(),
+                        });
                         if let Some(unit_file) =
-                            render_fpm_service_unit(acc, &ver, &os_prof, has_probe, &host_tuning)
+                            render_fpm_service_unit(acc, &ver, &os_prof, &host_tuning, &home_roots)
                         {
                             pool_inputs.push(unit_file.path.clone());
                             files.push(unit_file);
                             needs_daemon_reload = true;
                         }
-                        let unit = format!("xpanel-php-fpm-{}-{ver}.service", acc.account.username);
+                        files.extend(render_fpm_socket_unit(acc, &ver));
                         if acc.account.status == AccountStatus::Active {
                             post_actions.push(HostAction::Systemd {
                                 verb: "enable".to_string(),
@@ -5441,12 +5846,16 @@ server {{\n\
                                 unit,
                                 inputs: pool_inputs,
                             });
+                            post_actions.extend(fpm_paths(user, &ver).iter().map(open_fpm_socket));
                         } else {
-                            post_actions.push(HostAction::Systemd {
-                                verb: "stop".to_string(),
-                                unit: unit.clone(),
-                            });
-                            post_actions.push(HostAction::Systemd {
+                            // The socket first: a visitor would start the pool again.
+                            for unit in [socket_unit, unit.clone()] {
+                                ends.push(HostAction::Systemd {
+                                    verb: "stop".to_string(),
+                                    unit,
+                                });
+                            }
+                            ends.push(HostAction::Systemd {
                                 verb: "disable".to_string(),
                                 unit,
                             });
@@ -5465,13 +5874,17 @@ server {{\n\
             })
             .collect();
         for db in &acc_dbs {
-            if let Ok(stmts) = os_db::create_database(&db.name, None, None) {
-                sql_statements.extend(stmts);
-            }
-            // A trashed database keeps its data but loses every grant; the comment marks it.
-            if let Ok(stmts) = os_db::database_trash_comment(&db.name, db.trashed_at.as_deref()) {
-                sql_statements.extend(stmts);
-            }
+            let created = os_db::create_database(&db.name, None, None).and_then(|mut sql| {
+                // A trashed database keeps its data but loses every grant; the comment marks it.
+                sql.extend(os_db::database_trash_comment(
+                    &db.name,
+                    db.trashed_at.as_deref(),
+                )?);
+                Ok(sql)
+            });
+            let part = vec![format!("/var/lib/mysql/{}", db.name)];
+            let created = failures.rendered(&acc.account, part, created);
+            sql_statements.extend(created.into_iter().flatten());
         }
         let dbs_by_id: BTreeMap<&str, &crate::ports::DatabaseRecord> =
             acc_dbs.iter().map(|d| (d.id.as_str(), *d)).collect();
@@ -5499,7 +5912,8 @@ server {{\n\
                         )
                     };
                     // SHOW GRANTS needs the user to exist; a hash that does not render makes none.
-                    let Ok(user_sql) = user_sql else {
+                    let part = vec![format!("/var/lib/mysql/mysql/user/{}", dbu.name)];
+                    let Some(user_sql) = failures.rendered(&acc.account, part, user_sql) else {
                         continue;
                     };
                     sql_statements.extend(user_sql);
@@ -5524,17 +5938,23 @@ server {{\n\
         .iter()
         .map(|a| (a.account.id.as_str(), *a))
         .collect();
-    let mut cron_mail: BTreeMap<&str, Option<(String, CronMail)>> = BTreeMap::new();
+    let mut cron_mail: BTreeMap<&str, Result<Option<(String, CronMail)>>> = BTreeMap::new();
     for cron in &snapshot.cron_jobs {
         let Some(acc_rec) = accounts_by_id.get(cron.account_id.as_str()) else {
             continue;
         };
-        let active_cron = cron.enabled && acc_rec.account.status == AccountStatus::Active;
+        let active_cron = cron.enabled
+            && acc_rec.account.status == AccountStatus::Active
+            && account_setting(state_root, &acc_rec.account, AccountSetting::AwaitsFiles)?
+                .is_none();
         let mail = match cron_mail.entry(cron.account_id.as_str()) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(saved_cron_mail(state_root, &cron.account_id)?),
+            Entry::Vacant(e) => e.insert(saved_cron_mail(state_root, &cron.account_id)),
         };
-        let input = CronJobInput {
+        let user = &acc_rec.account.username;
+        let isolation =
+            account_isolation_lines(user, acc_rec.account.uid, &acc_rec.account.home, "", false);
+        let input = |mail: &Option<(String, CronMail)>| CronJobInput {
             id: cron.id.clone(),
             schedule: cron.schedule.clone(),
             command: cron.command.clone(),
@@ -5543,19 +5963,24 @@ server {{\n\
             max_runtime_sec: cron.max_runtime_sec,
             mail: mail.as_ref().map_or(CronMail::Never, |(_, when)| *when),
         };
-        let user = &acc_rec.account.username;
-        let isolation =
-            account_isolation_lines(user, acc_rec.account.uid, &acc_rec.account.home, "", false);
-        if let (Ok(rendered), Ok(names)) = (
-            render_cron_units(
+        let job = mail.as_ref().map_err(Clone::clone).and_then(|mail| {
+            let units = render_cron_units(
                 &acc_rec.account,
-                &input,
+                &input(mail),
                 &isolation,
                 &bind_guard(None),
                 os_prof.systemd_is_current(),
-            ),
-            cron_unit_names(user, &cron.id),
-        ) {
+            )?;
+            Ok((units, cron_unit_names(user, &cron.id)?))
+        });
+        let mut part = vec![
+            account_config::cron_command(user, &cron.id),
+            format!("/etc/systemd/system/xpanel-cron-{user}-{}.", cron.id),
+        ];
+        if mail.is_err() {
+            part.push(account_config::runtime_file(user, CRON_MAIL_FILE));
+        }
+        if let Some((rendered, names)) = failures.rendered(&acc_rec.account, part, job) {
             ensure_account_dirs(&mut pre_actions, user, Part::Cron);
             for rf in rendered {
                 let group = if rf.mode == 0o640 { user } else { "root" };
@@ -5572,31 +5997,39 @@ server {{\n\
                     unit: names.timer,
                 });
             } else {
-                post_actions.push(HostAction::Systemd {
+                ends.push(HostAction::Systemd {
                     verb: "stop".to_string(),
                     unit: names.timer.clone(),
                 });
-                post_actions.push(HostAction::Systemd {
+                ends.push(HostAction::Systemd {
                     verb: "disable".to_string(),
                     unit: names.timer,
                 });
+                // A run of a job that was only switched off goes on to its end.
+                if acc_rec.account.status != AccountStatus::Active {
+                    ends.push(HostAction::Systemd {
+                        verb: "stop".to_string(),
+                        unit: names.service,
+                    });
+                }
             }
         }
     }
 
     for (account_id, mail) in &cron_mail {
-        let (Some(acc_rec), Some((address, _))) = (accounts_by_id.get(account_id), mail) else {
+        let (Some(acc_rec), Ok(Some((address, _)))) = (accounts_by_id.get(account_id), mail) else {
             continue;
         };
         let user = &acc_rec.account.username;
         ensure_account_dirs(&mut pre_actions, user, Part::Runtime);
         files.push(root_file(
-            account_config::runtime_file(user, "cron-mail.conf"),
+            account_config::runtime_file(user, CRON_MAIL_FILE),
             format!("MAILTO={address}\n"),
             0o600,
         ));
     }
-    if cron_mail.values().any(Option::is_some) {
+    // A job that keeps its last unit may still call it.
+    if !cron_mail.values().all(|mail| matches!(mail, Ok(None))) {
         ensure_runtime_script_dir(&mut pre_actions);
         for rf in render_cron_notify() {
             push_rendered(&mut files, rf, "root", "root");
@@ -5663,7 +6096,8 @@ server {{\n\
             &all_caldav_names,
             &mut files,
             &mut post_actions,
-        );
+            &mut failures,
+        )?;
     }
     // A saved server profile starts or stops PowerDNS; FTP follows it in compile_ftp_stack.
     let dns_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Powerdns);
@@ -5689,12 +6123,24 @@ server {{\n\
         if settings.engine == Engine::Openlitespeed {
             let config = render_ols_server_config(settings, &os_prof, &ols_accounts)?;
             push_rendered(&mut files, config, "root", "root");
+            ensure_dirs(&mut pre_actions, vec![ols_memory_dir(&os_prof)]);
             let t = ols_config_test(&os_prof)?;
             tests.push(ConfigTestSpec {
                 name: t.name,
                 argv: t.argv,
                 inputs: Vec::new(),
             });
+        }
+        let ols = os_prof.service_unit(xpanel_os::types::ServiceRole::Openlitespeed);
+        if crate::mail_policy::service_installed(ols) {
+            pre_actions.push(HostAction::EnsureDir {
+                path: format!("/etc/systemd/system/{ols}.service.d"),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            let dropin = crate::web_stack::engine_dropin(&os_prof);
+            push_rendered(&mut files, dropin, "root", "root");
         }
         post_actions.extend(web_backend_actions(
             settings.engine,
@@ -5724,6 +6170,8 @@ server {{\n\
         }
     }
 
+    post_actions.extend(ends);
+
     if !sql_statements.is_empty() {
         post_actions.push(HostAction::Sql {
             engine: "mariadb".to_string(),
@@ -5744,12 +6192,13 @@ server {{\n\
         tests,
         pre_actions,
         post_actions,
+        part_failures: failures,
     })
 }
 
 #[cfg(test)]
 mod nat_zone_tests {
-    use super::compile_dns_zones;
+    use super::{PartFailures, compile_dns_zones};
     use crate::ports::StateSnapshot;
     use serde_json::json;
 
@@ -5769,7 +6218,8 @@ mod nat_zone_tests {
         }))
         .unwrap();
         let (mut files, mut post) = (Vec::new(), Vec::new());
-        compile_dns_zones(&snapshot, None, &[], &mut files, &mut post);
+        let failures = &mut PartFailures::default();
+        compile_dns_zones(&snapshot, None, &[], &mut files, &mut post, failures).unwrap();
         let zone = files
             .iter()
             .find(|f| f.path.ends_with("/nat.example.test.zone"))
@@ -5796,6 +6246,188 @@ mod nat_zone_tests {
         );
         // Only address records are mapped.
         assert!(zone.content.contains("\"10.0.0.5\""), "{}", zone.content);
+    }
+}
+
+#[cfg(test)]
+mod webdisk_tests {
+    use super::{Certificate, compile_account_dav, to_os_domain};
+    use serde_json::json;
+
+    /// The Web Disk service answers 502 to a rename whose target names another scheme or port than
+    /// its own socket; nginx hands it the path when the target is on the host the client asked for.
+    #[test]
+    fn a_rename_reaches_web_disk_as_a_path() {
+        let acc = crate::account_runtime::tests::account();
+        let domain = to_os_domain(
+            &serde_json::from_value(json!({
+                "id": "d1", "accountId": acc.account.id, "name": "alice.example.test",
+                "kind": "primary", "docRoot": "/home/alice/public_html", "siteType": "php"
+            }))
+            .unwrap(),
+        );
+        let cert = Certificate {
+            id: "c1".into(),
+            account_id: None,
+            names: vec!["alice.example.test".into()],
+            source: xpanel_os::types::CertificateSource::Upload,
+            challenge: None,
+            not_after: "2099-01-01T00:00:00.000Z".into(),
+            auto_renew: false,
+        };
+        let os = xpanel_os::SupportedOs {
+            family: xpanel_core::OsFamily::Debian,
+            id: xpanel_os::SupportedOsId::Ubuntu,
+            version_id: "24.04".into(),
+            major: 24,
+            codename: "noble".into(),
+        };
+        let mut files = Vec::new();
+        compile_account_dav(
+            &acc,
+            &[domain],
+            &[],
+            &[cert],
+            &xpanel_os::profile_for_supported_os(&os).unwrap(),
+            Some("srv.example.test"),
+            &[],
+            &Default::default(),
+            &mut files,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let content = |end: &str| {
+            let file = files.iter().find(|f| f.path.ends_with(end)).unwrap();
+            file.content.clone()
+        };
+        assert!(
+            content("/xpanel-dav.conf")
+                .contains("map \"$http_host|$http_destination\" $xpanel_webdisk_destination {")
+        );
+        assert!(
+            content("/alice/nginx/dav.conf")
+                .contains("proxy_set_header Destination $xpanel_webdisk_destination;")
+        );
+    }
+}
+
+#[cfg(test)]
+mod ping_tests {
+    use serde_json::json;
+
+    fn input_chain(enabled: bool, block_ping: bool) -> String {
+        let snapshot: crate::ports::StateSnapshot = serde_json::from_value(json!({
+            "server": { "settings": {
+                "hostname": "srv.example.test", "nameservers": ["ns1.example.test"],
+                "adminEmail": null, "engine": "apache", "apacheMpm": "itk",
+                "panelPort": 2087, "sshPort": 22, "backendPort": 8080, "backendTlsPort": 8443
+            }},
+            "firewall": { "enabled": enabled, "blockPing": block_ping, "prefixLists": [], "rules": [{
+                "id": "no-ping", "kind": "icmp", "action": "drop", "protocol": null, "port": null,
+                "source": "198.51.100.0/24", "forwardTo": null, "list": null,
+                "comment": "", "enabled": true
+            }]}
+        }))
+        .unwrap();
+        let os = xpanel_os::SupportedOs {
+            family: xpanel_core::OsFamily::Debian,
+            id: xpanel_os::SupportedOsId::Ubuntu,
+            version_id: "24.04".to_string(),
+            major: 24,
+            codename: "noble".to_string(),
+        };
+        let flood = xpanel_state::types::SecFloodPolicy {
+            enabled: true,
+            network_reviewed: true,
+            ping_per_second: Some(25),
+            ..Default::default()
+        };
+        let (nft, _) = super::render_nftables_file(
+            &snapshot,
+            &super::to_os_server_settings(&snapshot.server.as_ref().unwrap().settings),
+            &xpanel_os::profile_for_supported_os(&os).unwrap(),
+            &[],
+            &[2083, 2087, 2096].into(),
+            &flood,
+            false,
+        )
+        .unwrap();
+        nft.content
+    }
+
+    #[test]
+    fn a_firewall_that_does_not_block_ping_answers_it_within_the_limit_and_the_rules() {
+        let c = input_chain(true, false);
+        for (family, echo) in [("ip", "icmp"), ("ip6", "icmpv6")] {
+            let accept = c
+                .find(&format!("{echo} type echo-request accept"))
+                .unwrap_or_else(|| panic!("{echo}: {c}"));
+            let limit = c
+                .find(&format!(
+                    "{echo} type echo-request update @xp_echo_{family} "
+                ))
+                .unwrap();
+            assert!(limit < accept, "{c}");
+        }
+        let rule = c
+            .find("ip saddr 198.51.100.0/24 icmp type echo-request drop")
+            .unwrap();
+        assert!(
+            rule < c.find("icmp type echo-request accept").unwrap(),
+            "{c}"
+        );
+
+        // Blocked ping, and a firewall that is off and drops nothing, need no accept.
+        assert!(!input_chain(true, true).contains("echo-request accept"));
+        assert!(!input_chain(false, false).contains("echo-request accept"));
+    }
+}
+
+#[cfg(test)]
+mod dav_tests {
+    use super::DAV_LAUNCHER_SCRIPT;
+    use serde_json::{Value, json};
+
+    /// The store page as the launcher makes it, without its socket.
+    #[test]
+    fn a_store_page_takes_the_text_of_files_and_waits_for_no_pipe() {
+        let dir = crate::test_dir::TestDir::new("xpanel-dav");
+        let root = dir.join("collection-root/main");
+        for name in ["huge", "pipe", "work"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let props = |name: &str| root.join(name).join(".Radicale.props");
+        let own = json!({ "tag": "VCALENDAR", "x": [0, 0], "D:displayname": "Work" });
+        std::fs::write(props("work"), own.to_string()).unwrap();
+        std::fs::write(root.join("work/a.ics"), "BEGIN").unwrap();
+        std::fs::write(
+            props("huge"),
+            format!("{{\"tag\":\"{}\"}}", "x".repeat(300_000)),
+        )
+        .unwrap();
+        let mode = nix::sys::stat::Mode::from_bits_truncate(0o600);
+        nix::unistd::mkfifo(&props("pipe"), mode).unwrap();
+        nix::unistd::mkfifo(&root.join("work/b.ics"), mode).unwrap();
+
+        let functions = DAV_LAUNCHER_SCRIPT.split("\nclass Handler").next().unwrap();
+        let script = format!("{functions}\nprint(json.dumps(store_page('main', ['', '', ''])))\n");
+        let run = std::process::Command::new("timeout")
+            .args(["20", "python3", "-I", "-c", &script, "config"])
+            .arg(dir.as_os_str())
+            .arg("60")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{said}");
+        let page: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(
+            page["collections"],
+            json!([{
+                "owner": "main", "name": "work",
+                "props": { "tag": "VCALENDAR", "D:displayname": "Work" },
+                "items": [{ "href": "a.ics", "text": "BEGIN" }],
+            }])
+        );
     }
 }
 
@@ -5883,9 +6515,10 @@ mod moved_tests {
 #[cfg(test)]
 mod log_and_itk_tests {
     use super::{
-        cloud_init_hosts_template, hosts_template_content, itk_mpm_options, render_hosts_content,
-        render_logrotate_file, with_hosts_line,
+        cloud_init_hosts_template, home_roots, hosts_line_moved, hosts_template_content,
+        itk_mpm_options, render_hosts_content, render_logrotate_file, with_hosts_line,
     };
+    use crate::ports::IpPoolEntry;
     use xpanel_core::Engine;
 
     #[test]
@@ -5968,6 +6601,18 @@ mod log_and_itk_tests {
         );
         // Written once: the file and the template stay as they are afterwards.
         assert_eq!(with_hosts_line(&kept, "panel.example.test", line), kept);
+        // The server's primary address changed: our line follows, a line of anyone else stays.
+        let pool: Vec<IpPoolEntry> = serde_json::from_value(serde_json::json!([
+            { "address": "203.0.113.18", "version": 4 },
+            { "address": line.split(' ').next().unwrap(), "version": 4, "isPrimary": true },
+        ]))
+        .unwrap();
+        let names = line.split_once(' ').unwrap().1;
+        let before = format!("203.0.113.18 {names}\n10.0.0.5 {names}\n203.0.113.18 other\n");
+        assert_eq!(
+            hosts_line_moved(&before, line, &pool),
+            format!("{line}\n10.0.0.5 {names}\n203.0.113.18 other\n")
+        );
         // The template follows the file: no line where cloud-init's own line names the server.
         let named = "127.0.0.1 panel.example.test panel\n";
         assert_eq!(
@@ -6018,6 +6663,14 @@ mod log_and_itk_tests {
     }
 
     #[test]
+    fn an_ftp_view_has_the_unit_name_systemd_gives_its_place() {
+        let view = super::ftp_view("/srv/my-sites", true);
+        assert_eq!(view.place, "/run/xpanelftp/rw/srv+my-sites");
+        // systemd-escape -p --suffix=mount /run/xpanelftp/rw/srv+my-sites
+        assert_eq!(view.unit, r"run-xpanelftp-rw-srv\x2bmy\x2dsites.mount");
+    }
+
+    #[test]
     fn each_accounts_php_fpm_logs_live_and_rotate_as_the_account_in_its_log_folder() {
         let snapshot: crate::ports::StateSnapshot =
             serde_json::from_value(serde_json::json!({ "accounts": [{
@@ -6047,11 +6700,11 @@ mod log_and_itk_tests {
             accounts[0],
             "8.3",
             &profile,
-            false,
             &xpanel_os::HostTuning {
                 opcache_memory_mib: Some(64),
                 ..Default::default()
             },
+            &home_roots(&accounts),
         )
         .unwrap();
         assert!(unit.content.contains(
@@ -6061,8 +6714,134 @@ mod log_and_itk_tests {
             unit.content
                 .contains("\nLogsDirectory=xpanel/accounts/alice/php-fpm\n")
         );
-        assert!(unit.content.contains(
-            "\nReadWritePaths=/home/alice /run/xpanel-fpm/alice-8.3 /var/log/xpanel/accounts/alice/php-fpm\n"
+        assert!(
+            unit.content
+                .contains("\nReadWritePaths=/home/alice /var/log/xpanel/accounts/alice/php-fpm\n")
+        );
+
+        // systemd holds the socket and hands it over; a stop lets the running pages end first.
+        for line in [
+            "Wants=xpanel-php-fpm-alice-8.3.socket",
+            "After=network.target xpanel-php-fpm-alice-8.3.socket",
+            // A few changes in ten seconds would end the pool and its socket; RestartSec holds a loop back.
+            "StartLimitIntervalSec=0",
+            "Environment=FPM_SOCKETS=/run/xpanel-fpm/alice-8.3/php-fpm.sock=3",
+            "KillMode=mixed",
+            "KillSignal=SIGQUIT",
+            "TimeoutStopSec=15s",
+        ] {
+            assert!(unit.content.contains(&format!("\n{line}\n")), "{line}");
+        }
+        // It would take the socket's folder away on every stop.
+        assert!(!unit.content.contains("RuntimeDirectory="));
+        let socket = super::render_fpm_socket_unit(accounts[0], "8.3").unwrap();
+        assert_eq!(
+            socket.path,
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.socket"
+        );
+        assert!(socket.content.ends_with(
+            "[Socket]\nListenStream=/run/xpanel-fpm/alice-8.3/php-fpm.sock\nSocketUser=alice\n\
+             SocketGroup=alice\nSocketMode=0660\nDirectoryMode=0755\nBacklog=511\n"
         ));
+    }
+
+    #[test]
+    fn a_php_pool_sees_its_own_part_of_the_panels_folders_and_of_every_home_root() {
+        let account = |user: &str, home: &str| {
+            serde_json::json!({
+                "id": user, "username": user, "uid": 2001, "gid": 2001, "home": home,
+                "primaryDomain": "a.test", "planId": "p", "ownerId": null, "status": "active",
+                "suspendReason": null, "contactEmail": "a@a.test", "ipv4": "192.0.2.1",
+                "shell": "none", "createdAt": "2026-12-01T00:00:00Z"
+            })
+        };
+        let snapshot: crate::ports::StateSnapshot =
+            serde_json::from_value(serde_json::json!({ "accounts": [
+                account("alice", "/home/alice"), account("bob", "/home2/bob"),
+                account("carol", "/home2/carol"), account("dave", "/home3/dave"),
+            ]}))
+            .unwrap();
+        let accounts: Vec<_> = snapshot.accounts.iter().collect();
+        let roots = home_roots(&accounts);
+        assert_eq!(roots, ["/home2", "/home3"].map(str::to_owned).into());
+        let os = xpanel_os::SupportedOs {
+            family: xpanel_core::OsFamily::Rhel,
+            id: xpanel_os::SupportedOsId::Rocky,
+            version_id: "8.10".to_string(),
+            major: 8,
+            codename: String::new(),
+        };
+        let profile = xpanel_os::profiles::profile_for_supported_os(&os).unwrap();
+        for (acc, user) in accounts.iter().zip(["alice", "bob"]) {
+            let unit = super::render_fpm_service_unit(
+                acc,
+                "8.3",
+                &profile,
+                &xpanel_os::HostTuning::default(),
+                &roots,
+            )
+            .unwrap();
+            let values = |key: &str| -> Vec<&str> {
+                (unit.content.lines())
+                    .filter_map(|l| l.strip_prefix(key))
+                    .flat_map(str::split_whitespace)
+                    .collect()
+            };
+            assert_eq!(values("ProtectHome="), ["tmpfs"]);
+            assert_eq!(
+                values("TemporaryFileSystem="),
+                [
+                    "/etc/xpanel:ro",
+                    "/etc/xpanel/accounts:ro",
+                    &format!("/etc/xpanel/accounts/{user}:ro"),
+                    "/var/lib/xpanel:ro",
+                    "/var/log/xpanel:ro",
+                    "/var/log/xpanel/accounts:ro",
+                    &format!("/var/log/xpanel/accounts/{user}:ro"),
+                    "/home2:ro",
+                    "/home3:ro"
+                ]
+            );
+            assert_eq!(
+                values("BindPaths="),
+                [
+                    acc.account.home.clone(),
+                    format!("/var/log/xpanel/accounts/{user}/php-fpm")
+                ]
+            );
+            assert_eq!(
+                values("BindReadOnlyPaths="),
+                [format!("/etc/xpanel/accounts/{user}/php-fpm")]
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod php_command_tests {
+    use super::*;
+
+    #[test]
+    fn php_is_the_default_version_on_enterprise_linux_unless_someone_has_their_own() {
+        let dir = crate::test_dir::TestDir::new("xpanel-php-command");
+        let at = dir.join("php");
+        let command = |system: &str, version: Option<&str>| {
+            let os = xpanel_os::profiles::profile_for_raw(system).unwrap();
+            php_command(&os, version, &at)
+        };
+        let el =
+            "ID=almalinux\nVERSION_ID=\"9.6\"\nVERSION_CODENAME=\nPRETTY_NAME=\"AlmaLinux 9.6\"\n";
+        let debian =
+            "ID=debian\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\nPRETTY_NAME=\"Debian 12\"\n";
+        let made = command(el, Some("8.3")).unwrap();
+        assert_eq!((made.path.as_str(), made.mode), (PHP_COMMAND, 0o755));
+        let run = "\nexec /opt/remi/php83/root/usr/bin/php \"$@\"\n";
+        assert!(made.content.ends_with(run), "{}", made.content);
+        assert!(command(el, None).is_none());
+        assert!(command(debian, Some("8.3")).is_none());
+        fs::write(&at, &made.content).unwrap();
+        assert!(command(el, Some("8.4")).is_some());
+        fs::write(&at, "#!/bin/sh\nexec /opt/own/php \"$@\"\n").unwrap();
+        assert!(command(el, Some("8.4")).is_none());
     }
 }

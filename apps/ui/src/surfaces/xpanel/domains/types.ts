@@ -32,7 +32,7 @@ export interface SiteExpiryReminder {
 
 export interface SiteOptions {
   readonly runDirectory?: string
-  readonly isolated?: true
+  readonly openBasedir?: true
   readonly visitorLogOff?: true
   readonly denyRules?: readonly SiteDenyRule[]
   readonly traffic?: SiteTraffic
@@ -80,6 +80,8 @@ export interface DomainItem {
   readonly redirect: { readonly to: string; readonly code: 301 | 302; readonly keepPath: boolean } | null
   readonly php: PhpSettings
   readonly wildcard: boolean
+  /** The folder of `*.<name>` when it is not `docRoot`. */
+  readonly wildcardDocRoot?: string
   readonly certificateId: string | null
   readonly suspended: boolean
   readonly expiresAt: string | null
@@ -121,9 +123,6 @@ export interface DomainCustomConfig {
   readonly domainId: string
   readonly accountId: string
   readonly domainName: string
-  readonly nginxInclude: string
-  readonly apacheInclude: string
-  readonly userIni: Readonly<Record<string, string>>
   readonly customHeaders: Readonly<Record<string, string>>
   readonly cacheBypassPaths: readonly string[]
   readonly updatedAt: string

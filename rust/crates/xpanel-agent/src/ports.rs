@@ -140,6 +140,8 @@ pub struct DomainRecord {
     #[serde(default)]
     pub wildcard: bool,
     #[serde(default)]
+    pub wildcard_doc_root: Option<String>,
+    #[serde(default)]
     pub certificate_id: Option<Id>,
     #[serde(default)]
     pub suspended: bool,
@@ -159,6 +161,18 @@ pub struct DomainRecord {
     pub force_https: Option<bool>,
     #[serde(default)]
     pub site: Option<xpanel_os::SiteOptions>,
+}
+
+impl DomainRecord {
+    /// The folder the site's visitors reach; a wildcard's own folder is not part of it.
+    pub fn served_folder(&self) -> String {
+        xpanel_os::types::served_folder(&self.doc_root, self.site.as_ref())
+    }
+
+    /// The site's document root, then the folder its wildcard has of its own.
+    pub fn doc_roots(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.doc_root).chain(&self.wildcard_doc_root)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -571,6 +585,9 @@ pub struct StateSnapshot {
     /// Outbound mail source addresses (`mail-ips.json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_ip_config: Option<xpanel_state::types::MailIpConfig>,
+    /// Response headers and cache paths of the sites, by domain id (`paths::account_userdata`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub site_responses: BTreeMap<Id, xpanel_os::types::SiteResponses>,
     /// Application processes and Python environments per account (`paths::account_runtime`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub runtimes: BTreeMap<Id, crate::account_runtime::RuntimeRegistry>,
@@ -761,6 +778,8 @@ pub trait AgentDbPort: Send + Sync {
     fn mark_failed(&self, id: u64, error: &str) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
     fn mark_rolled_back(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
     fn append_audit(&self, entry: NewAuditEntry) -> BoxFuture<'_, Result<AuditFileRecord>>;
+    /// Tops up what the database keeps free inside its own files for a full disk.
+    fn keep_room(&self) -> BoxFuture<'_, Result<()>>;
     fn audit_log_readable(&self) -> BoxFuture<'_, bool>;
     fn list_upgrades(&self, limit: usize) -> BoxFuture<'_, Result<Vec<UpgradeRecord>>>;
     fn list_upgrade_audit(&self, limit: usize) -> BoxFuture<'_, Result<Vec<AuditFileRecord>>>;
@@ -769,12 +788,18 @@ pub trait AgentDbPort: Send + Sync {
         at: &str,
         observation: &HostMetricsObservation,
     ) -> BoxFuture<'_, Result<()>>;
-    fn prune_metrics_history(&self, older_than_iso: &str) -> BoxFuture<'_, Result<()>>;
+    /// Deletes the samples from before `older_than_iso`, and of those of an account from before
+    /// `thin_before_iso` all but one per quarter of an hour.
+    fn prune_metrics_history(
+        &self,
+        older_than_iso: &str,
+        thin_before_iso: &str,
+    ) -> BoxFuture<'_, Result<()>>;
+    /// Records one pass over the accounts: each account's id with its sample.
     fn record_account_metrics(
         &self,
-        account_id: &str,
         at: &str,
-        metrics: &serde_json::Value,
+        samples: Vec<(Id, serde_json::Value)>,
     ) -> BoxFuture<'_, Result<()>>;
     fn get_durable_job(&self, id: &str) -> BoxFuture<'_, Result<Option<DurableJobRecord>>>;
     /// Only a store with complete execution history can prove that a job never ran.
@@ -787,6 +812,15 @@ pub trait AgentDbPort: Send + Sync {
             Err(xpanel_core::XpanelError::new(
                 xpanel_core::ErrorCode::PreconditionFailed,
                 "operation cannot be cancelled in this state",
+            ))
+        })
+    }
+    /// Writes a whole copy of the control database, as of one moment, to the new private file `to`.
+    fn copy_database(&self, _to: std::path::PathBuf) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async {
+            Err(xpanel_core::XpanelError::new(
+                xpanel_core::ErrorCode::ServiceUnavailable,
+                "the control database is not available",
             ))
         })
     }

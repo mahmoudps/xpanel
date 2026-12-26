@@ -238,6 +238,11 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
                   </div>
                   <div className="text-[13px] leading-[20px] text-text-2">{healthReasonLabel(item.reason, locale)}</div>
                   {evidence && <div className="text-[12px] leading-[18px] text-muted tabular-nums">{evidence}</div>}
+                  {item.reason === 'service_open' && (
+                    <Link to="/whm/databases/redis" className="inline-flex min-h-6 items-center text-[13px] font-medium text-accent underline underline-offset-2">
+                      {translate(locale, 'xwhmMonitoring.serverHealth.openRedis')}
+                    </Link>
+                  )}
                 </div>
               )
             })}

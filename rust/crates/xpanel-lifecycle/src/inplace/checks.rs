@@ -10,13 +10,14 @@ use serde_json::Value;
 
 use crate::error::Result;
 use crate::inplace::model::{
-    Account, Check, CheckState, Host, Mapping, MappingState, Notice, Pass, Plan,
+    Account, Check, CheckState, Domain, Host, Mapping, MappingState, Notice, Pass, Plan,
 };
 use crate::inplace::panels::stack;
 use crate::inplace::panels::{
     db_client, list, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
 };
 use crate::inplace::system::{START_SERVERS, START_SITES, last_line, unit_state};
+use crate::safe_path;
 
 /// The largest Roundcube file of a mailbox that is opened.
 const RCUBE_MAX_BYTES: u64 = 256 << 20;
@@ -73,13 +74,25 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             Pass::After | Pass::Final => principals_of(&account_service_users(host, a)),
         };
         for d in a.domains.iter().filter(|d| !d.name.starts_with("*.")) {
-            out.push(answered(
-                pass,
-                "site",
-                &d.name,
-                true,
-                site_answer(host, &addresses, "http", &d.name),
-            ));
+            let closed = matches!(pass, Pass::After | Pass::Final) && is_suspended(a, d);
+            let site = |kind: &str, scheme: &str, critical: bool| {
+                let answer = site_answer(host, &addresses, scheme, &d.name);
+                let mut c = answered(pass, kind, &d.name, critical, answer);
+                if closed && let Some(answer) = &c.after {
+                    let stays = answer.starts_with("503 ");
+                    (c.state, c.detail) = if stays {
+                        (
+                            CheckState::Passed,
+                            Some("suspended, as at the source".to_owned()),
+                        )
+                    } else {
+                        let detail = "suspended at the source, and it serves here";
+                        (CheckState::Failed, Some(detail.to_owned()))
+                    };
+                }
+                c
+            };
+            out.push(site("site", "http", true));
             // A certificate that names the site, valid or expired, is one a visitor or a proxy
             // before it (Cloudflare in "Full" mode) reached the site with. The panel's default one
             // names the panel's own host, and no site was served with it.
@@ -93,13 +106,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             let own = given
                 .and_then(|pem| read_certificate(host, &pem))
                 .is_some_and(|(names, _)| names.iter().any(|n| covers(n, &d.name)));
-            out.push(answered(
-                pass,
-                "https",
-                &d.name,
-                own,
-                site_answer(host, &addresses, "https", &d.name),
-            ));
+            out.push(site("https", "https", own));
         }
         for c in &a.certificates {
             let served = served_certificate(host, &addresses, &c.domain);
@@ -310,6 +317,7 @@ fn after_checks(
             ));
         }
     }
+    none_found_is_critical(&mut out);
     let mut domains = BTreeSet::new();
     let open = plan.inventory.accounts.iter().filter(|a| !a.suspended);
     for m in open.flat_map(|a| &a.mailboxes) {
@@ -341,10 +349,28 @@ fn after_checks(
     out
 }
 
+/// One mailbox that Dovecot does not find can be a fault of its own. When it finds none, the
+/// server has no mail to give.
+fn none_found_is_critical(checks: &mut [Check]) {
+    let users = || checks.iter().filter(|c| c.kind == "mail-user");
+    if users().all(|c| c.state == CheckState::Failed) {
+        for c in checks.iter_mut().filter(|c| c.kind == "mail-user") {
+            c.critical = true;
+        }
+    }
+}
+
+/// Whether the source had the domain switched off: with its account, on its own, or as an alias of
+/// a site that is.
+fn is_suspended(a: &Account, d: &Domain) -> bool {
+    let of_alias = |site: &Domain| d.kind == "alias" && d.parent.as_ref() == Some(&site.name);
+    a.suspended || d.suspended || a.domains.iter().any(|s| s.suspended && of_alias(s))
+}
+
 /// The checks of a pass against the `before` pass, with every check only the new server answers.
 /// An answer that differs is judged by `change`, a check not probed before is never passed, and a
 /// check that gives no answer now fails. After a rollback the same server answers again, so every
-/// check counts.
+/// check counts. A suspended site keeps the verdict its answer gave it.
 pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
     let again = pass == Pass::BeforeAgain;
     let same =
@@ -354,7 +380,9 @@ pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
         if let Some(b) = before.iter().find(|b| same(b, &c)) {
             c.before = b.before.clone();
             c.critical |= b.critical || again;
-            if b.state == CheckState::NotProbed {
+            if matches!(c.kind.as_str(), "site" | "https") && c.detail.is_some() {
+                // A suspended site: its answer now decided it, not the one before.
+            } else if b.state == CheckState::NotProbed {
                 c.state = CheckState::NotProbed;
                 c.detail
                     .get_or_insert_with(|| "not probed before the cutover".to_owned());
@@ -810,23 +838,15 @@ fn vcards(host: &dyn Host, a: &Account, principal: &str) -> Option<u64> {
             .join(principal),
     );
     let mut n = None;
-    for book in std::fs::read_dir(root).ok()?.flatten() {
-        let props =
-            std::fs::read_to_string(book.path().join(".Radicale.props")).unwrap_or_default();
-        if !props.contains("VADDRESSBOOK") || !book.file_type().is_ok_and(|t| t.is_dir()) {
+    for book in safe_path::names(&root).ok()? {
+        let book = root.join(book);
+        let props = safe_path::read(&book.join(".Radicale.props"), 64 << 10).unwrap_or_default();
+        if !String::from_utf8_lossy(&props).contains("VADDRESSBOOK") {
             continue;
         }
-        let cards = std::fs::read_dir(book.path())
-            .map(|e| {
-                e.flatten()
-                    .filter(|c| {
-                        c.file_type().is_ok_and(|t| t.is_file())
-                            && c.file_name().to_string_lossy().ends_with(".vcf")
-                    })
-                    .count() as u64
-            })
-            .unwrap_or(0);
-        *n.get_or_insert(0) += cards;
+        let cards = safe_path::names(&book).unwrap_or_default();
+        let cards = (cards.iter()).filter(|c| c.to_string_lossy().ends_with(".vcf"));
+        *n.get_or_insert(0) += cards.count() as u64;
     }
     n
 }
@@ -1773,7 +1793,12 @@ fn map_items(
             .and_then(|d| text(&d["name"]))
     };
     for d in &a.domains {
-        let source = describe_domain(&d.kind, d.parent.as_deref(), d.doc_root.as_deref());
+        let source = describe_domain(
+            &d.kind,
+            d.parent.as_deref(),
+            d.doc_root.as_deref(),
+            d.wildcard_doc_root.as_deref(),
+        );
         let Some(x) = here
             .domains
             .iter()
@@ -1794,14 +1819,21 @@ fn map_items(
             kind
         };
         let parent = text(&x["parentId"]).and_then(|id| domain_name(&id));
-        let root = text(&x["docRoot"]).map(|r| {
-            if r.starts_with('/') {
-                PathBuf::from(r)
-            } else {
-                home.join(r)
-            }
-        });
-        let xpanel = describe_domain(&kind, parent.as_deref(), root.as_deref());
+        let folder = |field: &str| {
+            text(&x[field]).map(|r| {
+                if r.starts_with('/') {
+                    PathBuf::from(r)
+                } else {
+                    home.join(r)
+                }
+            })
+        };
+        let xpanel = describe_domain(
+            &kind,
+            parent.as_deref(),
+            folder("docRoot").as_deref(),
+            folder("wildcardDocRoot").as_deref(),
+        );
         rows.compare("domain", &d.name, source, xpanel, || {
             "kind, parent or document root differ: the document root follows the home".to_owned()
         });
@@ -2200,11 +2232,17 @@ fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.to_owned()
 }
 
-fn describe_domain(kind: &str, parent: Option<&str>, root: Option<&Path>) -> String {
+fn describe_domain(
+    kind: &str,
+    parent: Option<&str>,
+    root: Option<&Path>,
+    wildcard_root: Option<&Path>,
+) -> String {
     format!(
-        "{kind}, parent {}, root {}",
+        "{kind}, parent {}, root {}{}",
         parent.unwrap_or("-"),
-        root.map_or_else(|| "-".to_owned(), |r| r.display().to_string())
+        root.map_or_else(|| "-".to_owned(), |r| r.display().to_string()),
+        wildcard_root.map_or_else(String::new, |r| format!(", wildcard root {}", r.display()))
     )
 }
 

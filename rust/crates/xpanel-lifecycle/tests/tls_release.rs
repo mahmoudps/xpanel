@@ -24,6 +24,7 @@ use xpanel_lifecycle::tls::{
     ManagementTlsState, detect_nginx_http2_style, render_management_challenge,
     render_management_nginx, run_tls_command,
 };
+use xpanel_lifecycle::transition::{LifecyclePaths, rollback, settle_host_files, upgrade};
 use xpanel_os::NginxHttp2Style;
 
 struct TempDir {
@@ -528,6 +529,17 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(conf.contains("auth_request /_xpanel_gate;"));
     assert!(conf.contains("error_page 403 = @gate_proxy;"));
     assert!(conf.contains("location @gate_proxy {"));
+    // A gate that cannot be asked gives nginx's own 500: every page behind it answers with the
+    // page for a closed panel, which has a location of its own without the gate.
+    assert_eq!(
+        conf.matches("auth_request /_xpanel_gate;").count(),
+        conf.matches("error_page 500 =503 /closed.html;").count()
+    );
+    assert_eq!(
+        conf.matches("location = /closed.html {\n        internal;")
+            .count(),
+        3
+    );
     assert!(conf.contains("location ^~ /assets/ {"));
     assert!(conf.contains("location ^~ /fonts/ {"));
     assert!(conf.contains("location /api/ {"));
@@ -617,6 +629,7 @@ fn release_retention_keep_set_and_host_pruning() {
                 selected: Some("target".to_string()),
                 previous: "0.1.82".to_string(),
                 target: "0.1.83".to_string(),
+                database: Some("pre-0.1.83-a.db".to_string()),
             },
             TransitionFact {
                 id: Uuid::new_v4().to_string(),
@@ -624,6 +637,7 @@ fn release_retention_keep_set_and_host_pruning() {
                 selected: None,
                 previous: "0.1.83".to_string(),
                 target: "0.1.84".to_string(),
+                database: Some("pre-0.1.84-b.db".to_string()),
             },
             TransitionFact {
                 id: Uuid::new_v4().to_string(),
@@ -631,6 +645,7 @@ fn release_retention_keep_set_and_host_pruning() {
                 selected: Some("previous".to_string()),
                 previous: "0.1.82".to_string(),
                 target: "0.1.86".to_string(),
+                database: Some("pre-0.1.86-c.db".to_string()),
             },
         ],
         helper: Some("0.1.81".to_string()),
@@ -664,6 +679,9 @@ fn release_retention_keep_set_and_host_pruning() {
                 changed_ms: now_ms - 3_600_000,
             },
         ],
+        databases: ["83-a", "84-b", "86-c", "70-d"]
+            .map(|v| format!("pre-0.1.{v}.db"))
+            .to_vec(),
         now_ms,
     };
 
@@ -679,6 +697,9 @@ fn release_retention_keep_set_and_host_pruning() {
         "0.1.80",
         "0.1.78",
         "recent-stage",
+        // The copies the running release and an update under way go back to.
+        "pre-0.1.83-a.db",
+        "pre-0.1.84-b.db",
     ] {
         assert!(
             kept_names.contains(&expected),
@@ -691,6 +712,8 @@ fn release_retention_keep_set_and_host_pruning() {
     // A newer release the host already left is not a staged one.
     assert!(remove_names.contains(&"0.1.86"));
     assert!(remove_names.contains(&"stale-stage"));
+    assert!(remove_names.contains(&"pre-0.1.86-c.db"));
+    assert!(remove_names.contains(&"pre-0.1.70-d.db"));
 
     // Test end-to-end host pruning on a temp host fixture.
     let tmp = TempDir::new("xpanel-prune-host");
@@ -702,6 +725,7 @@ fn release_retention_keep_set_and_host_pruning() {
         "var/lib/xpanel-lifecycle/installation-transitions",
         "var/lib/xpanel-lifecycle/prepared",
         "var/lib/xpanel-lifecycle/release-retention",
+        "var/lib/xpanel-lifecycle/backups",
         "etc/systemd/system",
         "run/systemd/system",
         "run/systemd/transient",
@@ -776,7 +800,7 @@ fn release_retention_keep_set_and_host_pruning() {
             target_root: "/opt/xpanel/releases/0.1.83".to_owned(),
             target_archive_sha256: "a".repeat(64),
             target_manifest_sha256: "b".repeat(64),
-            db_backup_path: "/var/lib/xpanel-lifecycle/backups/control.db".to_owned(),
+            db_backup_path: "/var/lib/xpanel-lifecycle/backups/pre-0.1.83-a.db".to_owned(),
             db_backup_sha256: "c".repeat(64),
             recovery: None,
             created_at: "2026-12-18T00:00:00.000Z".to_owned(),
@@ -786,6 +810,11 @@ fn release_retention_keep_set_and_host_pruning() {
         .as_bytes(),
         0o600,
     );
+
+    let copies = r.join("var/lib/xpanel-lifecycle/backups");
+    for name in ["pre-0.1.83-a.db", "pre-0.1.82-b.db", "kept-by-hand.db"] {
+        write_file(&copies.join(name), b"db", 0o600);
+    }
 
     let host = RetentionHost {
         root: r.to_path_buf(),
@@ -819,6 +848,9 @@ fn release_retention_keep_set_and_host_pruning() {
     assert!(!r.join("opt/xpanel/releases/0.1.77").exists());
     assert!(r.join("opt/xpanel/releases/0.1.82").exists());
     assert!(r.join("opt/xpanel/releases/0.1.83").exists());
+    assert!(copies.join("pre-0.1.83-a.db").exists());
+    assert!(copies.join("kept-by-hand.db").exists());
+    assert!(!copies.join("pre-0.1.82-b.db").exists());
 }
 
 #[test]
@@ -903,4 +935,231 @@ fn the_release_carries_every_script_the_installer_sources_or_runs() {
             );
         }
     }
+}
+
+/// A server under `root` that runs the first of `versions` and holds all of them, its management
+/// pages served from the running release.
+fn server_with_releases(root: &Path, versions: &[&str]) -> LifecyclePaths {
+    let paths = LifecyclePaths {
+        opt_root: root.join("opt/xpanel"),
+        lifecycle_root: root.join("var/lib/xpanel-lifecycle"),
+        control_db: root.join("var/lib/xpanel/control.db"),
+        state_dir: root.join("var/lib/xpanel/state"),
+        runtime_dir: root.join("run/xpanel"),
+        lifecycle_runtime_dir: root.join("run/xpanel-lifecycle"),
+        etc_dir: root.join("etc/xpanel"),
+        systemd_dir: root.join("etc/systemd/system"),
+        nginx_conf_dir: root.join("etc/nginx/conf.d"),
+        nginx_mgmt_dir: root.join("etc/nginx/xpanel-management"),
+        sieve_exec_dir: root.join("usr/local/sbin/xpanel-sieve-execute"),
+        host_task_bin: root.join("usr/local/sbin/xpanel-host-task"),
+        usr_local_bin: root.join("usr/local/bin"),
+        os_release_path: root.join("etc/os-release"),
+        execute_host_commands: false,
+    };
+    let src = root.join("src");
+    populate_clean_rust_source(&src);
+    let (hmac_key, ed_priv, keys_file) = make_keys(&paths.etc_dir);
+    for version in versions {
+        let receipt = package_release(&PackageReleaseOptions {
+            source_root: src.clone(),
+            output_dir: root.join("out"),
+            version: (*version).to_owned(),
+            hmac_key_file: hmac_key.clone(),
+            hmac_key_id: DEFAULT_HMAC_KEY_ID.to_string(),
+            ed25519_key_file: Some(ed_priv.clone()),
+            ed25519_key_id: Some(DEFAULT_PUBLISHER_KEY_ID.to_string()),
+            allow_dirty: true,
+        })
+        .unwrap();
+        let verified = verify_release_archive(
+            &receipt.archive_path,
+            &receipt.manifest_path,
+            &hmac_key,
+            &keys_file,
+            None,
+        )
+        .unwrap();
+        extract_authenticated_release(&verified, &paths.releases_dir().join(version)).unwrap();
+    }
+    let running = versions[0];
+    let release_root = paths.releases_dir().join(running);
+    std::os::unix::fs::symlink(&release_root, paths.current_link()).unwrap();
+    for dir in [
+        &paths.state_dir,
+        &paths.nginx_conf_dir,
+        &paths.usr_local_bin,
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    xpanel_db::Db::open_pre_migration(&paths.control_db)
+        .unwrap()
+        .migrate()
+        .unwrap();
+
+    let config = json!({
+        "schemaVersion": 1,
+        "hostname": "panel.example.com",
+        "addresses": ["198.51.100.10"],
+        "acmeEmail": "ops@example.com",
+        "acceptAcmeTerms": true,
+    });
+    write_file(
+        &paths.management_tls_path(),
+        config.to_string().as_bytes(),
+        0o600,
+    );
+    let pages = render_management_nginx(
+        paths.current_link().to_str().unwrap(),
+        &ManagementTlsState {
+            config: serde_json::from_value(config).unwrap(),
+            access: None,
+            certificate_generation: "a".repeat(64),
+            http2: NginxHttp2Style::Directive,
+            spa_listeners: vec!["xpanel".into(), "xwhm".into(), "xmail".into()],
+        },
+    )
+    .unwrap();
+    write_file(&management_site(&paths), pages.as_bytes(), 0o644);
+
+    let runtime = json!({ "mode": "rust-native", "target": "linux-x64", "version": running });
+    let digests = json!({
+        "version": running,
+        "releaseRoot": release_root,
+        "archivePath": "",
+        "archiveSha256": "a".repeat(64),
+        "manifestSha256": "b".repeat(64),
+    });
+    let with = |more: Value| {
+        let mut all = digests.as_object().unwrap().clone();
+        all.extend(more.as_object().unwrap().clone());
+        Value::Object(all)
+    };
+    let now = "2026-12-25T00:00:00.000Z";
+    for (path, receipt) in [
+        (
+            paths.bootstrap_path(),
+            with(
+                json!({ "schemaVersion": 2, "status": "active", "controlDbSchemaVersion": 1,
+                         "runtime": runtime, "createdAt": now }),
+            ),
+        ),
+        (
+            paths.installation_path(),
+            json!({ "schemaVersion": 2, "product": "xpanel", "status": "active",
+                    "officialReference": null, "lastLifecycleReference": null, "createdAt": now,
+                    "source": with(json!({ "root": "/opt/xpanel", "controlDbSchemaVersion": 1 })),
+                    "runtime": runtime, "writerProtocol": "lifecycle-admission-v1",
+                    "units": [], "files": [] }),
+        ),
+        (
+            paths.coordinator_path(),
+            json!({ "schemaVersion": 2, "product": "xpanel", "unit": "xpanel-lifecycle.service",
+                    "createdAt": now, "runtime": runtime, "helper": digests, "files": [] }),
+        ),
+        (
+            paths.head_path(),
+            json!({ "schemaVersion": 2, "issuerId": Uuid::new_v4(), "sequence": 1,
+                    "phase": "retired", "operationId": Uuid::new_v4(), "reference": null,
+                    "kind": "install", "requestFingerprint": "c".repeat(64), "updatedAt": now }),
+        ),
+    ] {
+        write_file(&path, receipt.to_string().as_bytes(), 0o600);
+    }
+    for key in [paths.launcher_key_path(), paths.launcher_pub_path()] {
+        write_file(&key, b"key", 0o600);
+    }
+    paths
+}
+
+fn management_site(paths: &LifecyclePaths) -> PathBuf {
+    paths.nginx_conf_dir.join("xpanel-management.conf")
+}
+
+/// Every record that names the running release agrees on `version`, and the pages are served from
+/// the link to it.
+fn assert_runs(paths: &LifecyclePaths, version: &str) {
+    let root = paths.releases_dir().join(version);
+    assert_eq!(fs::read_link(paths.current_link()).unwrap(), root);
+    let pages = fs::read_to_string(management_site(paths)).unwrap();
+    let served = format!("root {}/apps/ui/dist;", paths.current_link().display());
+    assert!(pages.contains(&served), "{served} is served");
+    let receipt =
+        |path: PathBuf| -> Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
+    assert_eq!(receipt(paths.bootstrap_path())["version"], version);
+    assert_eq!(
+        receipt(paths.installation_path())["source"]["version"],
+        version
+    );
+    assert_eq!(
+        receipt(paths.coordinator_path())["helper"]["version"],
+        version
+    );
+    assert!(!paths.barrier_path().exists());
+}
+
+#[test]
+fn a_rollback_serves_the_pages_of_the_release_it_returns_to() {
+    let tmp = TempDir::new("xpanel-release-rollback");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    let domain = "accounts/alice/domains/example.test.json";
+    write_file(
+        &paths.state_dir.join(domain),
+        br#"{"name":"example.test","wildcardDocRoot":"any"}"#,
+        0o640,
+    );
+    // Both releases know the setting: each carries the names it knows.
+    let plan = rollback(&paths, "0.1.9", false).unwrap();
+    assert_eq!(plan.details["settingsDropped"], json!([]));
+    assert_runs(&paths, "0.1.10");
+
+    let done = rollback(&paths, "0.1.9", true).unwrap();
+    assert_eq!(done.code, "ROLLBACK_COMMITTED");
+    assert_runs(&paths, "0.1.9");
+    upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+    assert_runs(&paths, "0.1.10");
+}
+
+#[test]
+fn a_rollback_that_fails_leaves_the_release_that_ran() {
+    let tmp = TempDir::new("xpanel-release-rollback-fails");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    // Two old records for one new path stop the move of the state layout, after the services did.
+    let old = paths.state_dir.join("extended");
+    write_file(&old.join("resolvers.json"), b"{}", 0o640);
+    write_file(&old.join("server/resolvers.json"), b"{}", 0o640);
+    let err = rollback(&paths, "0.1.9", true).unwrap_err();
+    assert_eq!(err.code(), "UPGRADE_STATE_LAYOUT_FAILED", "{err}");
+    assert_runs(&paths, "0.1.10");
+    fs::remove_dir_all(&old).unwrap();
+    rollback(&paths, "0.1.9", true).unwrap();
+    assert_runs(&paths, "0.1.9");
+}
+
+#[test]
+fn a_panel_site_is_brought_up_to_date_and_never_made_from_the_settings_alone() {
+    let tmp = TempDir::new("xpanel-release-site");
+    let paths = server_with_releases(tmp.path(), &["0.1.10"]);
+    let site = management_site(&paths);
+    let made = fs::read_to_string(&site).unwrap();
+    write_file(&site, format!("{made}# older\n").as_bytes(), 0o644);
+    settle_host_files(&paths).unwrap();
+    assert_eq!(fs::read_to_string(&site).unwrap(), made);
+
+    // The settings of another server, brought back here, name its address and its files.
+    fs::remove_file(&site).unwrap();
+    settle_host_files(&paths).unwrap();
+    assert!(!site.exists());
+}
+
+#[test]
+fn an_update_never_leads_to_an_older_release() {
+    let tmp = TempDir::new("xpanel-release-older");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    for apply in [false, true] {
+        let err = upgrade(&paths, None, Some("0.1.9"), None, apply).unwrap_err();
+        assert_eq!(err.code(), "UPGRADE_OLDER_RELEASE");
+        assert!(err.to_string().contains("rollback-release"), "{err}");
+    }
+    assert_runs(&paths, "0.1.10");
 }

@@ -656,7 +656,7 @@ export function InplaceConfirm({ locale, kind, run, onOpenChange, onConfirm }: {
       onOpenChange={onOpenChange}
       title={text.title}
       description={text.description}
-      targetLabel={run.id}
+      targetLabel={[former, run.panelVersion].filter(Boolean).join(' ')}
       confirmLabel={text.confirmLabel}
       destructive
       onConfirm={onConfirm}

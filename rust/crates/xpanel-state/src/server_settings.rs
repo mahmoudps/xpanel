@@ -14,6 +14,7 @@ use crate::atomic::{
     read_json_value_if_exists,
 };
 use crate::lock::{WriterLock, WriterLockOptions};
+use crate::paths;
 use crate::types::{BackupDestination, BackupSchedule, DnsTemplate, FilesystemQuotaState};
 
 #[derive(Debug, Clone)]
@@ -190,7 +191,7 @@ impl ServerSettingsStore {
 
     pub fn get_backup_schedule(&self) -> Result<BackupSchedule> {
         self.read_or_default(
-            "backups/schedule.json",
+            paths::BACKUP_SCHEDULE_FILE,
             BackupSchedule {
                 enabled: false,
                 frequency: "daily".to_owned(),
@@ -215,7 +216,7 @@ impl ServerSettingsStore {
     }
 
     pub fn save_backup_schedule(&self, schedule: &BackupSchedule) -> Result<()> {
-        self.write_json("backups/schedule.json", schedule)
+        self.write_json(paths::BACKUP_SCHEDULE_FILE, schedule)
     }
 }
 

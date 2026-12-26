@@ -31,11 +31,6 @@
     "usernameRequired": "Username is required."
   },
   "preferences": {
-    "topRight": "Top right",
-    "topLeft": "Top left",
-    "bottomRight": "Bottom right",
-    "bottomLeft": "Bottom left",
-    "center": "Center",
     "preferencesSaved": "Preferences saved",
     "couldNotSavePreferences": "Could not save preferences",
     "enterValidContactEmailAddress": "Enter a valid contact email address.",
@@ -54,16 +49,10 @@
     "requiredWhenChangingSavedContact": "Required when changing the saved contact email.",
     "updateContactEmail": "Update contact email",
     "notificationsWorkspace": "Notifications & workspace",
-    "toastNotificationPosition": "Toast notification position",
     "timeZone": "Time zone",
     "browserLocalTime": "Browser local time",
-    "diskQuotaWarnings": "Disk quota warnings",
-    "showAlertsWhenDiskUsage": "Show alerts when disk usage approaches your plan limit.",
-    "bandwidthWarnings": "Bandwidth warnings",
-    "showAlertsMonthlyBandwidthThresholds": "Show alerts for monthly bandwidth thresholds.",
     "providerAnnouncements": "Provider announcements",
-    "displayActiveMaintenanceServiceAnnouncements": "Display active maintenance and service announcements on Home.",
-    "hideOnboardingChecklist": "Hide onboarding checklist"
+    "displayActiveMaintenanceServiceAnnouncements": "Display active maintenance and service announcements on Home."
   },
   "resources": {
     "processor": "Processor",
@@ -314,7 +303,7 @@
     "homerelativeDirectory": "Home-relative directory",
     "examplePublicHtml": "Example: public_html",
     "deleteServiceUser": "Delete service user",
-    "loginEveryServiceUsesEmail": "The login and every service it uses (email, FTP, Web Disk) stop working."
+    "loginEveryServiceUsesEmail": "The login and every service it uses (email, FTP, Web Disk) stop working. If it has a mailbox, all its messages, contacts and calendars on this server are deleted."
   },
   "siteHealth": {
     "httpResponse": "HTTP response",
@@ -379,6 +368,22 @@
     "comparesAaaaRecordsSeenSystem": "Compares A and AAAA records seen by the system resolver with saved account IP addresses.",
     "requestsEachSiteOnceServer": "Requests each site once on this server without changing its content or settings.",
     "checksSavedCertificateCoverageExpiry": "Checks saved certificate coverage and expiry warning threshold (14 days).",
-    "checksSavedPhpVersionEach": "Checks that the saved PHP version of each site is installed on this server."
+    "checksSavedPhpVersionEach": "Checks that the saved PHP version of each site is installed on this server.",
+    "domainOrService": "Domain or service",
+    "service": "Service",
+    "serviceApp": "Application",
+    "serviceContainer": "Container",
+    "serviceCron": "Scheduled task",
+    "serviceCalendar": "Calendars and contacts",
+    "serviceWebDisk": "Web Disk",
+    "servicePhp": "PHP",
+    "serviceCache": "Cache",
+    "serviceFolder": "Folder",
+    "serviceSettings": "Saved settings",
+    "folderBlocked": "The server could not use this folder. Remove the file or link in its place, or free disk space, then save the site again.",
+    "settingsRefused": "The server refuses a value saved here, so the last working configuration stays in use. Correct the value named in the details and save again.",
+    "serviceNotRunning": "The service did not start on the server. Check its settings, then start it again.",
+    "servicesUnread": "The account's services could not be checked",
+    "allServices": "Services"
   }
 }

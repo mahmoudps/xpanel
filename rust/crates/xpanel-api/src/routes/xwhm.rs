@@ -110,15 +110,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/accounts/repair/run", post(accounts_repair_run))
         .route("/api/accounts/admin", get(accounts_admin_get))
-        .route(
-            "/api/accounts/admin/password-change",
-            put(accounts_admin_password_change),
-        )
         .route("/api/accounts/disk-quotas", get(accounts_disk_quotas))
-        .route(
-            "/api/accounts/bandwidth/custom",
-            get(accounts_bandwidth_custom),
-        )
         .route(
             "/api/accounts/bandwidth/relief",
             post(accounts_bandwidth_relief),
@@ -647,10 +639,6 @@ pub fn router() -> Router<AppState> {
             post(panel_developer_call),
         )
         .route(
-            "/api/server/panel/integrations",
-            get(panel_integrations_get).post(panel_integrations_post),
-        )
-        .route(
             "/api/server/panel-access",
             get(panel_access_get).put(panel_access_put),
         )
@@ -673,7 +661,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/panel-access/temporary-logins",
-            post(panel_access_temporary_create),
+            get(panel_access_temporary_list).post(panel_access_temporary_create),
         )
         .route(
             "/api/server/panel-access/temporary-logins/{id}",
@@ -1148,7 +1136,9 @@ async fn assistant_get(
             "interactive root access is required",
         ));
     }
-    Ok(json_response(crate::assistant::view(&state).await?))
+    let mut view = crate::assistant::view(&state).await?;
+    translate_items(&mut view, "allowList", "summary", reader_locale(&headers));
+    Ok(json_response(view))
 }
 
 async fn assistant_post(
@@ -2556,7 +2546,7 @@ async fn jobs_log(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    let query = job_log_query(q.as_deref())?;
+    let query = job_log_query(q.as_deref(), &headers)?;
     let (_, account) = readable_job(&state, &caller, &headers, &id).await?;
     // The agent checks a reseller against the account the job ran for.
     let path = match account {
@@ -2667,15 +2657,10 @@ async fn delete_trashed_accounts(
                 })?;
             assert_no_account_job(state, &target.id, &target.username).await?;
             let left = left_on_host(state, &Account::from(&target))?;
-            let res = state
-                .store_mutate(
-                    caller,
-                    "accounts.trash.delete",
-                    json!({ "caller": caller, "accountId": target.id }),
-                )
-                .await?;
+            let (res, not_applied) =
+                delete_saved_account(state, caller, "accounts.trash.delete", &target.id).await?;
             removed.push(left);
-            Ok(res)
+            not_applied.map_or(Ok(res), Err)
         }
         .await;
         results.push(bulk_outcome(&id, outcome, &mut stopped));
@@ -2855,6 +2840,9 @@ async fn accounts_list(
                 ))
             })
             .collect();
+        listed["diskLimitsEnforced"] = quota
+            .as_ref()
+            .map_or(Value::Null, |report| report["enforced"].clone());
         listed["accountUsage"] = Value::Object(measured_usage::per_account(
             &rows,
             measured_usage::read_quota(quota.as_ref().ok()).as_ref(),
@@ -2894,8 +2882,24 @@ async fn accounts_create(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    // The creation runs to its recorded end whether or not the client stays connected.
-    let res = tokio::spawn(async move {
+    let res = create_account(state, caller, parsed, idempotency_key).await?;
+    let status = if res.get("status").and_then(Value::as_str) == Some("accepted") {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::CREATED
+    };
+    Ok(json_status(res, status))
+}
+
+/// Creates the account with its skeleton. The creation runs to its recorded end whether or not
+/// the client stays connected.
+pub(crate) async fn create_account(
+    state: AppState,
+    caller: CallerContext,
+    parsed: Map<String, Value>,
+    idempotency_key: Option<String>,
+) -> Result<Value, ApiError> {
+    tokio::spawn(async move {
         let mut res = state
             .store_mutate(
                 &caller,
@@ -2919,13 +2923,7 @@ async fn accounts_create(
             "the account creation stopped; check the account before you create it again",
             [("unknownOutcome".to_owned(), Value::Bool(true))].into(),
         )
-    })??;
-    let status = if res.get("status").and_then(Value::as_str) == Some("accepted") {
-        StatusCode::ACCEPTED
-    } else {
-        StatusCode::CREATED
-    };
-    Ok(json_status(res, status))
+    })?
 }
 
 /// What the copy of the skeleton left out, when it did.
@@ -3121,32 +3119,6 @@ async fn accounts_admin_get(
     Ok(json_response(res))
 }
 
-async fn accounts_admin_password_change(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        "/api/accounts/admin/password-change",
-        "accounts.admin.password_change",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "accounts.admin.password_change",
-            json!({ "caller": caller, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
 async fn accounts_disk_quotas(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3162,26 +3134,6 @@ async fn accounts_disk_quotas(
     {
         accts.retain(|a| a.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id()));
     }
-    Ok(json_response(res))
-}
-
-async fn accounts_bandwidth_custom(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/accounts/bandwidth/custom",
-        "accounts.bandwidth",
-    )
-    .await?;
-    let res = state
-        .store_read("accounts.bandwidth.custom", json!({ "caller": caller }))
-        .await?;
     Ok(json_response(res))
 }
 
@@ -3710,6 +3662,32 @@ fn left_on_host(state: &AppState, target: &Account) -> Result<Value, ApiError> {
     }))
 }
 
+/// Deletes an account from the saved state by `op`. The second value is why the server did not
+/// apply that: the account is gone all the same, and what it left on the host has to go too, or its
+/// system user would stand in the way of the next account of that name.
+async fn delete_saved_account(
+    state: &AppState,
+    caller: &CallerContext,
+    op: &str,
+    id: &str,
+) -> Result<(Value, Option<ApiError>), ApiError> {
+    // Only the agent removes what the account leaves, so nothing is deleted while it is away.
+    state
+        .forward_agent_json(None, Method::GET, "/health", None)
+        .await
+        .map_err(|mut err| {
+            err.detail
+                .insert("stateChanged".to_owned(), Value::Bool(false));
+            err
+        })?;
+    let params = json!({ "caller": caller, "accountId": id });
+    match state.store_mutate(caller, op, params).await {
+        Ok(res) => Ok((res, None)),
+        Err(err) if state.store.get_account_by_id(id)?.is_none() => Ok((Value::Null, Some(err))),
+        Err(err) => Err(err),
+    }
+}
+
 /// Removes the account from the saved state, then its home, databases and users from the host.
 pub(crate) async fn terminate_account(
     state: &AppState,
@@ -3717,13 +3695,8 @@ pub(crate) async fn terminate_account(
     target: &Account,
 ) -> Result<Value, ApiError> {
     let left = left_on_host(state, target)?;
-    let res = state
-        .store_mutate(
-            caller,
-            "accounts.delete",
-            json!({ "caller": caller, "accountId": target.id }),
-        )
-        .await?;
+    let (res, not_applied) =
+        delete_saved_account(state, caller, "accounts.delete", &target.id).await?;
     state
         .forward_agent_json(
             None,
@@ -3733,7 +3706,7 @@ pub(crate) async fn terminate_account(
         )
         .await
         .map_err(|err| host_cleanup_failed(&target.username, err))?;
-    Ok(res)
+    not_applied.map_or(Ok(res), Err)
 }
 
 async fn accounts_suspend(
@@ -3777,7 +3750,7 @@ async fn accounts_unsuspend(
         .assert_can_access_account(&caller, &account, "account.unsuspend", false)
         .await?;
     let parsed = parse_json_object(&body)?;
-    reject_unknown_keys(&parsed, &["reason", "lock"], "account unsuspension")?;
+    reject_unknown_keys(&parsed, &["reason"], "account unsuspension")?;
     let res = state
         .store_mutate(
             &caller,
@@ -4431,16 +4404,26 @@ async fn resellers_email(
             None,
         )
         .await;
-    let out = json!({ "sent": sent, "failed": failed, "withoutContact": without_contact });
-    let none_sent = out["sent"].as_array().is_none_or(Vec::is_empty);
-    Ok(json_status(
-        out,
-        if none_sent {
-            StatusCode::SERVICE_UNAVAILABLE
-        } else {
-            StatusCode::OK
-        },
+    if sent.as_array().is_none_or(Vec::is_empty) {
+        let mut err = none_sent(failed);
+        err.detail
+            .insert("withoutContact".to_owned(), json!(without_contact));
+        return Err(err);
+    }
+    Ok(json_response(
+        json!({ "sent": sent, "failed": failed, "withoutContact": without_contact }),
     ))
+}
+
+/// The answer to a message no recipient got.
+fn none_sent(failed: Value) -> ApiError {
+    let mut err = ApiError::unchanged(
+        ErrorCode::ServiceUnavailable,
+        "no message could be sent; check the mail service under Services, then send it again",
+    );
+    err.detail.insert("sent".to_owned(), json!([]));
+    err.detail.insert("failed".to_owned(), failed);
+    err
 }
 
 async fn resellers_web_stats_get(
@@ -7870,7 +7853,7 @@ async fn backups_workspace_get(
         "backups.workspace.read",
     )
     .await?;
-    let observed = observe_backup_runs(&state, &caller).await;
+    let observed = observe_backups(&state, &caller, true).await;
     let res = state
         .store_read(
             "backups.workspace.get",
@@ -7880,12 +7863,20 @@ async fn backups_workspace_get(
     Ok(json_response(res))
 }
 
-/// The agent's backup run view, or null when the agent does not answer.
-async fn observe_backup_runs(state: &AppState, caller: &CallerContext) -> Value {
-    state
-        .forward_agent_json(Some(caller), Method::GET, "/host/backups/runs", None)
-        .await
-        .unwrap_or(Value::Null)
+/// The agent's backup run view, with the `archives` on the server when asked, or null when the
+/// agent does not answer.
+async fn observe_backups(state: &AppState, caller: &CallerContext, archives: bool) -> Value {
+    let read = async |path: &str| {
+        state
+            .forward_agent_json(Some(caller), Method::GET, path, None)
+            .await
+            .unwrap_or(Value::Null)
+    };
+    let mut observed = read("/host/backups/runs").await;
+    if archives && observed.is_object() {
+        observed["archives"] = read("/host/backups/archives").await["archives"].take();
+    }
+    observed
 }
 
 /// `POST /api/backups/workspace/runs`: backs up the schedule's accounts now.
@@ -7895,6 +7886,12 @@ async fn backups_workspace_run_now(
     headers: &HeaderMap,
     body: &Map<String, Value>,
 ) -> Result<Response, ApiError> {
+    // The schedule alone says what is backed up: an account named here would be passed over.
+    reject_unknown_keys(
+        body,
+        &["expectedRevision", "expectedRunsRevision", "expectedScope"],
+        "a run of the backup schedule",
+    )?;
     let workspace = state
         .store_read(
             "backups.workspace.get",
@@ -7965,6 +7962,12 @@ async fn backups_workspace_sub_get(
             .await?;
         return Ok(json_response(res));
     }
+    if rest == "removed" {
+        let res = state
+            .forward_agent_json(Some(&caller), Method::GET, "/host/backups/removed", None)
+            .await?;
+        return Ok(json_response(res));
+    }
     // The agent lists, plans and measures the archives at the destination itself.
     if let Some((id, action @ ("retention" | "space"))) = backup_destination_action(&rest) {
         let res = state
@@ -7977,7 +7980,23 @@ async fn backups_workspace_sub_get(
             .await?;
         return Ok(json_response(res));
     }
-    let observed = observe_backup_runs(&state, &caller).await;
+    if let Some(id) = rest
+        .strip_prefix("runs/")
+        .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                &format!("/host/backups/runs/{id}"),
+                None,
+            )
+            .await?;
+        return Ok(json_response(json!({
+            "run": crate::workspace_views::backup_run_wire(&res["run"]),
+        })));
+    }
+    let observed = observe_backups(&state, &caller, rest == "snapshots").await;
     // Without the agent's profiles no destination can be tested; the view says so.
     let profiles = if rest == "destination-lifecycle" {
         state
@@ -8069,6 +8088,32 @@ async fn backups_workspace_sub_post(
             .await?;
         return Ok(json_response(res));
     }
+    if rest == "removed" {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/host/backups/removed",
+                Some(Value::Object(parsed)),
+            )
+            .await?;
+        let detail = ["folder", "archives"].map(|key| (key.to_owned(), res[key].clone()));
+        let _ = state
+            .emit_audit(
+                xpanel_db::NewAuditEntry {
+                    actor: caller.username().to_owned(),
+                    action: "backup.removed.given_back".to_owned(),
+                    target: res["username"].as_str().unwrap_or_default().to_owned(),
+                    detail: detail.into(),
+                    outcome: xpanel_core::AuditOutcome::Ok,
+                    principal_id: Some(caller.principal_id().to_owned()),
+                    ip: None,
+                },
+                None,
+            )
+            .await;
+        return Ok(json_response(res));
+    }
     if let Some((id, "retention")) = backup_destination_action(&rest) {
         backup_destination_digest(&state, &caller, id, &parsed).await?;
         let digest = parsed
@@ -8090,6 +8135,24 @@ async fn backups_workspace_sub_post(
             )
             .await?;
         return Ok(json_response(res));
+    }
+    // The agent brings the archive back as a job; its name is checked where the archives are.
+    if let Some((id, "recover")) = backup_destination_action(&rest) {
+        let archive = parsed
+            .get("archive")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, "the archive to fetch is required")
+            })?;
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                &format!("/host/backups/destinations/{id}/recover"),
+                Some(json!({ "archive": archive })),
+            )
+            .await?;
+        return agent_reply(&state, &caller, &headers, res, StatusCode::ACCEPTED).await;
     }
     if let Some((id, "test")) = backup_destination_action(&rest) {
         let digest = backup_destination_digest(&state, &caller, id, &parsed).await?;
@@ -9617,15 +9680,18 @@ async fn transfers_cpanel_ssh_packages(
     let plans = state
         .store_read("plans.list", json!({ "caller": caller }))
         .await?;
-    let here: std::collections::HashSet<&str> = plans["plans"]
+    let here: std::collections::HashSet<String> = plans["plans"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|p| p["ownerId"].is_null())
         .filter_map(|p| p["name"].as_str())
+        .map(str::to_ascii_lowercase)
         .collect();
     for p in &mut packages {
-        let exists = p["name"].as_str().is_some_and(|n| here.contains(n));
+        let exists = p["name"]
+            .as_str()
+            .is_some_and(|n| here.contains(&n.to_ascii_lowercase()));
         p["existsHere"] = json!(exists);
     }
     Ok(json_response(
@@ -10093,7 +10159,7 @@ async fn server_upgrade_preflight(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
@@ -10101,6 +10167,8 @@ async fn server_upgrade_preflight(
             Some(Value::Object(parsed)),
         )
         .await?;
+    // Why the upgrade cannot start.
+    translate_texts(&mut res, &["message"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -10845,9 +10913,7 @@ async fn panel_whmcs_module(
         "panel.whmcs.read",
     )
     .await?;
-    state
-        .handle_hook_op("panel-whmcs-module", &headers, "", Bytes::new(), None)
-        .await
+    Ok(json_response(crate::whmcs::description()))
 }
 
 async fn panel_whmcs_activity(
@@ -10864,8 +10930,7 @@ async fn panel_whmcs_activity(
         "panel.whmcs.read",
     )
     .await?;
-    let res = state.store_read("panel.whmcs.activity", json!({})).await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::whmcs::activity(&state).await?))
 }
 
 async fn panel_developer_get(
@@ -10978,48 +11043,6 @@ async fn panel_developer_call(
         &parsed,
     )
     .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_integrations_get(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/server/panel/integrations",
-        "panel.integrations.read",
-    )
-    .await?;
-    let res = state
-        .store_read("panel.integrations.get", json!({}))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_integrations_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/server/panel/integrations",
-        "panel.integrations.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "panel.integrations.post", Value::Object(parsed))
-        .await?;
     Ok(json_response(res))
 }
 
@@ -11322,6 +11345,28 @@ async fn panel_access_service_post(
     Ok(json_response(res))
 }
 
+async fn panel_access_temporary_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/panel-access/temporary-logins",
+        "server.panel_access.read",
+    )
+    .await?;
+    let access = state
+        .store_read("panel_access.get", json!({ "caller": caller }))
+        .await?;
+    Ok(json_response(
+        json!({ "temporaryLogins": access["temporaryLogins"] }),
+    ))
+}
+
 async fn panel_access_temporary_create(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -11340,6 +11385,19 @@ async fn panel_access_temporary_create(
     // A borrowed or token session never issues more sessions of the root it acts for.
     require_own_session(&caller)?;
     let parsed = parse_json_object(&body)?;
+    let (db, issuer) = (state.require_db()?, caller.principal_id().to_owned());
+    let issuer = tokio::task::spawn_blocking(move || {
+        xpanel_db::repos::principals::get_principal(&db, &issuer)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "issuer lookup failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    if issuer.is_some_and(|p| p.force_password_change) {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "set a new password for root first, in xWHM or with xwhmapi root set-password; until then a sign-in link does not open",
+        ));
+    }
     let mut res = state
         .store_mutate(
             &caller,
@@ -14152,9 +14210,10 @@ async fn server_web_stack_get(
         "server.web_stack.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/web-stack", None)
         .await?;
+    translate_texts(&mut res, &["summary"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -14178,7 +14237,7 @@ async fn server_web_stack_action(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
@@ -14186,6 +14245,11 @@ async fn server_web_stack_action(
             Some(Value::Object(parsed)),
         )
         .await?;
+    translate_texts(
+        &mut res,
+        &["summary", "blockers", "warnings"],
+        reader_locale(&headers),
+    );
     if action == "apply" {
         let _ = state
             .emit_audit(
@@ -15123,19 +15187,67 @@ async fn server_file_sharing_links_create(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let file = parsed
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let outside = || {
+        ApiError::unchanged(
+            ErrorCode::Validation,
+            "shared path must belong to a hosting account home directory",
+        )
+    };
+    let holds = |a: &Account| {
+        let home = a.home.trim_end_matches('/');
+        !home.is_empty()
+            && file
+                .strip_prefix(home)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let acct = match acct {
+        Some(own) => Some(own).filter(holds),
+        None => {
+            let store = state.store.clone();
+            tokio::task::spawn_blocking(move || store.list_stored_accounts(None))
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "state read failed")
+                })??
+                .iter()
+                .map(Account::from)
+                .find(holds)
+        }
+    }
+    .ok_or_else(outside)?;
+    // The agent opens the file as a download will, so a link is never made for one that cannot be.
+    let shared = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/accounts/{}/shared-file", acct.username),
+            Some(json!({ "path": file })),
+        )
+        .await?;
+    let mut res = state
         .store_mutate(
             &caller,
             "server.file_sharing.links.create",
             json!({
                 "caller": caller,
-                "accountId": acct.as_ref().map(|a| a.id.as_str()),
-                "username": acct.as_ref().map(|a| a.username.as_str()),
-                "home": acct.as_ref().map(|a| a.home.as_str()),
+                "accountId": acct.id,
+                "username": acct.username,
+                "_shared": shared,
                 "body": parsed,
             }),
         )
         .await?;
+    // The link opens on xPanel, wherever it was made.
+    if let (Some(origin), Some(path)) =
+        (state.panel_origin(EntryPoint::Xpanel), res["path"].as_str())
+    {
+        res["path"] = Value::String(format!("{origin}{path}"));
+    }
     Ok(json_status(res, StatusCode::CREATED))
 }
 
@@ -15381,14 +15493,11 @@ async fn server_announcements_email(
             None,
         )
         .await;
-    let status = if sent.is_empty() && !failed.is_empty() {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        StatusCode::OK
-    };
-    Ok(json_status(
+    if sent.is_empty() && !failed.is_empty() {
+        return Err(none_sent(json!(failed)));
+    }
+    Ok(json_response(
         json!({ "sent": sent, "failed": failed, "skipped": skipped }),
-        status,
     ))
 }
 

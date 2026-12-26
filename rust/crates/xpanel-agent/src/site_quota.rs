@@ -34,7 +34,7 @@ fn project_id(domain_id: &str) -> u32 {
 }
 
 /// Every document root once, parents before the sites inside them. Two sites that serve one
-/// folder share the limit of the one that has it.
+/// folder share the limit of the one that has it. A wildcard's own folder counts with its site.
 pub fn desired(accounts: &[AccountRecord], domains: &[DomainRecord]) -> Vec<SiteQuota> {
     let users: BTreeMap<&str, &str> = accounts
         .iter()
@@ -43,10 +43,11 @@ pub fn desired(accounts: &[AccountRecord], domains: &[DomainRecord]) -> Vec<Site
     let mut sites: Vec<SiteQuota> = domains
         .iter()
         .filter(|d| d.kind != DomainKind::Alias)
-        .filter_map(|d| {
+        .flat_map(|d| d.doc_roots().map(move |root| (d, root)))
+        .filter_map(|(d, root)| {
             Some(SiteQuota {
                 user: (*users.get(d.account_id.as_str())?).to_owned(),
-                path: d.doc_root.clone(),
+                path: root.clone(),
                 project_id: project_id(&d.id),
                 limit_mb: match d.path_quota_mb {
                     Some(Limit::Bounded(mb)) => Some(mb),
@@ -347,6 +348,20 @@ mod tests {
                 set("/home/alice/a/sub", 2),
             ]
         );
+    }
+
+    #[test]
+    fn a_wildcards_folder_counts_with_its_site() {
+        let acc = crate::staging::tests::account();
+        let mut d =
+            crate::staging::tests::domain("d1", "a.example", "primary", "/home/alice/public_html");
+        d.path_quota_mb = Some(Limit::Bounded(100));
+        d.wildcard_doc_root = Some("/home/alice/wild".to_owned());
+        let sites = desired(&[acc], &[d]);
+        let paths: Vec<&str> = sites.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, ["/home/alice/public_html", "/home/alice/wild"]);
+        assert_eq!(sites[0].project_id, sites[1].project_id);
+        assert_eq!(sites[1].limit_mb, Some(100));
     }
 
     #[test]

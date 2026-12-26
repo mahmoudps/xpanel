@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, apiGet, apiPost } from './api-client.ts'
+import { ApiError, apiGet, apiPost, readerLanguage } from './api-client.ts'
 import { useAuth } from './auth-context.tsx'
+import { translate } from './i18n.tsx'
 import { useLiveResource } from './live-resource.ts'
+import { isLimitedMember } from './member-role.ts'
 
 /** A planned step of a job and how far it got. */
 export interface MeterStep {
@@ -96,12 +98,18 @@ export const isJobStarted = (reply: unknown): reply is JobStarted =>
 export const isFinished = (status: JobStatus): boolean =>
   status === 'succeeded' || status === 'failed' || status === 'cancelled'
 
+/** Whether a job ended without anyone seeing how far its work got: neither done nor failed. */
+export const isUnverified = (job: JobView): boolean => job.failureClass === 'unknown_outcome'
+
 /** A failed or cancelled job as the error its request would have thrown. */
 export function jobError(job: JobView): ApiError {
   const failure = job.failure
-  if (failure) return new ApiError(failure.status, failure.message, { ...failure.detail, code: failure.code })
-  if (job.status === 'cancelled') return new ApiError(409, job.error ?? 'Stopped before it finished', { code: 'CANCELLED' })
-  return new ApiError(500, job.error ?? 'The job failed', { code: 'JOB_FAILED' })
+  const locale = readerLanguage()
+  // The work may have been half done when its job was cut off.
+  const outcome = isUnverified(job) ? { unknownOutcome: true } : {}
+  if (failure) return new ApiError(failure.status, failure.message, { ...failure.detail, ...outcome, code: failure.code })
+  if (job.status === 'cancelled') return new ApiError(409, job.error ?? translate(locale, 'progress.stoppedEarly'), { code: 'CANCELLED' })
+  return new ApiError(500, job.error ?? translate(locale, 'progress.noReason'), { ...outcome, code: 'JOB_FAILED' })
 }
 
 // Every route is written out per surface: xWHM reads the server's jobs (a reseller those of
@@ -190,14 +198,15 @@ export function stopJob(surface: string, id: string): Promise<unknown> {
  * it started before a reload or a lost connection.
  */
 export function useRunningJobs(kindPrefix: string) {
-  const { surface } = useAuth()
+  const { surface, principal } = useAuth()
   const server = surface === 'xwhm'
+  const closed = isLimitedMember(principal)
   const query = `kindPrefix=${encodeURIComponent(kindPrefix)}&status=running&limit=20`
   const list = useLiveResource(
-    signal => (server
+    async signal => closed ? [] : (server
       ? apiGet<{ jobs: JobView[] }>(`/api/jobs?${query}`, { signal })
       : apiGet<{ jobs: JobView[] }>(`/api/account/jobs?${query}`, { signal })).then(r => r.jobs),
-    { topics: ['job'], deps: [query, server] },
+    { topics: ['job'], deps: [query, server, closed] },
   )
   return list.data ?? []
 }

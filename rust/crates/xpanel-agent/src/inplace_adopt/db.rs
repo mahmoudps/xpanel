@@ -9,11 +9,13 @@
 //! What a move needs is read with the account's other changes, while the old panel serves, and is
 //! the undo the engine journals. At the cutover the database is read again: one that changed since
 //! is not moved.
+//!
+//! [`rename`] moves a database of a running server the same way, while its sites write to it.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_lifecycle::inplace::database::{
     self, DELIMITER, Tables, charset_word, definer, definition_script, drop_triggers,
     forget_grants, pattern,
@@ -21,12 +23,21 @@ use xpanel_lifecycle::inplace::database::{
 use xpanel_lifecycle::inplace::model::{DatabaseMove, Definition, DefinitionKind, Grantee, Undo};
 use xpanel_os::db::{quote_ident, quote_string};
 
-use super::{Action, Ctx, Notes, Ops, broken, unreadable, write_private};
+use super::{Action, Ctx, Notes, Ops, broken, unchangeable, unreadable, write_private};
 use crate::error::xpanel_err;
 use crate::mariadb_ops::ADMIN_CNF;
 
 /// Tables up to this size are counted row by row; larger ones by the server's estimate.
 const EXACT_COUNT_CAP: u64 = 64 * 1024 * 1024;
+
+/// What each rename that is under way moves, until it ends.
+const RENAMES: &str = "/var/lib/xpanel/database-renames";
+
+/// How long a rename waits for a query that holds a table; the queries behind it wait as long.
+const LOCK_WAIT: &str = "--init-command=SET SESSION lock_wait_timeout=30";
+
+/// One rename at a time: two of them could move into the same name.
+static RENAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Routines first, then views, triggers and events.
 fn rank(kind: DefinitionKind) -> u8 {
@@ -455,19 +466,115 @@ pub(crate) fn restructure(ctx: &Ctx<'_>, record: &DatabaseMove, notes: &mut Note
         _ => {}
     }
     let counts = counted(ctx, &client, record, notes)?;
-    match forward(&client, record, &counts, &now) {
+    match forward(&client, record, &counts, &now, false) {
         Ok(()) => Ok(()),
         Err(failure) => match put_back(&client, record) {
             Ok(()) => Err(failure),
-            Err(back) => {
-                let (first, then) = (failure.message, back.message);
-                Err(xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    format!("the database move failed ({first}) and could not be put back: {then}"),
-                ))
-            }
+            Err(back) => Err(not_put_back(&failure, &back)),
         },
     }
+}
+
+/// Moves database `from` to the name `to` while sites use it. A row the server took is in the new
+/// database: tables move whole, and where they have triggers no write comes between a trigger's
+/// end and its table's move. A query that finds its table gone fails and says so.
+///
+/// A move that fails is put back. What it moves is kept in [`RENAMES`] until then, so one that was
+/// cut off goes on when the same rename is asked again.
+pub(crate) fn rename(ops: &dyn Ops, from: &str, to: &str) -> Result<()> {
+    validate(from, to)?;
+    let _one = RENAMING.try_lock().map_err(|_| {
+        xpanel_err(
+            ErrorCode::Conflict,
+            "another database is being renamed; try again in a minute",
+        )
+    })?;
+    let mut client = Client::new(ops)?;
+    client.argv.push(LOCK_WAIT.to_owned());
+    let path = Path::new(RENAMES).join(format!("{from}.json"));
+    let ended = || std::fs::remove_file(ops.path(&path)).map_err(|e| unchangeable(&path, &e));
+    let record = match std::fs::read(ops.path(&path)) {
+        Ok(bytes) => {
+            let record: DatabaseMove = serde_json::from_slice(&bytes).map_err(|_| broken(&path))?;
+            if record.to != to {
+                let earlier = &record.to;
+                return Err(xpanel_err(
+                    ErrorCode::Conflict,
+                    format!(
+                        "an earlier rename of {from} to {earlier} was cut off; rename it to {earlier} first"
+                    ),
+                ));
+            }
+            untouched(&client, &record)?.unwrap_or(record)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let held = client.query(&format!(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ({}, {});",
+                quote_string(from)?,
+                quote_string(to)?
+            ))?;
+            // The answer to an earlier rename was lost, and it is asked again.
+            if held == [[to]] {
+                return Ok(());
+            }
+            read_facts(&client, from, to)?.0
+        }
+        Err(e) => return Err(unreadable(&path, &e)),
+    };
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|_| broken(&path))?;
+    write_private(ops, &path, &bytes)?;
+    let now = state(&client, &record)?;
+    // The old database goes last: without it the move was whole.
+    if now.from.is_some()
+        && let Err(failure) = forward(&client, &record, &[], &now, true)
+    {
+        let back = match untouched(&client, &record) {
+            Ok(None) => put_back(&client, &record),
+            done => done.map(drop),
+        };
+        return Err(match back {
+            Ok(()) => {
+                ended()?;
+                failure
+            }
+            Err(back) => not_put_back(&failure, &back),
+        });
+    }
+    client.exec(&xpanel_os::db::drop_database(from)?.join("\n"))?;
+    ended()
+}
+
+/// Leaves what a rename leaves that was cut off.
+#[cfg(test)]
+pub(super) fn cut_off(ops: &dyn Ops, from: &str, to: &str) {
+    let record = read_facts(&Client::new(ops).unwrap(), from, to).unwrap().0;
+    let path = Path::new(RENAMES).join(format!("{from}.json"));
+    write_private(ops, &path, &serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+/// The old database as it is now, when the move took no table or trigger from it: then the new
+/// one goes and nothing is made again in a database that sites use.
+fn untouched(client: &Client<'_>, record: &DatabaseMove) -> Result<Option<DatabaseMove>> {
+    let now = state(client, record)?;
+    if now.from.is_none() || now.to.as_ref().is_some_and(|tables| !tables.is_empty()) {
+        return Ok(None);
+    }
+    client.exec(&database::drop_moved(record, &now)?)?;
+    let (live, _) = read_facts(client, &record.from, &record.to)?;
+    let whole = record.definitions.iter().all(|made| {
+        live.definitions
+            .iter()
+            .any(|d| (d.kind, &d.name) == (made.kind, &made.name))
+    });
+    Ok(whole.then_some(live))
+}
+
+fn not_put_back(failure: &XpanelError, back: &XpanelError) -> XpanelError {
+    let (first, then) = (&failure.message, &back.message);
+    xpanel_err(
+        ErrorCode::ServiceUnavailable,
+        format!("the database move failed ({first}) and could not be put back: {then}"),
+    )
 }
 
 /// The rows of each table before the move, counted once and kept in the snapshot. The first count
@@ -549,6 +656,7 @@ fn forward(
     record: &DatabaseMove,
     counts: &[Count],
     now: &Tables,
+    in_use: bool,
 ) -> Result<()> {
     let (qo, qn) = (quote_ident(&record.from)?, quote_ident(&record.to)?);
     let from = &record.from;
@@ -583,18 +691,38 @@ fn forward(
     }
     // A table with triggers cannot be renamed into another database: they are made again there.
     let triggers = drop_triggers(record, &qo)?;
-    if !triggers.is_empty() {
-        client.exec(&triggers)?;
-    }
-    if !held.is_empty() {
-        let pairs = held
+    let tables = held
+        .iter()
+        .map(|t| {
+            let name = quote_ident(t)?;
+            Ok((format!("{qo}.{name}"), format!("{qn}.{name}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if in_use && !triggers.is_empty() && !tables.is_empty() {
+        // `RENAME TABLE` is refused under a lock (MariaDB), `ALTER TABLE` is not.
+        let locks: Vec<String> = tables
             .iter()
-            .map(|t| {
-                let name = quote_ident(t)?;
-                Ok(format!("{qo}.{name} TO {qn}.{name}"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        client.exec(&format!("RENAME TABLE {};", pairs.join(", ")))?;
+            .map(|(old, _)| format!("{old} WRITE"))
+            .collect();
+        let moves: String = tables
+            .iter()
+            .map(|(old, new)| format!("ALTER TABLE {old} RENAME TO {new};\n"))
+            .collect();
+        client.exec(&format!(
+            "LOCK TABLES {};\n{triggers}{moves}UNLOCK TABLES;",
+            locks.join(", ")
+        ))?;
+    } else {
+        if !triggers.is_empty() {
+            client.exec(&triggers)?;
+        }
+        if !tables.is_empty() {
+            let pairs: Vec<String> = tables
+                .iter()
+                .map(|(old, new)| format!("{old} TO {new}"))
+                .collect();
+            client.exec(&format!("RENAME TABLE {};", pairs.join(", ")))?;
+        }
     }
     for definition in &record.definitions {
         let text = moved_text(record, definition)?;

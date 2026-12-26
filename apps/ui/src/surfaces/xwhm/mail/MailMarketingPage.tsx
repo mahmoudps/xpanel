@@ -1214,7 +1214,13 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           if (ok) setConfirmDelete(null);
         }}
         destructive
-        title={t('common.delete')}
+        title={
+          confirmDelete?.op === 'campaigns/remove'
+            ? translate(locale, 'xwhmMail.mailMarketing.deleteCampaign')
+            : confirmDelete?.op === 'templates/remove'
+              ? translate(locale, 'xwhmMail.mailMarketing.deleteTemplate')
+              : translate(locale, 'xwhmMail.mailMarketing.deleteFlow')
+        }
         description={
           confirmDelete
             ? confirmDelete.op === 'campaigns/remove'

@@ -180,6 +180,11 @@ pub fn parse_log_line(line: &str) -> Option<LogLine> {
     let [at, vhost, ip, status, user, path] = p.as_slice() else {
         return None;
     };
+    // A wildcard with a folder of its own logs under its site's name in Apache.
+    let (vhost, wildcard) = match vhost.strip_prefix(xpanel_os::web_backend::WILDCARD_SITE) {
+        Some(base) => (base, true),
+        None => (*vhost, false),
+    };
     let ok = (9..=11).contains(&at.len())
         && at.bytes().all(|b| b.is_ascii_digit())
         && (1..=253).contains(&vhost.len())
@@ -197,7 +202,7 @@ pub fn parse_log_line(line: &str) -> Option<LogLine> {
         && path.len() <= 4096;
     ok.then(|| LogLine {
         at: at.parse().unwrap_or(0),
-        vhost: (*vhost).to_owned(),
+        vhost: format!("{}{vhost}", if wildcard { "*." } else { "" }),
         ip: (*ip).to_owned(),
         status: status.parse().unwrap_or(0),
         user: (*user).to_owned(),
@@ -964,6 +969,10 @@ mod tests {
         let bad = parse_folder(&json!({ "path": "../x", "maxLogins": 0, "redirectUrl": "ftp://x", "alertEmail": "a b@c", "disableUsers": 1 })).unwrap_err();
         assert_eq!(bad.detail["fields"].as_array().unwrap().len(), 5);
         assert!(parse_log_line("1800000000\texample.com\t10.0.0.1\t200\tcarol\t/x").is_some());
+        // The site of a wildcard with a folder of its own, as directory privacy names it.
+        let wild = parse_log_line("1800000000\t_wildcard_.example.com\t10.0.0.1\t200\tcarol\t/x");
+        assert_eq!(wild.unwrap().vhost, "*.example.com");
+        assert!(parse_log_line("1800000000\t_x_.example.com\t10.0.0.1\t200\tcarol\t/x").is_none());
         assert!(parse_log_line("1800000000\tEXAMPLE.com\t10.0.0.1\t200\tcarol\t/x").is_none());
         assert!(parse_log_line("1800000000\texample.com\t10.0.0.1\t200\tca rol\t/x").is_none());
         assert!(

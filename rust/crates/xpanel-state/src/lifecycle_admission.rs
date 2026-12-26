@@ -1455,7 +1455,9 @@ mod tests {
             resp
         });
 
+        // The answer waits for the writer that is still in.
         thread::sleep(Duration::from_millis(60));
+        assert!(!client_thread.is_finished());
         drop(guard);
 
         let resp_raw = client_thread.join().unwrap();

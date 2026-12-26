@@ -1,6 +1,6 @@
 //! Root's outbound integrations: signed webhook endpoints, the Sentry-compatible error reporting
 //! DSN and the metrics export switch. The API validates and saves them; the agent reads the same
-//! files to send a test delivery through its pinned HTTPS egress.
+//! files to deliver the events through its pinned HTTPS egress.
 
 use serde_json::{Map, Value, json};
 
@@ -12,10 +12,12 @@ pub const WEBHOOK_DELIVERIES_FILE: &str = "integrations-deliveries.json";
 pub const ERROR_REPORTING_FILE: &str = "error-reporting.json";
 pub const METRICS_EXPORT_FILE: &str = "metrics-export.json";
 
-pub const WEBHOOK_EVENTS: [&str; 6] = [
+/// The page of a new address preselects the first three.
+pub const WEBHOOK_EVENTS: [&str; 7] = [
     "account.created",
     "account.suspended",
     "account.deleted",
+    "account.unsuspended",
     "backup.completed",
     "ssl.renewed",
     "job.failed",
@@ -111,6 +113,23 @@ pub fn parse_webhooks(raw: &Value) -> Option<Vec<Value>> {
         }
     }
     Some(list.clone())
+}
+
+/// The active endpoints that asked for `event`: id and address.
+pub fn subscribers(saved: Option<&Value>, event: &str) -> Vec<(String, String)> {
+    let endpoints = saved.and_then(parse_webhooks).unwrap_or_default();
+    let asked = |e: &&Value| {
+        e["active"] == true
+            && e["events"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|v| v == event))
+    };
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    endpoints
+        .iter()
+        .filter(asked)
+        .map(|e| (text(&e["id"]), text(&e["url"])))
+        .collect()
 }
 
 /// One to six distinct known events.
@@ -232,6 +251,11 @@ mod tests {
     fn saved_files_parse_only_in_their_exact_form() {
         let ep = json!({ "endpoints": [{ "id": "whk_0123456789abcdef", "url": "https://h.example.com/", "events": ["job.failed"], "active": true }] });
         assert_eq!(parse_webhooks(&ep).map(|l| l.len()), Some(1));
+        assert_eq!(subscribers(Some(&ep), "job.failed").len(), 1);
+        assert!(subscribers(Some(&ep), "account.created").is_empty());
+        let mut off = ep.clone();
+        off["endpoints"][0]["active"] = json!(false);
+        assert!(subscribers(Some(&off), "job.failed").is_empty());
         let mut dup = ep.clone();
         dup["endpoints"][0]["events"] = json!(["job.failed", "job.failed"]);
         assert!(parse_webhooks(&dup).is_none());

@@ -30,11 +30,12 @@ import {
   type ServiceUserInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { FolderPathField } from '../files/FolderPathField.tsx'
+import { FolderPathField, ftpFolderHint } from '../files/FolderPathField.tsx'
 import './messages.ts'
 
 interface ServiceUsersResponse {
   readonly serviceUsers: readonly ServiceUserInfo[]
+  readonly ftpFolderFollowsLinks: boolean | null
 }
 
 export function UserManagerPage({ surface, section, page }: WorkspacePageProps) {
@@ -46,7 +47,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
       apiGet<ServiceUsersResponse>('/api/service-users', { signal }),
       apiGet<AccountHomePayload>('/api/account/home', { signal }),
     ])
-    return { users: usersRes.serviceUsers, domains: homeRes.domains }
+    return { users: usersRes.serviceUsers, followsLinks: usersRes.ftpFolderFollowsLinks, domains: homeRes.domains }
   })
   const users = useMemo<readonly ServiceUserInfo[]>(() => data?.users ?? [], [data])
   const domains = useMemo<readonly DomainInfo[]>(() => data?.domains ?? [], [data])
@@ -490,7 +491,9 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           {(svcFtp || svcWebdisk) && (
             <FolderPathField
               label={translate(locale, 'xpanelGeneral.userManager.homerelativeDirectory')}
-              hint={translate(locale, 'xpanelGeneral.userManager.examplePublicHtml')}
+              hint={svcFtp
+                ? ftpFolderHint(locale, data?.followsLinks ?? null)
+                : translate(locale, 'xpanelGeneral.userManager.examplePublicHtml')}
               value={ftpDir}
               onChange={setFtpDir}
               disabled={formSaving}

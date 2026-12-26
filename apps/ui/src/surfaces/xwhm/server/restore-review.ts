@@ -8,6 +8,9 @@ export interface ArchiveIdentity {
 
 export interface InspectedArchive extends ArchiveIdentity {
   readonly integrity: string
+  readonly reason?: string | null
+  /** The full archive a refused differential needs. */
+  readonly base?: string | null
   readonly sha256: string
 }
 

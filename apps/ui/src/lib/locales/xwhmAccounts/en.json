@@ -55,7 +55,9 @@
     "reviewIpv4": "IPv4: {address}",
     "recordOn": "On",
     "recordOff": "Off",
-    "reviewMailRecords": "DNS mail records: SPF {spf}, DKIM {dkim}, DMARC {dmarc}"
+    "reviewMailRecords": "DNS mail records: SPF {spf}, DKIM {dkim}, DMARC {dmarc}",
+    "skeletonFilesNotCopied": "Skeleton files not copied: {count} ({names})",
+    "skeletonNotRead": "The skeleton files could not be read, so none was copied"
   },
   "common": {
     "primaryDomain": "Primary domain",
@@ -133,7 +135,8 @@
       "mailboxes": "Mailboxes",
       "certificates": "Certificates",
       "dns": "DNS zones",
-      "php": "PHP version & handler"
+      "php": "PHP version & handler",
+      "services": "Services"
     },
     "fixLinks": {
       "suspended": "Review in Accounts",
@@ -142,7 +145,8 @@
       "overQuota": "Review quota",
       "certificates": "Manage SSL/TLS",
       "dns": "Manage DNS zones",
-      "php": "Review PHP versions"
+      "php": "Review PHP versions",
+      "diskQuotas": "Turn on disk quotas"
     },
     "reasons": {
       "active": "The account is active",
@@ -199,7 +203,14 @@
       "php_unread": "The PHP version could not be checked",
       "php_installed": "Installed",
       "php_version_missing": "Not installed",
-      "php_version_unsupported": "Not supported"
+      "php_version_unsupported": "Not supported",
+      "services_ok": "No service of the account has failed",
+      "services_problem": "A service of the account does not run",
+      "services_unread": "The services could not be checked",
+      "service_failed": "Not running",
+      "folder_blocked": "Folder cannot be used",
+      "settings_refused": "Saved settings refused",
+      "limit_not_in_force": "The disk limit is not in force: disk quotas are off on this server"
     }
   },
   "plans": {
@@ -355,9 +366,10 @@
     "websitesMailPanelAccessStop": "Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.",
     "accountMovedTrash": "Account moved to trash",
     "terminateAccount": "Terminate account",
-    "accountWebsitesMailboxesDatabasesDeleted": "The account, its websites, mailboxes and databases are deleted.",
+    "accountWebsitesMailboxesDatabasesDeleted": "The account, its websites, mailboxes, databases and DNS zones are deleted. Its backup archives stay on the server.",
     "accountTerminated": "Account terminated",
-    "unlimitedOverrideNeedsPrivilege": "“unlimited” needs the privilege “Allow unlimited plans”."
+    "unlimitedOverrideNeedsPrivilege": "“unlimited” needs the privilege “Allow unlimited plans”.",
+    "diskLimitNotInForce": "Limit not in force"
   },
   "bulkChangeDialog": {
     "changePlanSelectedAccounts": "Change the plan of the selected accounts",
@@ -514,7 +526,6 @@
     "couldNotSaveAnnouncement": "Could not save announcement",
     "reviewFailed": "Review failed",
     "emailsSent": "Emails sent",
-    "sentSentcountFailedFailedcount": "Sent: {sentCount}, Failed: {failedCount}",
     "emailDeliveryFailed": "Email delivery failed",
     "announcement": "Announcement",
     "severity": "Severity",
@@ -781,7 +792,7 @@
     "deleteAccountPermanently": "Delete account permanently",
     "emptyTrash": "Empty trash",
     "emptyAccountTrash": "Empty account trash",
-    "whatIsDeletedAndKept": "Websites, files, mail, databases and DNS zones are deleted. The usernames, domains and plans become free. Backup archives stay on the server.",
+    "whatIsDeletedAndKept": "Websites, files, mail, databases and DNS zones are deleted. The usernames, domains and plans become free. Backup archives stay on the server; Restore accounts can give them to a new account of the same name.",
     "deleted": "Deleted permanently",
     "notDeleted": "Not deleted",
     "deletionFailed": "The deletion did not finish"

@@ -3,6 +3,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
+import { Column, Columns } from '../../../components/Columns.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -19,24 +20,17 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import type { DensityMode, LocaleCode, ThemeMode } from '../../../lib/types.ts'
+import type { DensityMode, ThemeMode } from '../../../lib/types.ts'
 import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
 import './messages.ts'
 
 interface PersonalPreferencesView {
   readonly state: 'default' | 'saved' | 'invalid'
   readonly locale: string | null
-  readonly noticePosition: string
-  readonly notifications: {
-    readonly disk: boolean
-    readonly bandwidth: boolean
-    readonly announcements: boolean
-  }
-  readonly onboardingDismissed: boolean
+  readonly notifications: { readonly announcements: boolean }
   readonly timeZone: string | null
   readonly choices: {
     readonly locales: readonly string[]
-    readonly positions: readonly string[]
     readonly timeZones: readonly string[]
   }
   readonly revision: string
@@ -47,23 +41,6 @@ interface AccountContactPreferencesView {
   readonly context: { readonly accountId: string }
   readonly preferences: { readonly contactEmail: string }
   readonly revision: string
-}
-
-function positionLabel(pos: string, locale: LocaleCode): string {
-  switch (pos) {
-    case 'top-right':
-      return translate(locale, 'xpanelGeneral.preferences.topRight')
-    case 'top-left':
-      return translate(locale, 'xpanelGeneral.preferences.topLeft')
-    case 'bottom-right':
-      return translate(locale, 'xpanelGeneral.preferences.bottomRight')
-    case 'bottom-left':
-      return translate(locale, 'xpanelGeneral.preferences.bottomLeft')
-    case 'center':
-      return translate(locale, 'xpanelGeneral.preferences.center')
-    default:
-      return pos
-  }
 }
 
 export function PreferencesPage({ surface, section, page }: WorkspacePageProps) {
@@ -91,33 +68,21 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
     () =>
       personal
         ? {
-            noticePosition: personal.noticePosition,
             timeZone: personal.timeZone ?? 'local',
-            notifyDisk: personal.notifications.disk,
-            notifyBandwidth: personal.notifications.bandwidth,
             notifyAnnouncements: personal.notifications.announcements,
-            onboardingDismissed: personal.onboardingDismissed,
             revision: personal.revision,
           }
         : null,
     [personal],
   )
   const personalForm = useLiveForm(savedPersonal, {
-    noticePosition: 'bottom-right',
     timeZone: 'local',
-    notifyDisk: true,
-    notifyBandwidth: true,
     notifyAnnouncements: true,
-    onboardingDismissed: false,
     revision: '',
   })
-  const { noticePosition, timeZone, notifyDisk, notifyBandwidth, notifyAnnouncements, onboardingDismissed } = personalForm.values
-  const setNoticePosition = (value: string) => personalForm.set('noticePosition', value)
+  const { timeZone, notifyAnnouncements } = personalForm.values
   const setTimeZone = (value: string) => personalForm.set('timeZone', value)
-  const setNotifyDisk = (value: boolean) => personalForm.set('notifyDisk', value)
-  const setNotifyBandwidth = (value: boolean) => personalForm.set('notifyBandwidth', value)
   const setNotifyAnnouncements = (value: boolean) => personalForm.set('notifyAnnouncements', value)
-  const setOnboardingDismissed = (value: boolean) => personalForm.set('onboardingDismissed', value)
 
   const savedContact = useMemo(
     () => (contact ? { contactEmail: contact.preferences.contactEmail, revision: contact.revision } : null),
@@ -146,14 +111,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
     setSavingPersonal(true)
     try {
       await apiPut<PersonalPreferencesView>('/api/auth/personal-preferences', {
-        locale: personal.locale,
-        noticePosition,
-        notifications: {
-          disk: notifyDisk,
-          bandwidth: notifyBandwidth,
-          announcements: notifyAnnouncements,
-        },
-        onboardingDismissed,
+        notifications: { announcements: notifyAnnouncements },
         timeZone,
         expectedRevision: personalForm.values.revision,
       })
@@ -222,6 +180,141 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
     }
   }
 
+  const contactCard = (
+    <Card>
+      <CardHeader
+        title={translate(locale, 'xpanelGeneral.preferences.accountContactEmail')}
+        subtitle={translate(locale, 'xpanelGeneral.preferences.usedAccountRecoveryNoticesAdministrative')}
+        actions={
+          contactForbidden
+            ? <StatusBadge tone="warn" label={translate(locale, 'xpanelGeneral.preferences.ownerOnly')} />
+            : contact
+              ? <StatusBadge tone="ok" label={t('common.active')} />
+              : undefined
+        }
+      />
+      {contactForbidden ? (
+        <CardBody>
+          <p className="text-[14px] leading-[22px] text-text-2">
+            {translate(locale, 'xpanelGeneral.preferences.onlyAccountOwnerViewUpdate')}
+          </p>
+        </CardBody>
+      ) : (
+        <Form onSubmit={(e) => { void handleSaveContact(e) }}>
+          <CardBody className="ds-form">
+            <LiveFormNotice form={contactForm} />
+            {contact && (
+              <div className="rounded-control border border-line bg-subtle px-3 py-2">
+                <span className="block text-[12px] leading-[18px] text-muted">
+                  {translate(locale, 'xpanelGeneral.preferences.savedContactEmail')}
+                </span>
+                <span className="font-mono text-[14px] leading-[22px] text-text">
+                  <Bdi>{contact.preferences.contactEmail}</Bdi>
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <Field label={translate(locale, 'xpanelGeneral.preferences.contactEmail')} required>
+                {({ id }) => (
+                  <Input
+                    id={id}
+                    type="email"
+                    value={contactEmail}
+                    onChange={e => setContactEmail(e.target.value)}
+                    disabled={savingContact || !contact}
+                    technicalLtr
+                    autoComplete="email"
+                  />
+                )}
+              </Field>
+
+              <Field
+                label={t('auth.currentPasswordLabel')}
+                required={Boolean(contact && contactEmail.trim() !== contact.preferences.contactEmail)}
+                hint={translate(locale, 'xpanelGeneral.preferences.requiredWhenChangingSavedContact')}
+              >
+                {({ id }) => (
+                  <Input
+                    id={id}
+                    type="password"
+                    value={currentPassword}
+                    onChange={e => setCurrentPassword(e.target.value)}
+                    disabled={savingContact || !contact}
+                    allowPasswordToggle
+                    autoComplete="current-password"
+                  />
+                )}
+              </Field>
+            </div>
+
+            {shownContactError && <ErrorState failedAction={translate(locale, 'xpanelGeneral.preferences.updateContactEmail')} message={shownContactError} />}
+          </CardBody>
+          <CardFooter>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={savingContact}
+              disabled={savingContact || !contact}
+            >
+              {translate(locale, 'xpanelGeneral.preferences.updateContactEmail')}
+            </Button>
+          </CardFooter>
+        </Form>
+      )}
+    </Card>
+  )
+
+  const notificationsCard = personal && (
+    <Card>
+      <CardHeader
+        title={translate(locale, 'xpanelGeneral.preferences.notificationsWorkspace')}
+        actions={
+          personal.updatedAt
+            ? <span className="text-[12px] leading-[18px] text-muted tabular-nums"><Bdi>{formatDateTime(personal.updatedAt, locale)}</Bdi></span>
+            : undefined
+        }
+      />
+      <CardBody className="ds-form">
+        <LiveFormNotice form={personalForm} />
+        <Field label={translate(locale, 'xpanelGeneral.preferences.timeZone')}>
+          {({ id }) => (
+            <Select
+              id={id}
+              value={timeZone}
+              onValueChange={setTimeZone}
+              disabled={savingPersonal}
+              options={personal.choices.timeZones.map(tz => ({
+                value: tz,
+                label: tz === 'local' ? translate(locale, 'xpanelGeneral.preferences.browserLocalTime') : tz,
+              }))}
+            />
+          )}
+        </Field>
+
+        <div className="pt-2 space-y-2 border-t border-line">
+          <Switch
+            checked={notifyAnnouncements}
+            onCheckedChange={setNotifyAnnouncements}
+            disabled={savingPersonal}
+            label={translate(locale, 'xpanelGeneral.preferences.providerAnnouncements')}
+            description={translate(locale, 'xpanelGeneral.preferences.displayActiveMaintenanceServiceAnnouncements')}
+          />
+        </div>
+      </CardBody>
+      <CardFooter>
+        <Button
+          variant="primary"
+          loading={savingPersonal}
+          disabled={savingPersonal}
+          onClick={() => { void handleSavePersonal() }}
+        >
+          {t('common.save')}
+        </Button>
+      </CardFooter>
+    </Card>
+  )
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -231,9 +324,11 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
       />
 
       {loading && !personal ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6" aria-busy="true">
-          <Skeleton heightClass="h-72" />
-          <Skeleton heightClass="h-72" />
+        <div aria-busy="true">
+          <Columns>
+            <Skeleton heightClass="h-72" />
+            <Skeleton heightClass="h-72" />
+          </Columns>
         </div>
       ) : loadError && !personal ? (
         <ErrorState
@@ -242,8 +337,8 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
           onRetry={loadPreferences}
         />
       ) : personal ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          <div className="space-y-6">
+        <Columns>
+          <Column>
             <Card>
               <CardHeader
                 title={translate(locale, 'xpanelGeneral.preferences.appearanceDensity')}
@@ -280,173 +375,11 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
               </CardBody>
             </Card>
 
-            <Card>
-              <CardHeader
-                title={translate(locale, 'xpanelGeneral.preferences.accountContactEmail')}
-                subtitle={translate(locale, 'xpanelGeneral.preferences.usedAccountRecoveryNoticesAdministrative')}
-                actions={
-                  contactForbidden
-                    ? <StatusBadge tone="warn" label={translate(locale, 'xpanelGeneral.preferences.ownerOnly')} />
-                    : contact
-                      ? <StatusBadge tone="ok" label={t('common.active')} />
-                      : undefined
-                }
-              />
-              {contactForbidden ? (
-                <CardBody>
-                  <p className="text-[14px] leading-[22px] text-text-2">
-                    {translate(locale, 'xpanelGeneral.preferences.onlyAccountOwnerViewUpdate')}
-                  </p>
-                </CardBody>
-              ) : (
-                <Form onSubmit={(e) => { void handleSaveContact(e) }}>
-                  <CardBody className="ds-form">
-                    <LiveFormNotice form={contactForm} />
-                    {contact && (
-                      <div className="rounded-control border border-line bg-subtle px-3 py-2">
-                        <span className="block text-[12px] leading-[18px] text-muted">
-                          {translate(locale, 'xpanelGeneral.preferences.savedContactEmail')}
-                        </span>
-                        <span className="font-mono text-[14px] leading-[22px] text-text">
-                          <Bdi>{contact.preferences.contactEmail}</Bdi>
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                      <Field label={translate(locale, 'xpanelGeneral.preferences.contactEmail')} required>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="email"
-                            value={contactEmail}
-                            onChange={e => setContactEmail(e.target.value)}
-                            disabled={savingContact || !contact}
-                            technicalLtr
-                            autoComplete="email"
-                          />
-                        )}
-                      </Field>
-
-                      <Field
-                        label={t('auth.currentPasswordLabel')}
-                        required={Boolean(contact && contactEmail.trim() !== contact.preferences.contactEmail)}
-                        hint={translate(locale, 'xpanelGeneral.preferences.requiredWhenChangingSavedContact')}
-                      >
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="password"
-                            value={currentPassword}
-                            onChange={e => setCurrentPassword(e.target.value)}
-                            disabled={savingContact || !contact}
-                            allowPasswordToggle
-                            autoComplete="current-password"
-                          />
-                        )}
-                      </Field>
-                    </div>
-
-                    {shownContactError && <ErrorState failedAction={translate(locale, 'xpanelGeneral.preferences.updateContactEmail')} message={shownContactError} />}
-                  </CardBody>
-                  <CardFooter>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      loading={savingContact}
-                      disabled={savingContact || !contact}
-                    >
-                      {translate(locale, 'xpanelGeneral.preferences.updateContactEmail')}
-                    </Button>
-                  </CardFooter>
-                </Form>
-              )}
-            </Card>
-          </div>
-
-          <Card>
-            <CardHeader
-              title={translate(locale, 'xpanelGeneral.preferences.notificationsWorkspace')}
-              actions={
-                personal.updatedAt
-                  ? <span className="text-[12px] leading-[18px] text-muted tabular-nums"><Bdi>{formatDateTime(personal.updatedAt, locale)}</Bdi></span>
-                  : undefined
-              }
-            />
-            <CardBody className="ds-form">
-              <LiveFormNotice form={personalForm} />
-              <Field label={translate(locale, 'xpanelGeneral.preferences.toastNotificationPosition')}>
-                {({ id }) => (
-                  <Select
-                    id={id}
-                    value={noticePosition}
-                    onValueChange={setNoticePosition}
-                    disabled={savingPersonal}
-                    options={personal.choices.positions.map(pos => ({
-                      value: pos,
-                      label: positionLabel(pos, locale),
-                    }))}
-                  />
-                )}
-              </Field>
-
-              <Field label={translate(locale, 'xpanelGeneral.preferences.timeZone')}>
-                {({ id }) => (
-                  <Select
-                    id={id}
-                    value={timeZone}
-                    onValueChange={setTimeZone}
-                    disabled={savingPersonal}
-                    options={personal.choices.timeZones.map(tz => ({
-                      value: tz,
-                      label: tz === 'local' ? translate(locale, 'xpanelGeneral.preferences.browserLocalTime') : tz,
-                    }))}
-                  />
-                )}
-              </Field>
-
-              <div className="pt-2 space-y-2 border-t border-line">
-                <Switch
-                  checked={notifyDisk}
-                  onCheckedChange={setNotifyDisk}
-                  disabled={savingPersonal}
-                  label={translate(locale, 'xpanelGeneral.preferences.diskQuotaWarnings')}
-                  description={translate(locale, 'xpanelGeneral.preferences.showAlertsWhenDiskUsage')}
-                />
-                <Switch
-                  checked={notifyBandwidth}
-                  onCheckedChange={setNotifyBandwidth}
-                  disabled={savingPersonal}
-                  label={translate(locale, 'xpanelGeneral.preferences.bandwidthWarnings')}
-                  description={translate(locale, 'xpanelGeneral.preferences.showAlertsMonthlyBandwidthThresholds')}
-                />
-                <Switch
-                  checked={notifyAnnouncements}
-                  onCheckedChange={setNotifyAnnouncements}
-                  disabled={savingPersonal}
-                  label={translate(locale, 'xpanelGeneral.preferences.providerAnnouncements')}
-                  description={translate(locale, 'xpanelGeneral.preferences.displayActiveMaintenanceServiceAnnouncements')}
-                />
-                <Switch
-                  checked={onboardingDismissed}
-                  onCheckedChange={setOnboardingDismissed}
-                  disabled={savingPersonal}
-                  label={translate(locale, 'xpanelGeneral.preferences.hideOnboardingChecklist')}
-                />
-              </div>
-            </CardBody>
-            <CardFooter>
-              <Button
-                variant="primary"
-                loading={savingPersonal}
-                disabled={savingPersonal}
-                onClick={() => { void handleSavePersonal() }}
-              >
-                {t('common.save')}
-              </Button>
-            </CardFooter>
-          </Card>
-        </div>
+            {/* The two shorter cards share a column: the contact card is only a sentence for a team member. */}
+            {contactForbidden ? contactCard : notificationsCard}
+          </Column>
+          {contactForbidden ? notificationsCard : contactCard}
+        </Columns>
       ) : null}
     </div>
   )

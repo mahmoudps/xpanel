@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use time::Duration;
 use uuid::Uuid;
+use xpanel_core::authz::is_mailbox_principal_username;
 use xpanel_core::{Id, Result};
 
 pub const SESSION_IDLE_TIMEOUT_MS: i64 = 30 * 60_000;
@@ -350,19 +351,69 @@ pub fn find_principal_by_username(db: &Db, username: &str) -> Result<Option<Prin
     })
 }
 
+/// The account's own panel login; the logins of its mailboxes carry its id too.
 pub fn find_principal_by_account_id(db: &Db, account_id: &str) -> Result<Option<PrincipalRecord>> {
     if !is_uuid(account_id) {
         return Ok(None);
     }
     let aid = account_id.to_ascii_lowercase();
     db.with_conn(|conn| {
-        conn.query_row(
-            &format!("SELECT {PRINCIPAL_COLS} FROM principals WHERE account_id = ?1"),
-            params![aid],
-            from_row,
-        )
-        .optional()
-        .map_db()
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {PRINCIPAL_COLS} FROM principals WHERE account_id = ?1"
+            ))
+            .map_db()?;
+        let logins = stmt.query_map(params![aid], from_row).map_db()?;
+        for login in logins {
+            let login = login.map_db()?;
+            if !is_mailbox_principal_username(&login.username) {
+                return Ok(Some(login));
+            }
+        }
+        Ok(None)
+    })
+}
+
+/// The login record of the mailbox `username` stands for, made at its first sign-in. A record of
+/// another account is what a removed mailbox of the same address left: it is replaced.
+pub fn mailbox_principal(
+    db: &Db,
+    username: &str,
+    password_hash: &str,
+    account_id: &str,
+) -> Result<PrincipalRecord> {
+    let aid = assert_id(account_id, "accountId")?;
+    if let Some(login) = find_principal_by_username(db, username)? {
+        if login.account_id.as_deref() == Some(aid.as_str()) {
+            return Ok(login);
+        }
+        delete_principal(db, &login.id)?;
+    }
+    create_user_principal(db, None, username, password_hash, &aid, Some(false), false)
+}
+
+/// Hands the login records of mailboxes to the account their domain moved to, with their
+/// two-factor authentication. Their open sessions and tokens name the old account and end.
+pub fn move_mailbox_principals(db: &Db, usernames: &[String], account_id: &str) -> Result<()> {
+    let aid = assert_id(account_id, "accountId")?;
+    let now = now_iso();
+    db.transaction(|tx| {
+        for username in usernames {
+            let moved: Option<String> = tx
+                .query_row(
+                    "UPDATE principals SET account_id = ?1, updated_at = ?2
+                     WHERE lower(username) = ?3 RETURNING id",
+                    params![aid, now, username],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_db()?;
+            if let Some(id) = moved {
+                revoke_all_sessions_for_principal_tx(tx, &id)?;
+                revoke_all_api_tokens_for_principal_tx(tx, &id)?;
+            }
+        }
+        Ok(())
     })
 }
 
@@ -971,6 +1022,33 @@ mod tests {
                 moved_password_hash: Some(kept.to_owned()),
             },
         )
+    }
+
+    #[test]
+    fn a_mailbox_login_follows_its_mailbox_and_not_its_address() {
+        let db = Db::open_test().unwrap();
+        let (first, second) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        let name = format!("mbx{}", "a".repeat(28));
+        let mailbox = |account: &str| mailbox_principal(&db, &name, ARGON_A, account).unwrap();
+        let old = mailbox(&first);
+        assert_eq!(mailbox(&first).id, old.id);
+
+        // The account's own login is never one of its mailboxes'.
+        assert!(find_principal_by_account_id(&db, &first).unwrap().is_none());
+        let owner = create_user_principal(&db, None, "owner", ARGON_A, &first, None, false);
+        let found = find_principal_by_account_id(&db, &first).unwrap().unwrap();
+        assert_eq!(found.id, owner.unwrap().id);
+
+        // The domain became an account of its own: the same record goes with its mailbox.
+        let names = [name.clone(), format!("mbx{}", "b".repeat(28))];
+        move_mailbox_principals(&db, &names, &second).unwrap();
+        assert_eq!(mailbox(&second).id, old.id);
+
+        // The mailbox was made again in another account: nothing of the old one stays.
+        let new = mailbox(&first);
+        assert_ne!(new.id, old.id);
+        assert_eq!(new.account_id.as_deref(), Some(first.as_str()));
+        assert!(get_principal(&db, &old.id).unwrap().is_none());
     }
 
     #[test]

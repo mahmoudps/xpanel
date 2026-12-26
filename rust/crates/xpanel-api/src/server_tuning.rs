@@ -655,7 +655,7 @@ fn database(b: &mut Builder, f: &Facts, budget: Option<&Budget>, g: &Goals) {
 }
 
 fn cache(b: &mut Builder, f: &Facts, budget: Option<&Budget>) {
-    if f.installed("redis") != Some(true) {
+    if f.service("redis") != Some("active") {
         return;
     }
     // Never below what the cache holds now, plus a quarter.

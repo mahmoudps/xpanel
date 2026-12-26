@@ -53,6 +53,8 @@ Unsupported layouts and stale or unreadable segments leave Apache unavailable.
 The compiler exposes no HTTP status handler. Apache documents that
 [mod_status handlers can be selected in distributed configuration](https://httpd.apache.org/docs/2.4/mod/mod_status.html),
 which would put other tenants' request data at risk.
+The status module is off on Debian and Ubuntu, and on Enterprise Linux an apply takes the status and
+info modules out of the files in `/etc/httpd/conf.modules.d` that load them.
 
 nginx listens for status requests only on `/run/nginx-xpanel-status/status.sock`. The
 managed nginx unit recreates its private directory at boot. Changes to that unit's drop-in

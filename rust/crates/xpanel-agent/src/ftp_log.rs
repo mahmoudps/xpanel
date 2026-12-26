@@ -13,6 +13,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use xpanel_core::{ErrorCode, Result};
 
+use crate::compiler::outside_ftp_view;
 use crate::error::xpanel_err;
 use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::ports::now_iso_millis_utc;
@@ -118,12 +119,12 @@ fn event(at: String, text: &str) -> Option<Event> {
             } else {
                 "download"
             };
-            e.path = Some(clip(&t[1], 1024));
+            e.path = Some(clip(&outside_ftp_view(&t[1]), 1024));
             e.bytes = t[3].parse().ok();
         } else {
             let deleted = DELETED.captures(body)?;
             e.kind = "delete";
-            e.path = Some(clip(&deleted[1], 1024));
+            e.path = Some(clip(&outside_ftp_view(&deleted[1]), 1024));
         }
         return Some(e);
     }
@@ -438,6 +439,17 @@ mod tests {
         assert_eq!((e.kind, e.bytes), ("upload", Some(2048)));
         assert_eq!(e.user.as_deref(), Some("shop"));
         assert_eq!(e.path.as_deref(), Some("/home/shop//a (1).zip"));
+        // A login of one folder works in a view of the home; the activity names the home.
+        for (seen, path) in [
+            ("/run/xpanelftp/rw/home/shop/up//a", "/home/shop/up//a"),
+            (
+                "/run/xpanelftp/ro/srv+my-sites/shop/b",
+                "/srv/my-sites/shop/b",
+            ),
+        ] {
+            let e = at(&format!("(shop@h) [NOTICE] Deleted {seen}")).unwrap();
+            assert_eq!(e.path.as_deref(), Some(path));
+        }
         let kind = |t: &str| at(t).map(|e| (e.kind, e.user.unwrap_or_default()));
         assert_eq!(
             kind("(?@2001:db8::1) [INFO] New connection from 2001:db8::1"),

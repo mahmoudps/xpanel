@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAccountFeatures, watchAccountFeatures } from '../lib/account-features.ts'
 import type { AuthMeResponse } from '../lib/types.ts'
 import { LiveRefreshController, matchesLiveTopics, type LiveEventSource, type VisibilitySource } from '../lib/live-refresh.ts'
-import { formSyncDecision, readOrder } from '../lib/live-resource.ts'
+import { ApiError } from '../lib/api-client.ts'
+import { formSyncDecision, readOrder, retryDelay } from '../lib/live-resource.ts'
 import type { LiveEventMessage, WsConnectionStatus } from '../lib/ws-client.ts'
 
 class FakeSource implements LiveEventSource {
@@ -63,6 +64,7 @@ describe('matchesLiveTopics', () => {
     expect(matchesLiveTopics({ type: 'host.changed', payload: { facet: 'ssh' } }, ['host:ssh'])).toBe(true)
     expect(matchesLiveTopics({ type: 'host.changed', payload: { facet: 'metrics' } }, ['host:ssh'])).toBe(false)
     expect(matchesLiveTopics({ type: 'mail.received' }, ['mail.received'])).toBe(true)
+    expect(matchesLiveTopics({ type: 'agent.changed' }, ['mail.received'])).toBe(true)
   })
 })
 
@@ -263,6 +265,14 @@ describe('readOrder', () => {
     expect(order.accept(first)).toBe(true)
     expect(order.accept(second)).toBe(true)
     expect(order.accept(first)).toBe(false)
+  })
+})
+
+describe('retryDelay', () => {
+  it('tries a lost read again, later each time up to a minute, and never a refused one', () => {
+    expect([0, 1, 4, 5, 40].map(failures => retryDelay(new TypeError('network'), failures))).toEqual([3_000, 6_000, 48_000, 60_000, 60_000])
+    expect(retryDelay(new ApiError(503, 'away'), 0)).toBe(3_000)
+    expect(retryDelay(new ApiError(403, 'refused'), 0)).toBeNull()
   })
 })
 

@@ -273,10 +273,15 @@ pub(super) fn read_walk(
     }
 }
 
-/// What a reader walks: an archive, or the account where it lies on this server.
+/// What a reader walks: an archive, the account where it lies on this server, or an account's
+/// records and the names of its files without their content.
 pub(super) enum Source<'a> {
     Archive(Box<dyn Read + 'a>),
     Live(&'a super::live::Tree),
+    Listed {
+        settings: Box<dyn Read + 'a>,
+        names: Box<dyn Read + 'a>,
+    },
 }
 
 /// One tar entry with its checked path.
@@ -445,6 +450,10 @@ impl<'k> Walk<'k> {
         let tree = match src {
             Source::Archive(r) => return self.tar(r, f),
             Source::Live(tree) => tree,
+            Source::Listed { settings, names } => {
+                self.tar(settings, f)?;
+                return self.tar(names, f);
+            }
         };
         self.tar(std::io::Cursor::new(&tree.settings), f)?;
         let limits = self.limits;
@@ -861,6 +870,7 @@ pub(super) fn note_features(
     on: fn(&str) -> bool,
 ) {
     for (key, here) in keys {
+        debug_assert!(here.is_none_or(xpanel_core::catalog::is_account_feature));
         if let Some(value) = values.get(*key) {
             s.source_features.push(Feature {
                 source_name: (*key).to_owned(),
@@ -885,6 +895,13 @@ pub(super) fn caps_of(
     caps
 }
 
+/// A document root of the source as a folder of the new home, or None when it cannot be one.
+fn inside_home(s: &ReadState, doc_root: &str) -> Option<String> {
+    let home = format!("/home/{}", s.target);
+    let abs = v::validate_doc_root(&home, doc_root.trim_end_matches('/')).ok()?;
+    abs.strip_prefix(&format!("{home}/")).map(str::to_owned)
+}
+
 /// A planned domain; its document root is checked as a folder inside the new home.
 pub(super) fn add_domain(
     s: &mut ReadState,
@@ -907,16 +924,12 @@ pub(super) fn add_domain(
     if out.iter().any(|d| d.name == name) {
         return;
     }
-    let home = format!("/home/{}", s.target);
     let fallback = if kind == "primary" {
         "public_html".to_owned()
     } else {
         name.clone()
     };
-    let doc_root = match v::validate_doc_root(&home, doc_root)
-        .ok()
-        .and_then(|abs| abs.strip_prefix(&format!("{home}/")).map(str::to_owned))
-    {
+    let doc_root = match inside_home(s, doc_root) {
         Some(d) => d,
         None => {
             s.warn(
@@ -938,19 +951,21 @@ pub(super) fn add_domain(
         server_aliases: Vec::new(),
         php_version: php,
         wildcard: false,
+        wildcard_doc_root: None,
         redirect: None,
         suspended: false,
         force_https: false,
     });
 }
 
-/// Makes `parent` answer every name below it, as the source's wildcard did. `doc_root` is the
-/// wildcard's own folder, where the source gave it one: here it serves its parent's.
+/// Makes `parent` answer every name below it, as the source's wildcard did, from the folder and
+/// with the PHP version the source gave the wildcard, where it gave it its own.
 pub(super) fn add_wildcard(
     s: &mut ReadState,
     out: &mut [PlanDomain],
     parent: &str,
     doc_root: Option<&str>,
+    php: Option<String>,
 ) {
     let Some(d) = out.iter_mut().find(|d| d.name == parent) else {
         s.warn(
@@ -963,15 +978,8 @@ pub(super) fn add_wildcard(
         );
         return;
     };
-    d.wildcard = true;
-    if doc_root.is_some_and(|r| r.trim_matches('/') != d.doc_root) {
-        let root = d.doc_root.clone();
-        s.warn(
-            "wildcard-docroot",
-            format!("*.{parent} had its own document root; it now serves {root}"),
-            None,
-        );
-    }
+    let root = doc_root.and_then(|r| inside_home(s, r));
+    super::answer_wildcard(s, d, doc_root, root, php);
 }
 
 /// Makes `domain` answer with the redirect it had at the source; `keep_path` when the source
@@ -1945,6 +1953,7 @@ pub(super) mod tests {
             server_aliases: vec![],
             php_version: None,
             wildcard: false,
+            wildcard_doc_root: None,
             redirect: None,
             suspended: false,
             force_https: false,
@@ -2028,19 +2037,37 @@ pub(super) mod tests {
 
     #[test]
     fn a_wildcard_is_its_parent_answering_every_name_below_it() {
-        let mut s = ReadState::default();
+        let mut s = ReadState {
+            target: "alice".to_owned(),
+            ..ReadState::default()
+        };
         let mut out = vec![domain("a.test")];
-        add_wildcard(&mut s, &mut out, "a.test", None);
+        add_wildcard(&mut s, &mut out, "a.test", None, None);
         assert!(out[0].wildcard);
         assert!(s.warnings.is_empty());
-        add_wildcard(&mut s, &mut out, "a.test", Some("wild.a.test"));
-        add_wildcard(&mut s, &mut out, "b.test", None);
+        // The site's own folder is no folder of the wildcard's.
+        add_wildcard(&mut s, &mut out, "a.test", Some("a.test/"), None);
+        assert_eq!(out[0].wildcard_doc_root, None);
+        out[0].php_version = Some("8.3".to_owned());
+        let php = Some("7.4".to_owned());
+        add_wildcard(&mut s, &mut out, "a.test", Some("wild.a.test"), php);
+        assert_eq!(out[0].wildcard_doc_root.as_deref(), Some("wild.a.test"));
+        assert_eq!(out[0].to_json()["wildcardDocRoot"], "wild.a.test");
+        add_wildcard(&mut s, &mut out, "a.test", Some("/srv/wild"), None);
+        assert_eq!(out[0].wildcard_doc_root, None);
+        add_wildcard(&mut s, &mut out, "b.test", None, None);
         assert_eq!(
             messages(&s),
             [
                 (
+                    "wildcard-php-version".to_owned(),
+                    "*.a.test ran PHP 7.4 at the source; here it runs the PHP version of a.test, 8.3"
+                        .to_owned()
+                ),
+                (
                     "wildcard-docroot".to_owned(),
-                    "*.a.test had its own document root; it now serves a.test".to_owned()
+                    "*.a.test: document root /srv/wild is not usable inside the new home; it serves a.test"
+                        .to_owned()
                 ),
                 (
                     "domain-skipped".to_owned(),

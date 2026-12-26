@@ -190,6 +190,12 @@ pub struct Domain {
     pub parent: Option<String>,
     pub doc_root: Option<PathBuf>,
     pub wildcard: bool,
+    /// The folder the wildcard serves, when it is not the domain's own.
+    #[serde(default)]
+    pub wildcard_doc_root: Option<PathBuf>,
+    /// Switched off on its own at the source, and here.
+    #[serde(default)]
+    pub suspended: bool,
     pub php: Option<String>,
     /// DKIM selector when the domain signs its mail.
     pub dkim_selector: Option<String>,

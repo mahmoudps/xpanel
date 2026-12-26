@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use xpanel_core::{Id, Locale, Result, StoredMessage};
+use xpanel_core::i18n::msgctxt;
+use xpanel_core::{Id, Locale, Result, StoredMessage, translator};
 
 static JOB_KIND_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_.:-]{0,127}$").unwrap());
@@ -91,8 +92,8 @@ pub struct JobRecord {
 }
 
 impl JobRecord {
-    /// The summary in `locale` and the technical values in it; a job written without a message
-    /// keeps its stored summary.
+    /// The summary in `locale` and the technical values in it. A job written without a message has
+    /// its stored summary read against the catalog, and keeps it as written where that has none.
     pub fn summary_in(&self, locale: Locale) -> (String, Vec<String>) {
         match self
             .detail
@@ -100,7 +101,12 @@ impl JobRecord {
             .and_then(|m| serde_json::from_value::<StoredMessage>(m.clone()).ok())
         {
             Some(message) => (message.render(locale), message.technical_values()),
-            None => (self.summary.clone(), Vec::new()),
+            None => (
+                translator(locale)
+                    .translation(&self.summary)
+                    .unwrap_or_else(|| self.summary.clone()),
+                Vec::new(),
+            ),
         }
     }
 }
@@ -383,6 +389,58 @@ fn ensure_job_lease_row_tx(conn: &Connection, job_id: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The kinds whose work runs inside the agent's own process, outside the host job runner: a row
+/// of them left running by a stopped agent is settled at start.
+pub const AGENT_KIND_PREFIXES: [&str; 13] = [
+    "account.delete",
+    "system.configuration",
+    "application.",
+    "backup.",
+    "restore.",
+    "files.",
+    "mail.maintenance.quota-recalc",
+    "mail.maintenance.resync",
+    "mail.maintenance.index",
+    "mail.maintenance.search-rebuild",
+    "monitoring.benchmark",
+    "ssl.autossl.run",
+    "ssl.issue",
+];
+
+/// The kinds a restart of the panel cuts besides [`AGENT_KIND_PREFIXES`]: work the panel itself
+/// drives and moves inside a home.
+const PANEL_KINDS: [&str; 2] = ["transfer.", "account.rearrange"];
+
+/// Whether a job of this kind is cut when a change of the release restarts the panel's services.
+pub fn is_cut_by_a_restart(kind: &str) -> bool {
+    AGENT_KIND_PREFIXES
+        .iter()
+        .chain(&PANEL_KINDS)
+        .any(|p| kind.starts_with(p))
+}
+
+/// What the running jobs that a restart of the panel would cut are called. One left behind by a
+/// crash stops counting after a day.
+pub fn jobs_cut_by_a_restart(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT kind, summary FROM jobs WHERE status = 'running'
+             AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day') ORDER BY created_at",
+        )
+        .map_db()?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_db()?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        let (kind, summary) = row.map_db()?;
+        if is_cut_by_a_restart(&kind) {
+            jobs.push(if summary.is_empty() { kind } else { summary });
+        }
+    }
+    Ok(jobs)
 }
 
 pub fn enqueue_durable_job(db: &Db, input: &EnqueueDurableJobInput) -> Result<EnqueueJobResult> {
@@ -837,19 +895,26 @@ pub fn job_summary_messages(db: &Db) -> Result<Vec<String>> {
     })
 }
 
-/// What a job's record says happened: each step with how it ended, then the error. It is the log
-/// of a job whose work captured no output.
-pub fn recorded_log(detail: &serde_json::Value, error: Option<&str>) -> String {
+/// What a job's record says happened, in the reader's language: each step with how it ended, then
+/// the error. It is the log of a job whose work captured no output.
+pub fn recorded_log(detail: &serde_json::Value, error: Option<&str>, locale: Locale) -> String {
+    let t = translator(locale);
     let steps = detail["steps"]
         .as_array()
         .filter(|s| !s.is_empty())
         .or_else(|| detail["meter"]["steps"].as_array());
     let mut out = String::new();
     for step in steps.into_iter().flatten() {
-        let name = step["title"].as_str().or_else(|| step["id"].as_str());
+        let message = serde_json::from_value::<StoredMessage>(step["titleMessage"].clone());
+        let name = message
+            .ok()
+            .map(|title| title.render(locale))
+            .or_else(|| step["title"].as_str().map(str::to_owned))
+            .or_else(|| Some(t.t(&msgctxt("job step", step["id"].as_str()?))));
         let (Some(name), Some(state)) = (name, step["state"].as_str()) else {
             continue;
         };
+        let state = t.t(&msgctxt("job state", state));
         if let Some(at) = step["finishedAt"]
             .as_str()
             .or_else(|| step["startedAt"].as_str())
@@ -858,12 +923,13 @@ pub fn recorded_log(detail: &serde_json::Value, error: Option<&str>) -> String {
         }
         out.push_str(&format!("{name}: {state}"));
         if let Some(code) = step["exitCode"].as_i64() {
-            out.push_str(&format!(" (exit {code})"));
+            out.push_str(&format!(" ({} {code})", t.t(&msgctxt("job log", "exit"))));
         }
         out.push('\n');
     }
     if let Some(error) = error.filter(|e| !e.is_empty()) {
-        out.push_str(&format!("Error: {error}\n"));
+        let error = t.translation(error).unwrap_or_else(|| error.to_owned());
+        out.push_str(&format!("{}: {error}\n", t.t(&msgctxt("job log", "Error"))));
     }
     out
 }
@@ -1182,15 +1248,19 @@ mod tests {
             { "id": "host", "title": "Create the account on the server", "state": "failed", "exitCode": 1 },
         ] });
         assert_eq!(
-            recorded_log(&detail, Some("the web server refused")),
+            recorded_log(&detail, Some("the web server refused"), Locale::En),
             "[2026-12-22T00:00:00.000Z] Save the account: succeeded\n\
              Create the account on the server: failed (exit 1)\n\
              Error: the web server refused\n"
         );
         let meter =
             serde_json::json!({ "meter": { "steps": [{ "id": "archive", "state": "done" }] } });
-        assert_eq!(recorded_log(&meter, None), "archive: done\n");
-        assert_eq!(recorded_log(&serde_json::json!({}), None), "");
+        assert_eq!(recorded_log(&meter, None, Locale::En), "archive: done\n");
+        assert_eq!(
+            recorded_log(&meter, Some("job not found"), Locale::Ar),
+            "كتابة الأرشيف: تم\nخطأ: لم يُعثر على المهمة\n"
+        );
+        assert_eq!(recorded_log(&serde_json::json!({}), None, Locale::Ar), "");
     }
 
     #[test]
@@ -1246,6 +1316,33 @@ mod tests {
         let err = cancel_unstarted_upgrade(db, id, "operator").unwrap_err();
         assert_eq!(err.code, ErrorCode::PreconditionFailed);
         assert_eq!(get_durable_job(db, id).unwrap().unwrap(), before);
+    }
+
+    #[test]
+    fn a_change_of_the_release_waits_for_the_running_jobs_it_would_cut() {
+        let db = Db::open_test().unwrap();
+        db.with_conn(|conn| {
+            for (kind, status, updated) in [
+                ("backup.run", "running", "now"),
+                ("transfer.pull", "running", "now"),
+                ("host.reconcile", "running", "now"),
+                ("restore.home", "succeeded", "now"),
+                ("restore.home", "running", "-2 days"),
+            ] {
+                conn.execute(
+                    "INSERT INTO jobs (id, kind, actor, status, summary, updated_at) VALUES
+                     (?1, ?2, 'root', ?3, iif(?2 = 'backup.run', 'Back up account alice', ''),
+                      strftime('%Y-%m-%dT%H:%M:%fZ', 'now', iif(?4 = 'now', '+0 days', ?4)))",
+                    params![Uuid::new_v4().to_string(), kind, status, updated],
+                )
+                .map_db()?;
+            }
+            let mut jobs = jobs_cut_by_a_restart(conn)?;
+            jobs.sort();
+            assert_eq!(jobs, ["Back up account alice", "transfer.pull"]);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

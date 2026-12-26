@@ -19,7 +19,7 @@ use xpanel_state::mail_marketing::{
     MarketingRun, RUN_FILE, Step, Suppressed, Template, UNSUBSCRIBE_PATH, html_value, read,
     read_run, render,
 };
-use xpanel_state::{MutationOptions, StateStore, format_iso_utc};
+use xpanel_state::{StateStore, format_iso_utc};
 
 use crate::crypto_util::{constant_time_eq, hex_encode};
 use crate::mail_policy::CampaignOutcome;
@@ -41,12 +41,7 @@ fn change_file<T>(store: &StateStore, change: impl FnOnce(&mut MarketingFile) ->
     let _guard = FILES.lock().unwrap_or_else(|p| p.into_inner());
     let (mut file, _) = read(store)?;
     let out = change(&mut file);
-    store.write_json(
-        &format!("server/{FILE}"),
-        &file,
-        0o640,
-        &MutationOptions::default(),
-    )?;
+    store.write_setting_json(&format!("server/{FILE}"), &file, 0o640)?;
     Ok(out)
 }
 

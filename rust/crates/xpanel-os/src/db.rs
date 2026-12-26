@@ -3,35 +3,15 @@
 //! and MongoDB provisioning documents.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use xpanel_core::Result;
+pub use xpanel_core::validation::MARIADB_PRIVILEGES;
+use xpanel_core::validation::assert_db_privileges;
 
 use crate::crypto::{hex_upper, sha1};
 use crate::validate::{
     assert_mariadb_user_name, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6,
     db_grant_pattern, invalid, validation_err,
 };
-
-pub const MARIADB_PRIVILEGES: &[&str] = &[
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "DROP",
-    "INDEX",
-    "ALTER",
-    "CREATE TEMPORARY TABLES",
-    "LOCK TABLES",
-    "EXECUTE",
-    "CREATE VIEW",
-    "SHOW VIEW",
-    "CREATE ROUTINE",
-    "ALTER ROUTINE",
-    "EVENT",
-    "TRIGGER",
-    "REFERENCES",
-];
 
 /// Tweak Settings: SQL keys in `server/tweak-settings.json`, with the value used when unset.
 pub const TWEAK_AUTOTUNE_LIMITS: (&str, bool) = ("sql.autotuneLimits", true);
@@ -121,30 +101,17 @@ pub fn assert_db_host(host: &str) -> Result<String> {
     })
 }
 
+/// The privileges a `GRANT` names for a saved list: each one spelled out, or the default set without a list.
 pub fn normalize_privileges(privs: Option<&[String]>) -> Result<Vec<&'static str>> {
     let Some(list) = privs else {
         return Ok(DEFAULT_DB_PRIVILEGES.to_vec());
     };
-    if list.is_empty() {
-        return Err(validation_err("privileges list cannot be empty"));
-    }
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for raw in list {
-        let upper = raw.trim().to_ascii_uppercase();
-        if upper == "ALL" || upper == "ALL PRIVILEGES" {
-            return Ok(MARIADB_PRIVILEGES.to_vec());
-        }
-        let matched = MARIADB_PRIVILEGES
-            .iter()
-            .copied()
-            .find(|&p| p == upper)
-            .ok_or_else(|| invalid("MariaDB privilege", raw, "disallowed or unknown privilege"))?;
-        if seen.insert(matched) {
-            out.push(matched);
-        }
-    }
-    Ok(out)
+    let saved = assert_db_privileges(list)?;
+    Ok(MARIADB_PRIVILEGES
+        .iter()
+        .copied()
+        .filter(|p| saved[0] == "ALL PRIVILEGES" || saved.iter().any(|s| s == p))
+        .collect())
 }
 
 pub fn mysql_native_password_hash(password: &str) -> Result<String> {
@@ -285,6 +252,19 @@ pub fn grant_privileges(
     )])
 }
 
+/// What every MariaDB or MySQL dump this product runs is made with, on this server and on a source:
+/// one consistent read without locks, the routines, triggers and events beside the rows, binary
+/// values as text, and a character set that holds every character.
+pub const DUMP_OPTIONS: [&str; 7] = [
+    "--single-transaction",
+    "--quick",
+    "--routines",
+    "--triggers",
+    "--events",
+    "--hex-blob",
+    "--default-character-set=utf8mb4",
+];
+
 /// The MariaDB user that the views, routines, triggers and events of a loaded dump run as. It
 /// reaches this one database and cannot sign in. No account's own user has a dot in its name.
 pub fn definer_user(db: &str) -> String {
@@ -409,7 +389,22 @@ pub struct MongoProvisionInput {
 
 #[cfg(test)]
 mod tests {
-    use super::ed25519_user;
+    use super::{DEFAULT_DB_PRIVILEGES, MARIADB_PRIVILEGES, ed25519_user, normalize_privileges};
+
+    #[test]
+    fn a_grant_spells_out_the_saved_privileges() {
+        let named = |list: &[&str]| {
+            normalize_privileges(Some(
+                &list.iter().map(|p| (*p).to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(named(&["ALL PRIVILEGES"]).unwrap(), MARIADB_PRIVILEGES);
+        assert_eq!(named(&["all"]).unwrap(), MARIADB_PRIVILEGES);
+        assert_eq!(named(&["update", "SELECT"]).unwrap(), ["SELECT", "UPDATE"]);
+        assert_eq!(normalize_privileges(None).unwrap(), DEFAULT_DB_PRIVILEGES);
+        assert!(named(&[]).is_err());
+        assert!(named(&["SUPER"]).is_err());
+    }
 
     #[test]
     fn ed25519_users_take_a_quoted_43_character_hash_only() {

@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toast.tsx'
 import { apiGet } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
 import { findRouteMatch } from '../surfaces/manifests.ts'
 import IntegrationsPage from '../surfaces/xwhm/server/IntegrationsPage.tsx'
+import NotificationsPage from '../surfaces/xwhm/server/NotificationsPage.tsx'
 import PanelSettingsPage from '../surfaces/xwhm/server/PanelSettingsPage.tsx'
 import SetupServerPage from '../surfaces/xwhm/server/SetupServerPage.tsx'
 import { renderLoaded } from './live-loaders.ts'
@@ -64,9 +66,11 @@ function page(Page: typeof SetupServerPage, route: string) {
   return () => {
     const { section, page } = findRouteMatch('xwhm', route)!
     return renderToStaticMarkup(
-      <I18nProvider>
-        <ToastProvider><Page surface="xwhm" section={section} page={page} /></ToastProvider>
-      </I18nProvider>,
+      <MemoryRouter>
+        <I18nProvider>
+          <ToastProvider><Page surface="xwhm" section={section} page={page} /></ToastProvider>
+        </I18nProvider>
+      </MemoryRouter>,
     )
   }
 }
@@ -74,6 +78,7 @@ function page(Page: typeof SetupServerPage, route: string) {
 const setup = page(SetupServerPage, '/whm/server/setup')
 const panelSettings = page(PanelSettingsPage, '/whm/panel/settings')
 const integrations = page(IntegrationsPage, '/whm/panel/integrations')
+const notifications = page(NotificationsPage, '/whm/panel/notifications')
 
 describe('server setup reads', () => {
   beforeEach(() => {
@@ -146,5 +151,40 @@ describe('integrations reads', () => {
     expect(html).toContain('read failed: /api/server/error-reporting')
     expect(html).not.toContain('Enable metrics export endpoint')
     expect(html).not.toContain('Sentry DSN')
+  })
+})
+
+describe('what the server tells outside', () => {
+  const read = async (path: string, reply: unknown, show: () => string) => {
+    vi.mocked(apiGet).mockImplementation(async (asked: string) => (asked === path ? reply : payloads[asked]))
+    return renderLoaded(show)
+  }
+
+  it('shows how the last delivery to each webhook address ended', async () => {
+    const endpoint = (id: string) => ({ id, url: `https://hooks.example.test/${id}`, events: ['job.failed'], active: true })
+    const html = await read('/api/server/integrations', {
+      ...payloads['/api/server/integrations'] as object,
+      endpoints: [endpoint('down'), endpoint('fresh')],
+      deliveries: [
+        { id: 'd2', endpointId: 'down', state: 'failed', status: 503, at: '2026-12-16T10:00:00.000Z' },
+        { id: 'd1', endpointId: 'down', state: 'delivered', status: 200, at: '2026-12-15T10:00:00.000Z' },
+      ],
+    }, integrations)
+    expect(html).toContain('HTTP 503')
+    expect(html).not.toContain('Delivered')
+    expect(html).toContain('Nothing sent yet')
+  })
+
+  it('offers to mail a notice, and says what decides about the certificate report', async () => {
+    const text = { subject: 'S', body: 'B' }
+    const row = (event: string, sent: boolean | null) => ({ event, label: event, state: 'default', variables: '', sent, en: text, ar: text })
+    const reply = (first: unknown) => ({ revision: 'r', events: [first] })
+    const path = '/api/server/notification-templates'
+    const own = await read(path, reply(row('account.suspended', true)), notifications)
+    expect(own).toMatch(/role="switch"[^>]*aria-checked="true"/)
+    expect(own).toContain('Mail this notice')
+    const report = await read(path, reply(row('ssl.renewal', null)), notifications)
+    expect(report).not.toContain('Mail this notice')
+    expect(report).toContain('href="/whm/ssl"')
   })
 })

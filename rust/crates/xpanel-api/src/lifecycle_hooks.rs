@@ -1,16 +1,19 @@
 //! Lifecycle hooks (cPanel Manage Hooks): root registers reviewed programs for account and service
 //! events, and every account change of the panel runs its hooks here. Hooks that run before a
 //! change may stop it; hooks that run after never change its outcome. The agent reviews, runs and
-//! audits each program.
+//! audits each program. After its hooks a change is told outside the server: the agent sends the
+//! webhooks and the notice of the customer.
 
 use axum::http::Method;
 use serde_json::{Value, json};
 use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, Result, XpanelError};
 use xpanel_db::NewAuditEntry;
+use xpanel_state::integrations::{WEBHOOKS_FILE, subscribers};
 use xpanel_state::lifecycle_hooks::{
     HOOK_POINTS, HOOKS_DIRECTORY, HOOKS_FILE, HOOKS_MAX, HookEntry, HookRegistry,
     read_hook_registry,
 };
+use xpanel_state::notification_templates::{ACCOUNT_EVENTS, TEMPLATES_FILE, is_sent};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{StateStore, StoredAccount};
 
@@ -19,6 +22,7 @@ use crate::session::{format_ms_iso, now_ms};
 use crate::{ApiError, AppState, CallerContext, account_enhancements};
 
 const RUN_PATH: &str = "/host/lifecycle-hooks/run";
+const EVENT_PATH: &str = "/host/server-events/account";
 
 fn revision(registry: &HookRegistry) -> String {
     panel_config_revision("hooks", &json!(registry))
@@ -133,6 +137,7 @@ struct HookAccount {
     id: String,
     username: String,
     domain: String,
+    contact: String,
     enhancements: Value,
 }
 
@@ -141,6 +146,7 @@ fn hook_account(store: &StateStore, account: &StoredAccount) -> HookAccount {
         id: account.id.clone(),
         username: account.username.clone(),
         domain: account.primary_domain.clone(),
+        contact: account.contact_email.clone(),
         enhancements: account_enhancements::effective(store, &account.id, &account.plan_id),
     }
 }
@@ -158,6 +164,30 @@ fn point_of(op: &str) -> Option<&'static str> {
         "accounts.delete" | "accounts.trash.delete" => "account.terminate",
         _ => return None,
     })
+}
+
+/// The event an account change is told as, if anyone outside asked for it.
+fn told_event(store: &StateStore, point: &str) -> Option<&'static str> {
+    let told = match point {
+        "account.create" => "account.created",
+        "account.suspend" => "account.suspended",
+        "account.unsuspend" => "account.unsuspended",
+        "account.terminate" => "account.deleted",
+        _ => return None,
+    };
+    let (event, notice) = ACCOUNT_EVENTS
+        .into_iter()
+        .find(|(event, _)| *event == told)?;
+    let read = |file| {
+        store
+            .server_settings()
+            .read_value_if_exists(file)
+            .ok()
+            .flatten()
+    };
+    let wanted = !subscribers(read(WEBHOOKS_FILE).as_ref(), event).is_empty()
+        || is_sent(read(TEMPLATES_FILE).as_ref(), notice);
+    wanted.then_some(event)
 }
 
 /// The accounts an operation is about to change: the named one, or those a reseller change reaches.
@@ -189,6 +219,8 @@ pub(crate) struct AccountChange {
     point: &'static str,
     /// The accounts as they were; a terminated one no longer exists when its hooks run.
     accounts: Vec<HookAccount>,
+    /// Whether the account came from another server: its customer is not told about the steps.
+    moved: bool,
 }
 
 impl AccountChange {
@@ -203,14 +235,15 @@ impl AccountChange {
         let Some(point) = point_of(op) else {
             return Ok(None);
         };
+        let moved = op.starts_with("transfers.") || params["moved"] == true;
         let (store, op, params) = (state.store.clone(), op.to_owned(), params.clone());
         let (registry, accounts) = tokio::task::spawn_blocking(move || {
             let registry = registry_of(&store)?;
             let any = registry.hooks.iter().any(|h| h.enabled && h.point == point);
-            let accounts = if any {
-                targets(&store, &op, &params)?
-            } else {
-                Vec::new()
+            // Only a hook needs the accounts to go on; the events after the change use them too.
+            let accounts = match targets(&store, &op, &params) {
+                Err(e) if any => return Err(e),
+                found => found.unwrap_or_default(),
             };
             Ok((registry, accounts))
         })
@@ -237,17 +270,25 @@ impl AccountChange {
                 return Err(refused);
             }
         }
-        Ok(Some(Self { point, accounts }))
+        Ok(Some(Self {
+            point,
+            accounts,
+            moved,
+        }))
     }
 
-    /// Runs the hooks that come after the change, without making the caller wait.
+    /// Runs the hooks that come after the change and tells it outside, without making the caller
+    /// wait.
     pub(crate) fn after(self, state: &AppState, caller: &CallerContext, changed: &[String]) {
         let (state, caller, changed) = (state.clone(), caller.clone(), changed.to_vec());
         tokio::spawn(async move {
             let (store, point, mut accounts) = (state.store.clone(), self.point, self.accounts);
+            let moved = self.moved;
             let found = tokio::task::spawn_blocking(move || {
-                if registry_of(&store)?.due(point, "post").next().is_none() {
-                    return Ok(Vec::new());
+                let hooks = registry_of(&store)?.due(point, "post").next().is_some();
+                let event = told_event(&store, point);
+                if !hooks && event.is_none() {
+                    return Ok((false, None, Vec::new()));
                 }
                 if point == "account.create" {
                     for id in &changed {
@@ -262,18 +303,37 @@ impl AccountChange {
                 {
                     accounts.retain(|a| changed.contains(&a.id));
                 }
-                Ok::<_, XpanelError>(accounts)
+                Ok::<_, XpanelError>((hooks, event, accounts))
             })
             .await;
             match found {
-                Ok(Ok(accounts)) => {
+                Ok(Ok((hooks, event, accounts))) => {
                     for account in &accounts {
-                        let _ = run(&state, &caller, point, "post", account).await;
+                        if hooks {
+                            let _ = run(&state, &caller, point, "post", account).await;
+                        }
+                        if let Some(event) = event {
+                            tell(&state, event, account, moved).await;
+                        }
                     }
                 }
                 _ => tracing::warn!(point, "the hooks after this change did not run"),
             }
         });
+    }
+}
+
+/// Hands one account event to the agent, which sends it to those who asked for it.
+async fn tell(state: &AppState, event: &str, account: &HookAccount, moved: bool) {
+    let contact = if moved { "" } else { &account.contact };
+    let body = json!({
+        "event": event, "username": account.username, "domain": account.domain, "contact": contact,
+    });
+    let sent = state
+        .forward_agent_json(None, Method::POST, EVENT_PATH, Some(body))
+        .await;
+    if let Err(e) = sent {
+        tracing::warn!(event, error = %e.message, "an account event was not told outside");
     }
 }
 

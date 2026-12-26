@@ -34,7 +34,7 @@ import {
   type LimitValue,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { FolderPathField } from './FolderPathField.tsx'
+import { FolderPathField, ftpFolderHint } from './FolderPathField.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -139,13 +139,14 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     reload: loadAccounts,
   } = useLiveResource(async (signal) => {
     const [suRes, domRes, home] = await Promise.all([
-      apiGet<{ serviceUsers: ServiceUserRow[] }>('/api/service-users', { signal }),
+      apiGet<{ serviceUsers: ServiceUserRow[]; ftpFolderFollowsLinks: boolean | null }>('/api/service-users', { signal }),
       canReadDomains ? apiGet<{ domains: DomainItem[] }>('/api/domains', { signal }) : { domains: [] },
       // Optional: without the account summary the FTP host shown is the account's first domain.
       apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal }).catch(() => null),
     ])
     return {
       users: suRes.serviceUsers.filter(u => u.services.ftp),
+      followsLinks: suRes.ftpFolderFollowsLinks,
       domains: domRes.domains,
       primaryDomain: home?.account?.primaryDomain || (domRes.domains[0]?.name ?? ''),
     }
@@ -913,7 +914,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           <FolderPathField
             label={translate(locale, 'xpanelFiles.common.homeDirectory')}
             required
-            hint={translate(locale, 'xpanelFiles.common.relativeAccountHome')}
+            hint={ftpFolderHint(locale, accountsData?.followsLinks ?? null)}
             value={ftpDir}
             onChange={setFtpDir}
           />

@@ -5,12 +5,16 @@
 pub mod audit;
 pub mod authz;
 pub mod catalog;
+pub mod cron;
 pub mod display;
+pub mod domain_names;
 pub mod exact_integer;
 pub mod i18n;
 pub mod progress;
 pub mod security;
 pub mod telemetry;
+#[doc(hidden)]
+pub mod testing;
 pub mod validation;
 
 pub use authz::{Reseller, ResellerAcl, ResellerAclList};
@@ -133,6 +137,21 @@ impl XpanelError {
     pub const fn status(&self) -> u16 {
         self.code.http_status()
     }
+}
+
+/// The refusal of a write that had no room, in words the reader can act on: a full disk, or an
+/// account at its disk limit. `None` for any other error.
+pub fn no_room(error: &std::io::Error) -> Option<XpanelError> {
+    let message = match error.kind() {
+        std::io::ErrorKind::StorageFull => msgid(
+            "The server's disk is full, so this was not saved. The administrator frees space on the Logs page or by deleting old backups.",
+        ),
+        std::io::ErrorKind::QuotaExceeded => msgid(
+            "The account has used all of its disk space, so this was not saved. Delete files it no longer needs, or raise its disk limit.",
+        ),
+        _ => return None,
+    };
+    Some(XpanelError::new(ErrorCode::LimitExceeded, message))
 }
 
 /// A capped quantity (`u64` or `"unlimited"`).
@@ -454,6 +473,19 @@ pub mod rules {
 pub mod protocol {
     use serde::{Deserialize, Serialize};
 
+    /// How long the agent answers a request that applies a configuration: the ten minutes an
+    /// activation may take and a wait for the change before it. Every caller on the way to the
+    /// browser or the command line waits a little longer than the one it asks, so the answer comes
+    /// from the one that knows it.
+    pub const APPLY_WAIT_SECS: u64 = 720;
+    pub const API_APPLY_WAIT_SECS: u64 = APPLY_WAIT_SECS + 10;
+    pub const CLI_APPLY_WAIT_SECS: u64 = APPLY_WAIT_SECS + 20;
+    pub const PROXY_APPLY_WAIT_SECS: u64 = APPLY_WAIT_SECS + 30;
+
+    /// The answer to every request while an update, a rollback or a recovery holds the panel, also
+    /// one that was cut.
+    pub const PANEL_CLOSED: &str = "The panel is closed while the server is updated or recovered. If it stays closed, run xpanel-ctl status as root on the server.";
+
     pub const ACCOUNT_FILE_HELPER_PROTOCOL_VERSION: u32 = 2;
     pub const MAX_HELPER_STDIN_BYTES: usize = 4 * 1024 * 1024;
     pub const MAX_HELPER_STDOUT_BYTES: usize = 4 * 1024 * 1024;
@@ -718,5 +750,32 @@ pub mod protocol {
         pub bytes_total: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub item: Option<String>,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, Write};
+
+    #[test]
+    fn a_write_without_room_says_so_in_both_languages() {
+        let mut full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("the full device");
+        let disk = no_room(&full.write_all(b"x").unwrap_err()).expect("a full disk");
+        let quota = no_room(&Error::from_raw_os_error(122)).expect("a full account");
+        assert_ne!(disk.message, quota.message);
+        for refusal in [disk, quota] {
+            // Not a 503: the outcome is known.
+            assert_eq!(refusal.status(), 422);
+            assert!(
+                translator(Locale::Ar)
+                    .translation(&refusal.message)
+                    .is_some()
+            );
+        }
+        assert!(no_room(&Error::from_raw_os_error(13)).is_none());
     }
 }

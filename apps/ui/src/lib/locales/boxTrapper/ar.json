@@ -1,5 +1,5 @@
 {
-  "100100": "من -100 إلى 100.",
+  "100100": "من ⁦-100⁩ إلى 100.",
   "senderVerificationSaved": "حُفظت إعدادات التحقق من المرسلين",
   "senderRulesSaved": "حُفظت قواعد المرسلين",
   "doneMessagesDoneFailedFailed": "اكتملت {done, plural, zero {# رسالة} one {رسالة واحدة} two {رسالتان} few {# رسائل} many {# رسالة} other {# رسالة}} وفشلت {failed}",

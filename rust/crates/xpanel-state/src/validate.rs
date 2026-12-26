@@ -8,10 +8,15 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
-use xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES;
+use xpanel_core::validation::{UPLOAD_SIZE_DIRECTIVES, assert_db_privileges};
 use xpanel_core::{
     AccountStatus, ApacheMpm, DomainKind, EntryPoint, ErrorCode, Id, Limit, Result, SiteType,
     XpanelError,
+};
+use xpanel_os::validate::{
+    DAV_PUBLIC_PORTS, MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, assert_proxy_options,
+    assert_site_options, assert_site_redirect, assert_site_upstream, sanitize_php_ini,
+    validate_domain_index_files,
 };
 
 pub const MIN_ACCOUNT_UID: u32 = 20_000;
@@ -30,9 +35,6 @@ const MARIADB_ACCOUNTS: [&str; 3] = ["root", "mysql", "public"];
 pub const MARIADB_EVENT_SCHEDULER: &str = "event_scheduler";
 pub const EMAIL_LOCAL_MAX: usize = 64;
 pub const EMAIL_MAX: usize = 254;
-pub const MAX_CUSTOM_INCLUDE_CHARS: usize = 64 * 1024;
-pub const MAX_CUSTOM_HEADERS: usize = 32;
-pub const MAX_CACHE_BYPASS_PATHS: usize = 64;
 pub const MIN_ARGON2_MEMORY_KIB: u64 = 65_536;
 
 pub const RESERVED_USERNAMES: &[&str] = &[
@@ -289,28 +291,6 @@ pub const RESELLER_ACLS: &[&str] = &[
     "allow-unlimited-plans",
     "allow-oversell",
     "transfer",
-];
-
-pub const DB_PRIVILEGES: &[&str] = &[
-    "ALL PRIVILEGES",
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "DROP",
-    "INDEX",
-    "ALTER",
-    "CREATE TEMPORARY TABLES",
-    "LOCK TABLES",
-    "EXECUTE",
-    "CREATE VIEW",
-    "SHOW VIEW",
-    "CREATE ROUTINE",
-    "ALTER ROUTINE",
-    "EVENT",
-    "TRIGGER",
-    "REFERENCES",
 ];
 
 pub const PHP_EXCEPTION_FUNCTIONS: &[&str] = &[
@@ -1145,24 +1125,6 @@ pub fn db_user_name(username: &str, suffix: &str) -> Result<String> {
         )));
     }
     Ok(full)
-}
-
-pub fn assert_db_privileges(privs: &[String]) -> Result<Vec<String>> {
-    if privs.is_empty() {
-        return Err(validation("privileges must be a non-empty list"));
-    }
-    let mut set = BTreeSet::new();
-    for p in privs {
-        if !DB_PRIVILEGES.contains(&p.as_str()) {
-            return Err(validation(format!("unknown privilege: {p}")));
-        }
-        set.insert(p.clone());
-    }
-    if set.contains("ALL PRIVILEGES") {
-        Ok(vec!["ALL PRIVILEGES".to_owned()])
-    } else {
-        Ok(set.into_iter().collect())
-    }
 }
 
 pub fn assert_db_auth(plugin: Option<&str>, auth: &str) -> Result<(String, String)> {
@@ -2063,92 +2025,76 @@ pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSett
     Ok(fpm.clone())
 }
 
-pub fn validate_php_settings(php: &PhpSettings, plan: &Plan) -> Result<PhpSettings> {
-    assert_php_version_shape(&php.version)?;
-    let fpm = validate_fpm(&php.fpm, plan.caps.php_workers)?;
-    Ok(PhpSettings {
-        version: php.version.clone(),
-        handler: php.handler,
-        fpm,
-        ini: php.ini.clone(),
-    })
+/// What the plan leaves to one site: its share of the disk and its PHP workers. With `before`,
+/// only the one the change touches.
+pub fn assert_domain_in_plan(before: Option<&Domain>, d: &Domain, plan: &Plan) -> Result<()> {
+    if before.is_none_or(|b| b.path_quota_mb != d.path_quota_mb)
+        && !limit_lte(d.path_quota_mb, plan.resources.disk_mb)
+        && !d.path_quota_mb.is_unlimited()
+    {
+        return Err(
+            validation("pathQuotaMb may not exceed the account disk quota").on_field("pathQuotaMb"),
+        );
+    }
+    if before.is_none_or(|b| b.php.fpm != d.php.fpm) {
+        validate_fpm(&d.php.fpm, plan.caps.php_workers).map_err(|e| e.on_field("php"))?;
+    }
+    Ok(())
 }
 
-pub fn assert_upstream(raw: &str) -> Result<(String, Option<u16>)> {
-    if raw.len() > 512 {
-        return Err(validation("upstream URL too long"));
-    }
-    let rest = raw
-        .strip_prefix("http://")
-        .or_else(|| raw.strip_prefix("https://"))
-        .ok_or_else(|| validation("upstream must start with http:// or https://"))?;
-    let is_https = raw.starts_with("https://");
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || raw.contains('?') || raw.contains('#') {
-        return Err(validation("upstream must be http(s)://host[:port][/path]"));
-    }
-    let (host, port) = if authority.starts_with('[') {
-        let Some(end_bracket) = authority.find(']') else {
-            return Err(validation("malformed IPv6 upstream host"));
-        };
-        let h = &authority[1..end_bracket];
-        let tail = &authority[end_bracket + 1..];
-        let p = if tail.is_empty() {
-            if is_https { 443 } else { 80 }
-        } else if let Some(ps) = tail.strip_prefix(':') {
-            ps.parse::<u16>()
-                .map_err(|_| validation("invalid upstream port"))?
-        } else {
-            return Err(validation("invalid upstream authority"));
-        };
-        (h, p)
-    } else if let Some((h, ps)) = authority.rsplit_once(':') {
-        let p = ps
-            .parse::<u16>()
-            .map_err(|_| validation("invalid upstream port"))?;
-        (h, p)
-    } else {
-        (authority, if is_https { 443 } else { 80 })
-    };
-    if port == 0 {
-        return Err(validation("upstream port must be 1..65535"));
-    }
-    let loopback = if let Some(ip) = parse_ip_str(host) {
-        let forbidden = [
-            "0.0.0.0/8",
-            "169.254.0.0/16",
-            "224.0.0.0/3",
-            "::/128",
-            "fe80::/10",
-            "ff00::/8",
-            "fd00:ec2::254/128",
-        ];
-        for net in forbidden {
-            if let Some(c) = parse_cidr_str(net)
-                && cidr_contains(c, ip)
-            {
-                return Err(validation(
-                    "link-local, unspecified and multicast upstream addresses are not allowed",
-                ));
-            }
-        }
-        let is_lo =
-            (ip.version == 4 && (ip.value >> 24) == 127) || (ip.version == 6 && ip.value == 1);
-        if is_lo { Some(port) } else { None }
-    } else if host == "localhost" {
-        Some(port)
-    } else {
-        None
-    };
-    Ok((raw.to_owned(), loopback))
-}
-
-pub fn validate_domain_file(
-    d: &Domain,
-    account: &StoredAccount,
+/// What a change saves about one site, by the rules its web and PHP configuration is written
+/// with. Only the values the change touches are read: a site that already holds a value the
+/// rules refuse can still be stopped, given a certificate or repaired one value at a time.
+pub fn assert_domain_change(
+    before: Option<&Domain>,
+    after: &Domain,
     plan: &Plan,
-    reserved_loopback_ports: &BTreeSet<u16>,
-) -> Result<Domain> {
+    reserved_ports: &BTreeSet<u16>,
+) -> Result<()> {
+    fn changed<T: PartialEq + Clone>(was: Option<&Option<T>>, now: &Option<T>) -> Option<T> {
+        now.clone().filter(|_| was != Some(now))
+    }
+    assert_domain_in_plan(before, after, plan)?;
+    if let Some(upstream) = &after.upstream
+        && before.is_none_or(|b| (&b.upstream, b.site_type) != (&after.upstream, after.site_type))
+    {
+        assert_site_upstream(after.site_type, upstream, reserved_ports)?;
+    }
+    if let Some(r) = changed(before.map(|b| &b.redirect), &after.redirect) {
+        assert_site_redirect(&r)?;
+    }
+    if let Some(names) = changed(before.map(|b| &b.index_files), &after.index_files) {
+        validate_domain_index_files(&names)?;
+    }
+    if let Some(options) = changed(before.map(|b| &b.proxy), &after.proxy) {
+        assert_proxy_options(&options)?;
+    }
+    if before.is_none_or(|b| b.php.ini != after.php.ini) {
+        sanitize_php_ini(&after.php.ini, None).map_err(|e| e.on_field("php"))?;
+    }
+    let was = before.map(|b| b.site.clone().unwrap_or_default());
+    let now = after.site.clone().unwrap_or_default();
+    assert_site_options(&SiteOptions {
+        run_directory: changed(was.as_ref().map(|s| &s.run_directory), &now.run_directory),
+        deny_rules: changed(was.as_ref().map(|s| &s.deny_rules), &now.deny_rules),
+        traffic: changed(was.as_ref().map(|s| &s.traffic), &now.traffic),
+        stopped_message: changed(
+            was.as_ref().map(|s| &s.stopped_message),
+            &now.stopped_message,
+        ),
+        expiry_reminder: changed(
+            was.as_ref().map(|s| &s.expiry_reminder),
+            &now.expiry_reminder,
+        ),
+        ..Default::default()
+    })?;
+    Ok(())
+}
+
+/// The saved record of one site. It is read this way each time the state loads, so a value that
+/// only breaks this site's own configuration is left to `assert_domain_change` and to the
+/// renderer: neither it nor a smaller plan ever stops the other accounts from being read.
+pub fn validate_domain_file(d: &Domain, account: &StoredAccount) -> Result<Domain> {
     let id = assert_id(&d.id, "id")?;
     let account_id = assert_id(&d.account_id, "accountId")?;
     if account_id != account.id {
@@ -2158,7 +2104,9 @@ pub fn validate_domain_file(
     let parent_id = assert_id_or_null(d.parent_id.as_deref(), "parentId")?;
     let is_root_kind = matches!(d.kind, DomainKind::Primary | DomainKind::Addon);
     if is_root_kind != parent_id.is_none() {
-        return Err(validation("domain parentId mismatch for kind"));
+        return Err(validation(
+            "a subdomain or an alias belongs to a domain of the account: name it (parentId); a main or addon domain has none",
+        ));
     }
     if parent_id.as_deref() == Some(id.as_str()) {
         return Err(validation("domain cannot be its own parent"));
@@ -2168,6 +2116,15 @@ pub fn validate_domain_file(
         _ => account.home.as_str(),
     };
     let doc_root = validate_doc_root(anchor_home, &d.doc_root)?;
+    let wildcard_doc_root = match &d.wildcard_doc_root {
+        Some(_) if !d.wildcard => {
+            return Err(validation(
+                "a folder for the wildcard needs the wildcard to be on",
+            ));
+        }
+        Some(root) => Some(validate_doc_root(anchor_home, root)?),
+        None => None,
+    };
 
     let needs_upstream = matches!(
         d.site_type,
@@ -2176,56 +2133,11 @@ pub fn validate_domain_file(
     if needs_upstream != d.upstream.is_some() {
         return Err(validation("upstream presence does not match siteType"));
     }
-    let upstream = if let Some(u) = &d.upstream {
-        let (url, lo_port) = assert_upstream(u)?;
-        if let Some(p) = lo_port
-            && (p < 1024 || reserved_loopback_ports.contains(&p))
-        {
-            return Err(validation(
-                "local upstream must use an unprivileged non-reserved port",
-            ));
-        }
-        Some(url)
-    } else {
-        None
-    };
-
-    let redirect = match &d.redirect {
-        Some(r) => {
-            if (r.code != 301 && r.code != 302)
-                || r.to.len() > 2048
-                || !(r.to.starts_with("http://") || r.to.starts_with("https://"))
-                || r.to.chars().any(|c| {
-                    c.is_whitespace()
-                        || c.is_control()
-                        || matches!(
-                            c,
-                            '"' | '\'' | '<' | '>' | '{' | '}' | '|' | '^' | '`' | ';' | '\\'
-                        )
-                })
-            {
-                return Err(validation("invalid domain redirect"));
-            }
-            if r.keep_path && r.to.contains(['?', '#', '%', '$']) {
-                return Err(validation(
-                    "a redirect that keeps the path goes to an address without a query, fragment, \"%\" or \"$\"",
-                ));
-            }
-            Some(r.clone())
-        }
-        None => None,
-    };
-
     if d.path_quota_mb == Limit::Bounded(0) {
         return Err(validation("pathQuotaMb must be >= 1 or unlimited"));
     }
-    if !d.path_quota_mb.is_unlimited() && !limit_lte(d.path_quota_mb, plan.resources.disk_mb) {
-        return Err(validation(
-            "pathQuotaMb may not exceed the account disk quota",
-        ));
-    }
-
-    let php = validate_php_settings(&d.php, plan)?;
+    assert_php_version_shape(&d.php.version)?;
+    validate_fpm(&d.php.fpm, Limit::Unlimited)?;
     let certificate_id = assert_id_or_null(d.certificate_id.as_deref(), "certificateId")?;
     let expires_at = match &d.expires_at {
         Some(ts) => Some(parse_iso_utc(ts, "expiresAt")?),
@@ -2248,10 +2160,11 @@ pub fn validate_domain_file(
         parent_id,
         doc_root,
         site_type: d.site_type,
-        upstream,
-        redirect,
-        php,
+        upstream: d.upstream.clone(),
+        redirect: d.redirect.clone(),
+        php: d.php.clone(),
         wildcard: d.wildcard,
+        wildcard_doc_root,
         certificate_id,
         suspended: d.suspended,
         expires_at,
@@ -2273,10 +2186,11 @@ pub fn validate_domain_file(
     })
 }
 
+/// The saved mailbox or login. Its quota is checked against the plan when it changes
+/// (`assert_service_user_in_plan`): a smaller plan never stops the state from being read.
 pub fn validate_service_user_file(
     u: &StoredServiceUser,
     account: &StoredAccount,
-    plan: &Plan,
     domains_by_id: &BTreeMap<Id, Domain>,
 ) -> Result<StoredServiceUser> {
     let id = assert_id(&u.id, "id")?;
@@ -2295,13 +2209,6 @@ pub fn validate_service_user_file(
     }
     if u.mailbox_quota_mb == Limit::Bounded(0) {
         return Err(validation("mailboxQuotaMb must be >= 1 or unlimited"));
-    }
-    if !u.mailbox_quota_mb.is_unlimited() && !limit_lte(u.mailbox_quota_mb, plan.resources.disk_mb)
-    {
-        return Err(XpanelError::new(
-            ErrorCode::LimitExceeded,
-            "mailboxQuotaMb may not exceed the account disk quota",
-        ));
     }
     let ftp_dir = assert_rel_path(&u.ftp_dir, "ftpDir")?;
     if u.services.webdisk && ftp_dir.chars().any(char::is_whitespace) {
@@ -2323,6 +2230,18 @@ pub fn validate_service_user_file(
             None
         },
     })
+}
+
+pub fn assert_service_user_in_plan(u: &StoredServiceUser, plan: &Plan) -> Result<()> {
+    if !limit_lte(u.mailbox_quota_mb, plan.resources.disk_mb) && !u.mailbox_quota_mb.is_unlimited()
+    {
+        return Err(XpanelError::new(
+            ErrorCode::LimitExceeded,
+            "mailboxQuotaMb may not exceed the account disk quota",
+        )
+        .on_field("mailboxQuotaMb"));
+    }
+    Ok(())
 }
 
 pub fn validate_database_file(d: &Database, account: &StoredAccount) -> Result<Database> {
@@ -2645,75 +2564,11 @@ pub fn validate_domain_custom_config(
         .filter(|d| d.account_id == account.id)
         .ok_or_else(|| validation("custom config domain does not belong to account"))?;
 
-    if cfg.nginx_include.len() > MAX_CUSTOM_INCLUDE_CHARS
-        || cfg.nginx_include.bytes().any(|b| {
-            b < 0x09 || (0x0b..=0x0c).contains(&b) || (0x0e..=0x1f).contains(&b) || b == 0x7f
-        })
-    {
-        return Err(validation("invalid nginx custom include"));
-    }
-    if cfg.apache_include.len() > MAX_CUSTOM_INCLUDE_CHARS
-        || cfg.apache_include.bytes().any(|b| {
-            b < 0x09 || (0x0b..=0x0c).contains(&b) || (0x0e..=0x1f).contains(&b) || b == 0x7f
-        })
-    {
-        return Err(validation("invalid apache custom include"));
-    }
-    if cfg.custom_headers.len() > MAX_CUSTOM_HEADERS {
-        return Err(validation(format!(
-            "at most {MAX_CUSTOM_HEADERS} custom headers are allowed"
-        )));
-    }
-    for (k, v) in &cfg.custom_headers {
-        let kb = k.as_bytes();
-        if kb.is_empty()
-            || kb.len() > 64
-            || !kb[0].is_ascii_alphanumeric()
-            || !kb.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-            || matches!(
-                k.to_ascii_lowercase().as_str(),
-                "content-length"
-                    | "transfer-encoding"
-                    | "connection"
-                    | "keep-alive"
-                    | "upgrade"
-                    | "host"
-            )
-        {
-            return Err(validation(format!(
-                "invalid or reserved HTTP header name \"{k}\""
-            )));
-        }
-        if v.is_empty()
-            || v.len() > 1024
-            || v.bytes()
-                .any(|b| b < 0x20 || b == 0x7f || b == b'"' || b == b'\\')
-        {
-            return Err(validation(format!(
-                "invalid value for custom header \"{k}\""
-            )));
-        }
-    }
-    if cfg.cache_bypass_paths.len() > MAX_CACHE_BYPASS_PATHS {
-        return Err(validation(format!(
-            "at most {MAX_CACHE_BYPASS_PATHS} cache bypass paths are allowed"
-        )));
-    }
-    let mut bypass = Vec::new();
-    let mut seen_paths = BTreeSet::new();
-    for p in &cfg.cache_bypass_paths {
-        if !p.starts_with('/')
-            || p.len() > 256
-            || p.chars().any(|c| {
-                c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\' | ';' | '$')
-            })
-        {
-            return Err(validation("invalid cache bypass path"));
-        }
-        if seen_paths.insert(p.clone()) {
-            bypass.push(p.clone());
-        }
-    }
+    let mut responses = cfg.responses.clone();
+    let mut seen = BTreeSet::new();
+    responses
+        .cache_bypass_paths
+        .retain(|path| seen.insert(path.clone()));
     let updated_by = match cfg.updated_by.as_str() {
         "root" | "reseller" | "user" => cfg.updated_by.clone(),
         _ => "user".to_owned(),
@@ -2722,11 +2577,7 @@ pub fn validate_domain_custom_config(
         domain_id,
         account_id,
         domain_name: dom.name.clone(),
-        nginx_include: cfg.nginx_include.replace("\r\n", "\n").trim().to_owned(),
-        apache_include: cfg.apache_include.replace("\r\n", "\n").trim().to_owned(),
-        user_ini: cfg.user_ini.clone(),
-        custom_headers: cfg.custom_headers.clone(),
-        cache_bypass_paths: bypass,
+        responses,
         updated_at: parse_iso_utc(&cfg.updated_at, "updatedAt")?,
         updated_by,
     })
@@ -3166,12 +3017,6 @@ pub struct FirewallPorts {
     pub panel_port: u16,
     pub backend_ports: Vec<u16>,
 }
-
-/// Fixed HTTPS entry points and their private loopback listeners.
-pub const MANAGEMENT_PUBLIC_PORTS: [u16; 3] = [2083, 2087, 2096];
-pub const MANAGEMENT_BACKEND_PORTS: [u16; 3] = [12083, 12087, 12096];
-/// Web Disk and CalDAV/CardDAV TLS ports at the edge.
-pub const DAV_PUBLIC_PORTS: [u16; 2] = [2078, 2080];
 
 fn is_loopback_source(c: ParsedCidr) -> bool {
     if c.version == 4 {
@@ -3654,11 +3499,8 @@ pub fn checksum_state_tree(tree: &StateSnapshot) -> String {
     struct CustomCfgPart<'a> {
         domain_id: &'a str,
         account_id: &'a str,
-        nginx_include: &'a str,
-        apache_include: &'a str,
-        user_ini: &'a BTreeMap<String, String>,
-        custom_headers: &'a BTreeMap<String, String>,
-        cache_bypass_paths: &'a [String],
+        #[serde(flatten)]
+        responses: &'a SiteResponses,
     }
 
     #[derive(Serialize)]
@@ -3704,11 +3546,7 @@ pub fn checksum_state_tree(tree: &StateSnapshot) -> String {
                 .map(|c| CustomCfgPart {
                     domain_id: &c.domain_id,
                     account_id: &c.account_id,
-                    nginx_include: &c.nginx_include,
-                    apache_include: &c.apache_include,
-                    user_ini: &c.user_ini,
-                    custom_headers: &c.custom_headers,
-                    cache_bypass_paths: &c.cache_bypass_paths,
+                    responses: &c.responses,
                 })
                 .collect()
         });
@@ -3789,16 +3627,6 @@ pub fn validate_panel_branding_fields(f: &PanelBrandingFields) -> Result<PanelBr
         }
         Ok(s.to_owned())
     };
-    let check_color = |s: &str, field: &str| -> Result<String> {
-        if s.is_empty() {
-            return Ok(String::new());
-        }
-        if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
-            Ok(s.to_ascii_lowercase())
-        } else {
-            Err(validation(format!("{field} is a #RRGGBB colour or empty")))
-        }
-    };
     let support_url = check_plain(&f.support_url, 2048, "supportUrl")?;
     if !support_url.is_empty()
         && (!support_url.starts_with("https://")
@@ -3824,8 +3652,6 @@ pub fn validate_panel_branding_fields(f: &PanelBrandingFields) -> Result<PanelBr
         product_name: check_plain(&f.product_name, 40, "productName")?,
         footer_text: check_plain(&f.footer_text, 200, "footerText")?,
         hide_powered_by: f.hide_powered_by,
-        primary_color: check_color(&f.primary_color, "primaryColor")?,
-        accent_color: check_color(&f.accent_color, "accentColor")?,
         support_url,
         support_email,
         default_theme: f.default_theme.clone(),
@@ -3842,8 +3668,6 @@ pub fn validate_panel_branding_record(r: &PanelBrandingRecord) -> Result<PanelBr
         product_name: r.product_name.clone(),
         footer_text: r.footer_text.clone(),
         hide_powered_by: r.hide_powered_by,
-        primary_color: r.primary_color.clone(),
-        accent_color: r.accent_color.clone(),
         support_url: r.support_url.clone(),
         support_email: r.support_email.clone(),
         default_theme: r.default_theme.clone(),
@@ -3855,8 +3679,6 @@ pub fn validate_panel_branding_record(r: &PanelBrandingRecord) -> Result<PanelBr
         product_name: fields.product_name,
         footer_text: fields.footer_text,
         hide_powered_by: fields.hide_powered_by,
-        primary_color: fields.primary_color,
-        accent_color: fields.accent_color,
         support_url: fields.support_url,
         support_email: fields.support_email,
         default_theme: fields.default_theme,

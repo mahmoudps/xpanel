@@ -1,6 +1,7 @@
 import { createElement, lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import { ErrorState } from '../components/ErrorState.tsx'
 import { useI18n } from '../lib/i18n.tsx'
+import { PageReadsContext, usePageReads } from '../lib/page-reads.ts'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../lib/types.ts'
 
 export interface WorkspaceViewProps {
@@ -302,6 +303,7 @@ export function hasWorkspaceView(surface: Surface, pageId: string): boolean {
 
 export default function WorkspaceView({ surface, section, page }: WorkspaceViewProps) {
   const { t } = useI18n()
+  const reads = usePageReads()
   const Component = PAGE_COMPONENTS[`${surface}:${page.id}`]
   if (!Component) {
     return (
@@ -313,7 +315,9 @@ export default function WorkspaceView({ surface, section, page }: WorkspaceViewP
   // The page template names the first-screen budget the page answers to (docs/DESIGN-SYSTEM.md 4.3).
   return (
     <div className="contents" data-ds-template={page.template}>
-      <Component surface={surface} section={section} page={page} />
+      <PageReadsContext value={reads}>
+        <Component surface={surface} section={section} page={page} />
+      </PageReadsContext>
     </div>
   )
 }

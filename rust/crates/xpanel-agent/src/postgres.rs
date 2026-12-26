@@ -10,11 +10,14 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_state::{Database, StateStore, StoredAccount, StoredPostgresqlUser};
 
+use crate::db_services::ServiceHost;
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::ports::AccountRecord;
 
 const PSQL: &str = "/usr/bin/psql";
+/// The sign-in rules of the server on Enterprise Linux.
+const EL_HBA: &str = "/var/lib/pgsql/data/pg_hba.conf";
 
 /// A PostgreSQL identifier: `"name"` with embedded quotes doubled.
 pub(crate) fn ident(name: &str) -> String {
@@ -211,6 +214,36 @@ pub async fn load_into_database(
     .await
 }
 
+/// The sign-in rules with a password in place of `ident` for connections from this server.
+/// Enterprise Linux sets the server up with `ident`, which asks a service no server runs, so no
+/// role with a password could sign in. `None` when neither of those two lines is there.
+fn password_rules(rules: &str) -> Option<String> {
+    let mut out = String::with_capacity(rules.len() + 32);
+    let mut changed = false;
+    for line in rules.split_inclusive('\n') {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let ["host", "all", "all", "127.0.0.1/32" | "::1/128", "ident"] = words[..] {
+            out.push_str(&line.replace("ident", "scram-sha-256"));
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Runs the script of the desired state on a server whose roles can sign in.
+async fn converge(exec: &LinuxHostExecutor, sql: &str) -> Result<()> {
+    if let Some(owner) = exec.stat(EL_HBA)
+        && let Some(rules) = exec.read_file(EL_HBA).await?
+        && let Some(rules) = password_rules(&rules)
+    {
+        exec.write(EL_HBA, Some(&rules), owner).await?;
+        psql(exec, "SELECT pg_reload_conf();").await?;
+    }
+    psql(exec, sql).await.map(|_| ())
+}
+
 /// Converges one account's PostgreSQL roles and databases to the desired state. Roles may log
 /// in only while the account is active.
 pub async fn apply(
@@ -223,7 +256,7 @@ pub async fn apply(
     if users.is_empty() && dbs.is_empty() {
         return Ok(json!({ "state": "not-needed" }));
     }
-    psql(exec, &desired_sql(std::slice::from_ref(acc), &users, &dbs)?).await?;
+    converge(exec, &desired_sql(std::slice::from_ref(acc), &users, &dbs)?).await?;
     Ok(json!({ "state": "applied", "roles": users.len(), "databases": dbs.len() }))
 }
 
@@ -247,9 +280,7 @@ pub(crate) async fn apply_all(
             request.project(&mut acc.status, &mut acc.trash)?;
         }
     }
-    psql(exec, &desired_sql(&accounts, &users, &dbs)?)
-        .await
-        .map(|_| ())
+    converge(exec, &desired_sql(&accounts, &users, &dbs)?).await
 }
 
 /// The script for these roles and databases; a role may log in only while its account is active.
@@ -392,6 +423,23 @@ mod tests {
             super::EMPTY_DATABASE
         )));
         assert_eq!(argv.last().unwrap(), "--file=-");
+    }
+
+    #[test]
+    fn roles_sign_in_with_their_password_where_the_system_asked_for_ident() {
+        let line =
+            |address: &str, method: &str| format!("host    all   all   {address}   {method}\n");
+        let rest = "# ident\nlocal   all   all   peer\nhost   shop   all   10.0.0.0/8   ident\n";
+        let of = |method: &str| {
+            format!(
+                "{rest}{}{}",
+                line("127.0.0.1/32", method),
+                line("::1/128", method)
+            )
+        };
+        assert_eq!(password_rules(&of("ident")), Some(of("scram-sha-256")));
+        assert_eq!(password_rules(&of("scram-sha-256")), None);
+        assert_eq!(password_rules(&of("md5")), None);
     }
 
     #[test]

@@ -32,7 +32,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { FolderPathField, withoutHome } from '../files/FolderPathField.tsx'
-import { parseApiError, useDomainHeader } from './shared.tsx'
+import { DOMAIN_KIND_LABELS, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainCertificateView,
   DomainItem,
@@ -114,18 +114,7 @@ export function DomainsPage(props: WorkspacePageProps) {
     return domains.filter(d => d.kind === kindFilter)
   }, [domains, kindFilter])
 
-  const kindLabel = useCallback((kind: DomainKind): string => {
-    switch (kind) {
-      case 'primary':
-        return t('xpanelDomains.domains.kindPrimary')
-      case 'addon':
-        return t('xpanelDomains.domains.kindAddon')
-      case 'subdomain':
-        return t('xpanelDomains.domains.kindSubdomain')
-      case 'alias':
-        return t('xpanelDomains.domains.kindAlias')
-    }
-  }, [t])
+  const kindLabel = useCallback((kind: DomainKind): string => t(DOMAIN_KIND_LABELS[kind]), [t])
 
   const openDomainDrawer = useCallback(async (domain: DomainItem) => {
     setActiveDomain(domain)

@@ -3,10 +3,22 @@
 //! When that generation fails afterwards, its files are restored and the engine that was running
 //! before it runs again.
 
+use std::collections::BTreeSet;
+
+use crate::account_units::account_unit;
 use crate::dns_host::HostRun;
 use crate::executor::HostAction;
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const NFT: &str = "/usr/sbin/nft";
+/// The steps that make a running service read its files.
+const AGAIN: [&str; 5] = [
+    "restart",
+    "reload",
+    "try-restart",
+    "reload-or-restart",
+    "try-reload-or-restart",
+];
 
 fn systemctl(args: &[&str]) -> Vec<String> {
     std::iter::once(SYSTEMCTL)
@@ -28,21 +40,22 @@ fn units<'a>(
     })
 }
 
-/// The web backends the generation's post-actions stop that are running before it.
+/// The web backends to keep when the generation fails: those its post-actions stop that run before
+/// it or, when it stops none, those it starts that already start with the server.
 pub async fn running_before<R: HostRun>(
     run: &R,
     post_actions: &[HostAction],
     backends: &[&str],
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for unit in units(post_actions, "stop", backends) {
-        if !out.contains(unit)
-            && run
-                .run(systemctl(&["is-active", "--quiet", "--", unit]))
-                .await
-                .ok
-        {
-            out.push(unit.clone());
+    for (verb, held) in [("stop", "is-active"), ("start", "is-enabled")] {
+        for unit in units(post_actions, verb, backends) {
+            if !out.contains(unit) && run.run(systemctl(&[held, "--quiet", "--", unit])).await.ok {
+                out.push(unit.clone());
+            }
+        }
+        if !out.is_empty() {
+            break;
         }
     }
     out
@@ -60,12 +73,20 @@ pub async fn restore<R: HostRun>(
     let stopped: Vec<&String> = units(attempted, "stop", backends)
         .filter(|u| running_before.contains(u))
         .collect();
-    if stopped.is_empty() {
-        return true;
-    }
     for unit in units(attempted, "start", backends).filter(|u| !running_before.contains(u)) {
+        // With no backend to bring back, one that runs serves the sites. One that does not would
+        // be started again and again by systemd.
+        if stopped.is_empty()
+            && run
+                .run(systemctl(&["is-active", "--quiet", "--", unit]))
+                .await
+                .ok
+        {
+            continue;
+        }
         run.run(systemctl(&["stop", "--", unit])).await;
         run.run(systemctl(&["disable", "--", unit])).await;
+        run.run(systemctl(&["reset-failed", "--", unit])).await;
     }
     let mut ok = true;
     for unit in stopped {
@@ -85,9 +106,14 @@ pub async fn stop_created<R: HostRun>(run: &R, created: &[String]) -> bool {
     if created.is_empty() {
         return true;
     }
-    let mut args = vec!["disable", "--now", "--"];
-    args.extend(created.iter().map(String::as_str));
-    run.run(systemctl(&args)).await.ok
+    let with = |verb: &[&'static str]| {
+        let names = created.iter().map(String::as_str);
+        systemctl(&verb.iter().copied().chain(names).collect::<Vec<_>>())
+    };
+    let stopped = run.run(with(&["disable", "--now", "--"])).await.ok;
+    // One that failed would stay in the list of failed units without a file.
+    run.run(with(&["reset-failed", "--"])).await;
+    stopped
 }
 
 /// The units whose files a failed switch restored: names of unit files directly under
@@ -105,18 +131,14 @@ pub fn unit_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
         .collect()
 }
 
-/// After a failed switch restores unit files, systemd still holds the failed ones: reload it and
-/// restart every restored unit the attempted post-actions (re)started, so each runs its restored
-/// file again. False when one of them does not come back.
+/// After a failed switch restores unit files and systemd reads them: restarts every restored unit
+/// the attempted post-actions (re)started, so each runs its restored file again. False when one of them does not come back, but for a unit of one account: that
+/// one must not hold every later change.
 pub async fn restart_restored<R: HostRun>(
     run: &R,
     attempted: &[HostAction],
     restored: &[String],
 ) -> bool {
-    if restored.is_empty() {
-        return true;
-    }
-    run.run(systemctl(&["daemon-reload"])).await;
     let mut ok = true;
     let mut done: Vec<&String> = Vec::new();
     for a in attempted {
@@ -133,10 +155,100 @@ pub async fn restart_restored<R: HostRun>(
             ok &= run
                 .run(systemctl(&["is-active", "--quiet", "--", unit]))
                 .await
-                .ok;
+                .ok
+                || account_unit(unit).is_some();
         }
     }
     ok
+}
+
+/// After a failed switch put the files back: does the steps of `unit_states::way_back`. False when
+/// one fails, but for a unit of one account: that one must not hold every later change.
+pub async fn bring_back<R: HostRun>(run: &R, steps: &[HostAction]) -> bool {
+    let mut ok = true;
+    for step in steps {
+        let HostAction::Systemd { verb, unit } = step else {
+            continue;
+        };
+        let done = match verb.as_str() {
+            "enable" => run.run(systemctl(&["enable", "--no-reload", "--", unit])),
+            verb => run.run(systemctl(&[verb, "--", unit])),
+        }
+        .await;
+        if !done.ok {
+            tracing::warn!(unit, verb, error = %done.stderr.trim(), "a unit the refused change ended did not come back");
+            ok &= account_unit(unit).is_some();
+        }
+    }
+    ok
+}
+
+/// After the files are back: the services all accounts share run on with the refused ones until
+/// they read them again, so each step of theirs that was attempted is done again.
+/// `services` are the units the files put back belong to.
+pub async fn reload_restored<R: HostRun>(
+    run: &R,
+    attempted: &[HostAction],
+    put_back: &BTreeSet<&str>,
+    services: &BTreeSet<String>,
+) {
+    for action in attempted {
+        let (verb, unit) = match action {
+            HostAction::Systemd { verb, unit }
+                if AGAIN.contains(&verb.as_str()) && services.contains(&full_name(unit)) =>
+            {
+                (verb.as_str(), unit)
+            }
+            HostAction::RestartOnChange { unit, inputs }
+                if account_unit(unit).is_none() && read_any(inputs, put_back) =>
+            {
+                ("restart", unit)
+            }
+            // The live rules, with the bans that go in after them.
+            HostAction::Exec { argv, .. }
+                if argv.first().is_some_and(|program| program == NFT)
+                    && put_back.contains("/etc/nftables.conf") =>
+            {
+                let done = run.run(argv.clone()).await;
+                if !done.ok {
+                    tracing::warn!(error = %done.stderr.trim(), "the firewall rules from before the refused change were not loaded");
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let done = run.run(systemctl(&[verb, "--", unit])).await;
+        if !done.ok {
+            tracing::warn!(unit, error = %done.stderr.trim(), "a service did not take its files from before the refused change");
+        }
+    }
+}
+
+fn read_any(inputs: &[String], put_back: &BTreeSet<&str>) -> bool {
+    inputs.iter().any(|p| put_back.contains(p.as_str()))
+}
+
+pub(crate) fn full_name(unit: &str) -> String {
+    if unit.contains('.') {
+        unit.to_owned()
+    } else {
+        format!("{unit}.service")
+    }
+}
+
+/// The PHP pools of accounts that were restarted on a file that was put back since.
+pub fn pools_to_restart(attempted: &[HostAction], put_back: &BTreeSet<&str>) -> Vec<String> {
+    attempted
+        .iter()
+        .filter_map(|action| match action {
+            HostAction::RestartOnChange { unit, inputs }
+                if account_unit(unit).is_some() && read_any(inputs, put_back) =>
+            {
+                Some(unit.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -144,7 +256,6 @@ mod tests {
     use super::*;
     use crate::compiler::web_backend_actions;
     use crate::executor::CommandResult;
-    use std::collections::BTreeSet;
     use std::sync::Mutex;
     use xpanel_core::{Engine, OsFamily};
     use xpanel_os::{SupportedOs, SupportedOsId, profile_for_supported_os};
@@ -153,6 +264,7 @@ mod tests {
     #[derive(Default)]
     struct Systemd {
         active: Mutex<BTreeSet<String>>,
+        enabled: Mutex<BTreeSet<String>>,
         /// A unit whose start fails, as an engine with a broken configuration does.
         broken: Option<&'static str>,
         calls: Mutex<Vec<String>>,
@@ -163,8 +275,18 @@ mod tests {
             self.calls.lock().unwrap().push(argv[1..].join(" "));
             let unit = argv.last().cloned().unwrap_or_default();
             let mut active = self.active.lock().unwrap();
+            let mut enabled = self.enabled.lock().unwrap();
             let ok = match argv[1].as_str() {
                 "is-active" => active.contains(&unit),
+                "is-enabled" => enabled.contains(&unit),
+                "enable" => {
+                    enabled.insert(unit);
+                    true
+                }
+                "disable" => {
+                    enabled.remove(&unit);
+                    true
+                }
                 "start" | "restart" if self.broken == Some(unit.as_str()) => false,
                 "start" | "reload" | "restart" => {
                     active.insert(unit);
@@ -204,6 +326,10 @@ mod tests {
     const BACKENDS: [&str; 2] = ["apache2", "lshttpd"];
 
     fn switch_to_ols() -> Vec<HostAction> {
+        backend(Engine::Openlitespeed, |_| true)
+    }
+
+    fn backend(engine: Engine, installed: impl Fn(&str) -> bool) -> Vec<HostAction> {
         let os = profile_for_supported_os(&SupportedOs {
             family: OsFamily::Debian,
             id: SupportedOsId::Ubuntu,
@@ -212,7 +338,44 @@ mod tests {
             codename: "noble".to_string(),
         })
         .unwrap();
-        web_backend_actions(Engine::Openlitespeed, &os, |_| true)
+        web_backend_actions(engine, &os, installed)
+    }
+
+    #[tokio::test]
+    async fn the_units_a_refused_change_ended_come_back() {
+        let host = Systemd {
+            broken: Some("xpanel-caldav-a.service"),
+            ..Systemd::default()
+        };
+        let step = |verb: &str, unit: &str| HostAction::Systemd {
+            verb: verb.to_owned(),
+            unit: unit.to_owned(),
+        };
+        let mut steps = vec![
+            step("enable", "xpanel-cron-a-1.timer"),
+            step("start", "xpanel-cron-a-1.timer"),
+            step("start", "xpanel-caldav-a.service"),
+        ];
+        // What one account's unit does must not hold every later change; a shared one does.
+        assert!(bring_back(&host, &steps).await);
+        assert!(
+            host.active
+                .lock()
+                .unwrap()
+                .contains("xpanel-cron-a-1.timer")
+        );
+        assert!(
+            host.enabled
+                .lock()
+                .unwrap()
+                .contains("xpanel-cron-a-1.timer")
+        );
+        let host = Systemd {
+            broken: Some("pure-ftpd"),
+            ..Systemd::default()
+        };
+        steps.push(step("start", "pure-ftpd"));
+        assert!(!bring_back(&host, &steps).await);
     }
 
     #[tokio::test]
@@ -223,7 +386,10 @@ mod tests {
         assert!(stop_created(&host, &created).await);
         assert_eq!(
             host.calls.lock().unwrap().as_slice(),
-            ["disable --now -- xpanel-a.service xpanel-b.timer"]
+            [
+                "disable --now -- xpanel-a.service xpanel-b.timer",
+                "reset-failed -- xpanel-a.service xpanel-b.timer"
+            ]
         );
     }
 
@@ -259,22 +425,97 @@ mod tests {
         assert_eq!(
             host.calls.lock().unwrap().as_slice(),
             [
-                "daemon-reload",
                 "restart -- xpanel-app-alice-shop.service",
                 "is-active --quiet -- xpanel-app-alice-shop.service",
                 format!("restart -- {pool}").as_str(),
                 format!("is-active --quiet -- {pool}").as_str(),
             ]
         );
-        // a restored unit that still does not start is reported, nothing restored: no call
-        let broken = Systemd {
-            broken: Some(pool),
-            ..Default::default()
-        };
-        assert!(!restart_restored(&broken, &actions, &restored).await);
+        // A restored unit the server shares that still does not start is reported; one of a
+        // single account is not, and nothing restored needs no call.
+        let shared = "xpanel-mcp.service";
+        for (unit, came_back) in [(shared, false), (pool, true)] {
+            let broken = Systemd {
+                broken: Some(unit),
+                ..Default::default()
+            };
+            let restarted = [HostAction::Systemd {
+                verb: "restart".to_owned(),
+                unit: unit.to_owned(),
+            }];
+            assert_eq!(
+                restart_restored(&broken, &restarted, &[unit.to_owned()]).await,
+                came_back
+            );
+        }
         let idle = Systemd::default();
         assert!(restart_restored(&idle, &actions, &[]).await);
         assert!(idle.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_change_reaches_the_processes_again_after_its_files_are_back() {
+        let systemd = |verb: &str, unit: &str| HostAction::Systemd {
+            verb: verb.to_owned(),
+            unit: unit.to_owned(),
+        };
+        let input = |user: &str| format!("/etc/xpanel/accounts/{user}/php-fpm/8.3.pool.conf");
+        let unit = |user: &str| format!("xpanel-php-fpm-{user}-8.3.service");
+        let pool = |user: &str| HostAction::RestartOnChange {
+            unit: unit(user),
+            inputs: vec![input(user)],
+        };
+        let status = "/etc/apache2/conf-enabled/xpanel-status.conf";
+        let attempted = [
+            pool("alice"),
+            pool("bob"),
+            pool("carol"),
+            systemd("start", "apache2"),
+            systemd("reload", "apache2"),
+            HostAction::RestartOnChange {
+                unit: "apache2.service".to_owned(),
+                inputs: vec![status.to_owned()],
+            },
+            systemd("reload-or-restart", "nginx"),
+            systemd("reload-or-restart", "dovecot"),
+            systemd("start", "mariadb"),
+        ];
+        let (alice, carol) = (input("alice"), input("carol"));
+        let put_back = BTreeSet::from([alice.as_str(), carol.as_str(), "/etc/nginx/x.conf"]);
+        assert_eq!(
+            pools_to_restart(&attempted, &put_back),
+            [unit("alice"), unit("carol")]
+        );
+        let host = Systemd::default();
+        let services = BTreeSet::from(["nginx.service".to_owned(), "apache2.service".to_owned()]);
+        reload_restored(&host, &attempted, &put_back, &services).await;
+        assert_eq!(
+            host.calls.lock().unwrap().as_slice(),
+            ["reload -- apache2", "reload-or-restart -- nginx"]
+        );
+        // The live firewall rules are the refused ones too.
+        let load = ["/usr/sbin/nft", "-f", "/etc/nftables.conf"].map(str::to_owned);
+        let rules = [HostAction::Exec {
+            argv: load.to_vec(),
+            run_as_user: None,
+        }];
+        for (file, calls) in [("/etc/nftables.conf", 1), (status, 0)] {
+            let host = Systemd::default();
+            reload_restored(&host, &rules, &BTreeSet::from([file]), &BTreeSet::new()).await;
+            assert_eq!(host.calls.lock().unwrap().len(), calls);
+        }
+        let host = Systemd::default();
+        reload_restored(
+            &host,
+            &attempted,
+            &BTreeSet::from([status]),
+            &BTreeSet::new(),
+        )
+        .await;
+        assert_eq!(
+            host.calls.lock().unwrap().as_slice(),
+            ["restart -- apache2.service"]
+        );
     }
 
     #[tokio::test]
@@ -304,11 +545,37 @@ mod tests {
                 "start -- lshttpd",
                 "stop -- lshttpd",
                 "disable -- lshttpd",
+                "reset-failed -- lshttpd",
                 "enable -- apache2",
                 "start -- apache2",
                 "is-active --quiet -- apache2",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_did_not_start_is_left_as_it_was_when_no_other_was_stopped() {
+        let actions = backend(Engine::Apache, |_| false);
+        for enabled in [false, true] {
+            let host = Systemd {
+                broken: Some("apache2"),
+                ..Default::default()
+            };
+            if enabled {
+                host.run(systemctl(&["enable", "--", "apache2"])).await;
+            }
+            let before = running_before(&host, &actions, &BACKENDS).await;
+            let failed_at = host.apply(&actions).await;
+            host.calls.lock().unwrap().clear();
+            assert!(restore(&host, &actions[..=failed_at], &BACKENDS, &before).await);
+            assert_eq!(host.enabled.lock().unwrap().contains("apache2"), enabled);
+            let stopped = host
+                .calls
+                .lock()
+                .unwrap()
+                .contains(&"stop -- apache2".to_owned());
+            assert_eq!(stopped, !enabled);
+        }
     }
 
     #[tokio::test]
@@ -491,6 +758,7 @@ mod tests {
                     ini: BTreeMap::new(),
                 }),
                 wildcard: false,
+                wildcard_doc_root: None,
                 certificate_id: None,
                 suspended: false,
                 expires_at: None,
@@ -555,6 +823,34 @@ mod tests {
                     && t.argv == ["/usr/local/lsws/bin/lshttpd", "-t"])
         );
         assert!(!compiled.tests.iter().any(|t| t.name == "apache"));
+        // Its workers read the web folders and only pass the ones above them.
+        let alice = &snap.accounts[0].account;
+        let access = |roots: &[&str]| {
+            crate::compiler::engine_access(alice, roots.iter().map(|r| r.to_string()))
+        };
+        assert!(
+            compiled
+                .pre_actions
+                .contains(&access(&["/home/alice/public_html"]))
+        );
+        let HostAction::LetEngineRead { above, folders, .. } = access(&[
+            "/home/alice/public_html",
+            "/home/alice/public_html/blog",
+            "/home/alice/sites/shop",
+            "/home/alice",
+            "/home/alicia/public_html",
+        ]) else {
+            panic!()
+        };
+        assert_eq!(above, ["/home/alice", "/home/alice/sites"]);
+        assert_eq!(
+            folders,
+            [
+                "/home/alice/public_html",
+                "/home/alice/public_html/blog",
+                "/home/alice/sites/shop"
+            ]
+        );
         let reload = compiled.post_actions.iter().position(|a| {
             matches!(a,
             HostAction::Systemd { verb, unit } if verb == "reload" && unit == "lshttpd")

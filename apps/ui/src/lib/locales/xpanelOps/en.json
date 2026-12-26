@@ -305,6 +305,7 @@
     "readonlyLabel": "Read-only",
     "removeMount": "Remove mount",
     "addMount": "Add mount",
+    "databaseFolderBackup": "A backup copies this folder while the container runs, so a database in it can come back damaged. Save a dump of the database here too.",
     "removeContainer": "Remove container",
     "containerStopsEverythingStoredInside": "The container stops and everything stored inside it is deleted. Folders of your account that it uses stay.",
     "unixSocket": "Unix socket",
@@ -448,7 +449,6 @@
     "optionalCaBundlePem": "Optional CA bundle (PEM)",
     "installCertificateButton": "Install certificate",
     "removeCertificate": "Remove certificate",
-    "certificateKeyDeletedBrowsersStop": "The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.",
     "certificateRemoved": "Certificate removed",
     "selectDomain": "Select domain",
     "chooseDomainIssueRenewAcme": "Choose the domain to issue or renew an ACME HTTP-01 certificate for.",
@@ -571,6 +571,7 @@
     "virusScanStarted": "Virus scan started",
     "noScanHistoryYet": "No scan history yet",
     "runScanHomeDirectoryInspect": "Run a scan of your home directory to inspect files with ClamAV.",
-    "scanFindings": "Scan findings"
+    "scanFindings": "Scan findings",
+    "certificateRemovedFilesStay": "The HTTPS sites that use this certificate lose it, and browsers warn their visitors. Its files stay on the server and it is not revoked: if its key leaked, revoke it at the issuer."
   }
 }

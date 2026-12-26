@@ -34,6 +34,10 @@ struct Fixture {
     /// Masked units: `masked` or `masked-runtime`.
     masks: RefCell<BTreeMap<String, &'static str>>,
     installed: RefCell<BTreeMap<String, String>>,
+    /// The command lines of CyberPanel's watchdogs.
+    watchdogs: RefCell<Vec<String>>,
+    /// Packages whose version of before no source offers any more, with the one they offer now.
+    withdrawn: RefCell<BTreeMap<String, Option<&'static str>>>,
     /// The database server's users: name, host and the statements that make each.
     database_users: RefCell<Vec<(String, String, Vec<String>)>>,
     /// The change whose first run by the adoption program stops the process.
@@ -76,6 +80,8 @@ impl Fixture {
             units: RefCell::new(BTreeMap::new()),
             masks: RefCell::new(BTreeMap::new()),
             installed: RefCell::new(BTreeMap::new()),
+            withdrawn: RefCell::new(BTreeMap::new()),
+            watchdogs: RefCell::new(Vec::new()),
             database_users: RefCell::new(Vec::new()),
             adoption_stops_at: RefCell::new(None),
         };
@@ -319,6 +325,21 @@ impl Fixture {
             {
                 self.adoption_program(command, job, rest)
             }
+            ["pgrep", "-a", "-f", _] => ok(self
+                .watchdogs
+                .borrow()
+                .iter()
+                .map(|w| format!("7 {w}\n"))
+                .collect::<String>()),
+            ["pkill", "-f", _] => {
+                self.watchdogs.borrow_mut().clear();
+                ok("")
+            }
+            ["systemd-run", "-q", "--collect", command @ ..] => {
+                assert!(self.exists("etc/cyberpanel/watchdog.sh"));
+                self.watchdogs.borrow_mut().push(command.join(" "));
+                ok("")
+            }
             ["systemctl", "daemon-reload"] => ok(""),
             ["ss", "-ltnp"] => {
                 ok(fs::read_to_string(self.root.join("run/listening")).unwrap_or_default())
@@ -401,6 +422,16 @@ impl Fixture {
                 }
                 ok("")
             }
+            ["env", _, "apt-cache", "-o", _, "policy", name] => {
+                // The source the install added offers its own, newer one.
+                let added = "etc/apt/sources.list.d/ondrej-ubuntu-php-jammy.list";
+                let offered = match self.withdrawn.borrow().get(*name) {
+                    Some(_) if self.root.join(added).exists() => "101",
+                    Some(Some(version)) => version,
+                    _ => "(none)",
+                };
+                ok(format!("{name}:\n  Candidate: {offered}\n"))
+            }
             ["apt-mark", "showhold"] => ok("cpanel-perl\n"),
             // As util-linux 2.39 on Ubuntu 24.04 answers.
             ["mount", "-o", "remount,usrjquota=", _] => Output {
@@ -444,6 +475,18 @@ impl Fixture {
             ["env", "-C", dir, "apt-get", "-q", "download", specs @ ..] => {
                 for spec in specs {
                     let (n, v) = spec.split_once('=').unwrap();
+                    if self
+                        .withdrawn
+                        .borrow()
+                        .get(n)
+                        .is_some_and(|o| *o != Some(v))
+                    {
+                        return Output {
+                            status: 100,
+                            stdout: Vec::new(),
+                            stderr: format!("E: Version '{v}' for '{n}' was not found").into(),
+                        };
+                    }
                     self.write(
                         &format!("{}/{n}_{v}_amd64.deb", dir.trim_start_matches('/')),
                         "deb",
@@ -654,7 +697,7 @@ static FACTS: PanelFacts = PanelFacts {
     panel: Panel::Cpanel,
     markers: &["/usr/local/cpanel/cpanel"],
     version_file: None,
-    monitor_units: &["tailwatchd.service"],
+    monitor_units: &["tailwatchd"],
     units: &["cpanel.service", "ea-php*-php-fpm"],
     packages: &[],
     package_sources: &[],
@@ -687,6 +730,8 @@ fn plan() -> Plan {
             parent: None,
             doc_root: Some("/home/bob/public_html".into()),
             wildcard: false,
+            wildcard_doc_root: None,
+            suspended: false,
             php: None,
             dkim_selector: None,
         }],
@@ -755,7 +800,7 @@ fn plan() -> Plan {
         ],
         converted: Vec::new(),
         retired: Retired {
-            units: vec!["cpanel.service".into()],
+            units: vec!["cpanel.service".into(), "tailwatchd.service".into()],
             packages: vec!["cpanel-perl".into()],
             package_sources: vec!["/etc/apt/sources.list.d/cpanel.list".into()],
             paths: vec!["/usr/local/cpanel".into(), "/var/cpanel".into()],
@@ -1341,7 +1386,7 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     assert_eq!(state(&host, &id), RunState::Verified);
 
     let download = format!("{SNAPSHOT_BASE}/{id}/packages");
-    let order: [&[&str]; 25] = [
+    let order: [&[&str]; 27] = [
         // The system's own updates pause for the whole run, the snapshot included.
         &["systemctl", "stop", "apt-daily.timer"],
         &[
@@ -1354,7 +1399,9 @@ fn a_run_ends_verified_with_its_commands_in_order() {
             "cpanel-perl=5.36-1",
             "bsd-mailx=8.1.2-2",
         ],
+        &["systemctl", "kill", "--signal=KILL", "tailwatchd.service"],
         &["systemctl", "stop", "tailwatchd.service"],
+        &["systemctl", "reset-failed", "tailwatchd.service"],
         &["systemctl", "disable", "tailwatchd.service"],
         &["systemctl", "stop", "cron.service"],
         &["systemctl", "stop", "cpanel.service"],
@@ -1983,6 +2030,110 @@ fn a_rollback_leaves_the_packages_and_the_versions_the_server_had() {
     assert_eq!(*host.installed.borrow(), before);
 }
 
+/// The server's own source replaced the version a package had: the rollback takes the one it
+/// offers now, not the newer one of the source the install added.
+#[test]
+fn a_rollback_takes_the_version_the_servers_own_source_offers_now() {
+    let host = Fixture::new();
+    let common = |version: &str| {
+        let mut installed = host.installed.borrow_mut();
+        installed.insert("php-common".into(), version.into());
+        installed.clone()
+    };
+    common("92");
+    (host.withdrawn.borrow_mut()).insert("php-common".into(), Some("93"));
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    let after = host.installed.borrow().clone();
+    assert_eq!(after, common("93"));
+    assert!(!after.contains_key("libnewer"));
+}
+
+/// CyberPanel's watchdogs start the old servers again, so they stop first. A rollback starts those
+/// that ran; the cleanup takes the panel's two lines out of `/etc/rc.local` and leaves the others.
+#[test]
+fn the_watchdogs_of_cyberpanel_stop_with_its_services_and_leave_the_boot_file() {
+    let rc = "#!/bin/bash\necho 1048576 > /proc/sys/kernel/pid_max\n\
+              nohup watchdog lsws > /dev/null 2>&1 &\nnohup watchdog mariadb > /dev/null 2>&1 &\n\
+              /opt/own/watchdog lsws";
+    let ran = [
+        "/bin/bash /etc/cyberpanel/watchdog.sh lsws",
+        "/bin/bash /usr/local/bin/watchdog mariadb",
+    ];
+    for after in ["500", "200"] {
+        let host = Fixture::new();
+        host.write("etc/rc.local", rc);
+        host.write("etc/cyberpanel/watchdog.sh", "");
+        host.write("usr/local/bin/own", "");
+        let link = host.root().join("usr/local/bin/watchdog");
+        std::os::unix::fs::symlink("/etc/cyberpanel/watchdog.sh", &link).unwrap();
+        *host.watchdogs.borrow_mut() = vec![format!("{} --ols-lock-v1", ran[0]), ran[1].into()];
+        let mut p = plan();
+        p.detection.panel = Panel::Cyberpanel;
+        p.retired.paths.push("/etc/cyberpanel".into());
+        let parts = Fake::new(p);
+        parts.after.set(after);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        let stopped = host.calls().iter().position(|c| c[0] == "pkill");
+        let service = host.index(&["systemctl", "stop", "tailwatchd.service"]);
+        assert!(stopped.unwrap() < service);
+        assert_eq!(
+            fs::read_to_string(host.root().join("etc/rc.local")).unwrap(),
+            rc
+        );
+        if after == "500" {
+            assert_eq!(state(&host, &id), RunState::RolledBack);
+            assert_eq!(*host.watchdogs.borrow(), ran);
+            assert!(fs::symlink_metadata(&link).is_ok());
+            continue;
+        }
+        assert_eq!(state(&host, &id), RunState::Verified);
+        assert!(host.watchdogs.borrow().is_empty());
+        cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
+        assert_eq!(
+            fs::read_to_string(host.root().join("etc/rc.local")).unwrap(),
+            "#!/bin/bash\necho 1048576 > /proc/sys/kernel/pid_max\n/opt/own/watchdog lsws"
+        );
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert!(host.exists("usr/local/bin/own"));
+    }
+}
+
+/// CyberPanel makes `/etc/rc.local` where a server has none; one it made alone goes with it.
+#[test]
+fn a_boot_file_that_holds_the_old_panels_lines_only_goes_with_it() {
+    let own = "#!/bin/bash\necho 1000000 > /proc/sys/kernel/pid_max\n    \
+               echo 1 > /sys/kernel/mm/ksm/run\n";
+    let watchdogs =
+        "nohup watchdog lsws > /dev/null 2>&1 &\nnohup watchdog mariadb > /dev/null 2>&1 &\n";
+    for (rc, left) in [
+        (format!("{own}{watchdogs}"), None),
+        // Installed without its watchdogs.
+        (own.to_owned(), None),
+        (
+            format!("{own}{watchdogs}# mine\n"),
+            Some(format!("{own}# mine\n")),
+        ),
+        ("#!/bin/bash\n".into(), Some("#!/bin/bash\n".into())),
+    ] {
+        let host = Fixture::new();
+        host.write("etc/rc.local", &rc);
+        // Another program's, of the same name.
+        host.write("usr/local/bin/watchdog", "");
+        let mut p = plan();
+        p.detection.panel = Panel::Cyberpanel;
+        let parts = Fake::new(p);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
+        assert_eq!(state(&host, &id), RunState::Cleaned);
+        let now = fs::read_to_string(host.root().join("etc/rc.local")).ok();
+        assert_eq!(now, left, "{rc}");
+        assert!(host.exists("usr/local/bin/watchdog"));
+    }
+}
+
 /// Installing a server takes away one it conflicts with. Where the snapshot does not hold that
 /// package, the rollback names it.
 #[test]
@@ -1990,6 +2141,7 @@ fn a_rollback_names_each_package_it_could_not_bring_back() {
     let host = Fixture::new();
     let installed = |name: &str| host.installed.borrow_mut().insert(name.into(), "1".into());
     installed("old-module");
+    (host.withdrawn.borrow_mut()).insert("old-module".into(), None);
     let parts = Fake::new(plan());
     parts.after.set("500");
     let req = ApplyRequest {
@@ -2004,6 +2156,37 @@ fn a_rollback_names_each_package_it_could_not_bring_back() {
     let errors: Vec<String> = steps.into_iter().filter_map(|s| s.error).collect();
     let named = "INPLACE_PACKAGES_LOST: not installed again: old-module";
     assert!(errors.iter().any(|e| e.ends_with(named)), "{errors:?}");
+}
+
+/// The system's own update removes old kernels once the conversion is over. One a source still
+/// offers comes back; another the server does not run is no reason to call the rollback failed.
+#[test]
+fn a_rollback_brings_back_the_kernels_a_source_still_offers() {
+    let host = Fixture::new();
+    host.write("proc/sys/kernel/osrelease", "6.8.0-155-generic\n");
+    let (offered, withdrawn) = (
+        "linux-image-6.8.0-147-generic",
+        "linux-image-6.8.0-140-generic",
+    );
+    for name in [offered, withdrawn] {
+        host.installed.borrow_mut().insert(name.into(), "1".into());
+    }
+    host.withdrawn.borrow_mut().insert(withdrawn.into(), None);
+    let mut before = host.installed.borrow().clone();
+    let parts = Fake::new(plan());
+    let req = ApplyRequest {
+        no_auto_rollback: true,
+        ..request()
+    };
+    parts.after.set("500");
+    let id = run_id(apply(&host, &parts, &req).unwrap());
+    for name in [offered, withdrawn] {
+        host.installed.borrow_mut().remove(name).unwrap();
+    }
+    cli::run(&strings(&["rollback", &id]), &host, &parts).unwrap();
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    before.remove(withdrawn);
+    assert_eq!(*host.installed.borrow(), before);
 }
 
 /// A rollback begins after the servers start, after the accounts are in xPanel's state or after
@@ -2815,8 +2998,9 @@ fn a_file_given_back_to_its_owner_keeps_its_set_user_id_bit() {
         .map(|g| g.as_raw())
         .find(|g| *g != gid)
     else {
-        eprintln!("the runner belongs to one group only: nothing to change the group to");
-        return;
+        return xpanel_core::testing::skip(
+            "the runner belongs to one group only: nothing to change the group to",
+        );
     };
     let uid = nix::unistd::getuid().as_raw();
     host.write("home/bob/bin/run.sh", "#!/bin/sh\n");
@@ -2866,8 +3050,9 @@ fn an_entry_made_after_the_snapshot_goes_to_its_folder_s_owner() {
         .map(|g| g.as_raw())
         .find(|g| *g != gid)
     else {
-        eprintln!("the runner belongs to one group only: nothing to change the group to");
-        return;
+        return xpanel_core::testing::skip(
+            "the runner belongs to one group only: nothing to change the group to",
+        );
     };
     let group = |rel: &str, group: u32| {
         std::os::unix::fs::lchown(host.root.join(rel), None, Some(group)).unwrap();
@@ -2971,6 +3156,8 @@ fn a_folder_the_run_made_in_a_home_goes_only_when_it_is_empty() {
         parent: None,
         doc_root: Some("/home/bob/web/b.test/public_html".into()),
         wildcard: false,
+        wildcard_doc_root: None,
+        suspended: false,
         php: None,
         dkim_selector: None,
     });

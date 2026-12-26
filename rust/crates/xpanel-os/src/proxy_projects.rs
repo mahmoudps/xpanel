@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::time_util::parse_iso_millis;
 use crate::types::{HostHeaderMode, ProxyHeader, ProxyOptions};
@@ -70,7 +70,7 @@ impl ProxyProjectRule {
     pub fn options(&self) -> ProxyOptions {
         ProxyOptions {
             websocket: self.websocket,
-            host_header: self.host_header,
+            host_header: self.host_header.clone(),
             headers: self.headers.clone(),
         }
     }
@@ -147,69 +147,10 @@ fn valid_rule(r: &ProxyProjectRule) -> bool {
         }
 }
 
-/// Who owns each host name on this server: an account's sites and DNS zones, and the server's own
-/// names (its hostname, management hosts and WHM domain forwards, owner `None`). A proxy project
-/// may take a name only when the most specific owned name equal to it or above it is its own
-/// account's, or when nobody owns any.
-#[derive(Debug, Clone, Default)]
-pub struct NameOwners(BTreeMap<String, Option<String>>);
-
-impl NameOwners {
-    /// Adds a name (a leading `*.` counts as the name itself); a name two owners claim belongs to
-    /// the server, so neither account's project can take it.
-    pub fn add(&mut self, name: &str, owner: Option<&str>) {
-        let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
-        let name = name.strip_prefix("*.").unwrap_or(&name).to_owned();
-        if name.is_empty() {
-            return;
-        }
-        let owner = owner.map(str::to_owned);
-        let slot = self.0.entry(name).or_insert_with(|| owner.clone());
-        if *slot != owner {
-            *slot = None;
-        }
-    }
-
-    /// Whether `name` equals or sits under a name owned by anyone but `account_id`.
-    pub fn taken_from(&self, name: &str, account_id: &str) -> bool {
-        let mut rest = name;
-        loop {
-            if let Some(owner) = self.0.get(rest) {
-                return owner.as_deref() != Some(account_id);
-            }
-            match rest.split_once('.') {
-                Some((_, parent)) => rest = parent,
-                None => return false,
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn the_most_specific_owner_decides_a_name() {
-        let mut owners = NameOwners::default();
-        owners.add("victim.com", Some("a"));
-        owners.add("*.Shop.Example.org", Some("b"));
-        owners.add("panel.host.net", None);
-        owners.add("own.victim.com", Some("b"));
-        assert!(owners.taken_from("victim.com", "b"));
-        assert!(owners.taken_from("shop.victim.com", "b"));
-        assert!(!owners.taken_from("shop.victim.com", "a"));
-        assert!(!owners.taken_from("api.own.victim.com", "b"));
-        assert!(owners.taken_from("api.own.victim.com", "a"));
-        assert!(!owners.taken_from("x.shop.example.org", "b"));
-        assert!(owners.taken_from("panel.host.net", "a"));
-        assert!(owners.taken_from("a.panel.host.net", "a"));
-        assert!(!owners.taken_from("notvictim.com", "b"));
-        assert!(!owners.taken_from("host.net", "b"));
-        owners.add("own.victim.com", Some("c"));
-        assert!(owners.taken_from("own.victim.com", "b"));
-    }
 
     fn record() -> Value {
         json!({

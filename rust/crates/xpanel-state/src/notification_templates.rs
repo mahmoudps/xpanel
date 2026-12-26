@@ -1,16 +1,31 @@
 //! WHM notification templates (`/api/server/notification-templates`): one English and one Arabic
-//! version of each notice the product sends. A save replaces both versions of one event; a reset
-//! returns the event to the product text, which comes from the backend translation catalog.
+//! version of each notice the agent mails about an account, and whether it is mailed at all. A save
+//! replaces both versions of one event; a reset returns the event to the product text, which comes
+//! from the backend translation catalog.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use xpanel_core::i18n::{Locale, translator};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_state::StateStore;
-use xpanel_state::server_settings::revision_of;
 
-pub(crate) const TEMPLATES_FILE: &str = "notification-templates.json";
+use crate::StateStore;
+use crate::server_settings::revision_of;
+
+pub const TEMPLATES_FILE: &str = "notification-templates.json";
+
+/// The report of an AutoSSL run: the AutoSSL policy says who gets it, not a switch here.
+pub const CERTIFICATE_REPORT: &str = "ssl.renewal";
+pub const OUTBOUND_HOLD: &str = "mail.outbound_hold";
+
+/// Each account change that is told outside the server: its webhook event, and the notice of its
+/// customer.
+pub const ACCOUNT_EVENTS: [(&str, &str); 4] = [
+    ("account.created", "account.provisioned"),
+    ("account.suspended", "account.suspended"),
+    ("account.unsuspended", "account.unsuspended"),
+    ("account.deleted", "account.deleted"),
+];
 
 /// Event, label, the variables its text may use, and the product subject and body.
 const EVENTS: [(&str, &str, &[&str], &str, &str); 6] = [
@@ -36,21 +51,21 @@ const EVENTS: [(&str, &str, &[&str], &str, &str); 6] = [
         "The hosting account {account} for {domain} on {server} is active again.",
     ),
     (
-        "quota.warning",
-        "Disk quota warning",
-        &["account", "usedMb", "limitMb", "percent", "server"],
-        "Disk quota warning for {account}",
-        "The account {account} on {server} uses {usedMb} MiB of its {limitMb} MiB disk quota ({percent}%).",
+        "account.deleted",
+        "Account deleted",
+        &["account", "domain", "server"],
+        "Your hosting account {account} was deleted",
+        "The hosting account {account} for {domain} was deleted from {server}. Contact your provider if you did not expect this.",
     ),
     (
-        "ssl.renewal",
+        CERTIFICATE_REPORT,
         "Certificate renewal report",
         &["account", "summary", "server"],
         "Certificate report for {server}",
         "Automatic certificate results for {account}:\n\n{summary}",
     ),
     (
-        "mail.outbound_hold",
+        OUTBOUND_HOLD,
         "Outgoing mail held",
         &["target", "count", "limit", "window", "server"],
         "Outgoing mail from {target} is held",
@@ -58,13 +73,10 @@ const EVENTS: [(&str, &str, &[&str], &str, &str); 6] = [
     ),
 ];
 
-const SAMPLE: [(&str, &str); 11] = [
+const SAMPLE: [(&str, &str); 8] = [
     ("account", "alice"),
     ("domain", "example.com"),
     ("server", "server.example.com"),
-    ("usedMb", "4500"),
-    ("limitMb", "5000"),
-    ("percent", "90"),
     ("summary", "example.com: renewed"),
     ("target", "sales@example.com"),
     ("count", "250"),
@@ -178,10 +190,18 @@ fn parse_template(event: &str, en: &Value, ar: &Value) -> Result<Value> {
     Ok(json!({ "en": version("en", en)?, "ar": version("ar", ar)? }))
 }
 
-/// The saved templates when every one verifies; an absent file is the product defaults.
-fn read_saved(raw: Option<&Value>) -> Result<Map<String, Value>> {
+/// What root saved: the texts that replace the product's, and the events that are mailed.
+#[derive(Default)]
+struct Saved {
+    templates: Map<String, Value>,
+    sent: BTreeSet<String>,
+}
+
+/// The saved templates when every one verifies; an absent file is the product defaults. What a
+/// file holds of an event the product no longer has is left behind.
+fn read_saved(raw: Option<&Value>) -> Result<Saved> {
     let Some(raw) = raw else {
-        return Ok(Map::new());
+        return Ok(Saved::default());
     };
     let bad = || {
         XpanelError::new(
@@ -189,21 +209,50 @@ fn read_saved(raw: Option<&Value>) -> Result<Map<String, Value>> {
             "saved templates require review",
         )
     };
-    let templates = raw
-        .as_object()
-        .filter(|o| o.len() == 1)
-        .and_then(|o| o.get("templates"))
-        .and_then(Value::as_object)
-        .ok_or_else(bad)?;
-    for (event, t) in templates {
+    let mut templates = raw["templates"].as_object().ok_or_else(bad)?.clone();
+    templates.retain(|event, _| event_of(event).is_some());
+    for (event, t) in &templates {
         if parse_template(event, &t["en"], &t["ar"]).ok().as_ref() != Some(t) {
             return Err(bad());
         }
     }
-    Ok(templates.clone())
+    let sent = raw["sent"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|event| has_switch(event))
+        .map(str::to_owned)
+        .collect();
+    Ok(Saved { templates, sent })
 }
 
-pub(crate) fn view(store: &StateStore) -> Result<Value> {
+fn has_switch(event: &str) -> bool {
+    event != CERTIFICATE_REPORT && event_of(event).is_some()
+}
+
+/// Whether root switched the mail of `event` on. A mail cannot be called back, so a file that
+/// does not verify sends none.
+pub fn is_sent(raw: Option<&Value>, event: &str) -> bool {
+    read_saved(raw).is_ok_and(|saved| saved.sent.contains(event))
+}
+
+/// The subject and body of one notice, with the product text where root saved none that verifies.
+pub fn render(
+    raw: Option<&Value>,
+    event: &str,
+    locale: Locale,
+    values: &BTreeMap<&str, &str>,
+) -> (String, String) {
+    let saved = read_saved(raw).unwrap_or_default();
+    let text = saved.templates.get(event).map_or_else(
+        || default_text(event, locale),
+        |t| t[locale.as_str()].clone(),
+    );
+    fill(&text, values)
+}
+
+pub fn view(store: &StateStore) -> Result<Value> {
     let raw = store
         .server_settings()
         .read_value_if_exists(TEMPLATES_FILE)?;
@@ -211,7 +260,7 @@ pub(crate) fn view(store: &StateStore) -> Result<Value> {
     let events: Vec<Value> = EVENTS
         .iter()
         .map(|(event, label, vars, _, _)| {
-            let custom = saved.get(*event);
+            let custom = saved.templates.get(*event);
             let pick = |tag: &str, locale| {
                 custom.map_or_else(|| default_text(event, locale), |t| t[tag].clone())
             };
@@ -219,6 +268,7 @@ pub(crate) fn view(store: &StateStore) -> Result<Value> {
                 "event": event,
                 "label": label,
                 "state": if custom.is_some() { "custom" } else { "default" },
+                "sent": has_switch(event).then(|| saved.sent.contains(*event)),
                 "variables": vars.iter().map(|v| format!("{{{v}}}")).collect::<Vec<_>>().join(" "),
                 "en": pick("en", Locale::En),
                 "ar": pick("ar", Locale::Ar),
@@ -238,8 +288,9 @@ fn chosen_event(body: &Value) -> Result<&str> {
         .ok_or_else(|| invalid("choose a notification event"))
 }
 
-/// `save` (`event`, `en`, `ar`, `expectedRevision`) or `reset` (`event`, `expectedRevision`).
-pub(crate) fn change(store: &StateStore, body: &Value, save: bool) -> Result<Value> {
+/// `save` (`event`, `en`, `ar`, `expectedRevision`, and `sent` where the event has a switch) or
+/// `reset` of the text (`event`, `expectedRevision`).
+pub fn change(store: &StateStore, body: &Value, save: bool) -> Result<Value> {
     let event = chosen_event(body)?;
     let mut keys: Vec<&str> = body
         .as_object()
@@ -251,17 +302,17 @@ pub(crate) fn change(store: &StateStore, body: &Value, save: bool) -> Result<Val
         })
         .unwrap_or_default();
     keys.sort_unstable();
-    let want: &[&str] = if save {
-        &["ar", "en", "event", "expectedRevision"]
-    } else {
-        &["event", "expectedRevision"]
+    let want: &[&str] = match (save, has_switch(event)) {
+        (true, true) => &["ar", "en", "event", "expectedRevision", "sent"],
+        (true, false) => &["ar", "en", "event", "expectedRevision"],
+        (false, _) => &["event", "expectedRevision"],
     };
-    if keys != want {
+    if keys != want || !(body["sent"].is_null() || body["sent"].is_boolean()) {
         return Err(invalid("unsupported template fields"));
     }
     let expected = body["expectedRevision"]
         .as_str()
-        .filter(|r| crate::mail_filters::is_revision(r))
+        .filter(|r| r.len() == 64 && r.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .ok_or_else(|| invalid("the observed templates revision is required"))?;
     let template = save
         .then(|| parse_template(event, &body["en"], &body["ar"]))
@@ -276,12 +327,23 @@ pub(crate) fn change(store: &StateStore, body: &Value, save: bool) -> Result<Val
         err.detail.insert("stateChanged".to_owned(), json!(false));
         return Err(err);
     }
-    let mut templates = read_saved(raw.as_ref())?;
-    match template {
+    let Saved {
+        mut templates,
+        mut sent,
+    } = read_saved(raw.as_ref())?;
+    let product =
+        json!({ "en": default_text(event, Locale::En), "ar": default_text(event, Locale::Ar) });
+    // The product's own words, saved with the switch, are not a text of the administrator.
+    match template.filter(|t| *t != product) {
         Some(t) => templates.insert(event.to_owned(), t),
         None => templates.remove(event),
     };
-    let next = json!({ "templates": templates });
+    match body["sent"].as_bool() {
+        Some(true) => sent.insert(event.to_owned()),
+        Some(false) => sent.remove(event),
+        None => false,
+    };
+    let next = json!({ "templates": templates, "sent": sent });
     ext.write_json(TEMPLATES_FILE, &next)?;
     if ext.read_value_if_exists(TEMPLATES_FILE)?.as_ref() != Some(&next) {
         let mut err = XpanelError::new(
@@ -295,7 +357,7 @@ pub(crate) fn change(store: &StateStore, body: &Value, save: bool) -> Result<Val
 }
 
 /// Values fill a template as text; the subject never takes a line break from them.
-pub(crate) fn fill(text: &Value, values: &BTreeMap<&str, &str>) -> (String, String) {
+fn fill(text: &Value, values: &BTreeMap<&str, &str>) -> (String, String) {
     let fill = |source: &str| {
         let mut out = String::with_capacity(source.len());
         let mut rest = source;
@@ -333,7 +395,7 @@ pub(crate) fn fill(text: &Value, values: &BTreeMap<&str, &str>) -> (String, Stri
 }
 
 /// `preview` and the text of `test`: the saved or product template filled with sample values.
-pub(crate) fn preview(store: &StateStore, body: &Value) -> Result<Value> {
+pub fn preview(store: &StateStore, body: &Value) -> Result<Value> {
     let event = chosen_event(body)?;
     let tag = body.get("locale").map_or(Some("en"), Value::as_str);
     let locale = tag
@@ -342,12 +404,8 @@ pub(crate) fn preview(store: &StateStore, body: &Value) -> Result<Value> {
     let raw = store
         .server_settings()
         .read_value_if_exists(TEMPLATES_FILE)?;
-    let saved = read_saved(raw.as_ref())?;
-    let text = saved.get(event).map_or_else(
-        || default_text(event, locale),
-        |t| t[locale.as_str()].clone(),
-    );
-    let (subject, text) = fill(&text, &SAMPLE.into_iter().collect());
+    read_saved(raw.as_ref())?;
+    let (subject, text) = render(raw.as_ref(), event, locale, &SAMPLE.into_iter().collect());
     Ok(json!({ "event": event, "locale": locale.as_str(), "subject": subject, "body": text }))
 }
 
@@ -379,15 +437,80 @@ mod tests {
         );
         assert_eq!(subject, "Hi a b ");
         assert_eq!(body, "a\nb on s.test {x");
-        let ar = default_text("quota.warning", Locale::Ar);
+        let ar = default_text("account.suspended", Locale::Ar);
         assert!(ar["subject"].as_str().unwrap().contains("{account}"));
         assert_ne!(
             ar["subject"],
-            default_text("quota.warning", Locale::En)["subject"]
+            default_text("account.suspended", Locale::En)["subject"]
         );
         for (event, ..) in EVENTS {
             let t = default_text(event, Locale::Ar);
             assert!(parse_template(event, &t, &t).is_ok(), "{event}");
         }
+    }
+
+    #[test]
+    fn a_notice_is_mailed_only_where_root_switched_it_on() {
+        let dir = std::env::temp_dir().join(format!("xpanel-templates-{}", uuid::Uuid::new_v4()));
+        let store = StateStore::new(crate::StateStoreConfig {
+            root: dir.clone(),
+            state_gid: None,
+        });
+        let file = || {
+            store
+                .server_settings()
+                .read_value_if_exists(TEMPLATES_FILE)
+                .unwrap()
+        };
+        let row = |view: &Value, event: &str| {
+            let rows = view["events"].as_array().unwrap();
+            rows.iter().find(|e| e["event"] == event).unwrap().clone()
+        };
+        // A file from before the switch, with an event the product no longer has, still loads.
+        let own = json!({ "subject": "Off: {account}", "body": "{domain}" });
+        let old = json!({ "templates": {
+            "account.suspended": { "en": own, "ar": own },
+            "quota.warning": { "en": own, "ar": own },
+        } });
+        store
+            .server_settings()
+            .write_json(TEMPLATES_FILE, &old)
+            .unwrap();
+        let seen = view(&store).unwrap();
+        assert_eq!(row(&seen, "account.suspended")["state"], "custom");
+        assert_eq!(row(&seen, "account.suspended")["sent"], false);
+        assert_eq!(row(&seen, CERTIFICATE_REPORT)["sent"], Value::Null);
+        assert!(!is_sent(file().as_ref(), "account.suspended"));
+
+        // Switching the mail on keeps the product text the product's.
+        let created = row(&seen, "account.provisioned");
+        let save = json!({
+            "event": "account.provisioned", "en": created["en"], "ar": created["ar"],
+            "sent": true, "expectedRevision": seen["revision"],
+        });
+        let seen = change(&store, &save, true).unwrap();
+        assert_eq!(row(&seen, "account.provisioned")["state"], "default");
+        assert_eq!(row(&seen, "account.provisioned")["sent"], true);
+        assert!(is_sent(file().as_ref(), "account.provisioned"));
+        let values = BTreeMap::from([("account", "alice"), ("domain", "a.test"), ("server", "s")]);
+        let (subject, _) = render(file().as_ref(), "account.suspended", Locale::En, &values);
+        assert_eq!(subject, "Off: alice");
+
+        // The original text comes back; the switch stays.
+        let reset = json!({ "event": "account.provisioned", "expectedRevision": seen["revision"] });
+        let seen = change(&store, &reset, false).unwrap();
+        assert_eq!(row(&seen, "account.provisioned")["sent"], true);
+
+        // The certificate report has no switch, and a broken file mails nothing.
+        let report = row(&seen, CERTIFICATE_REPORT);
+        let save = json!({
+            "event": CERTIFICATE_REPORT, "en": report["en"], "ar": report["ar"],
+            "sent": true, "expectedRevision": seen["revision"],
+        });
+        assert!(change(&store, &save, true).is_err());
+        let broken =
+            json!({ "templates": { "account.suspended": 1 }, "sent": ["account.suspended"] });
+        assert!(!is_sent(Some(&broken), "account.suspended"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

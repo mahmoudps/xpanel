@@ -19,7 +19,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { jobStatusBadge } from './i18n.ts'
 import type { HostJobLogPayload, WorkspacePageProps } from './types.ts'
-import type { JobView } from '../../../lib/jobs.ts'
+import { isUnverified, type JobView } from '../../../lib/jobs.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 import './messages.ts'
@@ -310,9 +310,9 @@ export default function JobsPage(props: WorkspacePageProps) {
 
             {activeJob.error && (
               <ErrorState
-                title={activeJob.failureClass ?? t('common.failed')}
+                title={isUnverified(activeJob) ? undefined : t('common.failed')}
                 message={activeJob.error}
-                unknownOutcome={activeJob.failureClass === 'unknown_outcome'}
+                unknownOutcome={isUnverified(activeJob)}
               />
             )}
 

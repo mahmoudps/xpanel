@@ -35,7 +35,7 @@ export function describeApiError(error: unknown, locale: LocaleCode): {
   readonly verificationRequired: boolean
 } {
   if (error instanceof ApiError) {
-    if (error.unknownOutcome || error.status === 503) {
+    if (error.unknownOutcome) {
       return {
         message: error.message
           ? toAsciiDigits(error.message)

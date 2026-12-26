@@ -1,6 +1,7 @@
 //! Privileged Linux host command/file executor with strict argv allowlists,
 //! atomic file writes, and cgroup v2 slice telemetry reading.
 
+use crate::account_units::account_unit;
 use crate::error::xpanel_err;
 use crate::ports::is_valid_username;
 use crate::reconciler::RenderedConfigFile;
@@ -16,14 +17,15 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
-use std::path::Path;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_lifecycle::safe_path::{self, in_account_folder};
 
 pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
 /// The bound of one command whose time grows with an account's data: packing, copying,
@@ -31,6 +33,18 @@ pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
 /// answer at once. An account of hundreds of gigabytes takes hours over one network connection.
 pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(12 * 3600);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// The statements and the users one MariaDB command takes, so that the time and the output of
+/// each stay far from the limits of a command on a server of any size.
+const SQL_BATCH: usize = 500;
+const GRANTS_BATCH: usize = 100;
+/// What `systemctl` waits for: systemd ends a start that takes longer than its unit allows, so the
+/// command gets the longest such limit of the units the panel writes, and the stop of a restart.
+const UNIT_JOB_TIMEOUT: Duration =
+    Duration::from_secs(crate::account_runtime::CONTAINER_START_SECS + 60);
+/// What one step inside an account's home may take: it makes a folder or writes a small file.
+const HOME_STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a change waits for the SELinux types of a folder's contents before they go on alone.
+const RELABEL_WAIT: Duration = Duration::from_secs(20);
 /// The names of about two million files.
 pub const MAX_FILE_LISTING_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -109,6 +123,13 @@ pub enum HostAction {
         unit: String,
         inputs: Vec<String>,
     },
+    /// Opens the socket unit `socket` of `service` again when its file `path` is gone: the unit
+    /// goes on listening on the removed name, which no client can reach.
+    OpenSocket {
+        socket: String,
+        service: String,
+        path: String,
+    },
     EnsureGroup {
         name: String,
         gid: u32,
@@ -130,6 +151,15 @@ pub enum HostAction {
     /// stays as it is.
     MakeAccountDir {
         path: String,
+        user: String,
+    },
+    /// Lets the workers of OpenLiteSpeed, which run as one user for every site, read the account's
+    /// web `folders` and pass the folders `above` them, through access lists: owner, group and mode
+    /// stay, and a file only its owner reads stays so. As the account.
+    LetEngineRead {
+        home: String,
+        above: Vec<String>,
+        folders: Vec<String>,
         user: String,
     },
     /// Gives the account's own folders the SELinux types of the policy, and the contents of the
@@ -173,6 +203,9 @@ pub enum HostAction {
         sites: Vec<crate::site_quota::SiteQuota>,
     },
 }
+
+/// The error text of a command the executor stopped at its own time limit.
+pub const TIMED_OUT: &str = "command timed out";
 
 #[derive(Debug, Clone)]
 pub struct LinuxHostExecutor {
@@ -376,6 +409,43 @@ impl LinuxHostExecutor {
         }
     }
 
+    /// This executor for a start or restart someone waits for: it takes as long as the unit may,
+    /// or a first start that downloads its image is cut in the middle.
+    pub fn for_unit_job(&self) -> Self {
+        Self {
+            timeout: self.timeout.max(UNIT_JOB_TIMEOUT),
+            ..self.clone()
+        }
+    }
+
+    /// This executor for a job of `unit`. A change does not stand without a service that the server
+    /// shares, so that one may take as long as its unit allows. The unit of one account keeps this
+    /// executor's limit: it must not hold the changes of the others.
+    pub fn for_unit(&self, unit: &str) -> Self {
+        if account_unit(unit).is_none() {
+            self.for_unit_job()
+        } else {
+            self.clone()
+        }
+    }
+
+    /// This executor for a step inside an account's home, where the account can make a step hang.
+    pub fn for_home_step(&self) -> Self {
+        Self {
+            timeout: self.timeout.min(HOME_STEP_TIMEOUT),
+            ..self.clone()
+        }
+    }
+
+    /// What a managed file holds now. One in a folder of an account that is not a plain file
+    /// counts as absent: the account may put anything in its place.
+    pub async fn read_managed(&self, path: &str) -> Result<Option<String>> {
+        match self.read_file(path).await {
+            Err(_) if in_account_folder(Path::new(path)) => Ok(None),
+            read => read,
+        }
+    }
+
     pub fn validate_argv(argv: &[String]) -> Result<()> {
         if argv.is_empty() {
             return Err(xpanel_err(
@@ -440,15 +510,20 @@ impl LinuxHostExecutor {
         if Path::new("/etc/xpanel/mariadb-admin.cnf").exists() {
             argv.push("--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf".to_string());
         }
-        argv.extend(["--batch", "--raw", "--skip-column-names"].map(str::to_string));
+        argv.extend(
+            [
+                "--connect-timeout=10",
+                "--batch",
+                "--raw",
+                "--skip-column-names",
+            ]
+            .map(str::to_string),
+        );
         let res = self
             .run_command_input(&argv, None, Some(sql.as_bytes()))
             .await?;
         if !res.ok {
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("mariadb sql failed: {}", res.stderr.trim()),
-            ));
+            return Err(mariadb_failure(res.stderr.trim()));
         }
         Ok(res.stdout)
     }
@@ -498,11 +573,38 @@ impl LinuxHostExecutor {
         writer_user: Option<&str>,
         timeout: Duration,
     ) -> Result<()> {
+        self.pipeline(
+            reader,
+            reader_user,
+            reader_codes,
+            writer,
+            writer_user,
+            None,
+            timeout,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `run_pipeline_accepting`, then what `last` prints of the writer's own output
+    /// (`reader | writer | last`): a `tee` writer lets it sum a file while it is written. Answers
+    /// that, and what a reader that ended with an accepted code other than 0 said.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pipeline(
+        &self,
+        reader: &[String],
+        reader_user: Option<&str>,
+        reader_codes: &[i32],
+        writer: &[String],
+        writer_user: Option<&str>,
+        last: Option<&[String]>,
+        timeout: Duration,
+    ) -> Result<(String, String)> {
         let reader_argv = Self::user_argv(reader, reader_user)?;
         let writer = &Self::user_argv(writer, writer_user)?;
         let command = |argv: &[String]| {
             let argv = &crate::systemd_run::host_argv(argv);
-            let mut cmd = Command::new(&argv[0]);
+            let mut cmd = Command::from(host_program(&argv[0]));
             account_umask(&mut cmd, argv);
             cmd.args(&argv[1..])
                 .env_clear()
@@ -528,9 +630,29 @@ impl LinuxHostExecutor {
             .map_err(spawn_err)?;
         let mut second = command(writer)
             .stdin(Stdio::from(pipe))
-            .stdout(Stdio::null())
+            .stdout(if last.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .map_err(spawn_err)?;
+        let third = match (last, second.stdout.take()) {
+            (Some(argv), Some(out)) => Some(
+                command(argv)
+                    .stdin(Stdio::from(out.into_owned_fd().map_err(spawn_err)?))
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .map_err(spawn_err)?,
+            ),
+            _ => None,
+        };
+        let last_output = async {
+            match third {
+                Some(child) => child.wait_with_output().await.map(Some),
+                None => Ok(None),
+            }
+        };
         let max = self.max_output_bytes;
         let stderr_of = |child: &mut tokio::process::Child| {
             let pipe = child.stderr.take();
@@ -543,8 +665,8 @@ impl LinuxHostExecutor {
             }
         };
         let (err1, err2) = (stderr_of(&mut first), stderr_of(&mut second));
-        let run = async { tokio::join!(first.wait(), second.wait(), err1, err2) };
-        let (s1, s2, e1, e2) = tokio::time::timeout(timeout, run).await.map_err(|_| {
+        let run = async { tokio::join!(first.wait(), second.wait(), err1, err2, last_output) };
+        let (s1, s2, e1, e2, printed) = tokio::time::timeout(timeout, run).await.map_err(|_| {
             xpanel_err(
                 ErrorCode::ServiceUnavailable,
                 format!(
@@ -554,20 +676,35 @@ impl LinuxHostExecutor {
             )
         })?;
         let ok = |s: std::io::Result<std::process::ExitStatus>| s.is_ok_and(|s| s.success());
-        let reader_ok = s1.is_ok_and(|s| s.code().is_some_and(|c| reader_codes.contains(&c)));
-        if !reader_ok {
+        let (code, signal) = s1.map_or((None, None), |s| (s.code(), s.signal()));
+        // A writer that stops first ends its reader too; the writer's own error says why.
+        let written = ok(s2);
+        let cut_off =
+            !written && (signal == Some(libc::SIGPIPE) || code == Some(128 + libc::SIGPIPE));
+        if !cut_off && !code.is_some_and(|c| reader_codes.contains(&c)) {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
                 format!("reading failed: {e1}"),
             ));
         }
-        if !ok(s2) {
+        let said = if code == Some(0) { String::new() } else { e1 };
+        if !written {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
                 format!("loading failed: {e2}"),
             ));
         }
-        Ok(())
+        match printed.map_err(spawn_err)? {
+            Some(out) if !out.status.success() => Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!(
+                    "reading the written data failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            )),
+            Some(out) => Ok((String::from_utf8_lossy(&out.stdout).into_owned(), said)),
+            None => Ok((String::new(), said)),
+        }
     }
 
     /// Drops each user at every host it exists at.
@@ -600,6 +737,33 @@ impl LinuxHostExecutor {
         input: Option<&[u8]>,
     ) -> Result<CommandResult> {
         self.run(argv, run_as_user, input, None).await
+    }
+
+    /// What the files under `folders`, absolute paths, hold; one with several names, or in a
+    /// folder inside another one, counts once. A disk mounted below a folder counts, as `tar`
+    /// packs it too. `du --bytes` adds the folders themselves on some of the supported systems
+    /// and not on others. `None` when a folder cannot be read whole.
+    pub async fn file_bytes(&self, folders: &[String], run_as_user: Option<&str>) -> Option<u64> {
+        let mut argv = vec!["/usr/bin/find".to_owned()];
+        let inside = |f: &str| folders.iter().any(|o| f.starts_with(&format!("{o}/")));
+        argv.extend(folders.iter().filter(|f| !inside(f)).cloned());
+        argv.extend(["-type", "f", "-printf", "%s %n %D:%i\\n"].map(str::to_owned));
+        let mut linked = BTreeSet::new();
+        let mut sum = Some(0u64);
+        let mut add = |line: &str| {
+            let mut fields = line.split(' ');
+            let size = fields.next().and_then(|size| size.parse::<u64>().ok());
+            let known = fields.next() != Some("1")
+                && !linked.insert(fields.next().unwrap_or_default().to_owned());
+            sum = sum
+                .zip(size)
+                .map(|(sum, size)| if known { sum } else { sum + size });
+        };
+        let read = self
+            .run_command_lines_as(&argv, run_as_user, &mut add)
+            .await
+            .ok()?;
+        read.ok.then_some(sum)?
     }
 
     /// `run_command_as` for a command that prints as much as the data it reads, such as a
@@ -643,7 +807,7 @@ impl LinuxHostExecutor {
         };
 
         let actual_argv = crate::systemd_run::host_argv(&actual_argv);
-        let mut cmd = Command::new(&actual_argv[0]);
+        let mut cmd = Command::from(host_program(&actual_argv[0]));
         account_umask(&mut cmd, &actual_argv);
         if matches!(
             actual_argv[0].as_str(),
@@ -776,7 +940,7 @@ impl LinuxHostExecutor {
                     ok: false,
                     code: -1,
                     stdout: String::new(),
-                    stderr: "command timed out".to_string(),
+                    stderr: TIMED_OUT.to_string(),
                 })
             }
         }
@@ -847,66 +1011,13 @@ impl LinuxHostExecutor {
         let owner_owned = owner.to_string();
         let group_owned = group.to_string();
         tokio::task::spawn_blocking(move || {
-            let target = Path::new(&path_owned);
-            let parent = target.parent().ok_or_else(|| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    "target path requires parent directory",
-                )
-            })?;
-            fs::create_dir_all(parent).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("failed creating parent directory {}: {e}", parent.display()),
-                )
-            })?;
             let (uid, gid) = resolve_owner_group(&owner_owned, &group_owned)?;
-            if holds_already(target, content_owned.as_bytes(), mode, uid, gid) {
-                return Ok(());
-            }
-            let tmp = parent.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
-            {
-                let mut opts = OpenOptions::new();
-                opts.write(true)
-                    .create_new(true)
-                    .mode(mode)
-                    .custom_flags(libc::O_NOFOLLOW);
-                let mut f = opts.open(&tmp).map_err(|e| {
-                    xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("failed creating staged file {}: {e}", tmp.display()),
-                    )
-                })?;
-                if let Err(e) = f
-                    .write_all(content_owned.as_bytes())
-                    .and_then(|_| f.sync_all())
-                {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("failed writing staged file: {e}"),
-                    ));
+            replace_file(Path::new(&path_owned), mode, uid, gid, |entry| {
+                if holds_already(entry, content_owned.as_bytes(), mode, uid, gid) {
+                    return Ok(None);
                 }
-            }
-            chown_path(&tmp, uid, gid)?;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("chmod failed on {}: {e}", tmp.display()),
-                )
-            })?;
-            if let Err(e) = fs::rename(&tmp, target) {
-                let _ = fs::remove_file(&tmp);
-                return Err(xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("rename failed into {}: {e}", target.display()),
-                ));
-            }
-            if let Ok(dir) = File::open(parent) {
-                let _ = dir.sync_all();
-            }
-            Ok(())
+                Ok(Some(Box::new(content_owned.as_bytes())))
+            })
         })
         .await
         .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "writeFile task failed"))?
@@ -940,95 +1051,23 @@ impl LinuxHostExecutor {
         let owner_owned = owner.to_string();
         let group_owned = group.to_string();
         tokio::task::spawn_blocking(move || {
-            let source_path = Path::new(&src_owned);
-            let target = Path::new(&path_owned);
-            let parent = target.parent().ok_or_else(|| {
-                xpanel_err(
-                    ErrorCode::Validation,
-                    "target path requires parent directory",
-                )
-            })?;
-            fs::create_dir_all(parent).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("failed creating parent directory {}: {e}", parent.display()),
-                )
-            })?;
             let (uid, gid) = resolve_owner_group(&owner_owned, &group_owned)?;
-            let mut src_opts = OpenOptions::new();
-            src_opts.read(true).custom_flags(libc::O_NOFOLLOW);
-            let mut reader = src_opts.open(source_path).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("failed opening source file {}: {e}", source_path.display()),
-                )
-            })?;
-            let tmp = parent.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
-            {
-                let mut opts = OpenOptions::new();
-                opts.write(true)
-                    .create_new(true)
-                    .mode(mode)
-                    .custom_flags(libc::O_NOFOLLOW);
-                let mut f = opts.open(&tmp).map_err(|e| {
+            replace_file(Path::new(&path_owned), mode, uid, gid, |_| {
+                let source =
+                    safe_path::entry(Path::new(&src_owned), false).and_then(|(_dir, src)| {
+                        OpenOptions::new()
+                            .read(true)
+                            .custom_flags(libc::O_NOFOLLOW)
+                            .open(src)
+                    });
+                let source = source.map_err(|e| {
                     xpanel_err(
                         ErrorCode::PreconditionFailed,
-                        format!("failed creating staged file {}: {e}", tmp.display()),
+                        format!("failed opening source file {src_owned}: {e}"),
                     )
                 })?;
-                let mut buf = vec![0u8; 64 * 1024];
-                loop {
-                    let n = match reader.read(&mut buf) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            let _ = fs::remove_file(&tmp);
-                            return Err(xpanel_err(
-                                ErrorCode::PreconditionFailed,
-                                format!(
-                                    "failed reading source file {}: {e}",
-                                    source_path.display()
-                                ),
-                            ));
-                        }
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    if let Err(e) = f.write_all(&buf[..n]) {
-                        let _ = fs::remove_file(&tmp);
-                        return Err(xpanel_err(
-                            ErrorCode::PreconditionFailed,
-                            format!("failed writing staged file: {e}"),
-                        ));
-                    }
-                }
-                if let Err(e) = f.sync_all() {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("failed syncing staged file: {e}"),
-                    ));
-                }
-            }
-            chown_path(&tmp, uid, gid)?;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("chmod failed on {}: {e}", tmp.display()),
-                )
-            })?;
-            if let Err(e) = fs::rename(&tmp, target) {
-                let _ = fs::remove_file(&tmp);
-                return Err(xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("rename failed into {}: {e}", target.display()),
-                ));
-            }
-            if let Ok(dir) = File::open(parent) {
-                let _ = dir.sync_all();
-            }
-            Ok(())
+                Ok(Some(Box::new(source)))
+            })
         })
         .await
         .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "copyFile task failed"))?
@@ -1045,18 +1084,18 @@ impl LinuxHostExecutor {
         let path_owned = path.to_string();
         tokio::task::spawn_blocking(move || {
             let p = Path::new(&path_owned);
-            match fs::symlink_metadata(p) {
-                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => fs::remove_dir_all(p),
-                Ok(_) => fs::remove_file(p),
+            let removed = safe_path::entry(p, false).and_then(|(_dir, entry)| {
+                if fs::symlink_metadata(&entry)?.is_dir() {
+                    fs::remove_dir_all(&entry)
+                } else {
+                    fs::remove_file(&entry)
+                }
+            });
+            match removed {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e),
+                removed => removed,
             }
-            .map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("failed removing {}: {e}", p.display()),
-                )
-            })
+            .map_err(|e| not_written(p, &e))
         })
         .await
         .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "removePath task failed"))?
@@ -1084,6 +1123,7 @@ impl LinuxHostExecutor {
                     ));
                 }
                 let res = self
+                    .for_unit(unit)
                     .run_command(&[
                         "/usr/bin/systemctl".to_string(),
                         verb.clone(),
@@ -1105,6 +1145,30 @@ impl LinuxHostExecutor {
                     unit: unit.clone(),
                 }))
                 .await
+            }
+            HostAction::OpenSocket {
+                socket,
+                service,
+                path,
+            } => {
+                use std::os::unix::fs::FileTypeExt;
+                if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+                    return Ok(());
+                }
+                // The service holds the old socket too, so both stop before either starts.
+                for (verb, unit) in [
+                    ("stop", socket),
+                    ("stop", service),
+                    ("start", socket),
+                    ("start", service),
+                ] {
+                    Box::pin(self.run_action(&HostAction::Systemd {
+                        verb: verb.to_owned(),
+                        unit: unit.clone(),
+                    }))
+                    .await?;
+                }
+                Ok(())
             }
             HostAction::SystemdDaemonReload => {
                 let res = self
@@ -1220,43 +1284,117 @@ impl LinuxHostExecutor {
             } => {
                 let p = path.clone();
                 let mode = *mode;
-                let owner = owner.clone();
-                let group = group.clone();
-                tokio::task::spawn_blocking(move || {
-                    fs::create_dir_all(&p).map_err(|e| {
-                        xpanel_err(
-                            ErrorCode::PreconditionFailed,
-                            format!("mkdir {p} failed: {e}"),
-                        )
-                    })?;
-                    let (uid, gid) = resolve_owner_group(&owner, &group)?;
-                    chown_path(Path::new(&p), uid, gid)?;
-                    fs::set_permissions(&p, fs::Permissions::from_mode(mode)).map_err(|e| {
-                        xpanel_err(
-                            ErrorCode::PreconditionFailed,
-                            format!("chmod {p} failed: {e}"),
-                        )
-                    })?;
-                    Ok(())
+                let owner_group = (owner.clone(), group.clone());
+                let made = tokio::task::spawn_blocking(move || {
+                    let (uid, gid) = resolve_owner_group(&owner_group.0, &owner_group.1)?;
+                    let p = Path::new(&p);
+                    safe_path::ensure_dir(p, mode, uid, gid).map_err(|e| not_written(p, &e))
                 })
                 .await
-                .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "ensure-dir task failed"))?
+                .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "ensureDir task failed"))?;
+                let (Err(_), Some(home)) = (&made, home_of(owner, path)) else {
+                    return made;
+                };
+                // Where the account's own link leads out of its folders, only it may go.
+                Box::pin(self.run_action(&HostAction::MakeAccountDir {
+                    path: path.clone(),
+                    user: owner.clone(),
+                }))
+                .await?;
+                match safe_path::leads_out(&home, Path::new(path)) {
+                    None => Ok(()),
+                    Some(found) => Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!(
+                            "the folder {path} is not set up: {} is a link that leads out of the account's folders",
+                            found.display()
+                        ),
+                    )),
+                }
             }
             HostAction::MakeAccountDir { path, user } => {
                 if fs::metadata(path).is_ok_and(|m| m.is_dir()) {
                     return Ok(());
                 }
-                Box::pin(
-                    self.run_action(&HostAction::Exec {
-                        argv: ["/usr/bin/mkdir", "-p", "-m", "0750", "--", path]
-                            .map(str::to_owned)
-                            .to_vec(),
-                        run_as_user: Some(user.clone()),
-                    }),
-                )
-                .await
+                let argv = ["/usr/bin/mkdir", "-p", "-m", "0750", "--", path].map(str::to_owned);
+                let res = self.run_command_as(&argv, Some(user)).await?;
+                if res.ok {
+                    return Ok(());
+                }
+                let found = home_of(user, path)
+                    .and_then(|home| safe_path::in_the_way(&home, Path::new(path)));
+                Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    match found {
+                        Some(found) => format!(
+                            "the folder {path} cannot be made: {} is a file, or a link that leads to no folder",
+                            found.display()
+                        ),
+                        None => {
+                            let reason = last_reason(&res);
+                            format!("the folder {path} cannot be made: {reason}")
+                        }
+                    },
+                ))
+            }
+            HostAction::LetEngineRead {
+                above,
+                folders,
+                user,
+                ..
+            } => {
+                let grant = |args: &[&str], paths: &[&String]| -> Vec<String> {
+                    let paths = paths.iter().map(|p| p.as_str());
+                    ["/usr/bin/setfacl"]
+                        .iter()
+                        .chain(args)
+                        .copied()
+                        .chain(paths)
+                        .map(str::to_owned)
+                        .collect()
+                };
+                let engine = xpanel_os::web_backend::OLS_USER;
+                let above: Vec<&String> = above.iter().collect();
+                let argv = grant(&["-n", "-m", &format!("u:{engine}:--x"), "--"], &above);
+                let res = self.run_command_as(&argv, Some(user)).await?;
+                if !res.ok {
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!(
+                            "the web engine cannot read the sites of {user}: {}",
+                            last_reason(&res)
+                        ),
+                    ));
+                }
+                // A folder that has the entry gives it to all that is made in it.
+                let entry = format!("default:user:{engine}:r-x");
+                let mut new = Vec::new();
+                for folder in folders {
+                    let argv = ["/usr/bin/getfacl", "-cpE", "--", folder].map(str::to_owned);
+                    let now = self.run_command_as(&argv, Some(user)).await?;
+                    if now.ok && !now.stdout.lines().any(|line| line == entry) {
+                        new.push(folder);
+                    }
+                }
+                if new.is_empty() {
+                    return Ok(());
+                }
+                let entries = format!("u:{engine}:rX,d:u:{engine}:rX");
+                let argv = grant(&["-RPn", "-m", &entries, "--"], &new);
+                let (long, user) = (self.for_account_data(), user.clone());
+                let walk = tokio::spawn(async move {
+                    let _ = long.run_command_as(&argv, Some(&user)).await;
+                });
+                // The changes of other accounts do not wait for a folder of any size.
+                let _ = tokio::time::timeout(RELABEL_WAIT, walk).await;
+                Ok(())
             }
             HostAction::LabelAccountDirs { home, paths, user } => {
+                // One that could not be made is reported by its own step.
+                let paths: Vec<&String> = paths.iter().filter(|p| Path::new(p).is_dir()).collect();
+                if paths.is_empty() {
+                    return Ok(());
+                }
                 let born: Vec<&str> = paths
                     .iter()
                     .map(|path| (path, home_entry(home, path)))
@@ -1271,7 +1409,7 @@ impl LinuxHostExecutor {
                         argv: ["/usr/sbin/restorecon", "-F", "--"]
                             .map(str::to_owned)
                             .into_iter()
-                            .chain(paths.iter().cloned())
+                            .chain(paths.iter().map(|p| p.to_string()))
                             .collect(),
                         run_as_user: Some(user.clone()),
                     }),
@@ -1279,11 +1417,17 @@ impl LinuxHostExecutor {
                 .await?;
                 // What was written before the folder had its type, and the folders above it.
                 let trees: BTreeSet<&str> = born.into_iter().filter(|e| web_entry(e)).collect();
+                let trees: Vec<String> = trees.iter().map(|e| format!("{home}/{e}")).collect();
                 let long = self.for_account_data();
-                for entry in trees {
-                    let tree = format!("{home}/{entry}");
-                    Box::pin(crate::selinux::relabel_home(&long, user, &tree)).await;
-                }
+                let user = user.clone();
+                let relabel = tokio::spawn(async move {
+                    for tree in trees {
+                        let argv = crate::selinux::relabel_argv(&tree);
+                        let _ = long.run_command_as(&argv, Some(&user)).await;
+                    }
+                });
+                // The changes of other accounts do not wait for a folder of any size.
+                let _ = tokio::time::timeout(RELABEL_WAIT, relabel).await;
                 Ok(())
             }
             HostAction::WriteFile {
@@ -1318,35 +1462,37 @@ impl LinuxHostExecutor {
                         format!("unsupported SQL engine: {engine}"),
                     ));
                 }
-                self.run_mariadb(&statements.join("\n")).await.map(|_| ())
+                for some in statements.chunks(SQL_BATCH) {
+                    self.run_mariadb(&some.join("\n")).await?;
+                }
+                Ok(())
             }
             HostAction::SiteQuotas { sites } => {
                 crate::site_quota::apply(self, sites).await;
                 Ok(())
             }
             HostAction::MariadbGrants { users } => {
-                if users.is_empty() {
-                    return Ok(());
-                }
-                // A host removed from remote access leaves its user row behind: drop it first.
-                let names: Vec<&str> = users.iter().map(|u| u.user.as_str()).collect();
-                if let Some(query) = crate::mariadb_grants::user_hosts_query(&names) {
-                    let rows = self.run_mariadb(&query).await?;
-                    let drops = crate::mariadb_grants::drop_rows(&rows, |user, host| {
-                        users.iter().any(|u| u.user == user && u.host == host)
-                    });
-                    if !drops.is_empty() {
-                        self.run_mariadb(&drops.join("\n")).await?;
+                for some in users.chunks(GRANTS_BATCH) {
+                    // A host removed from remote access leaves its user row behind: drop it first.
+                    let names: Vec<&str> = some.iter().map(|u| u.user.as_str()).collect();
+                    if let Some(query) = crate::mariadb_grants::user_hosts_query(&names) {
+                        let rows = self.run_mariadb(&query).await?;
+                        let drops = crate::mariadb_grants::drop_rows(&rows, |user, host| {
+                            users.iter().any(|u| u.user == user && u.host == host)
+                        });
+                        if !drops.is_empty() {
+                            self.run_mariadb(&drops.join("\n")).await?;
+                        }
+                    }
+                    let held = self
+                        .run_mariadb(&crate::mariadb_grants::show_grants_query(some).join("\n"))
+                        .await?;
+                    let changes = crate::mariadb_grants::grant_changes(some, &held);
+                    if !changes.is_empty() {
+                        self.run_mariadb(&changes.join("\n")).await?;
                     }
                 }
-                let held = self
-                    .run_mariadb(&crate::mariadb_grants::show_grants_query(users).join("\n"))
-                    .await?;
-                let changes = crate::mariadb_grants::grant_changes(users, &held);
-                if changes.is_empty() {
-                    return Ok(());
-                }
-                self.run_mariadb(&changes.join("\n")).await.map(|_| ())
+                Ok(())
             }
         }
     }
@@ -1493,6 +1639,40 @@ fn existing_user_change(
     Ok(Some(argv))
 }
 
+/// The home of the account `owner` when `path` is inside it.
+fn home_of(owner: &str, path: &str) -> Option<PathBuf> {
+    let (uid, _, home, _) = lookup_passwd_user(owner)?;
+    let home = PathBuf::from(home);
+    (uid >= 1000 && path != home.as_os_str() && Path::new(path).starts_with(&home)).then_some(home)
+}
+
+pub(crate) const MARIADB_STOPPED: &str =
+    "MariaDB is not running on this server. The administrator starts it on the Services page.";
+
+const MARIADB_SILENT: &str = "MariaDB runs on this server but does not answer. The administrator restarts it on the Services page.";
+
+/// Why the client failed. A client that found no server to talk to answers 2002, and one whose
+/// server took the connection and sent no greeting names the first packet.
+fn mariadb_failure(stderr: &str) -> XpanelError {
+    if stderr.contains("ERROR 2002") {
+        return xpanel_err(ErrorCode::PreconditionFailed, MARIADB_STOPPED);
+    }
+    if stderr.contains("reading initial communication packet") {
+        return xpanel_err(ErrorCode::PreconditionFailed, MARIADB_SILENT);
+    }
+    xpanel_err(
+        ErrorCode::PreconditionFailed,
+        format!("mariadb sql failed: {stderr}"),
+    )
+}
+
+/// The system's own words at the end of what a failed command said.
+fn last_reason(res: &CommandResult) -> String {
+    let said = res.stderr.trim().lines().last().unwrap_or_default();
+    let reason = said.rsplit(": ").next().unwrap_or(said);
+    reason.chars().take(200).collect()
+}
+
 /// The user's uid, gid, home and shell.
 fn lookup_passwd_user(name: &str) -> Option<(u32, u32, String, String)> {
     let content = fs::read_to_string("/etc/passwd").ok()?;
@@ -1519,17 +1699,86 @@ fn lookup_gid(name: &str) -> Option<u32> {
     None
 }
 
-fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<()> {
-    let c_path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| xpanel_err(ErrorCode::Validation, "invalid path for chown"))?;
-    let rc = unsafe { libc::chown(c_path.as_ptr(), uid, gid) };
-    if rc != 0 {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("chown failed on {}", path.display()),
-        ));
+/// The refusal of a write on this server, in words the reader can act on; the system's own words
+/// where there are none for it.
+fn not_written(path: &Path, e: &std::io::Error) -> XpanelError {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    // A refusal of our own (a link that leads out) has no code of the system and says why itself.
+    let of_system = e.raw_os_error().is_some();
+    let message = match (xpanel_core::no_room(e), e.kind()) {
+        (Some(full), _) => full.message,
+        (None, PermissionDenied) if of_system => format!(
+            "{} takes no changes: it or its folder is locked (chattr +i), or a security rule of this server closes it",
+            path.display()
+        ),
+        (None, ReadOnlyFilesystem) => format!(
+            "{} is on a disk that takes no changes now; check the server's disk",
+            path.display()
+        ),
+        (None, _) => format!("{} cannot be written: {e}", path.display()),
+    };
+    xpanel_err(ErrorCode::PreconditionFailed, message)
+}
+
+/// Puts what `source` gives at `target`, whole or not at all; nothing when it gives `None`. The
+/// folder is opened once and the new file is given away by descriptor, so an account that can
+/// write there cannot lead root anywhere else.
+fn replace_file<'a>(
+    target: &Path,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    source: impl FnOnce(&Path) -> Result<Option<Box<dyn Read + 'a>>>,
+) -> Result<()> {
+    let parent = target.parent().unwrap_or(target);
+    let (dir, entry) = safe_path::entry(target, true).map_err(|e| not_written(parent, &e))?;
+    let Some(mut source) = source(&entry)? else {
+        return Ok(());
+    };
+    let tmp = safe_path::at(&dir).join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
+    let mut staged = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(|e| not_written(parent, &e))?;
+    let placed = std::io::copy(&mut source, &mut staged)
+        .and_then(|_| fchown(&staged, Some(uid), Some(gid)))
+        .and_then(|()| staged.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| staged.sync_all())
+        .and_then(|()| fs::rename(&tmp, &entry))
+        .map_err(|e| not_written(target, &e));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return placed;
+    }
+    if let Ok(dir) = File::open(safe_path::at(&dir)) {
+        let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// A program the agent starts. The kernel ends the agent last when memory is short
+/// (`OOMScoreAdjust` in its unit), and a dump or an archive it runs would inherit that; it is an
+/// ordinary candidate again.
+pub(crate) fn host_program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(path);
+    // SAFETY: open, write and close are async-signal-safe and touch only the forked child.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            let score = libc::open(
+                c"/proc/self/oom_score_adj".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
+            if score >= 0 {
+                libc::write(score, b"0".as_ptr().cast(), 1);
+                libc::close(score);
+            }
+            Ok(())
+        });
+    }
+    cmd
 }
 
 /// A command run as an account creates files with 0027, like the account's own file tools
@@ -1595,13 +1844,21 @@ fn inherited_type(label: Option<&str>, entry: &str) -> bool {
 
 /// Whether `path` is a file of its own (no link of any kind) with this content, mode and owner.
 fn holds_already(path: &Path, content: &[u8], mode: u32, uid: u32, gid: u32) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| {
-        m.is_file()
-            && m.nlink() == 1
-            && m.mode() & 0o7777 == mode
-            && (m.uid(), m.gid()) == (uid, gid)
-            && m.len() == content.len() as u64
-    }) && fs::read(path).is_ok_and(|held| held == content)
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    held.is_ok_and(|mut file| {
+        let mut held = Vec::new();
+        file.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.nlink() == 1
+                && m.mode() & 0o7777 == mode
+                && (m.uid(), m.gid()) == (uid, gid)
+                && m.len() == content.len() as u64
+        }) && file.read_to_end(&mut held).is_ok()
+            && held == content
+    })
 }
 
 fn read_regular_file(path: &Path) -> Result<Option<String>> {
@@ -1611,11 +1868,13 @@ fn read_regular_file(path: &Path) -> Result<Option<String>> {
             format!("{} could not be read: {why}", path.display()),
         )
     };
-    let mut f = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let opened = safe_path::entry(path, false).and_then(|(_dir, entry)| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(entry)
+    });
+    let mut f = match opened {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
@@ -1651,7 +1910,100 @@ fn read_regular_file(path: &Path) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::LinuxHostExecutor;
+    use super::{LinuxHostExecutor, mariadb_failure};
+
+    #[test]
+    fn a_stopped_database_server_is_named_with_the_next_step() {
+        let stopped = mariadb_failure(
+            "ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)",
+        );
+        assert!(stopped.message.starts_with("MariaDB is not running"));
+        let arabic = xpanel_core::translator(xpanel_core::Locale::Ar);
+        assert!(arabic.translation(&stopped.message).is_some());
+        let silent = mariadb_failure(
+            "ERROR 2013 (HY000): Lost connection to server at 'handshake: reading initial communication packet', system error: 110",
+        );
+        assert!(silent.message.contains("does not answer"));
+        let other = mariadb_failure("ERROR 1064 (42000): You have an error in your SQL syntax");
+        assert!(other.message.contains("ERROR 1064"));
+    }
+
+    #[tokio::test]
+    async fn the_files_of_a_folder_are_added_up_without_the_folders() {
+        let dir = crate::test_dir::TestDir::new("xpanel-file-bytes");
+        let ex = LinuxHostExecutor::default();
+        let folders = [dir.join("cur"), dir.join("new")].map(|f| {
+            std::fs::create_dir(&f).unwrap();
+            f.to_string_lossy().into_owned()
+        });
+        assert_eq!(ex.file_bytes(&folders, None).await, Some(0));
+        std::fs::write(dir.join("cur/a"), vec![b'x'; 5000]).unwrap();
+        std::fs::write(dir.join("new/b"), b"seven b").unwrap();
+        std::fs::hard_link(dir.join("cur/a"), dir.join("new/a")).unwrap();
+        std::os::unix::fs::symlink(dir.join("cur/a"), dir.join("new/link")).unwrap();
+        assert_eq!(ex.file_bytes(&folders, None).await, Some(5007));
+        let [cur, new] = folders;
+        let whole = dir.to_string_lossy().into_owned();
+        assert_eq!(ex.file_bytes(&[cur, whole, new], None).await, Some(5007));
+        let gone = [dir.join("gone").to_string_lossy().into_owned()];
+        assert_eq!(ex.file_bytes(&gone, None).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_never_written_read_or_removed_through_a_link() {
+        use std::os::unix::fs::symlink;
+
+        let dir = crate::test_dir::TestDir::new("xpanel-home-write");
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let ex = LinuxHostExecutor::default();
+        let name = |rel: &str| dir.join(rel).to_string_lossy().into_owned();
+        let write = async |rel: &str| {
+            let owner = (uid.to_string(), gid.to_string());
+            ex.write_file(&name(rel), "new", 0o600, &owner.0, &owner.1)
+                .await
+        };
+        std::fs::write(dir.join("other"), "kept").unwrap();
+        symlink("other", dir.join("rules")).unwrap();
+        symlink("/etc", dir.join("out")).unwrap();
+        assert!(ex.read_file(&name("rules")).await.is_err());
+        assert!(ex.read_managed(&name("rules")).await.unwrap().is_none());
+        write("rules").await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("other")).unwrap(), "kept");
+        assert_eq!(ex.read_file(&name("rules")).await.unwrap().unwrap(), "new");
+        for refused in ["out/passwd", "out/new/a"] {
+            let err = write(refused).await.unwrap_err();
+            assert!(err.message.contains("a link leads out"), "{}", err.message);
+            assert!(ex.read_file(&name(refused)).await.is_err());
+            assert!(ex.remove_path(&name(refused)).await.is_err());
+        }
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        assert!(write("folder").await.is_err(), "a folder is not replaced");
+        let left = std::fs::read_dir(&dir).unwrap().flatten();
+        assert!(
+            !left
+                .into_iter()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".xpanel-tmp"))
+        );
+        ex.remove_path(&name("out")).await.unwrap();
+        assert!(!dir.join("out").is_symlink());
+    }
+
+    #[test]
+    fn a_start_someone_waits_for_may_take_as_long_as_the_unit() {
+        let limit = LinuxHostExecutor::default().for_unit_job().timeout;
+        assert!(limit.as_secs() > crate::account_runtime::CONTAINER_START_SECS);
+    }
+
+    #[test]
+    fn a_service_the_server_shares_gets_its_time_and_a_unit_of_one_account_does_not_hold_the_others()
+     {
+        let executor = LinuxHostExecutor::default();
+        let limit = |unit: &str| executor.for_unit(unit).timeout;
+        for shared in ["httpd.service", "nginx", "postfix", "mariadb.service"] {
+            assert_eq!(limit(shared), executor.for_unit_job().timeout, "{shared}");
+        }
+        assert_eq!(limit("xpanel-ctr-alice-web.service"), executor.timeout);
+    }
 
     #[tokio::test]
     async fn a_file_that_holds_the_content_already_is_left_alone() {
@@ -1926,6 +2278,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_started_program_does_not_inherit_the_agents_memory_protection() {
+        const SCORE: &str = "/proc/self/oom_score_adj";
+        // A test may only raise its own score; a child gets the same whichever way it differs.
+        let own = std::fs::read_to_string(SCORE).unwrap();
+        std::fs::write(SCORE, "300").unwrap();
+        let shown = super::host_program("/bin/cat").arg(SCORE).output();
+        std::fs::write(SCORE, own.trim()).unwrap();
+        assert_eq!(String::from_utf8_lossy(&shown.unwrap().stdout).trim(), "0");
+    }
+
     #[tokio::test]
     async fn account_commands_create_files_without_group_write() {
         let probe = |argv0: &str| {
@@ -1968,6 +2331,27 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_pipeline_names_the_writer_that_stopped_and_not_the_reader_it_cut_off() {
+        let exec = LinuxHostExecutor::default();
+        let sh = |script: &str| ["/bin/bash", "-o", "pipefail", "-c", script].map(str::to_owned);
+        let t = std::time::Duration::from_secs(10);
+        let writer = sh("head -c 10 > /dev/null; echo ERROR 1062 >&2; exit 1");
+        // Ended by the broken pipe itself, and through a shell that hands the signal on.
+        for reader in ["exec yes", "yes | sed s/y/n/"] {
+            let e = exec
+                .run_pipeline(&sh(reader), None, &writer, None, t)
+                .await
+                .unwrap_err();
+            assert_eq!(e.message, "loading failed: ERROR 1062", "{reader}");
+        }
+        let e = exec
+            .run_pipeline(&sh("echo gone >&2; exit 2"), None, &writer, None, t)
+            .await
+            .unwrap_err();
+        assert_eq!(e.message, "reading failed: gone");
     }
 
     #[tokio::test]

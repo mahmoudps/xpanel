@@ -9,6 +9,7 @@ import {
   CardHeader,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Drawer,
   ErrorState,
   Field,
@@ -30,11 +31,14 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   extractErrorInfo,
   formatCount,
+  formatTimestamp,
   parseCommaOrLineList,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { isolate } from '../../../lib/formatters.ts'
 import { translate } from '../../../lib/i18n.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 interface IntegrationEndpoint {
@@ -56,9 +60,9 @@ interface IntegrationsResponse {
     readonly id?: string
     readonly endpointId?: string
     readonly event?: string
-    readonly status?: number
+    readonly state: string
+    readonly status?: number | null
     readonly at?: string
-    readonly ok?: boolean
   }[]
 }
 
@@ -363,8 +367,28 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           />
         ),
       },
+      {
+        id: 'delivery',
+        header: translate(locale, 'xwhmServer.integrations.lastDelivery'),
+        mobileRole: 'secondary',
+        cell: (row) => {
+          // The newest comes first.
+          const last = intData?.deliveries?.find(d => d.endpointId === row.id)
+          if (!last) return <span className="text-muted">{translate(locale, 'xwhmServer.integrations.nothingSentYet')}</span>
+          return (
+            <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+              <StatusBadge
+                tone={last.state === 'delivered' ? 'ok' : last.state === 'pending' ? 'warn' : 'bad'}
+                label={stateLabel(locale, last.state)}
+              />
+              {last.status != null && last.state !== 'delivered' && <Bdi className="font-mono text-[13px]">HTTP {last.status}</Bdi>}
+              {last.at && <DateCell>{formatTimestamp(last.at, locale)}</DateCell>}
+            </span>
+          )
+        },
+      },
     ],
-    [locale],
+    [locale, intData?.deliveries],
   )
 
   const endpointActions: readonly RowAction<IntegrationEndpoint>[] = [
@@ -470,7 +494,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                 <Card>
                   <CardHeader
                     title={translate(locale, 'xwhmServer.integrations.prometheusMetricsScrapingEndpoint')}
-                    subtitle={translate(locale, 'xwhmServer.integrations.servedPathScopeScope', { path: metricsData?.path ?? '/api/metrics', scope: metricsData?.scope ?? 'metrics:read' })}
+                    subtitle={translate(locale, 'xwhmServer.integrations.servedPathScopeScope', { path: isolate(metricsData?.path ?? '/api/metrics', locale), scope: isolate(metricsData?.scope ?? 'metrics:read', locale) })}
                     actions={<Activity className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
@@ -527,6 +551,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                 <Card form={reportingForm}>
                   <CardHeader
                     title={translate(locale, 'xwhmServer.integrations.externalErrorReporting')}
+                    subtitle={translate(locale, 'xwhmServer.integrations.whatIsReported')}
                     actions={<AlertTriangle className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">

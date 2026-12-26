@@ -8,7 +8,7 @@ export type LocaleCode = 'en' | 'ar'
 
 export type PrincipalKind = 'root' | 'reseller' | 'user' | 'team'
 
-export type NavRole = 'owner' | 'team' | 'root' | 'reseller' | `reseller:${string}`
+export type NavRole = 'owner' | 'root' | 'reseller' | `reseller:${string}`
 
 export type PageTemplate =
   | 'custom'
@@ -40,8 +40,6 @@ export interface BrandingConfig {
   readonly productName: string
   readonly footerText: string
   readonly hidePoweredBy: boolean
-  readonly primaryColor: string
-  readonly accentColor: string
   readonly defaultTheme: ThemeMode
   readonly defaultDensity: DensityMode
   readonly logoUrl: string | null
@@ -76,13 +74,7 @@ export interface AuthPrincipal {
 
 export interface PersonalPreferencesData {
   readonly locale: string | null
-  readonly noticePosition: string
-  readonly notifications: {
-    readonly disk: boolean
-    readonly bandwidth: boolean
-    readonly announcements: boolean
-  }
-  readonly onboardingDismissed: boolean
+  readonly notifications: { readonly announcements: boolean }
   readonly timeZone?: string | null
   readonly revision?: string
 }

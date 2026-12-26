@@ -431,10 +431,12 @@ pub async fn read_service_manager(executor: &LinuxHostExecutor) -> ServiceManage
         .run_command(&[
             "/usr/bin/systemctl".to_string(),
             "list-unit-files".to_string(),
-            "--type=service".to_string(),
             "--plain".to_string(),
             "--no-legend".to_string(),
             "--no-pager".to_string(),
+            // With `--type` systemd reads the units of every type and systemctl drops the others.
+            "--".to_string(),
+            "*.service".to_string(),
         ])
         .await;
 
@@ -515,6 +517,18 @@ pub async fn read_service_manager(executor: &LinuxHostExecutor) -> ServiceManage
         units,
         manage: true,
     }
+}
+
+/// What the operator is told when the host refused the action: the job alone would hide it.
+fn action_failed(action: &str, unit: Option<&str>, why: &str) -> xpanel_core::XpanelError {
+    let unit = unit.unwrap_or_default();
+    let message = match action {
+        "reboot" => format!("the server did not restart ({why})"),
+        "enable" => format!("{unit} was not set to start at boot ({why})"),
+        "disable" => format!("{unit} still starts at boot ({why})"),
+        _ => format!("{unit} did not restart ({why})"),
+    };
+    xpanel_err(ErrorCode::ConfigTestFailed, message)
 }
 
 pub async fn execute_service_manager_action(
@@ -646,24 +660,22 @@ pub async fn execute_service_manager_action(
             .await
     };
 
-    match cmd_res {
-        Ok(r) if r.ok => {
-            saved.status = "succeeded".to_string();
-            saved.updated_at = now_iso_utc();
-            let _ = db.update_durable_job(saved.clone()).await;
-        }
-        Ok(r) => {
-            saved.status = "failed".to_string();
-            saved.error = Some(r.stderr.trim().to_string());
-            saved.updated_at = now_iso_utc();
-            let _ = db.update_durable_job(saved.clone()).await;
-        }
-        Err(e) => {
-            saved.status = "failed".to_string();
-            saved.error = Some(e.message);
-            saved.updated_at = now_iso_utc();
-            let _ = db.update_durable_job(saved.clone()).await;
-        }
+    let failure = match cmd_res {
+        Ok(r) if r.ok => None,
+        Ok(r) => Some(action_failed(action, unit, r.stderr.trim())),
+        Err(e) => Some(action_failed(action, unit, &e.message)),
+    };
+    saved.status = if failure.is_none() {
+        "succeeded"
+    } else {
+        "failed"
+    }
+    .to_string();
+    saved.error = failure.as_ref().map(|e| e.message.clone());
+    saved.updated_at = now_iso_utc();
+    let _ = db.update_durable_job(saved.clone()).await;
+    if let Some(failure) = failure {
+        return Err(failure);
     }
 
     Ok(serde_json::json!({
@@ -682,6 +694,31 @@ pub async fn execute_service_manager_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_action_names_the_unit_and_the_reason() {
+        let unit = Some("cron.service");
+        for (action, message) in [
+            ("restart", "cron.service did not restart (unit is masked)"),
+            (
+                "enable",
+                "cron.service was not set to start at boot (unit is masked)",
+            ),
+            (
+                "disable",
+                "cron.service still starts at boot (unit is masked)",
+            ),
+        ] {
+            let failure = action_failed(action, unit, "unit is masked");
+            assert_eq!(failure.message, message);
+            assert!(
+                xpanel_core::translator(xpanel_core::Locale::Ar)
+                    .translation(message)
+                    .is_some(),
+                "{message}"
+            );
+        }
+    }
 
     #[test]
     fn the_kernel_chain_says_what_filters() {

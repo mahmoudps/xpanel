@@ -10,8 +10,10 @@ use xpanel_os::db::{quote_ident, quote_string};
 
 use super::model::{DatabaseMove, Definition, DefinitionKind, Grantee};
 
-/// Ends each definition in the client's input; a definition never holds it.
-pub const DELIMITER: &str = "$xpanel_inplace$";
+/// Ends each definition in the client's input; a definition never holds it. The client reads no
+/// more than 15 bytes of it: the rest of a longer one would begin the next statement.
+pub const DELIMITER: &str = "$xpanel_move$";
+const _: () = assert!(DELIMITER.len() <= 15);
 
 /// Which of the two databases exist and the tables (views aside) each holds.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -290,16 +292,16 @@ mod tests {
                 "CREATE DATABASE IF NOT EXISTS `bob_wp` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
                 "DROP TRIGGER IF EXISTS `bob_site`.`t1`;\n",
                 "RENAME TABLE `bob_site`.`wp_posts` TO `bob_wp`.`wp_posts`, `bob_site`.`wp_users` TO `bob_wp`.`wp_users`;",
-                "SET SESSION sql_mode = 'STRICT_TRANS_TABLES';\nUSE `bob_wp`;\nDELIMITER $xpanel_inplace$\n\
-                 DROP PROCEDURE IF EXISTS `count_posts`$xpanel_inplace$\n\
-                 CREATE DEFINER=`bob`@`localhost` PROCEDURE `count_posts`() SELECT 1$xpanel_inplace$\nDELIMITER ;\n",
-                "USE `bob_wp`;\nDELIMITER $xpanel_inplace$\n\
-                 CREATE OR REPLACE ALGORITHM=UNDEFINED VIEW `recent` AS select 1$xpanel_inplace$\nDELIMITER ;\n",
+                "SET SESSION sql_mode = 'STRICT_TRANS_TABLES';\nUSE `bob_wp`;\nDELIMITER $xpanel_move$\n\
+                 DROP PROCEDURE IF EXISTS `count_posts`$xpanel_move$\n\
+                 CREATE DEFINER=`bob`@`localhost` PROCEDURE `count_posts`() SELECT 1$xpanel_move$\nDELIMITER ;\n",
+                "USE `bob_wp`;\nDELIMITER $xpanel_move$\n\
+                 CREATE OR REPLACE ALGORITHM=UNDEFINED VIEW `recent` AS select 1$xpanel_move$\nDELIMITER ;\n",
                 "SET SESSION sql_mode = '';\nSET SESSION time_zone = '+03:00';\nUSE `bob_wp`;\n\
-                 DELIMITER $xpanel_inplace$\nDROP EVENT IF EXISTS `purge`$xpanel_inplace$\n\
-                 CREATE DEFINER=`bob`@`localhost` EVENT `purge` ON SCHEDULE EVERY 1 DAY DO SELECT 1$xpanel_inplace$\nDELIMITER ;\n",
-                "USE `bob_wp`;\nDELIMITER $xpanel_inplace$\nDROP TRIGGER IF EXISTS `t1`$xpanel_inplace$\n\
-                 CREATE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON `wp_posts` FOR EACH ROW SET NEW.id = NEW.id$xpanel_inplace$\nDELIMITER ;\n",
+                 DELIMITER $xpanel_move$\nDROP EVENT IF EXISTS `purge`$xpanel_move$\n\
+                 CREATE DEFINER=`bob`@`localhost` EVENT `purge` ON SCHEDULE EVERY 1 DAY DO SELECT 1$xpanel_move$\nDELIMITER ;\n",
+                "USE `bob_wp`;\nDELIMITER $xpanel_move$\nDROP TRIGGER IF EXISTS `t1`$xpanel_move$\n\
+                 CREATE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON `wp_posts` FOR EACH ROW SET NEW.id = NEW.id$xpanel_move$\nDELIMITER ;\n",
                 "GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob`@`localhost`;\n\
                  DELETE FROM mysql.db WHERE Db IN ('bob_site', 'bob\\\\_site') AND User = 'bob' AND Host = 'localhost';\n\
                  DELETE FROM mysql.tables_priv WHERE Db = 'bob_site' AND User = 'bob' AND Host = 'localhost';\n\

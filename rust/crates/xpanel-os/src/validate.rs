@@ -10,12 +10,14 @@ use xpanel_core::rules::{
 use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
 use xpanel_core::{
-    ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, XpanelError,
+    ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, SiteType,
+    XpanelError,
 };
 
 use crate::types::{
-    ApacheWorkers, Domain, DomainRedirect, FpmSettings, NginxWorkers, ProxyHeader, ProxyOptions,
-    ServerSettings, ServerWebSettings, SiteDenyRule, SiteOptions, TlsProtocol, WorkerProcesses,
+    ApacheWorkers, Domain, DomainRedirect, FpmSettings, HostHeaderMode, NginxWorkers, ProxyOptions,
+    ServerSettings, ServerWebSettings, SiteOptions, SiteResponses, SiteTraffic, TlsProtocol,
+    WorkerProcesses,
 };
 
 pub const MIN_ACCOUNT_UID: u32 = 1000;
@@ -23,6 +25,8 @@ pub const MAX_ACCOUNT_UID: u32 = 60_000;
 pub const MANAGEMENT_PUBLIC_PORTS: &[u16] = &[2083, 2087, 2096];
 pub const MANAGEMENT_BACKEND_PORTS: &[u16] = &[12083, 12087, 12096];
 pub const DAV_PUBLIC_PORTS: &[u16] = &[2078, 2080];
+/// Loopback ports of the services xPanel runs on a server.
+pub const LOCAL_SERVICE_PORTS: &[u16] = &[3306, 5432, 6379, 11211, 8081, 4190, 7080, 8088];
 pub const XPANEL_FPM_SOCKET_DIR: &str = "/run/xpanel-fpm";
 /// Every PHP version a package source the product uses builds for some system, oldest first.
 /// What one system can install is `XpanelOsProfile::php_versions`.
@@ -59,6 +63,9 @@ pub const MAX_INI_ENTRIES: usize = 64;
 pub const DEFAULT_INDEX_FILES: &[&str] = &["index.php", "index.html", "index.htm"];
 pub const SITE_DENY_RULES_MAX: usize = 20;
 pub const SITE_STOPPED_MESSAGE_MAX: usize = 1000;
+/// nginx reads one configuration value of at most 4096 bytes; the page around the message
+/// takes the rest.
+const SITE_STOPPED_TEXT_MAX_BYTES: usize = 3000;
 
 pub const DANGEROUS_FUNCTIONS: &[&str] = &[
     "exec",
@@ -395,6 +402,12 @@ pub fn invalid(what: &str, value: &str, why: &str) -> XpanelError {
             ("value", serde_json::Value::String(shown)),
         ],
     )
+}
+
+/// A refusal from the configuration of one site, with the site it is about.
+pub fn of_site(name: &str, e: XpanelError) -> XpanelError {
+    let message = format!("the site {name}: {}", e.message);
+    XpanelError { message, ..e }
 }
 
 pub fn preview_str(s: &str) -> String {
@@ -2019,6 +2032,65 @@ pub fn parse_upstream(v: &str, what: &str) -> Result<Upstream> {
     })
 }
 
+/// Loopback ports no site may proxy to: the panel, the server's own services and the ports of
+/// the server settings (`backendPort`, `backendTlsPort`, `panelPort`, `sshPort`).
+pub fn reserved_loopback_ports(of_settings: [u16; 4]) -> BTreeSet<u16> {
+    [
+        MANAGEMENT_PUBLIC_PORTS,
+        MANAGEMENT_BACKEND_PORTS,
+        LOCAL_SERVICE_PORTS,
+        &of_settings,
+    ]
+    .concat()
+    .into_iter()
+    .collect()
+}
+
+/// The address an application or proxy site passes its requests to.
+pub fn assert_site_upstream(
+    site_type: SiteType,
+    raw: &str,
+    reserved: &BTreeSet<u16>,
+) -> Result<Upstream> {
+    let refuse = |why: &str| Err(invalid("upstream", raw, why).on_field("upstream"));
+    let u = parse_upstream(raw, "upstream").map_err(|e| e.on_field("upstream"))?;
+    match u.address_class {
+        UpstreamAddressClass::Forbidden => return refuse("targets a forbidden address range"),
+        UpstreamAddressClass::Private => return refuse("targets a private address range"),
+        UpstreamAddressClass::Loopback if reserved.contains(&u.port) => {
+            return refuse("targets a reserved local port");
+        }
+        UpstreamAddressClass::Loopback if u.port < 1024 => {
+            return refuse("loopback apps must use an unprivileged port");
+        }
+        UpstreamAddressClass::Loopback => {}
+        _ if site_type != SiteType::Proxy => return refuse("applications listen on loopback"),
+        _ => {}
+    }
+    Ok(u)
+}
+
+pub fn assert_site_redirect(r: &DomainRedirect) -> Result<()> {
+    let checked = assert_redirect_url(&r.to, "redirect target").and_then(|to| {
+        if r.keep_path && to.contains(['?', '#', '%', '$']) {
+            return Err(invalid(
+                "redirect target",
+                to,
+                "a redirect that keeps the path takes no query, fragment, \"%\" or \"$\"",
+            ));
+        }
+        if r.code != 301 && r.code != 302 {
+            return Err(invalid(
+                "redirect code",
+                &r.code.to_string(),
+                "must be 301 or 302",
+            ));
+        }
+        Ok(())
+    });
+    checked.map_err(|e| e.on_field("redirect"))
+}
+
 pub fn assert_redirect_url<'a>(v: &'a str, what: &str) -> Result<&'a str> {
     assert_str_max(what, v, 2048)?;
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -2969,26 +3041,22 @@ pub fn validate_apache_workers(a: &ApacheWorkers) -> Result<ApacheWorkers> {
 }
 
 pub fn validate_domain_index_files(raw: &[String]) -> Result<Vec<String>> {
-    if raw.is_empty() || raw.len() > 16 {
-        return Err(validation_err(
-            "index files must be 1 through 16 unique safe basenames, each at most 64 ASCII characters",
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    for name in raw {
+    let safe = |name: &String| {
         let b = name.as_bytes();
-        let ok = !b.is_empty()
+        !b.is_empty()
             && b.len() <= 64
             && b[0].is_ascii_alphanumeric()
             && b.iter()
-                .all(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'_' || *c == b'-')
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
             && !name.contains("..")
-            && !name.eq_ignore_ascii_case("disabled");
-        if !ok || !seen.insert(name.clone()) {
-            return Err(validation_err(
-                "index files must be 1 through 16 unique safe basenames, each at most 64 ASCII characters",
-            ));
-        }
+            && !name.eq_ignore_ascii_case("disabled")
+    };
+    let mut seen = BTreeSet::new();
+    if raw.is_empty() || raw.len() > 16 || !raw.iter().all(|n| safe(n) && seen.insert(n)) {
+        return Err(validation_err(
+            "index files must be 1 through 16 unique safe basenames, each at most 64 ASCII characters",
+        )
+        .on_field("indexFiles"));
     }
     Ok(raw.to_vec())
 }
@@ -3110,8 +3178,14 @@ pub fn assert_backend_port(s: &ServerSettings) -> Result<u16> {
 }
 
 pub fn assert_proxy_options(opts: &ProxyOptions) -> Result<ProxyOptions> {
+    let refuse = |message: String| Err(validation_err(message).on_field("proxy"));
+    if let HostHeaderMode::Other(word) = &opts.host_header {
+        return refuse(format!(
+            "the host header of a proxy is \"client\" or \"upstream\", not \"{word}\""
+        ));
+    }
     if opts.headers.len() > 32 {
-        return Err(validation_err("proxy options allow at most 32 headers"));
+        return refuse("proxy options allow at most 32 headers".to_owned());
     }
     static HEADER_NAME_RE: OnceLock<Regex> = OnceLock::new();
     let hre = HEADER_NAME_RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9-]{0,63}$").unwrap());
@@ -3129,36 +3203,36 @@ pub fn assert_proxy_options(opts: &ProxyOptions) -> Result<ProxyOptions> {
         "content-length",
         "transfer-encoding",
     ];
-    let mut clean_headers = Vec::with_capacity(opts.headers.len());
     for h in &opts.headers {
         if !hre.is_match(&h.name) {
-            return Err(validation_err(format!(
-                "invalid proxy header name: {}",
-                h.name
-            )));
+            return refuse(format!("invalid proxy header name: {}", h.name));
         }
         if FORBIDDEN_PROXY_HEADERS.contains(&h.name.to_ascii_lowercase().as_str()) {
-            return Err(validation_err(format!(
-                "proxy header {} is reserved",
-                h.name
-            )));
+            return refuse(format!("proxy header {} is reserved", h.name));
         }
-        assert_line("proxy header value", &h.value, 512)?;
+        assert_line("proxy header value", &h.value, 512).map_err(|e| e.on_field("proxy"))?;
         if h.value.contains('$') {
-            return Err(validation_err("proxy header value must not contain \"$\""));
+            return refuse("proxy header value must not contain \"$\"".to_owned());
         }
-        clean_headers.push(ProxyHeader {
-            name: h.name.clone(),
-            value: h.value.clone(),
-        });
     }
-    Ok(ProxyOptions {
-        websocket: opts.websocket,
-        host_header: opts.host_header,
-        headers: clean_headers,
-    })
+    Ok(opts.clone())
 }
 
+/// Text inside a page nginx returns from its configuration: no markup and no nginx variable.
+pub fn page_text_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' | '<' | '>' | '"' | '\'' | '$' | '\\' => {
+                out.push_str(&format!("&#{};", c as u32));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The options of one site, in the form its configuration is written from.
 pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
     static NAME_RE: OnceLock<Regex> = OnceLock::new();
     static RUN_DIR_RE: OnceLock<Regex> = OnceLock::new();
@@ -3177,94 +3251,173 @@ pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
     if let Some(rd) = &site.run_directory
         && (rd.len() > 128 || !run_re.is_match(rd))
     {
-        return Err(validation_err(
-            "the run directory is a subfolder of the document root",
-        ));
+        return Err(
+            validation_err("the run directory is a subfolder of the document root")
+                .on_field("runDirectory"),
+        );
     }
-    let clean_rules = if let Some(rules) = &site.deny_rules {
+    let mut out = site.clone();
+    if let Some(rules) = &mut out.deny_rules {
+        let refuse = |message: String| Err(validation_err(message).on_field("denyRules"));
         if rules.is_empty() || rules.len() > SITE_DENY_RULES_MAX {
-            return Err(validation_err(format!(
+            return refuse(format!(
                 "a site keeps 1 to {SITE_DENY_RULES_MAX} deny rules"
-            )));
+            ));
         }
         let mut names = BTreeSet::new();
-        let mut out = Vec::with_capacity(rules.len());
         for r in rules {
-            if !name_re.is_match(&r.name) || !names.insert(r.name.clone()) {
-                return Err(validation_err("each deny rule needs its own valid name"));
+            let name = preview_str(&r.name);
+            if !name_re.is_match(&r.name) {
+                return refuse(format!(
+                    "the deny rule name \"{name}\" is not valid: use up to 32 letters, digits, \"-\" and \"_\""
+                ));
+            }
+            if !names.insert(r.name.clone()) {
+                return refuse(format!("two deny rules have the name \"{name}\""));
             }
             if r.directory.len() > 256 || !deny_re.is_match(&r.directory) {
-                return Err(validation_err(
-                    "a directory is a site path such as /uploads",
+                return refuse(format!(
+                    "the directory of the deny rule \"{name}\" is a site path such as /uploads, without \"/\" at its end"
                 ));
             }
             if r.extensions.is_empty() || r.extensions.len() > 16 {
-                return Err(validation_err("a rule lists 1 to 16 extensions"));
+                return refuse(format!("the deny rule \"{name}\" lists 1 to 16 extensions"));
             }
-            let mut exts = Vec::new();
-            let mut seen_e = BTreeSet::new();
-            for e in &r.extensions {
-                let low = e.to_ascii_lowercase();
-                if !ext_re.is_match(&low) {
-                    return Err(validation_err("an extension uses letters and digits only"));
-                }
-                if seen_e.insert(low.clone()) {
-                    exts.push(low);
+            let mut seen = BTreeSet::new();
+            for e in &mut r.extensions {
+                e.make_ascii_lowercase();
+                if !ext_re.is_match(e) {
+                    return refuse(format!(
+                        "an extension of the deny rule \"{name}\" is 1 to 16 letters and digits"
+                    ));
                 }
             }
-            out.push(SiteDenyRule {
-                name: r.name.clone(),
-                directory: r.directory.clone(),
-                extensions: exts,
-            });
+            r.extensions.retain(|e| seen.insert(e.clone()));
         }
-        Some(out)
-    } else {
-        None
-    };
-    if let Some(msg) = &site.stopped_message
-        && (msg.trim().is_empty() || msg.len() > SITE_STOPPED_MESSAGE_MAX || has_ascii_control(msg))
-    {
-        return Err(validation_err(format!(
-            "the stopped page message is one line of up to {SITE_STOPPED_MESSAGE_MAX} characters"
-        )));
+    }
+    if let Some(msg) = &site.stopped_message {
+        let refuse = |message: String| Err(validation_err(message).on_field("stoppedMessage"));
+        if msg.trim().is_empty()
+            || msg.chars().count() > SITE_STOPPED_MESSAGE_MAX
+            || has_control(msg)
+        {
+            return refuse(format!(
+                "the stopped page message is one line of up to {SITE_STOPPED_MESSAGE_MAX} characters"
+            ));
+        }
+        if page_text_escape(msg).len() > SITE_STOPPED_TEXT_MAX_BYTES {
+            return refuse(
+                "the stopped page message is too long for its symbols; shorten it or use fewer of & < > \" ' $ \\ and emoji"
+                    .to_owned(),
+            );
+        }
     }
     if let Some(t) = &site.traffic {
-        if let Some(sc) = t.site_connections
-            && !(1..=1_000_000).contains(&sc)
-        {
-            return Err(validation_err("siteConnections out of range"));
+        let refuse = |message: String| Err(validation_err(message).on_field("traffic"));
+        for (what, value, max) in [
+            ("siteConnections", t.site_connections, NGINX_CONNECTIONS_MAX),
+            ("ipConnections", t.ip_connections, NGINX_CONNECTIONS_MAX),
+            ("rateKbPerConnection", t.rate_kb_per_connection, 10_485_760),
+        ] {
+            if value.is_some_and(|v| !(1..=max).contains(&v)) {
+                return refuse(format!("{what} is a number from 1 to {max}"));
+            }
         }
-        if let Some(ic) = t.ip_connections
-            && !(1..=100_000).contains(&ic)
-        {
-            return Err(validation_err("ipConnections out of range"));
+        if t == &SiteTraffic::default() {
+            return refuse("set at least one limit, or remove traffic control".to_owned());
         }
-        if let Some(rb) = t.rate_kb_per_connection
-            && !(1..=10_485_760).contains(&rb)
-        {
-            return Err(validation_err("rateKbPerConnection out of range"));
-        }
-        if t.site_connections.is_none()
-            && t.ip_connections.is_none()
-            && t.rate_kb_per_connection.is_none()
-        {
+    }
+    if let Some(r) = &site.expiry_reminder {
+        xpanel_core::validation::assert_email(&r.address, "expiry reminder address")
+            .map_err(|e| e.on_field("expiryReminder"))?;
+        if !(1..=365).contains(&r.days) {
             return Err(validation_err(
-                "set at least one limit, or remove traffic control",
+                "the expiry reminder is sent 1 to 365 days before the expiry",
+            )
+            .on_field("expiryReminder"));
+        }
+    }
+    Ok(out)
+}
+
+pub const SITE_RESPONSE_HEADERS_MAX: usize = 32;
+/// The largest number nginx reads in `limit_conn`.
+const NGINX_CONNECTIONS_MAX: u64 = 65_535;
+pub const SITE_CACHE_BYPASS_PATHS_MAX: usize = 64;
+
+/// Headers the web server, the connection or the page itself decides.
+const RESERVED_RESPONSE_HEADERS: [&str; 18] = [
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-range",
+    "content-type",
+    "date",
+    "host",
+    "keep-alive",
+    "location",
+    "server",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "vary",
+    "www-authenticate",
+    "x-cache-status",
+];
+
+/// The headers and cache paths a site saves: nginx writes each value between double quotes, where
+/// `$` starts a variable.
+pub fn assert_site_responses(site: &SiteResponses) -> Result<()> {
+    let refuse = |message: String| Err(validation_err(message).on_field("customHeaders"));
+    if site.custom_headers.len() > SITE_RESPONSE_HEADERS_MAX {
+        return refuse(format!(
+            "at most {SITE_RESPONSE_HEADERS_MAX} custom headers are allowed"
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (name, value) in &site.custom_headers {
+        let shown = preview_str(name);
+        let lower = name.to_ascii_lowercase();
+        let known = name.len() <= 64
+            && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !known || RESERVED_RESPONSE_HEADERS.contains(&lower.as_str()) {
+            return refuse(format!("invalid or reserved HTTP header name \"{shown}\""));
+        }
+        if !names.insert(lower) {
+            return refuse(format!("the header \"{shown}\" is set twice"));
+        }
+        if value.is_empty()
+            || value.len() > 1024
+            || has_control(value)
+            || value.contains(['"', '\\', '$'])
+        {
+            return refuse(format!(
+                "the value of the header \"{shown}\" is one line of up to 1024 bytes without \", \\ and $"
             ));
         }
     }
-    Ok(SiteOptions {
-        run_directory: site.run_directory.clone(),
-        isolated: site.isolated,
-        visitor_log_off: site.visitor_log_off,
-        deny_rules: clean_rules,
-        traffic: site.traffic.clone(),
-        stopped_message: site.stopped_message.clone(),
-        stopped_by_owner: site.stopped_by_owner,
-        expiry_reminder: site.expiry_reminder.clone(),
-        category: site.category.clone(),
-    })
+    let refuse = |message: String| Err(validation_err(message).on_field("cacheBypassPaths"));
+    if site.cache_bypass_paths.len() > SITE_CACHE_BYPASS_PATHS_MAX {
+        return refuse(format!(
+            "at most {SITE_CACHE_BYPASS_PATHS_MAX} cache bypass paths are allowed"
+        ));
+    }
+    for path in &site.cache_bypass_paths {
+        if !path.starts_with('/')
+            || path.len() > 256
+            || has_control(path)
+            || path.contains(|c: char| c.is_whitespace() || "\"'\\;$".contains(c))
+        {
+            return refuse(format!(
+                "the cache path \"{}\" starts with / and has up to 256 bytes without spaces, quotes, ;, \\ and $",
+                preview_str(path)
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn assert_domain_belongs(account: &xpanel_core::Account, d: &Domain) -> Result<()> {
@@ -3276,36 +3429,18 @@ pub fn assert_domain_belongs(account: &xpanel_core::Account, d: &Domain) -> Resu
             &format!("does not belong to account {}", account.username),
         ));
     }
-    let expected_doc = validate_doc_root(&account.home, &d.doc_root)?;
-    if expected_doc != d.doc_root {
-        return Err(invalid(
-            "document root",
-            &d.doc_root,
-            "must be the absolute path inside the home",
-        ));
+    for root in std::iter::once(&d.doc_root).chain(&d.wildcard_doc_root) {
+        if validate_doc_root(&account.home, root)? != *root {
+            return Err(invalid(
+                "document root",
+                root,
+                "must be the absolute path inside the home",
+            ));
+        }
     }
     assert_php_version_loose(&d.php.version)?;
-    if let Some(DomainRedirect {
-        to,
-        code,
-        keep_path,
-    }) = &d.redirect
-    {
-        assert_redirect_url(to, "redirect target")?;
-        if *keep_path && to.contains(['?', '#', '%', '$']) {
-            return Err(invalid(
-                "redirect target",
-                to,
-                "a redirect that keeps the path takes no query, fragment, \"%\" or \"$\"",
-            ));
-        }
-        if *code != 301 && *code != 302 {
-            return Err(invalid(
-                "redirect code",
-                &code.to_string(),
-                "must be 301 or 302",
-            ));
-        }
+    if let Some(redirect) = &d.redirect {
+        assert_site_redirect(redirect)?;
     }
     if let Some(cid) = &d.certificate_id {
         assert_id(cid, "certificate id")?;

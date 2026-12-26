@@ -14,6 +14,7 @@ use crate::ports::now_iso_millis_utc;
 
 pub const POSTQUEUE: &str = "/usr/sbin/postqueue";
 pub const POSTSUPER: &str = "/usr/sbin/postsuper";
+const POSTKICK: &str = "/usr/sbin/postkick";
 /// showq(8) also reports maildrop; postsuper(1) does not name it, so it stays read-only.
 const QUEUES: [&str; 5] = ["maildrop", "incoming", "active", "deferred", "hold"];
 const ACTION_QUEUES: [&str; 4] = ["incoming", "active", "deferred", "hold"];
@@ -381,12 +382,45 @@ pub fn queued_for(view: &Value, domains: &[String]) -> Option<Vec<(String, Strin
     )
 }
 
-/// How long a live transfer's freeze waits for an account's queued mail to be delivered.
+/// How long a live transfer's freeze waits for a delivery that already runs.
 const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// `POST /host/mail/queue/drain` with exactly `domains`: what Postfix holds for them is sent
-/// on now by queue id, and the queue is read again until none remains or 30 seconds pass.
-/// `{ drained, remaining }`; `remaining` is null when the queue could not be read.
+/// How many of the queued messages are or may be on their way into a mailbox. After a reload the new
+/// queue manager moves a message back to `incoming` while the old delivery still writes it. The
+/// others wait in the queue (`waiting_domain_transport`) and follow the account to its new server.
+fn in_delivery(queued: &[(String, String)]) -> usize {
+    queued
+        .iter()
+        .filter(|(_, queue)| queue == "active" || queue == "incoming")
+        .count()
+}
+
+/// Reads the messages in delivery each second until there are none or `DRAIN_WAIT` has passed, and
+/// returns the last count. After a reload of Postfix messages can stay in the incoming and active
+/// queues until the queue manager is woken, and one whose old delivery still ran is put off in
+/// `incoming` for 60 seconds. So `wake` gets the ids in `incoming` before each further read.
+async fn delivered<R, W>(read: impl Fn() -> R, wake: impl Fn(Vec<String>) -> W) -> Option<usize>
+where
+    R: Future<Output = Option<Vec<(String, String)>>>,
+    W: Future<Output = ()>,
+{
+    let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
+    loop {
+        let queued = read().await;
+        let remaining = queued.as_deref().map(in_delivery);
+        if remaining == Some(0) || tokio::time::Instant::now() >= deadline {
+            return remaining;
+        }
+        let incoming = queued.into_iter().flatten();
+        let incoming = incoming.filter(|(_, queue)| queue == "incoming");
+        wake(incoming.map(|(id, _)| id).collect()).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// `POST /host/mail/queue/drain` with exactly `domains`: the queue is read until no message for
+/// them is being delivered or 30 seconds pass. `{ drained, remaining }`; `remaining` is null when
+/// the queue could not be read.
 pub async fn drain(executor: &LinuxHostExecutor, body: &Value) -> Result<Value> {
     let domains: Vec<String> = body
         .as_object()
@@ -412,25 +446,22 @@ pub async fn drain(executor: &LinuxHostExecutor, body: &Value) -> Result<Value> 
     if domains.is_empty() || !Path::new(POSTQUEUE).exists() {
         return Ok(json!({ "drained": true, "remaining": 0 }));
     }
-    let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
-    loop {
-        let queued = queued_for(&read(executor, usize::MAX).await, &domains);
-        match &queued {
-            Some(q) if q.is_empty() => return Ok(json!({ "drained": true, "remaining": 0 })),
-            Some(q) => {
-                for (id, queue) in q.iter().filter(|(_, queue)| queue == "deferred") {
-                    if let Ok(argv) = action_argv("deliver", id, queue) {
-                        let _ = executor.run_command(&argv).await;
-                    }
+    let remaining = delivered(
+        || async { queued_for(&read(executor, usize::MAX).await, &domains) },
+        |incoming| async move {
+            let kick = [POSTKICK, "public", "qmgr", "I"].map(str::to_owned);
+            // shortcut: 100 messages for each read, more when a drain meets a longer incoming queue.
+            let again = incoming.iter().take(100);
+            let again = again.filter_map(|id| action_argv("deliver", id, "incoming").ok());
+            for argv in again.chain([kick.to_vec()]) {
+                if !executor.run_command(&argv).await.is_ok_and(|r| r.ok) {
+                    tracing::warn!("the Postfix queue manager could not be woken");
                 }
             }
-            None => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Ok(json!({ "drained": false, "remaining": queued.map(|q| q.len()) }));
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    }
+        },
+    )
+    .await;
+    Ok(json!({ "drained": remaining == Some(0), "remaining": remaining }))
 }
 
 #[cfg(test)]
@@ -443,7 +474,7 @@ mod tests {
 "#;
 
     #[test]
-    fn a_drain_sends_on_what_is_queued_for_the_account_domains_only() {
+    fn a_drain_waits_for_the_deliveries_to_the_account_domains_only() {
         let view = parse_queue(LISTING, usize::MAX).unwrap();
         assert_eq!(
             queued_for(&view, &["REMOTE.example".to_owned()]).unwrap(),
@@ -456,9 +487,55 @@ mod tests {
             queued_for(&view, &["alice.example".to_owned()]).unwrap(),
             []
         );
+        // What waits in the queue follows the account; a delivery that runs would be left behind.
+        for (queue, runs) in [("deferred", 0), ("hold", 0), ("incoming", 1), ("active", 1)] {
+            let queued = [("3F2A1B4C5D".to_owned(), queue.to_owned())];
+            assert_eq!(in_delivery(&queued), runs, "{queue}");
+        }
         let mut cut = view.clone();
         cut["truncated"] = json!(true);
         assert!(queued_for(&cut, &["remote.example".to_owned()]).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_wakes_a_queue_manager_that_left_its_messages() {
+        use std::cell::Cell;
+        let started = tokio::time::Instant::now();
+        let woken = Cell::new(0);
+        // The first wake went to the queue manager that was ending.
+        let queued = |queues: &[&str]| {
+            let ids = queues
+                .iter()
+                .zip(["3F2A1B4C5D", "4F2A1B4C5D", "5F2A1B4C5D"]);
+            Some(
+                ids.map(|(q, id)| (id.to_owned(), (*q).to_owned()))
+                    .collect(),
+            )
+        };
+        let left = || async {
+            queued(if woken.get() < 2 {
+                &["active", "incoming", "deferred"]
+            } else {
+                &["deferred"]
+            })
+        };
+        // Only what waits in `incoming` is tried again: the others are delivered now or wait.
+        let wake = |incoming: Vec<String>| {
+            assert_eq!(incoming, ["4F2A1B4C5D"]);
+            woken.set(woken.get() + 1);
+            async {}
+        };
+        assert_eq!(delivered(left, wake).await, Some(0));
+        assert_eq!(started.elapsed().as_secs(), 2);
+        // Nothing to wait for wakes nothing, and a delivery that goes on ends the wait.
+        assert_eq!(
+            delivered(|| async { queued(&[]) }, |_| async { panic!("woken") }).await,
+            Some(0)
+        );
+        let runs = || async { queued(&["active"]) };
+        assert_eq!(delivered(runs, |_| async {}).await, Some(1));
+        assert_eq!(delivered(|| async { None }, |_| async {}).await, None);
+        assert_eq!(started.elapsed().as_secs(), 62);
     }
 
     #[test]

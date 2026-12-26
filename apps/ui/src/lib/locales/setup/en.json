@@ -136,7 +136,7 @@
     "text": "The selected ones suit this server. You can add the others later in xWHM.",
     "suggested": "Suggested for this server",
     "missing": "Not available on this system.",
-    "always": "nginx, Apache, PHP, PostgreSQL, Redis, the firewall and statistics are always installed.",
+    "always": "nginx, Apache, PHP, PostgreSQL, the Redis program, the firewall and statistics are always installed.",
     "php": "PHP version",
     "phpHint": "The first version for new sites. Add more later in xWHM.",
     "dnsAddress": "Name server address",

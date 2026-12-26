@@ -66,6 +66,12 @@ export interface SslStoreView {
   readonly defaultKeyType?: string | null
 }
 
+const DELETE_TITLE = {
+  keys: 'sslStore.deletePrivateKey',
+  csrs: 'sslStore.deleteCsr',
+  certificates: 'sslStore.deleteCertificate',
+} as const
+
 function certExpiryTone(notAfter: string): 'ok' | 'warn' | 'bad' {
   const ms = Date.parse(notAfter) - Date.now()
   if (!Number.isFinite(ms) || ms <= 0) return 'bad'
@@ -427,7 +433,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
         reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
-        title={t('common.delete')}
+        title={translate(locale, deleteTarget ? DELETE_TITLE[deleteTarget.segment] : 'common.delete')}
         description={translate(locale, 'sslStore.sslFileDeletedStoreCannot')}
         targetLabel={deleteTarget?.id ?? ''}
         confirmLabel={t('common.delete')}

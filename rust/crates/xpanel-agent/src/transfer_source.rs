@@ -274,12 +274,9 @@ pub fn parse_reply(stdout: &str) -> Option<(u16, String, String)> {
 }
 
 /// The DER of the leaf certificate a server presents; nothing is sent to it.
-pub(crate) async fn presented_leaf(
-    executor: &LinuxHostExecutor,
-    host: &str,
-    port: u16,
-) -> Result<Vec<u8>> {
-    let shown = executor
+pub(crate) async fn presented_leaf(host: &str, port: u16) -> Result<Vec<u8>> {
+    // `s_client` has no limit of its own: a server out of reach held the caller for minutes.
+    let shown = LinuxHostExecutor::with_limits(20_000, 256 * 1024)
         .run_command_input(
             &[
                 OPENSSL,
@@ -309,7 +306,7 @@ pub(crate) async fn spki_pin(
     port: u16,
     pin: &str,
 ) -> Result<String> {
-    let leaf = presented_leaf(executor, host, port).await?;
+    let leaf = presented_leaf(host, port).await?;
     if cert_fingerprint(&leaf) != pin {
         return Err(xpanel_err(
             ErrorCode::Forbidden,
@@ -692,8 +689,7 @@ pub async fn observe(body: &Value) -> Result<Value> {
             .as_str()
             .ok_or_else(|| invalid("the node url is required"))?,
     )?;
-    let executor = LinuxHostExecutor::with_limits(20_000, 256 * 1024);
-    let fingerprint = presented_leaf(&executor, &host, port)
+    let fingerprint = presented_leaf(&host, port)
         .await
         .ok()
         .map(|der| hex_fingerprint(&der));

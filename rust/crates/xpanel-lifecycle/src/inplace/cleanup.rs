@@ -1,10 +1,11 @@
 //! Cleanup (section 18.3, phase 5): once a run is verified, removes the quarantined panel, the
-//! package cache, the old panel's package sources, its lines in root's schedule, its unit files,
-//! its own databases, the emptied mail stores and its system users. It never removes a backup
-//! archive, MariaDB's package source, an account's database, a mail store that still holds a
-//! message, a folder something is mounted below, or a panel database whose customers' rows are not
-//! carried: it lists what it keeps. Every removal is checked against what the migration keeps
-//! before any is made; the final checks decide whether the run is `cleaned`.
+//! package cache, the old panel's package sources, its lines in root's schedule and in
+//! `/etc/rc.local`, that file where the panel alone made it, its unit files, its own databases, the
+//! emptied mail stores and its system users. It never removes a backup archive, MariaDB's package
+//! source, an account's database, a mail store that still holds a message, a folder something is
+//! mounted below, or a panel database whose customers' rows are not carried: it lists what it
+//! keeps. Every removal is checked against what the migration keeps before any is made; the final
+//! checks decide whether the run is `cleaned`.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -14,7 +15,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::machine::{Engine, Planner};
-use super::model::{Host, Mapping, MappingState, Pass, Phase, Plan, Retired, RunState, Undo};
+use super::model::{
+    Host, Mapping, MappingState, Panel, Pass, Phase, Plan, Retired, RunState, Undo,
+};
+use super::panels::cyberpanel::{WATCHDOG_LINK, made_boot_file, watchdog_line};
 use super::panels::{mounts, passwd, valid_user};
 use super::parts::RunCtx;
 use super::snapshot::PACKAGES;
@@ -25,7 +29,7 @@ use super::system::{
 use crate::error::{LifecycleError, Result};
 
 /// One thing the cleanup removes, or keeps with its `reason`. `kind` is `unit`, `cron-lines`,
-/// `database`, `package-cache`, `stage-files`, `quarantine`, `mail-root`,
+/// `boot-lines`, `link`, `database`, `package-cache`, `stage-files`, `quarantine`, `mail-root`,
 /// `deferred`, `user` or `backup`; one of `path`, `unit`, `database` and `user` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,6 +229,17 @@ pub fn removals(
             .is_ok_and(|t| t.lines().any(|l| plan.retired.panel_cron(l)))
         {
             list.push(Removal::path("cron-lines", path.to_path_buf()));
+        }
+    }
+    if plan.detection.panel == Panel::Cyberpanel {
+        if fs::read_to_string(host.path(Path::new(RC_LOCAL)))
+            .is_ok_and(|t| t.lines().any(watchdog_line) || made_boot_file(&t))
+        {
+            list.push(Removal::path("boot-lines", RC_LOCAL.into()));
+        }
+        let [link, watchdog] = WATCHDOG_LINK.map(Path::new);
+        if fs::read_link(host.path(link)).is_ok_and(|to| to == watchdog) {
+            list.push(Removal::path("link", link.into()));
         }
     }
     let mut databases: Vec<String> = Vec::new();
@@ -490,6 +505,25 @@ fn remove_tree(host: &dyn Host, path: &Path) -> Result<()> {
         )))
 }
 
+/// What the system runs at each start; a link on Enterprise Linux.
+const RC_LOCAL: &str = "/etc/rc.local";
+
+/// Takes the lines of the panel's watchdogs out of [`RC_LOCAL`], or the file where the panel alone
+/// made it. Written in place: the file keeps its mode, owner and SELinux type, and a link stays one.
+fn remove_boot_lines(host: &dyn Host, path: &Path) -> Result<()> {
+    let real = host.path(path);
+    let text = fs::read_to_string(&real)
+        .map_err(LifecycleError::io_with(format!("read {}", path.display())))?;
+    if made_boot_file(&text) {
+        return remove_tree(host, path);
+    }
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|l| !watchdog_line(l))
+        .collect();
+    fs::write(&real, kept).map_err(LifecycleError::io_with(format!("write {}", path.display())))
+}
+
 /// Takes the lines that hold the mark out of a crontab, keeping its mode and owner.
 fn remove_cron_lines(host: &dyn Host, path: &Path, retired: &Retired) -> Result<()> {
     let real = host.path(path);
@@ -526,6 +560,7 @@ fn remove(engine: &Engine<'_>, r: &Removal) -> Result<()> {
         ("cron-lines", Some(path), _, _) => {
             remove_cron_lines(host, path, &engine.planner().plan.retired)
         }
+        ("boot-lines", Some(path), _, _) => remove_boot_lines(host, path),
         ("database", _, _, Some(db)) => {
             sql(host, &format!("DROP DATABASE IF EXISTS {};\n", ident(db))).map(|_| ())
         }

@@ -1102,7 +1102,7 @@ mod tests {
                 "result": { "mapping": [{
                     "account": "bob2", "kind": "database", "subject": "bob_wp",
                     "source": "bob_wp", "xpanel": "bob2_wp", "state": "converted",
-                    "note": "database-renamed: names here start with the account name",
+                    "note": "database-renamed: the old name could not be kept here",
                 }] },
             } } });
             reply(0, &answer.to_string(), "")

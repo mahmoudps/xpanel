@@ -1,4 +1,4 @@
-import { CheckCircle2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -22,8 +22,12 @@ import {
 import { useWizardReview } from '../../../components/Wizard.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { formatNumber } from '../../../lib/formatters.ts'
+import { hostWarningLines, type HostWarning } from '../../../lib/host-warnings.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { nameList } from '../../../lib/partial-result.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -67,6 +71,18 @@ interface IpAllocationResponse {
 
 interface AccountCreateReply {
   readonly account?: { readonly id: string; readonly username: string; readonly primaryDomain: string }
+  /** The skeleton files a new account starts with. */
+  readonly skeleton?: { readonly copied: number; readonly failed: readonly string[]; readonly error?: string }
+  readonly hostWarnings?: readonly HostWarning[]
+}
+
+/** What the account was created without, one sentence each. */
+export function creationGaps({ skeleton }: AccountCreateReply, locale: LocaleCode): readonly string[] {
+  if (skeleton?.error) return [translate(locale, 'xwhmAccounts.createAccount.skeletonNotRead')]
+  if (!skeleton?.failed.length) return []
+  return [translate(locale, 'xwhmAccounts.createAccount.skeletonFilesNotCopied', {
+    count: formatNumber(skeleton.failed.length, locale), names: nameList(skeleton.failed, locale),
+  })]
 }
 
 /** Whether the server answered the account it was asked to create; anything else is unknown. */
@@ -119,7 +135,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   )
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [createdUsername, setCreatedUsername] = useState<string | null>(null)
+  const [created, setCreated] = useState<{ readonly username: string; readonly gaps: readonly string[] } | null>(null)
   // A create whose outcome is unknown is never sent again from here: the accounts list tells.
   const [outcomeUnknown, setOutcomeUnknown] = useState(false)
 
@@ -262,8 +278,13 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       if (!createdAccount(reply, expectedUser, primaryDomain.trim().toLowerCase())) {
         throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
       }
-      setCreatedUsername(expectedUser)
-      pushToast({ title: translate(locale, 'xwhmAccounts.createAccount.accountCreated'), description: expectedUser, tone: 'ok' })
+      const gaps = creationGaps(reply, locale)
+      setCreated({ username: expectedUser, gaps: [...gaps, ...hostWarningLines(reply?.hostWarnings ?? [], locale)] })
+      pushToast({
+        title: translate(locale, 'xwhmAccounts.createAccount.accountCreated'),
+        description: [expectedUser, ...gaps].join('. '),
+        tone: gaps.length > 0 ? 'warn' : 'ok',
+      })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       const uncertain = info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
@@ -619,17 +640,20 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
       {loadError && <ErrorState message={loadError} onRetry={reloadChoices} />}
 
-      {createdUsername ? (
+      {created ? (
         <Card>
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="size-6 text-ok shrink-0 mt-0.5" aria-hidden="true" />
+            {created.gaps.length > 0
+              ? <AlertTriangle className="size-6 text-warn shrink-0 mt-0.5" aria-hidden="true" />
+              : <CheckCircle2 className="size-6 text-ok shrink-0 mt-0.5" aria-hidden="true" />}
             <div className="space-y-3">
               <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                 {translate(locale, 'xwhmAccounts.createAccount.accountProvisioned')}
               </h2>
               <p className="text-[14px] leading-[22px] text-text-2">
-                <Bdi>{createdUsername}</Bdi> — <Bdi>{primaryDomain.toLowerCase()}</Bdi>
+                <Bdi>{created.username}</Bdi> — <Bdi>{primaryDomain.toLowerCase()}</Bdi>
               </p>
+              {created.gaps.map(gap => <p key={gap} className="text-[14px] leading-[22px] text-warn">{gap}</p>)}
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="primary" onClick={() => navigate('/whm/accounts')}>
                   {translate(locale, 'xwhmAccounts.createAccount.viewAccounts')}
@@ -637,7 +661,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
                 <Button
                   variant="secondary"
                   onClick={() => {
-                    setCreatedUsername(null)
+                    setCreated(null)
                     setOutcomeUnknown(false)
                     setUsername('')
                     setPrimaryDomain('')

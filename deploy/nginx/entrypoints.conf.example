@@ -91,7 +91,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /login/handoff {
         auth_request off;
@@ -106,7 +106,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     # These paths carry a credential, so no access log may keep them.
     location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {
@@ -123,7 +123,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /mail/unsubscribe {
         auth_request off;
@@ -138,7 +138,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /nic/update {
         auth_request off;
@@ -153,7 +153,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location ^~ /hook/ {
         auth_request off;
@@ -168,7 +168,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location ^~ /branding/ {
         auth_request off;
@@ -183,7 +183,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     # A page address has no dot: a name with one is a file, and a missing file is a 404.
     location ~ ^/(?!api/).*\. {
@@ -279,7 +279,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /login/handoff {
         auth_request off;
@@ -294,7 +294,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     # These paths carry a credential, so no access log may keep them.
     location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {
@@ -311,7 +311,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /mail/unsubscribe {
         auth_request off;
@@ -326,7 +326,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /nic/update {
         auth_request off;
@@ -341,7 +341,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location ^~ /hook/ {
         auth_request off;
@@ -356,7 +356,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location ^~ /branding/ {
         auth_request off;
@@ -371,7 +371,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     # A page address has no dot: a name with one is a file, and a missing file is a 404.
     location ~ ^/(?!api/).*\. {
@@ -467,7 +467,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /login/handoff {
         auth_request off;
@@ -482,7 +482,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     # These paths carry a credential, so no access log may keep them.
     location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {
@@ -499,7 +499,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /mail/unsubscribe {
         auth_request off;
@@ -514,7 +514,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location = /nic/update {
         auth_request off;
@@ -529,7 +529,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location ^~ /hook/ {
         auth_request off;
@@ -544,7 +544,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     location ^~ /branding/ {
         auth_request off;
@@ -559,7 +559,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 750s;
     }
     # A page address has no dot: a name with one is a file, and a missing file is a 404.
     location ~ ^/(?!api/).*\. {

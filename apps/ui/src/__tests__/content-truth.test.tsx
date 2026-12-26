@@ -74,6 +74,33 @@ describe('host figures', () => {
   })
 })
 
+describe('a confirmation', () => {
+  const pages = import.meta.glob<string>('../surfaces/**/*.tsx', { query: '?raw', import: 'default', eager: true })
+  const dialogs = Object.entries(pages).flatMap(([file, source]) =>
+    [...source.matchAll(/<ConfirmDialog\b([\s\S]*?)\n\s*\/>/g)].map(match => ({ file, code: match[1]! })))
+  const catalogs = import.meta.glob<Record<string, unknown>>('../lib/locales/*/en.json', { import: 'default', eager: true })
+  const text = (key: string) => {
+    const [namespace, ...path] = key.split('.')
+    return String(path.reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], catalogs[`../lib/locales/${namespace}/en.json`]))
+  }
+  const words = (code: string) =>
+    [...code.split('onConfirm')[0]!.matchAll(/'([A-Za-z]+(?:\.[A-Za-z0-9]+)+)'/g)].map(match => text(match[1]!))
+
+  it('says the same about undo in its text and in its flag', () => {
+    expect(dialogs.length).toBeGreaterThan(50)
+    const undone = /you can undo|the account trash|it from the trash|to go back\./i
+    const permanent = /cannot be (?:undone|brought back)/i
+    const wrong = dialogs.filter(({ code }) =>
+      (code.includes('reversible={false}') && words(code).some(line => undone.test(line)))
+      || (/reversible\s*\n/.test(code) && words(code).some(line => permanent.test(line))))
+    expect(wrong.map(({ file, code }) => `${file}: ${words(code).join(' ')}`)).toEqual([])
+  })
+
+  it('names what it deletes in its title', () => {
+    expect(dialogs.filter(({ code }) => /title=\{t\('common\.delete'\)\}/.test(code)).map(({ file }) => file)).toEqual([])
+  })
+})
+
 describe('server health', () => {
   const load: ServerHealthCheck = {
     id: 'load', state: 'warning', reason: 'load_high',
@@ -105,11 +132,15 @@ describe('server health', () => {
       ['services', { id: 'services', state: 'ok', reason: 'services_ok', facts: { total: 3, active: 1, failed: 0, inactive: 0, unused: 1, notInstalled: 1, unchecked: 0 } }],
       ['drift', { id: 'drift', state: 'ok', reason: 'drift_none', facts: { generation: 1431, files: 0 } }],
       ['drift', { id: 'drift', state: 'problem', reason: 'manifest_missing', facts: { generation: 7 } }],
-      ['certificates', { id: 'certificates', state: 'ok', reason: 'certificates_ok', facts: { saved: 1, expiring: 0, expired: 0, days: 14 } }],
+      ['certificates', { id: 'certificates', state: 'ok', reason: 'certificates_ok', facts: { saved: 1, expiring: 0, expired: 0, lost: 0, days: 14 } }],
       ['certificates', { name: 'a', state: 'warning', reason: 'cert_expiring', facts: { notAfter: '2027-01-01T00:00:00Z', source: 'acme', autoRenew: true, names: 'a' } }],
       ['bandwidth', { id: 'bandwidth', state: 'ok', reason: 'bandwidth_ok', facts: { limited: 1, unlimited: 2, month: '2026-12', serving: 0 } }],
       ['bandwidth', { name: 'a', state: 'problem', reason: 'bandwidth_problem', facts: { usedBytes: 3, limitBytes: 2, usedPercent: 150, month: '2026-12', mode: 'limited' } }],
       ['bandwidth', { name: 'a', state: 'unavailable', reason: 'bandwidth_unread', facts: { limitBytes: 2 } }],
+      ['separation', { id: 'separation', state: 'warning', reason: 'separation_warning', facts: { names: 2, services: 1 } }],
+      ['separation', { name: 'Redis', state: 'warning', reason: 'service_open', facts: { address: '127.0.0.1:6379' } }],
+      ['separation', { name: 'shop.a.test', state: 'warning', reason: 'name_of_account', facts: { account: 'b', held: 'a.test', holder: 'a' } }],
+      ['separation', { name: 'panel.test', state: 'warning', reason: 'name_of_server', facts: { account: 'b', held: 'panel.test' } }],
     ]
     for (const [id, row] of rows) {
       for (const locale of ['en', 'ar'] as const) {

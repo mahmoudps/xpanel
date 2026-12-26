@@ -355,15 +355,36 @@ pub async fn send_reseller_email(
 
 /// One pass on the host; `force_conditions` evaluates the condition sources now.
 pub async fn tick(st: &crate::routes::AgentAppState, force_conditions: bool) -> Result<String> {
+    let full = keep_disk_room(st).await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e.message, "the room for a full disk was not kept");
+        false
+    });
     let (transport, server) = host_transport(st);
     pipeline::run(
         st,
         &transport,
         &server,
-        force_conditions,
+        // The room given back is there for this alert, so its check does not wait for its turn.
+        force_conditions || full,
         OffsetDateTime::now_utc(),
     )
     .await
+}
+
+/// Keeps the room for a full disk, on the disk and inside the database; `true` when the disk is
+/// full and the room was given back now.
+async fn keep_disk_room(st: &crate::routes::AgentAppState) -> Result<bool> {
+    let unread = |e: std::io::Error| {
+        crate::error::xpanel_err(xpanel_core::ErrorCode::ServiceUnavailable, e.to_string())
+    };
+    let dir = std::path::Path::new(crate::DEFAULT_CONTROL_DB_PATH)
+        .parent()
+        .expect("the control database lies in a folder");
+    let free = crate::disk_room::free_bytes(dir).map_err(unread)?;
+    if crate::disk_room::spare(free) {
+        st.db.keep_room().await?;
+    }
+    crate::disk_room::tick(dir, free).map_err(unread)
 }
 
 /// Mails one message to the server's administrator address through the local MTA.

@@ -582,6 +582,11 @@ fn publish_regular_bytes(
         }
     }
 
+    // A checked write changes a file's text, never who may read it.
+    let mode = match (condition, existing_st.as_ref()) {
+        (Some(_), Some(st)) => i64::from(st.st_mode & 0o777),
+        _ => mode,
+    };
     let tmp_name = format!(
         ".xpanel-tmp-{}-{}",
         getpid().as_raw(),

@@ -107,9 +107,11 @@ fn at_of(s: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
 }
 
+/// Whether `at` lies `minutes` back. A time well ahead of now was written while the clock ran ahead,
+/// so it counts as old too; the ten minutes are for a clock that was put right by a little.
 fn older_than(at: Option<&str>, now: OffsetDateTime, minutes: i64) -> bool {
     at.and_then(at_of)
-        .is_none_or(|t| t + Duration::minutes(minutes) <= now)
+        .is_none_or(|t| t + Duration::minutes(minutes) <= now || t > now + Duration::minutes(10))
 }
 
 fn refresh(alert: &mut Alert, f: &Finding, now: &str) {
@@ -449,6 +451,30 @@ mod tests {
         assert_eq!(notices, [NoticeKind::Reopened]);
         assert_eq!(file.alerts.len(), 1, "one alert across the flaps");
         assert_eq!(file.alerts[0].reopened, 4);
+    }
+
+    #[test]
+    fn an_event_seen_while_the_clock_ran_ahead_closes_like_any_other() {
+        let rules = default_rules();
+        let now = datetime!(2026-12-21 10:00 UTC);
+        let seen = |at| {
+            let mut file = AlertsFile::default();
+            let event = Finding::new("backup-failed", Severity::Critical, "nightly");
+            merge(
+                &mut file,
+                vec![Reading::Event(event)],
+                &book(&rules),
+                None,
+                at,
+            );
+            merge(&mut file, vec![], &book(&rules), None, now);
+            file.alerts[0].is_open()
+        };
+        assert!(!seen(now + Duration::days(2)));
+        assert!(
+            seen(now + Duration::minutes(5)),
+            "a clock put right by a little"
+        );
     }
 
     #[test]

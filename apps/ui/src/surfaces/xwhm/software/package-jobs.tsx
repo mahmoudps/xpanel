@@ -37,7 +37,7 @@ export function BundlePackages({ row, disabled, review }: {
   const remove = checked.filter(name => versions.has(name))
   return (
     <details className="text-start">
-      <summary className="cursor-pointer rounded-control font-semibold text-accent py-2">
+      <summary className="cursor-pointer rounded-control font-semibold text-accent py-2 max-sm:-my-1 max-sm:py-3">
         {t('xwhmSoftware.softwareCenter.choose')}
       </summary>
       <fieldset className="mt-2 grid gap-4" disabled={disabled}>

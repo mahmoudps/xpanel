@@ -22,6 +22,10 @@ ExecStartPre=/usr/bin/test -f /var/lib/xpanel/control.db
 ExecStart=/opt/xpanel/current/rust/bin/xpanel-agent
 Restart=always
 RestartSec=2
+OOMScoreAdjust=-500
+OOMPolicy=continue
+# `nginx -t` runs in this unit and opens the two logs of every site.
+LimitNOFILE=65536:524288
 UMask=0007
 
 [Install]

@@ -21,10 +21,14 @@ import {
   StatusBadge,
   Tabs,
   useToast,
+  type ToastInput,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { isolate } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { partialResult } from '../../../lib/partial-result.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { webStackName } from '../../../lib/web-stack.ts'
 import {
   extractErrorInfo,
@@ -56,6 +60,30 @@ interface SetupWizardResponse {
   readonly settings: ServerSettingsPayload | null
   readonly quotaInitialized: boolean
   readonly quotaInitialization?: { readonly status: string; readonly filesystem?: string; readonly reason?: string | null }
+}
+
+interface QuotaInitReply {
+  readonly filesystem: string
+  readonly quota: { readonly status: string }
+  /** The accounts whose disk limit the server did not take. */
+  readonly diskLimitGaps: readonly { readonly username: string }[]
+}
+
+/** Whether the quotas are on now and hold every plan's disk limit. */
+export function quotaInitResult({ filesystem, quota, diskLimitGaps }: QuotaInitReply, locale: LocaleCode): ToastInput {
+  if (quota.status !== 'enabled') {
+    return {
+      tone: 'warn',
+      title: translate(locale, 'xwhmServer.setupServer.quotasStillOff'),
+      description: translate(locale, 'xwhmServer.setupServer.quotasStillOffNext', {
+        command: isolate(`xpanel-ctl quota-setup --apply --yes ${filesystem}`, locale),
+      }),
+    }
+  }
+  return partialResult(locale, {
+    title: translate(locale, diskLimitGaps.length > 0 ? 'xwhmServer.setupServer.quotasOnLimitsRefused' : 'xwhmServer.setupServer.quotasOn'),
+    failed: diskLimitGaps.map(({ username }) => username),
+  })
 }
 
 export default function SetupServerPage(props: WorkspacePageProps) {
@@ -209,8 +237,8 @@ export default function SetupServerPage(props: WorkspacePageProps) {
     if (!quotaFilesystem) return
     setInitQuotasPending(true)
     try {
-      await apiPost('/api/server/quotas/init', { filesystem: quotaFilesystem })
-      pushToast({ title: translate(locale, 'xwhmServer.setupServer.quotaCheckCompleted'), tone: 'ok' })
+      const reply = await apiPost<QuotaInitReply>('/api/server/quotas/init', { filesystem: quotaFilesystem })
+      pushToast(quotaInitResult(reply, locale))
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)

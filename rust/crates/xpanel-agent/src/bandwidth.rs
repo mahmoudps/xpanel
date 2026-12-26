@@ -16,6 +16,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -31,11 +32,14 @@ use crate::reconciler::HostReconciler;
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 
 pub const BANDWIDTH_LEDGER_PATH: &str = "/var/lib/xpanel/bandwidth.json";
-/// Spacing of collections: each reads at most `BANDWIDTH_TICK_READ_BYTES`.
+/// Spacing of collections.
 pub const BANDWIDTH_INTERVAL_SECS: u64 = 300;
 pub const BANDWIDTH_SITE_READ_BYTES: usize = 1024 * 1024;
+/// What one pass over the logs reads at most; a collection repeats the pass while a log is behind.
 pub const BANDWIDTH_TICK_READ_BYTES: usize = 8 * 1024 * 1024;
-pub const BANDWIDTH_MAX_SITES: usize = 512;
+/// How long a collection goes on. It rests after each pass for as long as the pass took, so it
+/// takes at most half of one processor, and a thirtieth of it over the spacing.
+const COLLECT_FOR: Duration = Duration::from_secs(20);
 /// A log no site names any more is still followed until it has not been written for this long:
 /// nginx writes it until the generation that names the new log is applied and reloaded.
 const RETIRED_LOG_FOLLOW_SECS: i64 = 86_400;
@@ -292,6 +296,11 @@ fn sites_of(snapshot: &StateSnapshot, log_dir: &Path) -> (Vec<Site>, BTreeSet<St
     (sites, failed)
 }
 
+/// Whether a pass left more than one read of one log. Less is what the sites wrote since.
+fn is_behind(ledger: &BandwidthLedger) -> bool {
+    ledger.pending_bytes >= BANDWIDTH_SITE_READ_BYTES as u64
+}
+
 fn rotated_path(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(".1");
@@ -329,24 +338,23 @@ fn collect_sites(
             path: PathBuf::from(key),
         })
         .collect();
-    let listed = &sites[..sites.len().min(BANDWIDTH_MAX_SITES)];
     let mut budget = BANDWIDTH_TICK_READ_BYTES;
     let mut cursors = BTreeMap::new();
     ledger.pending_bytes = 0;
     ledger.skipped_lines = 0;
-    ledger.unavailable_sites = (sites.len() - listed.len()) as u64;
+    ledger.unavailable_sites = 0;
     // Round robin: start where the last budget ran out, so busy early sites cannot starve later ones.
     let resume = ledger
         .resume_at
         .as_deref()
         .and_then(|r| {
-            listed
+            sites
                 .iter()
                 .position(|s| s.path.to_string_lossy().as_ref() >= r)
         })
         .unwrap_or(0);
     let mut starved: Option<String> = None;
-    let order = listed[resume..].iter().chain(listed[..resume].iter());
+    let order = sites[resume..].iter().chain(sites[..resume].iter());
     for (site, is_retired) in order
         .map(|s| (s, false))
         .chain(retired.iter().map(|s| (s, true)))
@@ -882,7 +890,7 @@ impl BandwidthMeterService {
     }
 
     /// Root's statistics policy spaces collections (`bandwidthIntervalMinutes`); the scheduler
-    /// ticks at the shortest spacing.
+    /// ticks at the shortest spacing. A collection that ended behind goes on at the next tick.
     fn collection_due(&self, now: OffsetDateTime) -> bool {
         let minutes = crate::web_stats::read_config(self.store.root_dir())
             .ok()
@@ -890,11 +898,12 @@ impl BandwidthMeterService {
             .map_or(xpanel_os::web_stats::BANDWIDTH_STEP_MINUTES, |c| {
                 c.policy.bandwidth_interval_minutes
             });
-        let last = self.read_ledger().and_then(|l| l.updated_at).and_then(|t| {
-            OffsetDateTime::parse(&t, &time::format_description::well_known::Rfc3339).ok()
-        });
+        let ledger = self.read_ledger();
+        let behind = ledger.as_ref().is_some_and(is_behind);
+        let updated = ledger.and_then(|l| l.updated_at);
+        let last = xpanel_state::saved_time(updated.as_deref(), now);
         // a tick fires a little early or late: half a step of slack
-        last.is_none_or(|l| (now - l).whole_seconds() + 150 >= minutes as i64 * 60)
+        behind || last.is_none_or(|l| (now - l).whole_seconds() + 150 >= minutes as i64 * 60)
     }
 
     pub async fn report(&self) -> Result<serde_json::Value> {
@@ -922,6 +931,19 @@ impl BandwidthMeterService {
     /// Reads the site logs from their cursors and saves the ledger.
     pub async fn collect_once(&self) -> Result<()> {
         self.collect_at(OffsetDateTime::now_utc()).await
+    }
+
+    /// Passes over the logs until none is behind, for at most `limit`.
+    async fn collect_for(&self, now: OffsetDateTime, limit: Duration) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            let pass = Instant::now();
+            self.collect_at(now).await?;
+            if started.elapsed() >= limit || !self.read_ledger().as_ref().is_some_and(is_behind) {
+                return Ok(());
+            }
+            tokio::time::sleep(pass.elapsed()).await;
+        }
     }
 
     pub async fn collect_at(&self, now: OffsetDateTime) -> Result<()> {
@@ -999,7 +1021,6 @@ impl BandwidthMeterService {
         let (sites, _) = sites_of(&snapshot, &self.log_dir);
         let sites: Vec<crate::log_rotation::RotationSite> = sites
             .into_iter()
-            .take(BANDWIDTH_MAX_SITES)
             .map(|s| {
                 let key = s.path.to_string_lossy().into_owned();
                 crate::log_rotation::RotationSite {
@@ -1034,7 +1055,7 @@ impl BandwidthMeterService {
         if !self.collection_due(now) {
             return Ok("not due".to_owned());
         }
-        self.collect_at(now).await?;
+        self.collect_for(now, COLLECT_FOR).await?;
         let changes = self.record_limits(db, now).await?;
         if !changes.is_empty() {
             reconciler
@@ -1371,6 +1392,108 @@ mod tests {
             OffsetDateTime::now_utc().unix_timestamp(),
         );
         assert_eq!(ledger.unavailable_sites, 1);
+    }
+
+    /// A meter over `names`, sites of the account alice, and the folder of their logs.
+    fn meter_of(
+        dir: &Path,
+        names: &[String],
+    ) -> (
+        BandwidthMeterService,
+        Arc<crate::routes::AgentAppState>,
+        PathBuf,
+    ) {
+        let (state, _db) = crate::routes::tests::test_state(dir);
+        crate::routes::tests::test_domains(dir, names);
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(logs.join("alice/nginx")).unwrap();
+        let meter = BandwidthMeterService::with_paths(
+            state.store.clone(),
+            dir.join("bandwidth.json"),
+            logs.clone(),
+        );
+        (meter, state, logs.join("alice/nginx"))
+    }
+
+    /// nginx after its reopen signal: a new empty log for each site.
+    struct Reopens(Vec<PathBuf>);
+
+    impl crate::log_rotation::RotationCommands for Reopens {
+        async fn run(&self, _argv: Vec<String>) -> Result<crate::executor::CommandResult> {
+            for log in &self.0 {
+                std::fs::write(log, b"").unwrap();
+            }
+            Ok(crate::executor::CommandResult {
+                ok: true,
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn every_site_of_a_server_of_600_is_counted_and_its_log_rotated() {
+        let dir = crate::test_dir::TestDir::new("xpanel-bw");
+        let names: Vec<String> = (0..600).map(|n| format!("s{n:03}.test")).collect();
+        let (meter, _state, folder) = meter_of(&dir, &names);
+        let now = OffsetDateTime::now_utc();
+        let logs: Vec<PathBuf> = names
+            .iter()
+            .map(|n| folder.join(format!("{n}.access.log")))
+            .collect();
+        for log in &logs {
+            std::fs::write(log, line(&now_iso(now), 100, 10)).unwrap();
+        }
+        meter.collect_at(now).await.unwrap();
+        let ledger = meter.read_ledger().unwrap();
+        assert_eq!((ledger.cursors.len(), ledger.unavailable_sites), (600, 0));
+
+        let paths = crate::log_rotation::RotationPaths {
+            state: dir.join("rotation.json"),
+            logs: dir.join("logs"),
+            staging: dir.join("staging"),
+            state_root: dir.to_path_buf(),
+        };
+        let host = Reopens(logs);
+        meter.rotate_logs(&paths, &host, now).await.unwrap();
+        let tomorrow = now + time::Duration::days(1);
+        let run = meter.rotate_logs(&paths, &host, tomorrow).await.unwrap();
+        assert_eq!((run.rotated, run.failures), (600, 0));
+    }
+
+    #[tokio::test]
+    async fn one_run_catches_up_with_a_busy_site() {
+        let dir = crate::test_dir::TestDir::new("xpanel-bw");
+        let (meter, state, folder) = meter_of(&dir, &["busy.test".to_owned()]);
+        let now = OffsetDateTime::now_utc();
+        let one = line(&now_iso(now), 100, 10);
+        let lines = 4 * BANDWIDTH_SITE_READ_BYTES / one.len();
+        std::fs::write(folder.join("busy.test.access.log"), one.repeat(lines)).unwrap();
+        meter
+            .run(state.db.as_ref(), &state.reconciler, now)
+            .await
+            .unwrap();
+        let left = meter.read_ledger().unwrap().pending_bytes;
+        assert!(left < BANDWIDTH_SITE_READ_BYTES as u64, "{left}");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_behind_stops_at_its_time_and_the_next_tick_goes_on() {
+        let dir = crate::test_dir::TestDir::new("xpanel-bw");
+        let (meter, _state, folder) = meter_of(&dir, &["busy.test".to_owned()]);
+        let now = OffsetDateTime::now_utc();
+        let one = line(&now_iso(now), 100, 10);
+        let text = one.repeat(3 * BANDWIDTH_SITE_READ_BYTES / one.len());
+        std::fs::write(folder.join("busy.test.access.log"), text).unwrap();
+        meter.collect_for(now, Duration::ZERO).await.unwrap();
+        let left = meter.read_ledger().unwrap().pending_bytes;
+        assert!(left > BANDWIDTH_SITE_READ_BYTES as u64, "{left}");
+        // Root may space collections by hours; what is behind does not wait for that.
+        let soon = now + time::Duration::seconds(10);
+        assert!(meter.collection_due(soon));
+        meter.collect_for(soon, COLLECT_FOR).await.unwrap();
+        assert!(!meter.collection_due(soon));
     }
 
     #[test]

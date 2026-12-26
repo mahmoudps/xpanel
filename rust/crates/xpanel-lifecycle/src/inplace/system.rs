@@ -19,6 +19,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::model::{Host, Output};
 use crate::error::{LifecycleError, Result};
+use crate::safe_path;
 
 /// The journal's folder (0700); it exists before xPanel is installed.
 pub const JOURNAL_DIR: &str = "/var/lib/xpanel-inplace";
@@ -1036,6 +1037,37 @@ impl Packager {
         run_ok(host, &argv).map(|_| ())
     }
 
+    /// The version of a Debian package its sources offer now, by apt's own choice among them. The
+    /// installed one counts for nothing: apt would name it when it is the newer.
+    pub fn offered(host: &dyn Host, name: &str) -> Result<Option<String>> {
+        valid_package(name)?;
+        let status = "Dir::State::status=/dev/null";
+        let argv = ["env", "LC_ALL=C", "apt-cache", "-o", status, "policy", name];
+        let out = run_ok(host, &argv)?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Candidate: "))
+            .filter(|v| *v != "(none)")
+            .map(str::to_owned))
+    }
+
+    /// Brings RPM packages, each named with its whole version, back to that older one. One no
+    /// source offers any more stays as it is, and so do all where nothing can be fetched.
+    pub fn downgrade(host: &dyn Host, packages: &[String]) -> Result<()> {
+        // Without a name dnf would change every package.
+        if packages.is_empty() {
+            return Ok(());
+        }
+        let mut argv = vec!["dnf", "-y", "-q", "--setopt=strict=0", "downgrade"];
+        argv.extend(packages.iter().map(String::as_str));
+        let mut fetch = argv.clone();
+        fetch.insert(4, "--downloadonly");
+        if run(host, &fetch)?.ok() {
+            change_packages(host, &argv)?;
+        }
+        Ok(())
+    }
+
     /// Takes RPM packages away without their scripts ([`super::held`]).
     pub fn erase(self, host: &dyn Host, names: &[String]) -> Result<()> {
         if names.is_empty() {
@@ -1074,14 +1106,24 @@ impl Packager {
         self.take_away(host, &left, &argv)
     }
 
-    /// What each installed Debian package needs, with its version, a line each; nothing for dnf,
-    /// which takes the packages that need a removed one with it.
+    /// What each installed package needs, with its version, a line each. An RPM package's needs are
+    /// left out: dnf takes the packages that need a removed one with it.
     pub fn needs(self, host: &dyn Host) -> Result<String> {
-        if self == Packager::Dnf {
-            return Ok(String::new());
-        }
-        let format = "-f=${db:Status-Abbrev}\t${Package}\t${Pre-Depends}, ${Depends}\t${Version}\n";
-        let out = run_ok(host, &["dpkg-query", "-W", format])?;
+        let argv = match self {
+            Packager::Apt => [
+                "dpkg-query",
+                "-W",
+                "-f=${db:Status-Abbrev}\t${Package}\t${Pre-Depends}, ${Depends}\t${Version}\n",
+            ]
+            .as_slice(),
+            Packager::Dnf => &[
+                "rpm",
+                "-qa",
+                "--qf",
+                "ii \t%{NAME}\t\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n",
+            ],
+        };
+        let out = run_ok(host, argv)?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
@@ -1236,17 +1278,15 @@ exit 101
 /// system makes them.
 pub fn private_dir(host: &dyn Host, dir: &Path) -> Result<()> {
     let real = host.path(dir);
-    let context = || format!("create {}", dir.display());
-    if let Some(parent) = real.parent() {
-        fs::create_dir_all(parent).map_err(|e| LifecycleError::io(context(), e))?;
-    }
-    match fs::DirBuilder::new().mode(0o700).create(&real) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && real.is_dir() => {}
-        Err(e) => return Err(LifecycleError::io(context(), e)),
-    }
-    fs::set_permissions(&real, fs::Permissions::from_mode(0o700))
-        .map_err(|e| LifecycleError::io(format!("protect {}", dir.display()), e))
+    let made = safe_path::entry(&real, true).and_then(|(_dir, entry)| {
+        match fs::DirBuilder::new().mode(0o700).create(entry) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        let open = safe_path::folder(&real, false)?;
+        fs::set_permissions(safe_path::at(&open), fs::Permissions::from_mode(0o700))
+    });
+    made.map_err(|e| LifecycleError::io(format!("create {}", dir.display()), e))
 }
 
 /// Gives a settings file another text in one step, with the mode and owner it has.
@@ -1370,8 +1410,11 @@ pub fn move_path(host: &dyn Host, from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         private_dir(host, parent)?;
     }
-    fs::rename(host.path(from), host.path(to))
-        .map_err(|e| LifecycleError::io(format!("move {} to {}", from.display(), to.display()), e))
+    let moved = safe_path::entry(&host.path(from), false).and_then(|(_from_dir, old)| {
+        let (_to_dir, new) = safe_path::entry(&host.path(to), false)?;
+        fs::rename(old, new)
+    });
+    moved.map_err(|e| LifecycleError::io(format!("move {} to {}", from.display(), to.display()), e))
 }
 
 /// The one rule for what lies where a rollback puts an original back (xPanel's own files, what a
@@ -1428,11 +1471,14 @@ pub fn walk_pruned(
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         let dir = real.join(&rel);
-        let mut names: Vec<_> = fs::read_dir(&dir)
-            .map_err(|e| LifecycleError::io(format!("read {}", dir.display()), e))?
-            .map(|e| e.map(|e| e.file_name()))
-            .collect::<std::io::Result<_>>()
-            .map_err(|e| LifecycleError::io(format!("read {}", dir.display()), e))?;
+        let listed = safe_path::folder(&dir, false)
+            .and_then(|open| safe_path::names_in(&open).map(|names| (open, names)));
+        let (open, mut names) = match listed {
+            Ok(listed) => listed,
+            // The account changed it since its own folder was listed.
+            Err(_) if safe_path::in_account_folder(&dir) => continue,
+            Err(e) => return Err(LifecycleError::io(format!("read {}", dir.display()), e)),
+        };
         names.sort();
         let mut folders = Vec::new();
         for name in names {
@@ -1440,7 +1486,7 @@ pub fn walk_pruned(
             if prune(&child) {
                 continue;
             }
-            let meta = match fs::symlink_metadata(real.join(&child)) {
+            let meta = match fs::symlink_metadata(safe_path::at(&open).join(&name)) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(LifecycleError::io(format!("read {}", child.display()), e)),
@@ -1523,6 +1569,36 @@ mod tests {
                 first.clone()
             }
         });
+    }
+
+    #[test]
+    fn a_rollback_moves_and_walks_nothing_behind_a_link_out_of_a_home() {
+        let host = Fixture::new();
+        let home = host.path(Path::new("/home/bob"));
+        fs::create_dir_all(home.join("site")).unwrap();
+        fs::write(home.join("site/index.php"), "").unwrap();
+        std::os::unix::fs::symlink("/etc", home.join("out")).unwrap();
+        let mut seen = Vec::new();
+        walk(&home, |rel, _| {
+            seen.push(rel.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            ["", "out", "site", "site/index.php"].map(PathBuf::from)
+        );
+        for (from, to) in [
+            ("/home/bob/out/hosts", "/home/bob/hosts"),
+            ("/home/bob/site/index.php", "/home/bob/out/index.php"),
+        ] {
+            let refused = move_path(&host, Path::new(from), Path::new(to)).unwrap_err();
+            assert!(
+                refused.to_string().contains("a link leads out"),
+                "{refused}"
+            );
+        }
+        assert!(home.join("site/index.php").exists());
     }
 
     #[test]

@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use uuid::Uuid;
-use xpanel_core::{AuditOutcome, GENESIS_AUDIT_HASH, Result};
+use xpanel_core::{AuditOutcome, GENESIS_AUDIT_HASH, Result, no_room};
 
 const MAX_DETAIL_BYTES: usize = 64 * 1024;
 const ACTOR_MAX: usize = 128;
@@ -783,11 +783,19 @@ fn fsync_write_line(file_path: &Path, line: &str) -> Result<()> {
         .mode(0o600)
         .open(file_path)
         .map_err(|e| fail_service_unavailable(format!("durable audit open failed: {e}")))?;
+    let before = file
+        .metadata()
+        .map_err(|e| fail_service_unavailable(format!("durable audit stat failed: {e}")))?
+        .len();
     file.write_all(line.as_bytes())
-        .map_err(|e| fail_service_unavailable(format!("durable audit write failed: {e}")))?;
-    file.sync_all()
-        .map_err(|e| fail_service_unavailable(format!("durable audit fsync failed: {e}")))?;
-    Ok(())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| {
+            // Half a line, as a full disk leaves it, would refuse every later record.
+            let _ = file.set_len(before);
+            no_room(&e).unwrap_or_else(|| {
+                fail_service_unavailable(format!("durable audit write failed: {e}"))
+            })
+        })
 }
 
 fn fsync_write_full_file(file_path: &Path, content: &str) -> Result<()> {
@@ -1007,7 +1015,26 @@ pub fn append_audit_tx(conn: &Connection, entry: &NewAuditEntry) -> Result<Durab
     .map_db()
 }
 
+/// Writes the entry to the log and its file. Most changes go on when that fails, so the journal
+/// of the service then says who did what.
 pub fn append_audit(
+    db: &Db,
+    entry: &NewAuditEntry,
+    opts: &AuditWriteOptions,
+) -> Result<DurableAuditEntry> {
+    write_audit(db, entry, opts).inspect_err(|error| {
+        tracing::error!(
+            action = entry.action,
+            target = entry.target,
+            actor = entry.actor,
+            outcome = ?entry.outcome,
+            error = error.message,
+            "an audit entry was not written"
+        );
+    })
+}
+
+fn write_audit(
     db: &Db,
     entry: &NewAuditEntry,
     opts: &AuditWriteOptions,

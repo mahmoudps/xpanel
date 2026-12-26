@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::{ErrorCode, Result, XpanelError, no_room};
 
 pub const AUTHORITY_FILE: &str = "authority.json";
 pub const LOCK_DIR: &str = ".lock";
@@ -35,6 +35,9 @@ pub const WRITER_MUTEX_FILE: &str = ".writer-mutex.flock";
 pub const RECONCILE_MUTEX_FILE: &str = ".reconcile-mutex.flock";
 /// Wire protocol tag shared with `packages/state/src/writer-lock.ts` for TS/Rust coexistence.
 const PROTOCOL_FLOCK: &str = "sqlite-v1";
+
+/// What one journal may name; a change of more files is refused before it starts.
+const MAX_INTENT_PATHS: usize = 1_000_000;
 
 /// The one mutation that may remove an account in the Trash.
 pub(crate) const PURGE_ACCOUNT: &str = "purge-account";
@@ -59,6 +62,9 @@ pub struct WriteIntentBackup {
     pub existed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_base64: Option<String>,
+    /// The permission bits the file had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,13 +456,15 @@ impl WriterLock {
             .state_dir
             .join(format!(".lock-prepared-{pid}-{lease_id}"));
         fs::create_dir(&prepared).map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "failed to create prepared lock dir {}: {e}",
-                    prepared.display()
-                ),
-            )
+            no_room(&e).unwrap_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!(
+                        "failed to create prepared lock dir {}: {e}",
+                        prepared.display()
+                    ),
+                )
+            })
         })?;
         let _ = fs::set_permissions(&prepared, fs::Permissions::from_mode(0o750));
         claim_state_ownership(&prepared, self.opts.state_gid)?;
@@ -600,7 +608,7 @@ impl WriterLock {
             || intent.op.len() > 256
             || intent.fencing_token != holder.fencing_token
             || parse_iso_utc(&intent.recorded_at, "recordedAt").is_err()
-            || intent.created_rel_paths.len() + intent.backups.len() > 100_000
+            || intent.created_rel_paths.len() + intent.backups.len() > MAX_INTENT_PATHS
         {
             return Err(validation("invalid state write intent identity"));
         }
@@ -616,26 +624,24 @@ impl WriterLock {
         }
 
         let mut seen = BTreeSet::new();
-        let overlaps = |seen: &BTreeSet<String>, p: &str| -> bool {
-            seen.iter().any(|old| {
-                old == p || old.starts_with(&format!("{p}/")) || p.starts_with(&format!("{old}/"))
-            })
-        };
-
-        for rel in &intent.created_rel_paths {
+        for rel in intent
+            .created_rel_paths
+            .iter()
+            .chain(intent.backups.iter().map(|b| &b.rel_path))
+        {
             confined_state_path(&self.state_dir, rel)?;
-            if overlaps(&seen, rel) {
+            if !seen.insert(rel.as_str()) {
                 return Err(validation("duplicate recovery path"));
             }
-            seen.insert(rel.clone());
+        }
+        if seen.iter().any(|rel| {
+            rel.match_indices('/')
+                .any(|(at, _)| seen.contains(&rel[..at]))
+        }) {
+            return Err(validation("a recovery path is inside another"));
         }
 
         for backup in &intent.backups {
-            confined_state_path(&self.state_dir, &backup.rel_path)?;
-            if overlaps(&seen, &backup.rel_path) {
-                return Err(validation("invalid or duplicate recovery backup"));
-            }
-            seen.insert(backup.rel_path.clone());
             if backup.existed {
                 let Some(b64) = &backup.content_base64 else {
                     return Err(validation("missing content for existing recovery backup"));
@@ -644,8 +650,10 @@ impl WriterLock {
                 if base64_encode(&decoded) != *b64 {
                     return Err(validation("invalid recovery backup encoding"));
                 }
-                serde_json::from_slice::<serde_json::Value>(&decoded)
-                    .map_err(|_| validation("invalid recovery JSON backup"))?;
+                if backup.rel_path.ends_with(".json") {
+                    serde_json::from_slice::<serde_json::Value>(&decoded)
+                        .map_err(|_| validation("invalid recovery JSON backup"))?;
+                }
             } else if backup.content_base64.is_some() {
                 return Err(validation("unexpected content for absent recovery backup"));
             }
@@ -770,7 +778,13 @@ impl WriterLock {
                 atomic_remove(&target)?;
             } else if let Some(b64) = &backup.content_base64 {
                 let bytes = base64_decode(b64)?;
-                atomic_write_bytes(&target, &bytes, 0o640, self.opts.state_gid, None)?;
+                let mode = backup.mode.unwrap_or(0o640);
+                // A file the refused write never reached is left alone: its folder may still refuse
+                // a write, and the changes of every other account wait for this rollback.
+                if holds(&target, &bytes, mode) {
+                    continue;
+                }
+                atomic_write_bytes(&target, &bytes, mode, self.opts.state_gid, None)?;
             }
         }
         Ok(())
@@ -837,6 +851,9 @@ impl FileWriterLease {
         if self.lock.intent_file_path().exists() {
             return Err(conflict("an uncommitted state journal already exists"));
         }
+        if created_rel_paths.len() + backup_rel_paths.len() > MAX_INTENT_PATHS {
+            return Err(conflict("the change touches too many state files"));
+        }
         // Check under the same writer lease as the mutation, including writes prepared
         // before another request placed the account in the trash.
         let accounts: BTreeSet<_> = created_rel_paths
@@ -873,16 +890,18 @@ impl FileWriterLease {
         let mut backups = Vec::with_capacity(backup_rel_paths.len());
         for rel in backup_rel_paths {
             let full = confined_state_path(self.lock.state_dir(), rel)?;
-            match fs::read(&full) {
-                Ok(bytes) => backups.push(WriteIntentBackup {
+            match fs::read(&full).and_then(|bytes| Ok((bytes, fs::metadata(&full)?.mode()))) {
+                Ok((bytes, mode)) => backups.push(WriteIntentBackup {
                     rel_path: (*rel).to_owned(),
                     existed: true,
                     content_base64: Some(base64_encode(&bytes)),
+                    mode: Some(mode & 0o777),
                 }),
                 Err(e) if e.kind() == ErrorKind::NotFound => backups.push(WriteIntentBackup {
                     rel_path: (*rel).to_owned(),
                     existed: false,
                     content_base64: None,
+                    mode: None,
                 }),
                 Err(e) => {
                     return Err(XpanelError::new(
@@ -1004,6 +1023,16 @@ impl FileWriterLease {
         })
     }
 
+    pub fn write_state_bytes(&self, file_path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+        atomic_write_bytes(
+            file_path,
+            bytes,
+            mode,
+            self.lock.opts.state_gid,
+            Some(&mut || self.assert_fencing_token(None).map(|_| ())),
+        )
+    }
+
     pub fn remove_state_path(&self, target_path: &Path) -> Result<bool> {
         atomic_remove_checked_with_lease(target_path, || {
             self.assert_fencing_token(None).map(|_| ())
@@ -1092,6 +1121,12 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<String>) -> Result<()> 
         out.push(rel.to_string_lossy().into_owned());
     }
     Ok(())
+}
+
+/// Whether the regular file already has this content and mode.
+fn holds(path: &Path, content: &[u8], mode: u32) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o777 == mode & 0o777)
+        && fs::read(path).is_ok_and(|now| now == content)
 }
 
 fn atomic_remove_checked_with_lease<F>(target: &Path, check: F) -> Result<bool>

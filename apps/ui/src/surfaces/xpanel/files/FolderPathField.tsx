@@ -52,6 +52,14 @@ export async function checkFolder(path: string, read: ReadFolder): Promise<Folde
   return children ? { path, state: 'folder', children, siblings } : { path, state: 'missing', children: [], siblings }
 }
 
+/** What the folder of an FTP login does with links; `null` when the server does not say. */
+export function ftpFolderHint(locale: LocaleCode, followsLinks: boolean | null): string {
+  if (followsLinks === null) return translate(locale, 'xpanelFiles.common.relativeAccountHome')
+  return followsLinks
+    ? translate(locale, 'xpanelFiles.common.ftpFolderFollowsLinks')
+    : translate(locale, 'xpanelFiles.common.ftpFolderRefusesLinks')
+}
+
 export function folderAccepted(state: FolderState, expect: FolderExpectation): boolean {
   // An unanswered check never blocks: the server repeats it when the change is sent.
   if (state === 'checking' || state === 'unknown') return true
@@ -162,6 +170,8 @@ export interface FolderPathFieldProps {
   readonly account?: string
   readonly autoFocus?: boolean
   readonly placeholder?: string
+  /** What an empty value stands for, when that is not the top folder. */
+  readonly emptyNote?: string
   /** Shows the folders from the start instead of after typing or Browse. */
   readonly browsing?: boolean
   /** Why this existing folder cannot be used here; it replaces the confirmation. */
@@ -178,7 +188,7 @@ export interface FolderPathFieldProps {
 /** An account folder or file, or a server path for root: typed with live suggestions, or picked from
  *  what exists, and checked on the server. */
 export function FolderPathField({
-  label, value, onChange, expect = 'folder', hint, required, disabled = false, home, account, autoFocus, placeholder,
+  label, value, onChange, expect = 'folder', hint, required, disabled = false, home, account, autoFocus, placeholder, emptyNote,
   browsing = false, problem, onCheck, siteRoot, rooted = false, server = false,
 }: FolderPathFieldProps) {
   const { locale, t } = useI18n()
@@ -291,10 +301,12 @@ export function FolderPathField({
     }
   }
 
+  const empty = emptyNote !== undefined && !value.trim()
   const message = createError
+    ?? (empty ? emptyNote : null)
     ?? (problem && state === (files ? 'file' : 'folder') ? problem : statusText(locale, t, state, path ?? '', expect, server, top))
-  const neutral = state === 'checking' || state === 'unknown' || (expect === 'new' && top)
-  const Icon = state === 'checking' ? Loader2 : neutral ? Info : accepted && !createError ? CheckCircle2 : AlertCircle
+  const neutral = empty || state === 'checking' || state === 'unknown' || (expect === 'new' && top)
+  const Icon = state === 'checking' && !empty ? Loader2 : neutral ? Info : accepted && !createError ? CheckCircle2 : AlertCircle
   const tone = neutral ? 'text-muted' : accepted && !createError ? 'text-ok' : 'text-bad'
 
   return (
@@ -362,7 +374,7 @@ export function FolderPathField({
               <p id={statusId} role="status" className={`flex min-w-0 flex-1 items-start gap-2 text-[13px] leading-(--ds-lh-13) ${tone}`}>
                 {/* The field shows the refusal itself once it was left or sent. */}
                 {!invalid && <>
-                  <Icon className={`mt-0.5 size-4 shrink-0 ${state === 'checking' ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+                  <Icon className={`mt-0.5 size-4 shrink-0 ${Icon === Loader2 ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
                   <span className="min-w-0 wrap-anywhere">{message}</span>
                 </>}
               </p>

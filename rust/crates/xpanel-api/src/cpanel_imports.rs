@@ -20,7 +20,10 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use xpanel_core::domain_names::{NameClash, name_clash};
+use xpanel_core::progress::Outcome;
 use xpanel_core::{Account, DomainKind, ErrorCode, Limit, SiteType, XpanelError};
+use xpanel_db::repos::jobs::{self, JobStatus};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
     DatabaseGrant, DnsRecord, DnsZoneState, DomainPatch, DomainRedirect, MutationOptions,
@@ -40,6 +43,8 @@ const MAX_IMPORTS: usize = 500;
 /// The most accounts one SSH fetch queues.
 const MAX_BATCH: usize = 50;
 const SYNC_REVIEW: &str = "the sync may have changed the account; verify it stopped and undo any partial changes before retrying";
+const JOB_INTERRUPTED: &str = "the panel restarted before this import ended; its import record says what was left and what to do";
+const UNSAVED: &str = "the import record could not be saved; review the account before you go on";
 const CRON_COMMENT: &str = "Imported from the old server; review before enabling";
 
 /// Serializes every read-modify-write of the import records in this process.
@@ -721,6 +726,114 @@ async fn start_or_fail(
     started
 }
 
+/// The kinds of the host's import jobs. This process ends their rows, because an import ends with
+/// its record: the host's part leaves the row running with `detail.ended`.
+const JOB_KINDS: &str = "restore.cpanel-import";
+
+/// Ends the job `started` as the record of import `id` settled, for the pages and commands that
+/// follow it: failed with the record's own reason, or done. A record still in a state of `working`
+/// was not settled; in any other it may have gone on already, such as from its review to an import.
+/// `code` is what the reason answers when the host's part of the job had already succeeded.
+async fn end_job(
+    state: &AppState,
+    started: &Value,
+    id: &str,
+    working: &[&str],
+    code: Option<ErrorCode>,
+) {
+    let Some(job) = started.pointer("/job/id").and_then(Value::as_str) else {
+        return;
+    };
+    let ended = match saved_record(state, id) {
+        Ok(rec) => {
+            let now = rec["state"].as_str().unwrap_or_default();
+            if working.contains(&now) {
+                Err(UNSAVED.to_owned())
+            } else if let Some(why) = rec[if now == "failed" {
+                "error"
+            } else {
+                "syncError"
+            }]
+            .as_str()
+            {
+                Err(why.to_owned())
+            } else {
+                Ok(rec["state"].clone())
+            }
+        }
+        Err(e) => Err(e.message),
+    };
+    close_job(state, job, ended, code).await;
+}
+
+/// Ends the row of job `id` once the host's part of it has ended.
+async fn close_job(
+    state: &AppState,
+    id: &str,
+    ended: std::result::Result<Value, String>,
+    code: Option<ErrorCode>,
+) {
+    let Some(db) = state.db.as_deref() else {
+        return;
+    };
+    let detail = loop {
+        match jobs::get_job(db, id) {
+            Ok(Some(row)) if !matches!(row.status, JobStatus::Queued | JobStatus::Running) => {
+                return;
+            }
+            Ok(Some(row)) if row.detail.contains_key("ended") => break row.detail,
+            Ok(None) => return,
+            // The host still works on it, or the table is busy.
+            _ => tokio::time::sleep(crate::routes::JOB_POLL).await,
+        }
+    };
+    let (outcome, why, extra) = match ended {
+        _ if detail["ended"] == "cancelled" => (Outcome::Cancelled, None, vec![]),
+        Ok(record) => {
+            let mut result = detail.get("result").cloned().unwrap_or_else(|| json!({}));
+            // Over the start reply's own view of the record, which was still at work.
+            result["cpanelImport"] = json!({ "state": record });
+            (Outcome::Succeeded, None, vec![("result", result)])
+        }
+        Err(why) => {
+            let own = code.map(|c| json!({ "code": c, "status": c.http_status() }));
+            let failure = detail.get("failure").cloned().or(own).map(|mut failure| {
+                failure["message"] = json!(why);
+                ("failure", failure)
+            });
+            (Outcome::Failed, Some(why), failure.into_iter().collect())
+        }
+    };
+    if let Err(e) = crate::transfer_runs::end_job(db, id, None, outcome, why.as_deref(), &extra) {
+        tracing::warn!(job = %id, "an import's job was not ended: {}", e.message);
+    }
+}
+
+/// Ends the import jobs a restart of the panel left open: nothing finishes them, whatever the
+/// host's part of them still does.
+pub(crate) fn settle_jobs(state: &AppState) {
+    let Some(db) = state.db.as_deref() else {
+        return;
+    };
+    let open = jobs::JobQuery {
+        status: Some(JobStatus::Running),
+        kind_prefix: Some(JOB_KINDS.to_owned()),
+        limit: Some(500),
+        ..jobs::JobQuery::default()
+    };
+    match jobs::list_jobs(db, &open) {
+        Ok(rows) => {
+            for row in rows {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    close_job(&state, &row.id, Err(JOB_INTERRUPTED.to_owned()), None).await;
+                });
+            }
+        }
+        Err(e) => tracing::warn!("the interrupted import jobs were not read: {}", e.message),
+    }
+}
+
 /// Has the host fetch the archive over the pinned SSH connection; [`fetched`] finishes the job.
 pub(crate) async fn start_fetch(
     state: &AppState,
@@ -750,11 +863,24 @@ pub(crate) async fn fetched(state: AppState, caller: CallerContext, id: String, 
     })
     .await
     .unwrap_or(false);
+    let mut unread = None;
     if !stored {
         set_running(&id, false);
-    } else if let Ok(started) = start_inspect(&state, &caller, &id).await {
-        inspected(state, caller, id, started).await;
+    } else {
+        unread = match start_inspect(&state, &caller, &id).await {
+            Ok(read) => inspected(state.clone(), caller, id.clone(), read).await,
+            Err(e) => Some(e),
+        };
     }
+    // The archive came whole, so a reader that refuses it speaks of the file, not of the request.
+    let code = unread.map(|e| {
+        if e.status.is_server_error() {
+            ErrorCode::ServiceUnavailable
+        } else {
+            ErrorCode::PreconditionFailed
+        }
+    });
+    end_job(&state, &started, &id, &["fetching", "inspecting"], code).await;
 }
 
 fn sha256_file(path: &std::path::Path) -> xpanel_core::Result<String> {
@@ -842,19 +968,27 @@ pub(crate) fn put(store: &StateStore, params: &Value) -> xpanel_core::Result<Val
 
 /// Who already uses the archive's account name, one of its domains or one of its database names
 /// here; an import read before `id` and not built yet holds its names too.
-fn conflicts(store: &StateStore, id: &str, plan: &Value) -> xpanel_core::Result<Vec<Value>> {
+pub(crate) fn conflicts(
+    store: &StateStore,
+    id: &str,
+    plan: &Value,
+) -> xpanel_core::Result<Vec<Value>> {
     let mut out = Vec::new();
     let username = plan["account"]["username"].as_str().unwrap_or_default();
     if store.get_account(username)?.is_some() {
         out.push(json!({ "kind": "username", "value": username }));
+    } else if let Some((kind, name)) = store.mariadb_name_under(username)? {
+        out.push(json!({ "kind": kind, "value": name }));
     }
-    let existing: BTreeSet<String> = store
-        .list_domains(None)?
-        .into_iter()
-        .map(|d| d.name)
-        .collect();
-    for d in plan["domains"].as_array().into_iter().flatten() {
-        if let Some(name) = d["name"].as_str().filter(|n| existing.contains(*n)) {
+    let existing = store.list_domains(None)?;
+    for name in list_ref(&plan["domains"]).filter_map(|d| d["name"].as_str()) {
+        let taken = existing.iter().any(|d| {
+            matches!(
+                name_clash(name, &d.name),
+                Some(NameClash::Same | NameClash::Www)
+            )
+        });
+        if taken {
             out.push(json!({ "kind": "domain", "value": name }));
         }
     }
@@ -897,8 +1031,14 @@ pub(crate) async fn start_inspect(
     start_or_fail(state, caller, id, "inspect", request).await
 }
 
-/// Waits for the read job `started` and saves the archive's plan for review.
-pub(crate) async fn inspected(state: AppState, caller: CallerContext, id: String, started: Value) {
+/// Waits for the read job `started` and saves the archive's plan for review, or answers why the
+/// host did not read it.
+pub(crate) async fn inspected(
+    state: AppState,
+    caller: CallerContext,
+    id: String,
+    started: Value,
+) -> Option<ApiError> {
     let answer = async {
         crate::routes::job_outcome(&state, &caller, &started, HOST_LIMIT).await?;
         let path = format!("/transfers/cpanel-imports/{id}/inspect");
@@ -907,6 +1047,7 @@ pub(crate) async fn inspected(state: AppState, caller: CallerContext, id: String
             .await
     }
     .await;
+    let unread = answer.as_ref().err().cloned();
     // An unknown PHP state leaves the review without PHP warnings rather than guessing.
     let observed = match &answer {
         Ok(_) => state
@@ -923,7 +1064,8 @@ pub(crate) async fn inspected(state: AppState, caller: CallerContext, id: String
         Ok(mut read) => {
             let default = default_php_settings(&store).version;
             php_warnings(&mut read, &observed, &default);
-            let found = conflicts(&store, &id_c, &read["plan"]);
+            let found = conflicts(&store, &id_c, &read["plan"])
+                .and_then(|found| name_warnings(&store, &mut read).map(|()| found));
             let saved = update(&store, &id_c, |rec| {
                 if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
                     rec["state"] = json!("failed");
@@ -958,6 +1100,8 @@ pub(crate) async fn inspected(state: AppState, caller: CallerContext, id: String
     if !settled {
         set_running(&id, false);
     }
+    end_job(&state, &started, &id, &["inspecting"], None).await;
+    unread
 }
 
 /// `transfers.cpanel_imports.discard`: removes a record that is not running, and its archive.
@@ -983,7 +1127,43 @@ pub(crate) fn discard(store: &StateStore, params: &Value) -> xpanel_core::Result
     }
     imports.remove(at);
     set_running(id, false);
-    // An archive is no setting: the store's own removal would first copy all of it into memory.
+    remove_archive(store, id)?;
+    write_all(store, &imports)?;
+    Ok(json!({ "discarded": true, "capabilities": crate::transfer_sessions::capabilities() }))
+}
+
+/// Removes the archive of each import whose account was read back whole. The record stays with its
+/// result, and a sync fetches an archive of its own. Any other import keeps its archive.
+pub(crate) async fn release_archives(store: &StateStore) {
+    let store = store.clone();
+    let released = tokio::task::spawn_blocking(move || release(&store)).await;
+    if let Ok(Err(e)) = released {
+        tracing::warn!(
+            "the archives of finished imports were not removed: {}",
+            e.message
+        );
+    }
+}
+
+fn release(store: &StateStore) -> xpanel_core::Result<()> {
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    for rec in read_all(store)? {
+        let id = rec["id"].as_str().unwrap_or_default();
+        if rec["state"] == "imported"
+            && rec["syncReviewRequired"] != true
+            && !running(id)
+            && report::arrived(&rec)
+        {
+            remove_archive(store, id)?;
+        }
+    }
+    Ok(())
+}
+
+/// An archive is no setting: the store's own removal would first copy all of it into memory.
+fn remove_archive(store: &StateStore, id: &str) -> xpanel_core::Result<()> {
     for rel in [part_rel(id), archive_rel(id)] {
         match std::fs::remove_file(store.server_settings().resolve_rel(&rel)?) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -995,8 +1175,7 @@ pub(crate) fn discard(store: &StateStore, params: &Value) -> xpanel_core::Result
             _ => {}
         }
     }
-    write_all(store, &imports)?;
-    Ok(json!({ "discarded": true, "capabilities": crate::transfer_sessions::capabilities() }))
+    Ok(())
 }
 
 fn check_revision(rec: &Value, body: &Value) -> xpanel_core::Result<()> {
@@ -1131,7 +1310,16 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         .find(|r| r["id"] == id.as_str())
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
     check_revision(rec, body)?;
-    if rec["state"] != "review" || running(&id) {
+    if rec["state"] == "imported" {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "this import is done: the account is here",
+        ));
+    }
+    // An import that failed after its review kept its archive and starts again from it.
+    let ready = rec["state"] == "review"
+        || rec["state"] == "failed" && rec["plan"].is_object() && rec["origin"] != inplace::ORIGIN;
+    if !ready || running(&id) {
         return Err(unchanged(
             ErrorCode::Conflict,
             "only a reviewed import that is not running can be imported",
@@ -1158,7 +1346,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         .as_str()
         .unwrap_or(username.as_str())
         .to_owned();
-    let opts = MutationOptions::default();
+    let opts = MutationOptions::by_administrator();
     let mut report = carry::Report::new(&username);
     let (plan_id, mut created) = match chosen {
         Some(p) => (p.to_owned(), Made::default()),
@@ -1420,7 +1608,7 @@ pub(crate) fn feature_list_for_new_plan(
     Ok((lists.swap_remove(at).id, false))
 }
 
-/// The global plan called `name`, or a new one with the limits, shell and features `limits`
+/// The global plan called `name`, whatever its capitals (the store keeps no two), or a new one with the limits, shell and features `limits`
 /// states over this server's defaults. Returns its id and what was made now.
 fn plan_named(
     store: &StateStore,
@@ -1431,7 +1619,7 @@ fn plan_named(
     if let Some(p) = store
         .list_plans(Some(None))?
         .into_iter()
-        .find(|p| p.name == name)
+        .find(|p| p.name.eq_ignore_ascii_case(name))
     {
         return Ok((p.id, Made::default()));
     }
@@ -1609,6 +1797,11 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
             )
         });
     }
+    review_lines(read, lines);
+    read["plan"]["phpInstallable"] = json!(installable);
+}
+
+fn review_lines(read: &mut Value, lines: Vec<(&str, String)>) {
     for (code, message) in lines {
         if let Some(a) = read["plan"]["warnings"].as_array_mut() {
             a.push(json!({ "code": code, "message": message }));
@@ -1617,7 +1810,32 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
             a.push(json!({ "tag": "partial", "code": code, "message": message }));
         }
     }
-    read["plan"]["phpInstallable"] = json!(installable);
+}
+
+/// Review lines for the sites that would stand above or below a domain of an account here: the
+/// administrator who imports the account decides whether its owner should hold such a name.
+fn name_warnings(store: &StateStore, read: &mut Value) -> xpanel_core::Result<()> {
+    let existing = store.list_domains(None)?;
+    let mut lines = Vec::new();
+    for name in list_ref(&read["plan"]["domains"]).filter_map(|d| d["name"].as_str()) {
+        let held = existing.iter().find(|d| {
+            matches!(
+                name_clash(name, &d.name),
+                Some(NameClash::Above | NameClash::Below)
+            )
+        });
+        if let Some(held) = held {
+            lines.push((
+                "domain-overlap",
+                format!(
+                    "{name} is above or below {}, a domain of another account here: import it only when its owner should hold that name",
+                    held.name
+                ),
+            ));
+        }
+    }
+    review_lines(read, lines);
+    Ok(())
 }
 
 /// The new account with the limits of its own, which stand over its plan's.
@@ -1658,7 +1876,7 @@ fn build(
     mut report: carry::Report,
     adopted: bool,
 ) -> xpanel_core::Result<Value> {
-    let opts = MutationOptions::default();
+    let opts = MutationOptions::by_administrator();
     let account = &with_own_limits(store, account, own_limits, &opts)?;
     let package = store
         .get_plan(&account.plan_id)?
@@ -1691,6 +1909,12 @@ fn build(
         let rel = d["docRoot"].as_str().unwrap_or_default();
         xpanel_os::validate::validate_doc_root(&home, rel)
     };
+    let wildcard_doc_root = |d: &Value| {
+        d["wildcardDocRoot"]
+            .as_str()
+            .map(|rel| xpanel_os::validate::validate_doc_root(&home, rel))
+            .transpose()
+    };
     let mut domains: HashMap<String, (String, String)> = store
         .list_domains(Some(&aid))?
         .into_iter()
@@ -1719,6 +1943,7 @@ fn build(
             &DomainPatch {
                 doc_root: Some(root.clone()),
                 wildcard: Some(p["wildcard"] == true),
+                wildcard_doc_root: Some(wildcard_doc_root(p)?),
                 redirect: planned_redirect(p).map(Some),
                 suspended: (p["suspended"] == true).then_some(true),
                 force_https: (p["forceHttps"] == true).then_some(Some(true)),
@@ -1758,6 +1983,7 @@ fn build(
                 redirect: planned_redirect(&d),
                 php,
                 wildcard: d["wildcard"] == true,
+                wildcard_doc_root: wildcard_doc_root(&d)?,
                 certificate_id: None,
                 suspended: d["suspended"] == true,
                 expires_at: None,
@@ -1796,7 +2022,7 @@ fn build(
                 source,
                 Some(source),
                 name,
-                "database-renamed: names here start with the account name",
+                "database-renamed: the old name could not be kept here",
             );
         }
     }
@@ -1826,7 +2052,7 @@ fn build(
                 source,
                 Some(source),
                 name,
-                "database-user-renamed: names here start with the account name",
+                "database-user-renamed: the old name could not be kept here",
             );
         }
         let mut grants: Vec<DatabaseGrant> = Vec::new();
@@ -2224,7 +2450,14 @@ pub(crate) fn import_zones(
             }
             let content = match (kind, r["content"].as_str()) {
                 ("A", Some(c)) if source_ips.contains(c) => account.ipv4.clone(),
-                ("TXT", Some(c)) => sender_policy_here(c, &source_ips, &account.ipv4),
+                ("TXT", Some(c)) => xpanel_state::account_moves::sender_policy_moved(c, |ip| {
+                    let own = source_ips.contains(ip) && !ip.contains(':');
+                    if own {
+                        account.ipv4.clone()
+                    } else {
+                        ip.to_owned()
+                    }
+                }),
                 (_, c) => c.unwrap_or_default().to_owned(),
             };
             let owner = r["name"].as_str().unwrap_or("@");
@@ -2416,27 +2649,6 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     Ok(json!({ "cpanelImport": project(&rec) }))
 }
 
-/// A sender policy (SPF) with the source server's addresses replaced by the account's address
-/// here; any other text as it is.
-fn sender_policy_here(content: &str, source_ips: &BTreeSet<&str>, here: &str) -> String {
-    if !content.trim_start_matches('"').starts_with("v=spf1 ") {
-        return content.to_owned();
-    }
-    content
-        .split(' ')
-        .map(|term| {
-            let bare = term.trim_end_matches('"');
-            match bare.rsplit_once("ip4:") {
-                Some((qualifier, ip)) if source_ips.contains(ip) => {
-                    format!("{qualifier}ip4:{here}{}", &term[bare.len()..])
-                }
-                _ => term.to_owned(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// The archive certificates the restore installs: each with its key, on the domain of the
 /// account the reader found it to serve.
 fn certificate_choices(plan: &Value) -> Vec<Value> {
@@ -2528,6 +2740,8 @@ pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String, 
     {
         set_running(&id, false);
     }
+    release_archives(&state.store).await;
+    end_job(&state, &started, &id, &["importing"], None).await;
 }
 
 async fn restore_steps(
@@ -2596,6 +2810,7 @@ async fn restore_steps(
                     "caller": caller,
                     "accountId": rec["createdAccountId"],
                     "body": { "reason": "suspended at the source server" },
+                    "moved": true,
                 }),
             )
             .await?;
@@ -2740,6 +2955,8 @@ pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, s
     }
     .await;
     settle_sync(&state, &id, outcome).await;
+    release_archives(&state.store).await;
+    end_job(&state, &started, &id, &["syncing"], None).await;
 }
 
 /// A sync that restored the home and every planned database whole.
@@ -2869,6 +3086,12 @@ mod tests {
         let (_, second) = plan_named(&store, "silver", &json!({}), &opts).unwrap();
         assert!(first.feature_list.is_some() && second.feature_list.is_none());
         assert_eq!(store.list_feature_lists(Some(None)).unwrap().len(), 1);
+        // A source writes its plan as it likes: names here differ by more than capitals.
+        let gold = &store.list_plans(None).unwrap()[..];
+        let gold = gold.iter().find(|p| p.name == "gold").unwrap();
+        let (same, made) = plan_named(&store, "Gold", &json!({}), &opts).unwrap();
+        assert_eq!(same, gold.id);
+        assert!(made.plan.is_none() && made.feature_list.is_none());
     }
 
     #[test]
@@ -2919,6 +3142,67 @@ mod tests {
     }
 
     #[test]
+    fn only_an_import_read_back_whole_gives_up_its_archive() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-archives");
+        let store = StateStore::from_root(&*dir);
+        let row = |kind: &str, state: &str| json!({ "kind": kind, "state": state });
+        let whole = json!([
+            row("files", "passed"),
+            row("files", "differs"),
+            row("database", "passed"),
+            row("site", "failed"),
+        ]);
+        let record = |id: &str, state: &str, checks: Value| json!({ "id": id, "state": state, "unmapped": [], "result": { "checks": checks } });
+        let lost = json!([row("files", "passed"), row("mailbox", "failed")]);
+        let unread = json!([row("files", "passed"), row("database", "unverified")]);
+        let mut records = vec![
+            record("done", "imported", whole.clone()),
+            record("lost", "imported", lost),
+            record("unread", "imported", unread.clone()),
+            record("unchecked", "imported", Value::Null),
+            record("failed", "failed", whole.clone()),
+            record("syncing", "syncing", whole.clone()),
+            record("partial", "imported", whole.clone()),
+            record("skipped", "imported", whole.clone()),
+            record("synced", "imported", unread),
+        ];
+        records[6]["syncReviewRequired"] = json!(true);
+        records[7]["unmapped"] = json!([{ "code": "database-skipped" }]);
+        records[8]["lastSync"] = json!({ "checks": whole });
+        write_all(&store, &records).unwrap();
+        let archive = |r: &Value| {
+            let rel = archive_rel(r["id"].as_str().unwrap());
+            store.server_settings().resolve_rel(&rel).unwrap()
+        };
+        std::fs::create_dir_all(archive(&records[0]).parent().unwrap()).unwrap();
+        for r in &records {
+            std::fs::write(archive(r), "archive").unwrap();
+        }
+
+        release(&store).unwrap();
+        let kept: Vec<_> = records
+            .iter()
+            .filter(|r| archive(r).exists())
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        let expected = [
+            "lost",
+            "unread",
+            "unchecked",
+            "failed",
+            "syncing",
+            "partial",
+            "skipped",
+        ];
+        assert_eq!(kept, expected);
+        // The records keep what the report and a later look read.
+        assert_eq!(read_all(&store).unwrap(), records);
+        let again = json!({ "expectedRevision": revision(&records[0]), "action": "import", "planFromSource": true });
+        let said = import(&store, &json!({ "id": "done", "body": again })).unwrap_err();
+        assert_eq!(said.message, "this import is done: the account is here");
+    }
+
+    #[test]
     fn a_restart_settles_every_step_whose_job_nobody_follows_any_more() {
         let dir = crate::test_dir::TestDir::new("xpanel-import-restart");
         let store = StateStore::from_root(&*dir);
@@ -2938,25 +3222,7 @@ mod tests {
     }
 
     #[test]
-    fn the_source_addresses_leave_the_sender_policy_and_a_certificate_goes_to_its_domain() {
-        let old = BTreeSet::from(["203.0.113.9", "10.0.0.9"]);
-        assert_eq!(
-            sender_policy_here(
-                "v=spf1 +a +ip4:203.0.113.9 ip4:203.0.113.90 ~all",
-                &old,
-                "192.0.2.1"
-            ),
-            "v=spf1 +a +ip4:192.0.2.1 ip4:203.0.113.90 ~all"
-        );
-        assert_eq!(
-            sender_policy_here("\"v=spf1 ip4:10.0.0.9\"", &old, "192.0.2.1"),
-            "\"v=spf1 ip4:192.0.2.1\""
-        );
-        assert_eq!(
-            sender_policy_here("note ip4:10.0.0.9", &old, "192.0.2.1"),
-            "note ip4:10.0.0.9"
-        );
-
+    fn a_certificate_goes_to_its_domain() {
         let plan = json!({
             "domains": [{ "name": "shop.example" }],
             "certificates": [

@@ -79,6 +79,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   const domainsVisible = allowed('/domains')
   const settingsVisible = allowed('/domains/site-settings')
   const mailVisible = allowed('/email/accounts')
+  const databasesVisible = allowed('/databases/mariadb') || allowed('/databases/postgresql')
   const resourcesVisible = allowed('/resources')
   const { data: snapshot, loading, stale, error: loadError, reload: loadHome } = useLiveResource((signal) =>
     apiGet<AccountHomePayload>('/api/account/home', { signal }),
@@ -152,7 +153,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     const bwUsed = usage?.bandwidthMonth?.totalBytes
     const diskPct = computeQuotaPercent(diskUsed, diskLimitBytes)
 
-    return [
+    const items: (StatItem | false)[] = [
       {
         id: 'disk',
         label: translate(locale, 'xpanelGeneral.common.diskSpace'),
@@ -186,7 +187,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             ? { tone: 'info', label: usage?.bandwidthMonth?.month ?? '—' }
             : { tone: 'neutral', label: translate(locale, 'common.pending') },
       },
-      {
+      domainsVisible && {
         id: 'domains',
         label: translate(locale, 'xpanelGeneral.home.sitesDomains'),
         value: data ? formatNumber(data.domains.length, locale) : '—',
@@ -199,7 +200,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           ? { tone: data.account.status === 'active' ? 'ok' : 'warn', label: stateLabel(locale, data.account.status) }
           : undefined,
       },
-      {
+      mailVisible && {
         id: 'mailboxes',
         label: translate(locale, 'xpanelGeneral.home.emailAccounts'),
         value: data ? formatNumber(mailboxes.length, locale) : '—',
@@ -210,7 +211,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         ),
       },
     ]
-  }, [data, diskLimitBytes, locale, mailboxes.length, t])
+    return items.filter(item => item !== false)
+  }, [data, diskLimitBytes, domainsVisible, locale, mailVisible, mailboxes.length, t])
 
   const domainColumns = useMemo<DataTableColumn<DomainInfo>[]>(() => [
     {
@@ -468,27 +470,33 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
           locale={locale}
         />
-        <QuotaMeter
-          label={translate(locale, 'xpanelGeneral.common.addonDomains')}
-          usedLabel={formatNumber(addonDomainCount, locale)}
-          limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
-          percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
-          locale={locale}
-        />
-        <QuotaMeter
-          label={translate(locale, 'xpanelGeneral.common.mailboxes')}
-          usedLabel={formatNumber(mailboxes.length, locale)}
-          limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
-          percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
-          locale={locale}
-        />
-        <QuotaMeter
-          label={translate(locale, 'xpanelGeneral.home.databases')}
-          usedLabel={formatNumber(activeDatabases.length, locale)}
-          limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
-          percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
-          locale={locale}
-        />
+        {domainsVisible && (
+          <QuotaMeter
+            label={translate(locale, 'xpanelGeneral.common.addonDomains')}
+            usedLabel={formatNumber(addonDomainCount, locale)}
+            limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
+            percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
+            locale={locale}
+          />
+        )}
+        {mailVisible && (
+          <QuotaMeter
+            label={translate(locale, 'xpanelGeneral.common.mailboxes')}
+            usedLabel={formatNumber(mailboxes.length, locale)}
+            limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
+            percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
+            locale={locale}
+          />
+        )}
+        {databasesVisible && (
+          <QuotaMeter
+            label={translate(locale, 'xpanelGeneral.home.databases')}
+            usedLabel={formatNumber(activeDatabases.length, locale)}
+            limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
+            percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
+            locale={locale}
+          />
+        )}
       </CardBody>
     </Card>
   )
@@ -624,7 +632,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             </Card>
           )}
 
-          {data.announcements.length > 0 && (
+          {data.announcements.length > 0 && me?.personalPreferences?.notifications.announcements !== false && (
             <section aria-label={translate(locale, 'xpanelGeneral.home.announcements')} className="space-y-3">
               {data.announcements.map((item) => (
                 <Card key={item.id} className="border-info-line bg-info-soft">
@@ -678,7 +686,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             </>
           )}
 
-          <Card className="ds-card--row">
+          {allowed('/security/ssl') && <Card className="ds-card--row">
             <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">AutoSSL</h2>
             <StatusBadge
               tone={
@@ -718,54 +726,56 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 </div>
               )}
             </dl>
-          </Card>
+          </Card>}
 
-          <Card>
-            <CardHeader
-              title={translate(locale, 'xpanelGeneral.home.recentActivity')}
-              subtitle={
-                data.lastSignInAt
-                  ? (
-                    <span>
-                      {translate(locale, 'xpanelGeneral.home.previousSignin')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
-                    </span>
-                  )
-                  : undefined
-              }
-            />
-            <CardBody>
-              {data.recentAudit.length === 0 ? (
-                <EmptyState
-                  title={translate(locale, 'xpanelGeneral.home.noRecentEvents')}
-                  description={translate(locale, 'xpanelGeneral.home.accountChangesSigninEventsAppear')}
-                />
-              ) : (
-                <ul className="divide-y divide-line p-0 list-none">
-                  {data.recentAudit.map((entry, index) => (
-                    <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
-                      <div className="min-w-0 space-y-1 wrap-anywhere md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center md:gap-4 md:space-y-0">
-                        <p className="text-[14px] leading-[22px] font-medium text-text">
-                          {entry.label}
-                        </p>
-                        <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
-                          <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
-                        </p>
-                        <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
-                          <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
-                        </time>
-                      </div>
-                      <div>
-                        <StatusBadge
-                          tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
-                          label={stateLabel(locale, entry.outcome)}
-                        />
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardBody>
-          </Card>
+          {me?.principal.kind !== 'team' && (
+            <Card>
+              <CardHeader
+                title={translate(locale, 'xpanelGeneral.home.recentActivity')}
+                subtitle={
+                  data.lastSignInAt
+                    ? (
+                      <span>
+                        {translate(locale, 'xpanelGeneral.home.previousSignin')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
+                      </span>
+                    )
+                    : undefined
+                }
+              />
+              <CardBody>
+                {data.recentAudit.length === 0 ? (
+                  <EmptyState
+                    title={translate(locale, 'xpanelGeneral.home.noRecentEvents')}
+                    description={translate(locale, 'xpanelGeneral.home.accountChangesSigninEventsAppear')}
+                  />
+                ) : (
+                  <ul className="divide-y divide-line p-0 list-none">
+                    {data.recentAudit.map((entry, index) => (
+                      <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
+                        <div className="min-w-0 space-y-1 wrap-anywhere md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center md:gap-4 md:space-y-0">
+                          <p className="text-[14px] leading-[22px] font-medium text-text">
+                            {entry.label}
+                          </p>
+                          <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
+                            <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
+                          </p>
+                          <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
+                            <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
+                          </time>
+                        </div>
+                        <div>
+                          <StatusBadge
+                            tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
+                            label={stateLabel(locale, entry.outcome)}
+                          />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardBody>
+            </Card>
+          )}
         </>
       ) : null}
 

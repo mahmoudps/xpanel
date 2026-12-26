@@ -19,9 +19,12 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { formatNumber, isolate } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { nameList, partialResult } from '../../../lib/partial-result.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -91,6 +94,79 @@ interface AxfrPeer {
   readonly address: string
   readonly transferAllowed?: boolean | null
   readonly notified?: boolean | null
+}
+
+interface DnsSyncMember {
+  readonly member: string
+  readonly written: number
+  readonly removed: number
+  readonly unchanged: number
+  readonly conflicts: readonly { readonly zone: string; readonly reason: string }[]
+  /** Signed zones: the member has no keys for them. */
+  readonly withheld: readonly string[]
+  readonly failure: string | null
+  readonly skipped: 'standalone' | 'write_only' | 'auto_disabled' | null
+}
+
+interface DnsSyncReply {
+  readonly members: readonly DnsSyncMember[]
+}
+
+/** How a synchronization ended for one member: amber when it did not get, or give, everything it should. */
+export function syncOutcome(
+  { written, removed, unchanged, conflicts, withheld, failure, skipped }: DnsSyncMember,
+  locale: LocaleCode,
+): { readonly tone: 'ok' | 'warn' | 'neutral'; readonly label: string; readonly details: readonly string[] } {
+  if (skipped) {
+    // The role of a member asks for this; only a member the failures switched off needs the operator.
+    const tone = skipped === 'auto_disabled' ? 'warn' : 'neutral'
+    return { tone, label: translate(locale, 'xwhmMail.dnsCluster.memberSkipped'), details: [stateLabel(locale, skipped)] }
+  }
+  const zones = [
+    ...conflicts.map(({ zone, reason }) => `${isolate(zone, locale)}: ${stateLabel(locale, reason)}`),
+    ...(withheld.length > 0 ? [translate(locale, 'xwhmMail.dnsCluster.signedZonesNotSent', { zones: nameList(withheld, locale) })] : []),
+  ]
+  if (failure) {
+    return { tone: 'warn', label: translate(locale, 'xwhmMail.dnsCluster.memberFailed'), details: [stateLabel(locale, failure), ...zones] }
+  }
+  const counts = translate(locale, 'xwhmMail.dnsCluster.zonesWrittenRemovedUnchanged', {
+    written: formatNumber(written, locale), removed: formatNumber(removed, locale), unchanged: formatNumber(unchanged, locale),
+  })
+  return zones.length > 0
+    ? { tone: 'warn', label: translate(locale, 'xwhmMail.dnsCluster.memberIncomplete'), details: [counts, ...zones] }
+    : { tone: 'ok', label: translate(locale, 'xwhmMail.dnsCluster.memberSynced'), details: [counts] }
+}
+
+export function SyncOutcomes({ reply, locale }: { readonly reply: DnsSyncReply; readonly locale: LocaleCode }) {
+  const rows = reply.members.map(member => ({ member: member.member, ...syncOutcome(member, locale) }))
+  return (
+    <DataTable
+      rows={rows}
+      columns={[
+        {
+          id: 'member',
+          header: translate(locale, 'xwhmMail.dnsCluster.memberHostHeader'),
+          cell: row => <Bdi className="font-mono text-[13px]">{row.member}</Bdi>,
+          mobileRole: 'primary',
+        },
+        {
+          id: 'result',
+          header: translate(locale, 'xwhmMail.dnsCluster.syncResult'),
+          cell: row => <StatusBadge tone={row.tone} label={row.label} />,
+          mobileRole: 'metric',
+        },
+        {
+          id: 'details',
+          header: translate(locale, 'xwhmMail.dnsCluster.syncDetails'),
+          cell: row => row.details.map(detail => <p key={detail}>{detail}</p>),
+          mobileRole: 'secondary',
+        },
+      ]}
+      getRowId={row => row.member}
+      searchable={false}
+      emptyTitle={translate(locale, 'xwhmMail.dnsCluster.noClusterMembersConfigured')}
+    />
+  )
 }
 
 /** What the running PowerDNS reports for the saved peers. */
@@ -189,7 +265,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
   const [syncZone, setSyncZone] = useState('')
   const [syncMissing, setSyncMissing] = useState(false)
   const [syncing, setSyncing] = useState(false)
-  const [syncResult, setSyncResult] = useState<unknown>(null)
+  const [syncResult, setSyncResult] = useState<DnsSyncReply | null>(null)
 
   // PowerDNS AXFR peer form
   const [peerName, setPeerName] = useState('')
@@ -278,7 +354,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     if (syncing) return
     setSyncing(true)
     try {
-      const res = await apiPost('/api/server/dns-cluster/sync', {
+      const res = await apiPost<DnsSyncReply>('/api/server/dns-cluster/sync', {
         mode: syncMode,
         zone: syncMode.startsWith('one-') ? syncZone.trim().toLowerCase() : null,
         member: null,
@@ -286,7 +362,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         force: false,
       })
       setSyncResult(res)
-      pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.dnsSyncCompleted'), tone: 'ok' })
+      pushToast(partialResult(locale, {
+        title: translate(locale, 'xwhmMail.dnsCluster.dnsSyncCompleted'),
+        failed: res.members.filter(member => syncOutcome(member, locale).tone === 'warn').map(({ member }) => member),
+      }))
     } catch (err) {
       pushToast({ title: translate(locale, 'xwhmMail.dnsCluster.syncFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -556,11 +635,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
               onCheckedChange={setSyncMissing}
               label={translate(locale, 'xwhmMail.dnsCluster.includeZonesNotYetConfigured')}
             />
-            {syncResult !== null && (
-              <pre className="rounded-control bg-code text-code-text p-3 text-[12px] overflow-x-auto font-mono">
-                <Bdi>{JSON.stringify(syncResult, null, 2)}</Bdi>
-              </pre>
-            )}
+            {syncResult !== null && <SyncOutcomes reply={syncResult} locale={locale} />}
           </div>
         </CardBody>
         <CardFooter>

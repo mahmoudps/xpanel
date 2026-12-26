@@ -69,7 +69,14 @@ fn main() -> ExitCode {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 16 * 1024);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 16 * 1024);
     }
-    tracing_subscriber::fmt::init();
+    // Without RUST_LOG the journal has the warnings too.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
+                .from_env_lossy(),
+        )
+        .init();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(16)
         .thread_keep_alive(std::time::Duration::from_secs(5))

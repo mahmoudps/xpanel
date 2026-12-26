@@ -11,6 +11,7 @@ use xpanel_core::{
 use xpanel_db::repos::{
     api_tokens::{ApiTokenRecord, TokenDomain, TokenSubject},
     mailbox_sessions::get_mailbox_session,
+    principals::{PrincipalKind, find_principal_by_username},
     team::get_team_credential,
 };
 use xpanel_state::{StoredServiceUser, TeamMemberStatus};
@@ -18,7 +19,7 @@ use xpanel_state::{StoredServiceUser, TeamMemberStatus};
 use crate::AppState;
 use crate::config::is_mailbox_principal_username;
 use crate::routes::{ApiError, AppResult, CallerContext, is_canonical_uuid};
-use crate::session::{mailbox_principal_username, now_ms, parse_iso_ms, unseal_mailbox_password};
+use crate::session::{mailbox_principal_username, unseal_mailbox_password};
 
 fn denied() -> ApiError {
     ApiError::unchanged(
@@ -31,8 +32,50 @@ fn unavailable(_: tokio::task::JoinError) -> ApiError {
     ApiError::unchanged(ErrorCode::ServiceUnavailable, "token lookup failed")
 }
 
-fn unexpired(expiry: Option<&str>) -> bool {
-    expiry.is_none_or(|date| parse_iso_ms(date).is_some_and(|time| time > now_ms()))
+/// Whether an end date is still ahead; a date nobody can read has passed.
+pub(crate) fn unexpired(expiry: Option<&str>) -> bool {
+    expiry.is_none_or(|date| {
+        xpanel_state::parse_iso_utc(date, "expiresAt")
+            .is_ok_and(|end| end > xpanel_state::now_iso_utc())
+    })
+}
+
+/// Whether a team member may use the account now: not suspended, and before its end date.
+pub(crate) fn member_admitted(member: &xpanel_state::TeamMember) -> bool {
+    member.status == TeamMemberStatus::Active && unexpired(member.expires_at.as_deref())
+}
+
+/// The root sign-in of that name, for work the server does on its word; `None` when it is gone.
+pub(crate) async fn root_caller(state: &AppState, username: &str) -> Option<CallerContext> {
+    let db = state.db.clone()?;
+    let username = username.to_owned();
+    let root = tokio::task::spawn_blocking(move || find_principal_by_username(&db, &username))
+        .await
+        .ok()?
+        .ok()??;
+    if root.disabled || root.kind != PrincipalKind::Root {
+        return None;
+    }
+    Some(CallerContext {
+        principal: Principal::Root {
+            id: root.id,
+            username: root.username,
+        },
+        team: None,
+        session_id: None,
+        api_token_id: None,
+        scopes: vec!["*".to_owned()],
+        token_accounts: Vec::new(),
+        token_domains: Vec::new(),
+        mailbox_user_id: None,
+        mfa_verified: true,
+        force_password_change: false,
+        totp_enabled: false,
+        is_mailbox: false,
+        mailbox: None,
+        impersonator: None,
+        cli_peer: false,
+    })
 }
 
 impl CallerContext {
@@ -122,12 +165,7 @@ impl AppState {
         let member = file
             .members
             .into_iter()
-            .find(|m| {
-                m.id == id
-                    && m.status == TeamMemberStatus::Active
-                    && !m.roles.is_empty()
-                    && unexpired(m.expires_at.as_deref())
-            })
+            .find(|m| m.id == id && !m.roles.is_empty() && member_admitted(m))
             .ok_or_else(denied)?;
         let password_set_at = credential
             .filter(|c| c.account_id == account.id && c.password_hash.is_some())

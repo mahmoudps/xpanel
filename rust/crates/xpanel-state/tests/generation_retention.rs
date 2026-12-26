@@ -219,7 +219,7 @@ fn what_a_crash_left_goes_the_next_time_and_the_newest_never_does() {
 #[test]
 fn a_file_that_cannot_be_removed_is_reported_and_the_others_go() {
     if nix::unistd::geteuid().is_root() {
-        return;
+        return xpanel_core::testing::skip("root may write and read everywhere");
     }
     let root = Root::new(1..=60, |_| vec![]);
     let manifests = root.0.join("generations/manifests");

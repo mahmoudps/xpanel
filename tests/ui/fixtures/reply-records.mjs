@@ -27,6 +27,8 @@ const disk = (filesystem, mount, total, used) => ({
 const DISKS = [disk('/dev/md2', '/', 440, 196), disk('/dev/md3', '/backup', 880, 512), disk('/dev/md1', '/boot', 1, 0.3)]
 const [ROOT] = DISKS
 const INODES = { filesystem: ROOT.filesystem, mount: '/', total: ROOT.inodes.total, used: ROOT.inodes.used }
+// A day of processor and memory use, one value an hour.
+const USE = Array.from({ length: 24 }, (_, i) => (i * 7) % 24)
 const share = (used, total) => Math.round(used / total * 1000) / 10
 const HEALTH = {
   memory: { state: 'ok', reason: 'memory_ok', facts: { availableBytes: MEMORY.availableBytes, totalBytes: MEMORY.totalBytes, availablePercent: share(MEMORY.availableBytes, MEMORY.totalBytes) } },
@@ -219,7 +221,15 @@ const PROCESSES = [
 const processes = reply => ({ items: reply.items.map((item, i) => ({ ...item, ppid: 1, ...pick(PROCESSES, i) })) })
 // The times of the assistant are seconds, and its actions are those of ops_assistant/native.rs.
 const RUNS = [['mail-check', 'completed'], ['tls-check', 'completed'], ['backup-check', 'unavailable'], ['cache-purge', 'completed'], ['log-rotation-check', 'completed']]
-const assistantRuns = (reply, { now }) => ({
+// The fixture never has a confirmed backup run, so this is what the report says next once disk and memory have room.
+const NO_BACKUP = {
+  en: 'There is no recent confirmed backup run. Check the schedule and last run before starting another.',
+  ar: 'لا يوجد تشغيل ناجح مؤكّد للنسخ الاحتياطي خلال آخر 24 ساعة. راجع الجدول وآخر تشغيل قبل بدء نسخة جديدة.',
+}
+const assistantReport = (reply, { now }) => ({
+  summary: reply.summary && { ...reply.summary, diskPercent: Math.round(share(ROOT.usedBytes, ROOT.totalBytes)), memoryPercent: Math.round(100 - share(MEMORY.availableBytes, MEMORY.totalBytes)) },
+  checks: { ...reply.checks, disk: 'ok', memory: 'ok' },
+  ...([reply.checks?.disk, reply.checks?.memory].includes('high') && { overall: 'incomplete', explanation: NO_BACKUP[/[\u0600-\u06ff]/.test(reply.explanation) ? 'ar' : 'en'] }),
   history: reply.history.map((item, i) => {
     const [action, status] = pick(RUNS, i)
     return { ...item, action, status, at: Math.floor((now - i * 5 * HOUR) / 1000), previousMode: null, rollback: null, advice: null }
@@ -365,7 +375,7 @@ const RECORDS = [
   ['GET', /^\/api\/server\/account-enhancements$/, enhancements],
   ['GET', /^\/api\/server\/host-tools\/log-cleanup$/, logCleanup],
   ['GET', /^\/api\/server\/monitoring\/processes$/, processes],
-  ['GET', /^\/api\/server\/ops-assistant$/, assistantRuns],
+  ['GET', /^\/api\/server\/ops-assistant$/, assistantReport],
   ['GET', /^\/api\/server\/databases\/tuning$/, databaseTuning],
   ['GET', /^\/api\/server\/mail-server\/outbound$/, outbound],
   ['GET', /^\/api\/server\/info$/, reply => ({
@@ -390,6 +400,7 @@ const RECORDS = [
   ['GET', /^\/api\/server\/overview$/, reply => ({
     hostname: HOST.hostname, panelHostname: HOST.panelDomain, services: SERVICES,
     hostSample: reply.hostSample && { ...reply.hostSample, ...LOAD, ...HOST, cpuModel: PROCESSOR, engine: 'nginx', disk: ROOT, inodes: { ...INODES, homeOnRoot: true }, memory: MEMORY },
+    performanceHistory: reply.performanceHistory && { ...reply.performanceHistory, cpuPercent: USE.map(value => 20 + value), memoryMb: USE.map(value => 13_000 + 40 * value), samples: [] },
   })],
   ['GET', /^\/api\/server\/server-health$/, serverHealth],
   ['GET', /^\/api\/account\/home$/, accountHome],
@@ -428,6 +439,10 @@ const RECORDS = [
   })],
   ['POST', /^\/api\/accounts\/[^/]+\/files$/, accountFiles],
 ]
+
+/** The reads that report the load, memory, disks and services of the machine. Every run answers them from here, so what
+ * runs beside the audit never changes a page. */
+export const HOST_READINGS = /^\/api\/server\/(?:server-health|overview|monitoring\/disk|ops-assistant)$/
 
 /** What replaces the open parts of `reply` (the body sent, for a reading by POST); undefined for a call without records. */
 export function records(method, path, reply, options) {

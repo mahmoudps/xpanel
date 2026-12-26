@@ -31,6 +31,7 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("host-watch", crate::host_watch::HOST_WATCH_INTERVAL_SECS),
     ("updater", crate::updater::UPDATER_INTERVAL_SECS),
     ("alerts", crate::alerts::ALERTS_INTERVAL_SECS),
+    ("server-events", crate::server_events::INTERVAL_SECS),
     (
         "leech-protection",
         crate::leech_protection::LEECH_INTERVAL_SECS,

@@ -588,17 +588,11 @@ async fn auth_me(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
 async fn auth_change_password(
     State(state): State<AppState>,
     headers: HeaderMap,
+    meta: Option<Extension<crate::session::RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let parsed = parse_json_object(&body)?;
-    state
-        .handle_auth_op(
-            "change-password",
-            &headers,
-            "",
-            Some(serde_json::Value::Object(parsed)),
-        )
-        .await
+    crate::auth::handle_change_password(&state, &headers, meta.as_deref(), parsed).await
 }
 
 async fn auth_2fa_setup(

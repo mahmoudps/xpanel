@@ -482,7 +482,8 @@
     "openOpsAssistant": "Open Ops Assistant",
     "checkAgain": "Check again",
     "filterHealthChecks": "Filter health checks...",
-    "countAdditionalItemsOmittedBeyond": "{count, plural, one {# additional item} other {# additional items}} omitted beyond the 25-item cap."
+    "countAdditionalItemsOmittedBeyond": "{count, plural, one {# additional item} other {# additional items}} omitted beyond the 25-item cap.",
+    "openRedis": "Set a password or stop it"
   },
   "jobs": {
     "cancellationRequestedRunningStepFinishes": "Cancellation requested. The running step finishes first.",

@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 import { completeReply } from './fixtures/reply-data.mjs'
-import { pluginIcon, records } from './fixtures/reply-records.mjs'
+import { HOST_READINGS, pluginIcon, records } from './fixtures/reply-records.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json'), 'utf8'))
@@ -95,7 +95,8 @@ async function localContext(browser, base, settings, storageState) {
 }
 
 // The local server is nearly empty. A data mode completes what it answers, so a page is measured full, short or
-// empty. Sign-in state and the running jobs stay the server's own.
+// empty. Sign-in state and the running jobs stay the server's own. Without a data mode only the readings of the
+// machine are replaced.
 const now = new Date().setUTCHours(8, 0, 0, 0)
 const reads = new Map()
 // A picture shows a neutral server: a reply that names this machine or its public addresses fails the run.
@@ -103,7 +104,7 @@ const revealing = new Set()
 const THIS_MACHINE = [hostname(), ...Object.values(networkInterfaces()).flat().filter(item => !item.internal && !/^(?:10\.|172\.|192\.168\.|fe80|fd)/.test(item.address)).map(item => item.address)]
 const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#1a51c2"/></svg>'
 async function completeReads(ctx, base, surface, mode) {
-  await ctx.route(url => url.origin === base && url.pathname.startsWith('/api/'), async route => {
+  await ctx.route(url => url.origin === base && (mode === 'server' ? HOST_READINGS.test(url.pathname) : url.pathname.startsWith('/api/')), async route => {
     const url = new URL(route.request().url())
     if (route.request().method() === 'POST') {
       const reply = records('POST', url.pathname, route.request().postDataJSON(), { mode, now })
@@ -115,7 +116,7 @@ async function completeReads(ctx, base, surface, mode) {
     // The generated records have no files on the server: their pictures and icons are one plain picture.
     if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: pluginIcon(url.pathname) ?? PICTURE })
     const call = url.pathname + url.search
-    const key = `${surface} ${call}`
+    const key = `${surface} ${route.request().headers()['accept-language']} ${call}`
     try {
       if (!reads.has(key)) {
         reads.set(key, route.fetch({ maxRetries: 3 }).then(async response => {
@@ -124,7 +125,8 @@ async function completeReads(ctx, base, surface, mode) {
         }))
       }
       const { json, body } = await reads.get(key)
-      const reply = json === false ? undefined : completeReply(surface, call, body, { mode, now })
+      const reply = json === false || (mode === 'server' && !body) ? undefined
+        : mode === 'server' ? { ...body, ...records('GET', url.pathname, body, { mode, now }) } : completeReply(surface, call, body, { mode, now })
       const text = JSON.stringify(reply ?? body ?? '')
       if (THIS_MACHINE.some(name => text.includes(name))) revealing.add(call)
       // `null` is a reply too: the server sends it as JSON.
@@ -504,7 +506,7 @@ const KEPT = [
   { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
   { route: '/whm?view=overview', signal: 'outer-gap', size: 273, reason: 'the audit log of a new server has only a few records' },
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
-  { route: '/whm/panel/branding', signal: 'outer-gap', size: 243, reason: 'the list grows with the number of theme packages' },
+  { route: '/whm/panel/branding', signal: 'outer-gap', size: 305, reason: 'an installed theme and an uploaded logo: a list held to its neighbour shows one theme only' },
   { route: '/whm/support', signal: 'uneven-peers', size: 44, reason: 'a support contact nobody has set yet is shorter than the list beside it' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
@@ -574,7 +576,7 @@ async function checkMeasurement(browser) {
 
 async function exercise(browser, base, storage, surface, settings, paths) {
   const ctx = await localContext(browser, base, settings, storage)
-  if (settings.data !== 'server') await completeReads(ctx, base, surface, settings.data)
+  await completeReads(ctx, base, surface, settings.data)
   if (settings.offline) {
     await ctx.route(base + '/api/auth/context', async route => {
       const response = await route.fetch()

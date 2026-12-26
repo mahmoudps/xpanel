@@ -34,6 +34,7 @@ import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { isLimitedMember } from '../../../lib/member-role.ts'
 import {
   CopyValueButton,
   FactRow,
@@ -146,7 +147,8 @@ function isValidGitHttpsUrl(value: string): boolean {
 export function GitDeploymentsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
-  const { me } = useAuth()
+  const { me, principal } = useAuth()
+  const keysClosed = isLimitedMember(principal)
   const canBrowseFiles = !me?.disabledFeatures?.includes('gitweb')
 
   // The repository the user inspected; a ref so a reload right after choosing reads it.
@@ -156,7 +158,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const { data, loading, error: rawLoadError, reload: loadGitList } = useLiveResource(async (signal) => {
     const [res, sshRes] = await Promise.all([
       apiGet<AccountGitView>('/api/account/git', { signal }),
-      apiGet<AccountSshView>('/api/account/ssh/keys', { silentAuth: true, signal })
+      keysClosed ? { view: null, error: null } : apiGet<AccountSshView>('/api/account/ssh/keys', { silentAuth: true, signal })
         .then(view => ({ view, error: null }), (error: unknown) => ({ view: null, error })),
     ])
     const wanted = selectedPathRef.current
@@ -173,7 +175,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       }
     }
     return { gitView: view, sshView: sshRes.view, sshReadError: sshRes.error }
-  }, { topics: ['state', 'job'] })
+  }, { topics: ['state', 'job'], deps: [keysClosed] })
   const gitView = data?.gitView ?? null
   const sshView = data?.sshView ?? null
   // A plan without SSH access refuses the read (403); any other failure is a failed read.
@@ -1112,7 +1114,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                       </Card>
                     ),
                   },
-                ].filter(item => canBrowseFiles || (item.value !== 'files' && item.value !== 'search'))}
+                ].filter(item => (canBrowseFiles || (item.value !== 'files' && item.value !== 'search')) && !(keysClosed && item.value === 'ssh'))}
               />
             </div>
           )}
@@ -1202,7 +1204,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
 
       {/* Confirm Remove / Rollback / Rotate Webhook */}
       <ConfirmDialog
-        reversible
+        reversible={confirmOp?.op !== 'webhook-rotate'}
         open={confirmOp !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmOp(null)

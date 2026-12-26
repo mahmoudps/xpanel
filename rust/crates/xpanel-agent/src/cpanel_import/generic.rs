@@ -236,11 +236,9 @@ pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
             .unwrap_or_else(|| format!("{live}/privkey.pem"));
         // Certificates are root's files the web server names; links to them are followed.
         if let (Ok(c), Ok(k)) = (
-            std::fs::read(host.path(Path::new(&cert))),
-            std::fs::read(host.path(Path::new(&key))),
-        ) && c.len() as u64 <= super::PEM_CAP
-            && k.len() as u64 <= super::PEM_CAP
-        {
+            read_pem(&host.path(Path::new(&cert))),
+            read_pem(&host.path(Path::new(&key))),
+        ) {
             t.add(&format!("{top}/sslcerts/{name}.crt"), &c)?;
             t.add(&format!("{top}/sslkeys/{name}.key"), &k)?;
             certificates.push(PathBuf::from(cert));
@@ -301,4 +299,22 @@ pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
         logs,
         notices,
     })
+}
+
+/// A regular file of at most [`super::PEM_CAP`] bytes; a pipe in its place is not waited for.
+fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let mut bytes = Vec::new();
+    if file.metadata()?.is_file() {
+        file.take(super::PEM_CAP + 1).read_to_end(&mut bytes)?;
+    }
+    if bytes.is_empty() || bytes.len() as u64 > super::PEM_CAP {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
 }

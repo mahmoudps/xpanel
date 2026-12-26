@@ -2,15 +2,19 @@
 //! durable generation journal, staging verification, automatic rollback, and generation restore.
 
 use crate::Reconciler;
+use crate::account_pools::Pool;
+use crate::account_units::{AccountUnitFailures, HomeFailures, UnitFailure};
 use crate::crypto_util::{base64url_encode, sha256_hex};
 use crate::db_adapter::run_blocking;
+use crate::disk_limits::DiskLimitGap;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{ConfigTestSpec, HostAction, LinuxHostExecutor};
 use crate::ports::{
     AgentDbPort, ConfigGenerationRecord, LiveEvent, LiveEventScope, StateSnapshot, now_iso_utc,
 };
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
-use crate::unit_states::UnitStates;
+use crate::unit_states::{UnitStates, enabled_units};
+use crate::waiting::{apply_databases, is_database_step};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,11 +22,12 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 use tokio::sync::{Mutex, broadcast};
 use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result, XpanelError};
 use xpanel_db::NewAuditEntry;
+use xpanel_lifecycle::safe_path::in_account_folder;
 use xpanel_os::SupportedOs;
 use xpanel_os::account_config::{self, Part};
 use xpanel_state::lifecycle_hooks::HOOKS_DIRECTORY;
@@ -134,6 +139,9 @@ pub struct DriftReport {
     #[serde(default)]
     pub managed_files: usize,
     pub items: Vec<DriftItem>,
+    /// Why the last saved change is not on the server, when it was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_applied: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +188,6 @@ pub struct ReconcileJournalRecord {
     pub completed_pre_actions: usize,
     pub switched_file_paths: Vec<String>,
     pub removed_file_paths: Vec<String>,
-    pub stopped_obsolete_units: Vec<String>,
     pub completed_post_actions: usize,
     pub reloaded_units: Vec<String>,
     pub verified_units: Vec<String>,
@@ -189,6 +196,9 @@ pub struct ReconcileJournalRecord {
     /// files cannot prove what an interrupted one left, so an operator verifies the host.
     #[serde(default)]
     pub pre_actions_need_verification: bool,
+    /// The steps that bring back the units the activation ends, as they were before it.
+    #[serde(default)]
+    pub units_back: Vec<HostAction>,
     /// The activation's systemd post-actions and the web backends running before them, so an
     /// interrupted activation rolls back the units the way a failed one does.
     #[serde(default)]
@@ -213,6 +223,18 @@ pub struct ReconcileOutcome {
     pub removed_files_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repaired_drift_count: Option<usize>,
+    /// Units of single accounts that did not start; the change was applied without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_unit_failures: Vec<UnitFailure>,
+    /// How many PHP pools of accounts restart with the applied configuration only after the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pools_waiting: Option<usize>,
+    /// Disk limits of plans that are not in force.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disk_limit_gaps: Vec<DiskLimitGap>,
+    /// Why MariaDB did not take the saved databases; they are sent again once it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub databases_waiting: Option<String>,
 }
 
 /// The answer to a change the host refused: why, and whether the configuration that ran before
@@ -294,7 +316,7 @@ impl ReconcilerJournal {
             record.diff = ManifestDiff::default();
             record.previous_files_backup.clear();
             record.removed_file_paths.clear();
-            record.stopped_obsolete_units.clear();
+            record.units_back.clear();
         }
         atomic_write_json(
             &self.history_journal_path(record.generation_id),
@@ -463,7 +485,7 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
         let unit = path
             .rsplit('/')
             .next()
-            .filter(|name| name.starts_with("xpanel-php-fpm-") && name.ends_with(".service"))
+            .filter(|name| name.starts_with("xpanel-php-fpm-") && is_unit_file(path))
             .map(str::to_string);
         return (
             "php-fpm".to_string(),
@@ -579,10 +601,7 @@ pub fn build_generation_manifest(
             managed_units.insert(unit.clone());
         }
     }
-    let pre_hashes: BTreeSet<String> = pre_actions
-        .iter()
-        .map(|a| sha256_hex(serde_json::to_string(a).unwrap_or_default().as_bytes()))
-        .collect();
+    let pre_hashes: BTreeSet<String> = pre_actions.iter().map(action_hash).collect();
     GenerationManifest {
         schema_version: 1,
         generation_id: gen_id,
@@ -598,7 +617,13 @@ pub fn build_generation_manifest(
     }
 }
 
-/// A systemd unit file: changing one needs a manager reload before it takes effect.
+/// Whether systemd takes the file in only when it reloads: a unit file or a drop-in, and the SSH
+/// settings, from which a generator of Ubuntu 24.04 makes the ports of `ssh.socket`.
+fn needs_manager_reload(path: &str) -> bool {
+    is_unit_file(path) || path.starts_with("/etc/ssh/")
+}
+
+/// A systemd unit file or a drop-in of one.
 fn is_unit_file(path: &str) -> bool {
     (path.starts_with("/etc/systemd/") || path.starts_with("/run/systemd/"))
         && [
@@ -636,6 +661,10 @@ fn generation_units<'a>(paths: impl Iterator<Item = &'a str>, post: &[HostAction
         }
     }
     units.into_iter().collect()
+}
+
+fn action_hash(action: &HostAction) -> String {
+    sha256_hex(serde_json::to_string(action).unwrap_or_default().as_bytes())
 }
 
 /// The files whose live content is not the candidate's: what the generation changes, and what
@@ -692,7 +721,7 @@ fn emptied_account_dirs(
 }
 
 /// A unit the previous generation started and this one no longer has is stopped and disabled
-/// only when xPanel owns its name: its own services and the anonymous FTP bind views.
+/// only when xPanel owns its name: its own services and the FTP bind views.
 /// A stop that fails (a unit already gone) never fails the generation.
 fn stops_when_obsolete(unit: &str) -> bool {
     unit.starts_with("xpanel-") || (unit.starts_with("run-xpanelftp-") && unit.ends_with(".mount"))
@@ -745,8 +774,48 @@ pub fn diff_manifests(
             }
         }
     }
+    // Sockets first: a visitor would start the service of an open one again.
+    diff.removed_units.sort_by_key(|u| !u.ends_with(".socket"));
     diff.affected_services = services.into_iter().collect();
     diff
+}
+
+/// The files in the accounts' tree that a web server reads though neither generation has them, such
+/// as those that came with the `/etc/xpanel` of a lost server. One that names a certificate that is
+/// gone stops every site.
+fn strays(
+    mut found: Vec<String>,
+    previous: Option<&GenerationManifest>,
+    files: &[RenderedConfigFile],
+) -> Vec<String> {
+    let known: BTreeSet<&str> = previous
+        .iter()
+        .flat_map(|m| m.files.iter().map(|f| f.path.as_str()))
+        .chain(files.iter().map(|f| f.path.as_str()))
+        .collect();
+    found.retain(|path| !known.contains(path.as_str()));
+    found
+}
+
+/// The generation removes `strays` as it removes files of its own, so a refused one puts them back.
+fn remove_strays(diff: &mut ManifestDiff, strays: Vec<String>, os: &SupportedOs) {
+    for path in strays {
+        let (service, logical_owner, dependent_units) = infer_file_service_and_owner(&path, os);
+        if !diff.affected_services.contains(&service) {
+            diff.affected_services.push(service.clone());
+        }
+        diff.removed.push(OwnedFileEntry {
+            path,
+            sha256: String::new(),
+            mode: 0o600,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+            size_bytes: 0,
+            logical_owner,
+            service,
+            dependent_units,
+        });
+    }
 }
 
 /// Resolve reloads after computing the desired effects checksum, before the journal records
@@ -802,6 +871,7 @@ pub async fn detect_host_drift(
             generation_id: None,
             managed_files: 0,
             items: Vec::new(),
+            not_applied: None,
         });
     };
     let mut items = Vec::new();
@@ -811,7 +881,7 @@ pub async fn detect_host_drift(
             owner: entry.owner.clone(),
             group: entry.group.clone(),
         };
-        let content = executor.read_file(&entry.path).await?;
+        let content = executor.read_managed(&entry.path).await?;
         let Some(text) = content else {
             items.push(DriftItem {
                 path: entry.path.clone(),
@@ -859,6 +929,7 @@ pub async fn detect_host_drift(
         generation_id: Some(manifest.generation_id),
         managed_files: manifest.files.len(),
         items,
+        not_applied: None,
     })
 }
 
@@ -868,6 +939,8 @@ pub struct CompiledGeneration {
     pub tests: Vec<ConfigTestSpec>,
     pub pre_actions: Vec<HostAction>,
     pub post_actions: Vec<HostAction>,
+    /// Parts of single accounts left as they are on the host.
+    pub part_failures: crate::account_parts::PartFailures,
 }
 
 pub fn compile_desired_generation_for_root(
@@ -897,11 +970,16 @@ pub(crate) fn append_extended_host_generation(
     }
     // Each level by name: a folder made on the way would take the service's umask, which the
     // review of a hook program refuses.
+    let container_settings = crate::ctr_policy::render_network_conf(os)
+        .map(|_| ["/etc/containers", crate::ctr_policy::CONTAINERS_CONF_DIR]);
     for path in [
         "/usr/local/libexec",
         "/usr/local/libexec/xpanel",
         HOOKS_DIRECTORY,
-    ] {
+    ]
+    .into_iter()
+    .chain(container_settings.into_iter().flatten())
+    {
         pre_actions.push(HostAction::EnsureDir {
             path: path.to_owned(),
             mode: 0o755,
@@ -926,6 +1004,11 @@ pub(crate) fn append_extended_host_generation(
 /// Every host command already ends within its own timeout; this bounds the whole activation, so
 /// a step that never returns rolls the generation back instead of holding the journal open.
 pub const ACTIVATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long one change waits for MariaDB, whose databases every generation holds.
+const DATABASES_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a reading of the host waits for an apply to end.
+const DRIFT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub const HOST_TASK_DIR: &str = "/etc/xpanel/tasks";
 pub const HOST_TASK_PROGRAM: &str = "/usr/local/sbin/xpanel-host-task";
@@ -1267,6 +1350,8 @@ pub struct HostReconciler {
     pub events_tx: broadcast::Sender<LiveEvent>,
     /// What `host_observer` samples; the API listens only while a browser is connected.
     pub host_changes: broadcast::Sender<LiveEvent>,
+    /// What an applied change left for later.
+    pub(crate) waiting: crate::waiting::WaitingRecord,
     lock: Mutex<()>,
 }
 
@@ -1279,6 +1364,7 @@ impl HostReconciler {
     ) -> Self {
         let journal = ReconcilerJournal::new(store.root_dir());
         let (events_tx, _) = broadcast::channel(256);
+        let waiting = crate::waiting::WaitingRecord::open(store.root_dir());
         Self {
             store,
             db,
@@ -1287,6 +1373,7 @@ impl HostReconciler {
             journal,
             events_tx,
             host_changes: broadcast::channel(64).0,
+            waiting,
             lock: Mutex::new(()),
         }
     }
@@ -1372,7 +1459,7 @@ impl HostReconciler {
             }
             (Some(self.executor.create_missing_config(file).await?), None)
         } else {
-            let previous = self.executor.read_file(path).await?;
+            let previous = self.executor.read_managed(path).await?;
             self.executor
                 .write_file(path, &file.content, file.mode, &file.owner, &file.group)
                 .await?;
@@ -1409,13 +1496,31 @@ impl HostReconciler {
         Ok(())
     }
 
-    pub async fn check_drift(&self) -> Result<DriftReport> {
+    async fn check_drift(&self) -> Result<DriftReport> {
         let active = self.db.latest_active_generation().await?;
         let manifest = match active {
             Some(g) => self.journal.read_manifest(g.id)?,
             None => None,
         };
-        detect_host_drift(&self.executor, manifest.as_ref()).await
+        let mut report = detect_host_drift(&self.executor, manifest.as_ref()).await?;
+        report.not_applied = self.waiting.get().refused;
+        Ok(report)
+    }
+
+    /// What differs on this host once no apply is running: the files an apply has switched differ
+    /// from the generation before it until it ends.
+    pub async fn settled_drift(&self) -> Result<DriftReport> {
+        let report = self.check_drift().await?;
+        if !report.has_drift {
+            return Ok(report);
+        }
+        let Ok(_applies) = tokio::time::timeout(DRIFT_WAIT, self.lock.lock()).await else {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "another change is being applied; read the configuration again when it ends",
+            ));
+        };
+        self.check_drift().await
     }
 
     pub async fn reconcile_async(
@@ -1434,12 +1539,50 @@ impl HostReconciler {
         scope: LiveEventScope,
         restore: Option<&crate::ports::AccountRestore>,
     ) -> Result<ReconcileOutcome> {
-        let _guard = self.lock.lock().await;
+        let held = self.hold_applies().await;
+        let done = self.apply_held(&held, force, actor, scope, restore).await;
+        self.waiting
+            .set_refused(done.as_ref().err().map(|e| e.message.clone()));
+        done
+    }
+
+    /// Applies the state for a caller that saves a change, applies it and takes it back when the
+    /// host refuses it. It holds the applies through all of that: another change would render
+    /// what is still to be proven, and write the units that this one is then not judged by.
+    pub(crate) async fn reconcile_held(
+        &self,
+        held: &tokio::sync::MutexGuard<'_, ()>,
+        actor: &str,
+        scope: LiveEventScope,
+    ) -> Result<ReconcileOutcome> {
+        let done = self.apply_held(held, false, actor, scope, None).await?;
+        self.waiting.set_refused(None);
+        Ok(done)
+    }
+
+    async fn apply_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        force: bool,
+        actor: &str,
+        scope: LiveEventScope,
+        restore: Option<&crate::ports::AccountRestore>,
+    ) -> Result<ReconcileOutcome> {
         let started = Instant::now();
 
         self.admit_reconcile().await?;
 
-        let (snapshot, full) = self.store.snapshots_for_apply(restore)?;
+        let (mut snapshot, full) = self.store.snapshots_for_apply(restore)?;
+        // nginx refuses the settings of every site when one names a file that is not there. A site
+        // whose certificate is lost answers HTTPS with the server's own until it has a new one.
+        snapshot.certificates.retain(|c| {
+            let there = crate::autossl::pair_on_disk(&c.id);
+            if !there {
+                tracing::warn!(certificate = %c.id, "the files of a certificate are not on this server");
+            }
+            there
+        });
+        crate::autossl::ensure_default_certificate(&self.executor).await?;
         // signing keys exist before the compile publishes their DNS records
         crate::opendkim::ensure_signing(&self.executor, &mail_domains(&snapshot)).await?;
         // without the drop-in directory the generation leaves the transfer settings out, and the
@@ -1471,6 +1614,29 @@ impl HostReconciler {
             crate::mail_policy::service_installed,
         )?;
         crate::compiler::skip_absent_mail(&mut compiled, crate::mail_policy::service_installed);
+        let changing = scope.account_id.as_deref().and_then(|id| {
+            let accounts = &snapshot.accounts;
+            let owner = accounts.iter().find(|a| a.account.id == id)?;
+            Some(owner.account.username.as_str())
+        });
+        let recorded = crate::account_units::recorded(self.store.root_dir());
+        let part_failures = std::mem::take(&mut compiled.part_failures);
+        if let Some(why) = part_failures.refusal(changing, &recorded) {
+            return Err(refused_change(why, true));
+        }
+        for entry in part_failures.kept(&compiled.files, previous_manifest.as_ref()) {
+            if let Some(content) = self.executor.read_managed(&entry.path).await? {
+                compiled.files.push(RenderedConfigFile {
+                    path: entry.path.clone(),
+                    content,
+                    mode: entry.mode,
+                    owner: entry.owner.clone(),
+                    group: entry.group.clone(),
+                });
+            }
+        }
+        compiled.files.sort_by(|a, b| a.path.cmp(&b.path));
+        let part_failures: Vec<UnitFailure> = part_failures.into_list().collect();
         let files_checksum = compute_files_checksum(&compiled.files);
         let all_actions: Vec<&HostAction> = compiled
             .pre_actions
@@ -1483,15 +1649,36 @@ impl HostReconciler {
                 .as_bytes(),
         );
 
+        let strays = strays(
+            account_config::included_files(Path::new(account_config::ACCOUNTS_ROOT)),
+            previous_manifest.as_ref(),
+            &compiled.files,
+        );
         let mut repaired_drift_count = 0usize;
         if !force
+            && strays.is_empty()
             && let (Some(cur), Some(prev_m)) = (&current_gen, &previous_manifest)
             && cur.checksum == files_checksum
             && prev_m.effects_checksum.as_deref() == Some(effects_checksum.as_str())
         {
             let drift = detect_host_drift(&self.executor, Some(prev_m)).await?;
-            if !drift.has_drift && !drift.manifest_missing {
-                self.settle(&snapshot).await;
+            let failed_before = recorded.iter().filter(|f| f.settings);
+            let retry = !failed_before.eq(&part_failures)
+                || crate::account_units::home_step_failed(self.store.root_dir())
+                || self.waiting.get().databases.is_some();
+            if !drift.has_drift && !drift.manifest_missing && !retry {
+                // A socket file can be lost while its unit still listens, and a web folder made
+                // again has no access list.
+                for action in compiled.pre_actions.iter().chain(&compiled.post_actions) {
+                    if matches!(
+                        action,
+                        HostAction::OpenSocket { .. } | HostAction::LetEngineRead { .. }
+                    ) && let Err(e) = self.executor.run_action(action).await
+                    {
+                        tracing::warn!(error = %e.message, "a site was not opened again");
+                    }
+                }
+                let disk_limit_gaps = self.settle(&snapshot).await;
                 return Ok(ReconcileOutcome {
                     status: "noop".to_string(),
                     generation: Some(cur.clone()),
@@ -1500,6 +1687,10 @@ impl HostReconciler {
                     duration_ms: None,
                     removed_files_count: None,
                     repaired_drift_count: None,
+                    account_unit_failures: Vec::new(),
+                    pools_waiting: None,
+                    disk_limit_gaps,
+                    databases_waiting: None,
                 });
             }
             repaired_drift_count = drift.items.len();
@@ -1531,11 +1722,12 @@ impl HostReconciler {
             &compiled.post_actions,
             &self.os,
         );
-        let diff = diff_manifests(previous_manifest.as_ref(), &candidate_manifest);
+        let mut diff = diff_manifests(previous_manifest.as_ref(), &candidate_manifest);
+        remove_strays(&mut diff, strays, &self.os);
 
         let mut previous_files_backup = Vec::new();
         for f in &compiled.files {
-            let prev = self.executor.read_file(&f.path).await?;
+            let prev = self.executor.read_managed(&f.path).await?;
             previous_files_backup.push(PreviousFileBackup {
                 path: f.path.clone(),
                 existed: prev.is_some(),
@@ -1547,7 +1739,7 @@ impl HostReconciler {
             });
         }
         for rem in &diff.removed {
-            let prev = self.executor.read_file(&rem.path).await?;
+            let prev = self.executor.read_managed(&rem.path).await?;
             previous_files_backup.push(PreviousFileBackup {
                 path: rem.path.clone(),
                 existed: prev.is_some(),
@@ -1595,24 +1787,22 @@ impl HostReconciler {
             completed_pre_actions: 0,
             switched_file_paths: Vec::new(),
             removed_file_paths: Vec::new(),
-            stopped_obsolete_units: Vec::new(),
             completed_post_actions: 0,
             reloaded_units: Vec::new(),
             verified_units: Vec::new(),
             error: None,
             pre_actions_need_verification: false,
-            // A rollback restarts what it restored, so a gated restart is kept as a plain one.
+            units_back: Vec::new(),
             post_systemd_actions: compiled
                 .post_actions
                 .iter()
-                .filter_map(|a| match a {
-                    HostAction::Systemd { .. } => Some(a.clone()),
-                    HostAction::RestartOnChange { unit, .. } => Some(HostAction::Systemd {
-                        verb: "restart".to_string(),
-                        unit: unit.clone(),
-                    }),
-                    _ => None,
+                .filter(|a| {
+                    matches!(
+                        a,
+                        HostAction::Systemd { .. } | HostAction::RestartOnChange { .. }
+                    )
                 })
+                .cloned()
                 .collect(),
             engines_running: Vec::new(),
         };
@@ -1658,14 +1848,43 @@ impl HostReconciler {
             .flatten()
             .any(|h| !known_pre_actions.is_some_and(|known| known.contains(h)));
         journal_record.engines_running = engines_running.clone();
+        journal_record.units_back = self
+            .way_back(&diff.removed_units, &compiled.post_actions, &backends)
+            .await;
         journal_record.phase = "activate".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.emit_stage(pending_gen.id, "switch", "running", &scope, None);
 
+        let usernames = snapshot
+            .accounts
+            .iter()
+            .map(|a| a.account.username.as_str());
+        let mut unit_failures = AccountUnitFailures::new(usernames, changing, &changed);
+        let homes = snapshot
+            .accounts
+            .iter()
+            .map(|a| (a.account.home.as_str(), a.account.username.as_str()));
+        let mut home_failures = HomeFailures::new(homes, changing, actor);
+        let home_step = self.executor.for_home_step();
         let mut post_started = false;
+        let mut pools_left: Option<Vec<String>> = None;
+        let pools_tried = std::sync::Mutex::new(BTreeSet::new());
         let activate_res: Result<()> = tokio::time::timeout(ACTIVATION_DEADLINE, async {
             for action in &compiled.pre_actions {
-                self.executor.run_action(action).await?;
+                match home_failures.path_of(action) {
+                    None => self.executor.run_action(action).await?,
+                    Some(path) if home_failures.leave(path) => {}
+                    Some(path) => {
+                        let began = Instant::now();
+                        if let Err(err) = home_step.run_action(action).await {
+                            // Labels and access lists follow the folders, which fail by themselves.
+                            let new = !matches!(action, HostAction::LabelAccountDirs { .. } | HostAction::LetEngineRead { .. })
+                                && !known_pre_actions
+                                    .is_some_and(|known| known.contains(&action_hash(action)));
+                            home_failures.pass(path, new, err, began.elapsed())?;
+                        }
+                    }
+                }
                 journal_record.completed_pre_actions += 1;
             }
             if journal_record.pre_actions_need_verification {
@@ -1673,9 +1892,15 @@ impl HostReconciler {
                 self.journal.save_journal(&mut journal_record)?;
             }
             for f in &staged_files {
-                self.executor
-                    .write_file(&f.path, &f.content, f.mode, &f.owner, &f.group)
-                    .await?;
+                let write =
+                    self.executor
+                        .write_file(&f.path, &f.content, f.mode, &f.owner, &f.group);
+                if let Err(err) = write.await {
+                    let mut new = diff.added.iter().chain(&diff.updated);
+                    let new = new.any(|d| d.path == f.path);
+                    home_failures.pass_file(&f.path, new, err)?;
+                    continue;
+                }
                 if changed.contains(f.path.as_str()) {
                     journal_record.switched_file_paths.push(f.path.clone());
                 }
@@ -1688,6 +1913,7 @@ impl HostReconciler {
                 if !stops_when_obsolete(unit) {
                     continue;
                 }
+                self.waiting.forget_pool(unit)?;
                 // A unit that failed stays listed as failed after its file is gone, so its state is cleared.
                 for verb in ["stop", "disable", "reset-failed"] {
                     let _ = self
@@ -1700,19 +1926,28 @@ impl HostReconciler {
                         ])
                         .await;
                 }
-                journal_record.stopped_obsolete_units.push(unit.clone());
+                if let Some(dir) = xpanel_os::web_backend::fpm_socket_dir_of(unit)
+                    && let Err(err) = self.executor.remove_path(&dir).await
+                {
+                    tracing::warn!(dir, error = %err.message, "the folder of a pool's socket was not removed");
+                }
                 stopped_any_unit = true;
             }
             for rem in &diff.removed {
-                self.executor.remove_path(&rem.path).await?;
+                // Someone's own `php` in the place of the panel's stays.
+                if rem.path == crate::compiler::PHP_COMMAND
+                    && crate::compiler::php_command_taken(Path::new(&rem.path))
+                {
+                    continue;
+                }
+                if let Err(err) = self.executor.remove_path(&rem.path).await {
+                    if !in_account_folder(Path::new(&rem.path)) {
+                        return Err(err);
+                    }
+                    tracing::warn!(path = rem.path, error = %err.message, "a file in an account's folder was not removed");
+                    continue;
+                }
                 journal_record.removed_file_paths.push(rem.path.clone());
-            }
-            for dir in emptied_account_dirs(
-                &diff.removed,
-                &candidate_manifest.files,
-                &compiled.pre_actions,
-            ) {
-                self.executor.remove_path(&dir).await?;
             }
             // A change to the server's PHP tests the pool of every account. The tests only read,
             // so as many run at once as the server has processors.
@@ -1772,14 +2007,89 @@ impl HostReconciler {
             // One manager reload covers every unit file this generation wrote, so enabling a
             // unit needs none of its own (each `systemctl enable` reloads the whole manager).
             let mut reloaded = false;
-            if changed.iter().any(|p| is_unit_file(p)) {
+            if changed.iter().any(|p| needs_manager_reload(p)) {
                 self.executor
                     .run_action(&HostAction::SystemdDaemonReload)
                     .await?;
                 reloaded = true;
             }
-            let mut states = self.unit_states(&units).await;
+            let mut states = if reloaded {
+                self.unit_states_reloaded(&compiled.post_actions).await
+            } else {
+                self.unit_states(&units).await
+            };
+            // A step ran that can end units other than its own.
+            let mut others_ended = false;
+            let patient = self.executor.for_unit_job();
             for action in &compiled.post_actions {
+                // They follow the activation, which does not depend on them.
+                if is_database_step(action) {
+                    journal_record.completed_post_actions += 1;
+                    continue;
+                }
+                if others_ended
+                    && matches!(
+                        action,
+                        HostAction::Systemd { .. } | HostAction::RestartOnChange { .. }
+                    )
+                {
+                    let now = self.unit_activity().await;
+                    states.refresh_activity(now.as_deref());
+                    others_ended = false;
+                }
+                if unit_failures.changed_pool(action).is_some() {
+                    if pools_left.is_none() {
+                        let new_units: BTreeSet<&str> = diff
+                            .added
+                            .iter()
+                            .filter_map(|f| f.path.strip_prefix("/etc/systemd/system/"))
+                            .collect();
+                        let pools = compiled
+                            .post_actions
+                            .iter()
+                            .filter_map(|a| unit_failures.changed_pool(a))
+                            .map(|pool| Pool {
+                                tells: states.already("start", pool.unit)
+                                    || new_units.contains(pool.unit),
+                                ..pool
+                            })
+                            .collect();
+                        let at_once = crate::account_pools::at_once();
+                        let done = crate::account_pools::restart(pools, at_once, |pool| {
+                            let tried = &pools_tried;
+                            async move {
+                                tried
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .insert(pool.unit);
+                                self.executor.run_action(pool.action).await
+                            }
+                        })
+                        .await;
+                        pools_left =
+                            Some(done.left.iter().map(|p| p.unit.to_owned()).collect());
+                        if let Some(err) = done.refused {
+                            return Err(err);
+                        }
+                        for (pool, err, took) in done.failed {
+                            unit_failures.pass(pool.action, err, took)?;
+                        }
+                    }
+                    journal_record.completed_post_actions += 1;
+                    continue;
+                }
+                if let HostAction::Systemd { verb, unit } = action
+                    && verb == "stop"
+                {
+                    self.waiting.forget_pool(unit)?;
+                }
+                let began = Instant::now();
+                let executor = if unit_failures.is_of_the_change(action) {
+                    &patient
+                } else {
+                    self.executor.as_ref()
+                };
+                let ran: Result<()> = async {
                 match action {
                     HostAction::Systemd { verb, unit } if states.already(verb, unit) => {}
                     // A reload that follows another with no file change between them reads
@@ -1790,7 +2100,7 @@ impl HostReconciler {
                     HostAction::SystemdDaemonReload => {
                         if states.any_stale() {
                             self.executor.run_action(action).await?;
-                            states = self.unit_states(&units).await;
+                            states = self.unit_states_reloaded(&compiled.post_actions).await;
                         }
                         reloaded = true;
                     }
@@ -1810,8 +2120,7 @@ impl HostReconciler {
                             .await
                             .is_ok_and(|r| r.ok);
                         if enabled == (verb == "enable") {
-                            journal_record.completed_post_actions += 1;
-                            continue;
+                            return Ok(());
                         }
                         let res = self
                             .executor
@@ -1843,10 +2152,14 @@ impl HostReconciler {
                                 ])
                                 .await
                                 .is_ok_and(|r| r.ok);
+                        if !active && unit_failures.leave(action) {
+                            return Ok(());
+                        }
                         if !active || inputs.iter().any(|p| changed.contains(p.as_str())) {
-                            self.executor.run_action(action).await?;
+                            executor.run_action(action).await?;
                         }
                     }
+                    _ if unit_failures.leave(action) => {}
                     _ => {
                         if matches!(
                             action,
@@ -1856,18 +2169,36 @@ impl HostReconciler {
                                 | HostAction::Exec { .. }
                         ) {
                             reloaded = false;
+                            states.files_changed();
                         }
-                        self.executor.run_action(action).await?;
-                        // A command or a stop can end units other than its own.
-                        if matches!(action, HostAction::Exec { .. })
-                            || matches!(action, HostAction::Systemd { verb, .. } if verb == "stop")
+                        // What failed was the unit as it was before this change, and systemd
+                        // would still count those starts against the new one.
+                        if let HostAction::Systemd { verb, unit } = action
+                            && verb == "start"
+                            && states.failed(unit)
+                            && changed.contains(format!("/etc/systemd/system/{unit}").as_str())
                         {
-                            let question = UnitStates::activity_question();
-                            let now = self.executor.run_command(&question).await;
-                            let now = now.ok().filter(|res| res.ok);
-                            states.refresh_activity(now.as_ref().map(|res| res.stdout.as_str()));
+                            let clear = HostAction::Systemd {
+                                verb: "reset-failed".to_owned(),
+                                unit: unit.clone(),
+                            };
+                            self.executor.run_action(&clear).await?;
                         }
+                        executor.run_action(action).await?;
+                        if let HostAction::Systemd { verb, unit } = action
+                            && verb == "start"
+                        {
+                            states.started(unit);
+                        }
+                        others_ended |= matches!(action, HostAction::Exec { .. })
+                            || matches!(action, HostAction::Systemd { verb, .. } if verb == "stop");
                     }
+                }
+                Ok(())
+                }
+                .await;
+                if let Err(err) = ran {
+                    unit_failures.pass(action, err, began.elapsed())?;
                 }
                 journal_record.completed_post_actions += 1;
             }
@@ -1893,20 +2224,31 @@ impl HostReconciler {
                 .chain(journal_record.removed_file_paths.iter())
                 .map(String::as_str)
                 .collect();
-            let attempted = if post_started {
-                compiled
-                    .post_actions
-                    .len()
-                    .min(journal_record.completed_post_actions + 1)
+            let reached = if post_started {
+                journal_record.completed_post_actions + 1
             } else {
                 0
             };
+            // The pools of a change restart together, whatever their place among the steps.
+            let pools_tried = pools_tried
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner);
+            let attempted: Vec<HostAction> = compiled
+                .post_actions
+                .iter()
+                .enumerate()
+                .filter(|(place, action)| match unit_failures.changed_pool(action) {
+                    Some(pool) => pools_tried.contains(pool.unit),
+                    None => *place < reached,
+                })
+                .map(|(_, action)| action.clone())
+                .collect();
             let rb_ok = self
                 .roll_back_activation(
                     &journal_record.previous_files_backup,
                     &touched_paths,
-                    &journal_record.stopped_obsolete_units,
-                    &compiled.post_actions[..attempted],
+                    &journal_record.units_back,
+                    &attempted,
                     &engines_running,
                 )
                 .await?;
@@ -1923,12 +2265,35 @@ impl HostReconciler {
 
         self.emit_stage(pending_gen.id, "switch", "passed", &scope, None);
 
+        let databases_waiting = apply_databases(&compiled.post_actions, DATABASES_TIME, |step| {
+            self.executor.run_action(step)
+        })
+        .await;
+        // Recorded first: a crash after the commit must not lose them.
+        self.waiting.set_databases(databases_waiting.clone())?;
+        let pools_waiting = pools_left.as_ref().map(Vec::len).filter(|n| *n > 0);
+        self.waiting.add_pools(pools_left.unwrap_or_default())?;
         let applied_gen = self.db.activate_generation(pending_gen.id).await?;
         self.journal.write_manifest(&candidate_manifest)?;
         journal_record.phase = "committed".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.journal.cleanup_staging_dir(pending_gen.id);
-        self.settle(&snapshot).await;
+        // Only now: a refused change puts its files back into these folders, whose owner and mode
+        // the files do not tell.
+        for dir in emptied_account_dirs(
+            &diff.removed,
+            &candidate_manifest.files,
+            &compiled.pre_actions,
+        ) {
+            if let Err(err) = self.executor.remove_path(&dir).await {
+                tracing::warn!(dir, error = %err.message, "a folder this change emptied was not removed");
+            }
+        }
+        let mut account_unit_failures = unit_failures.into_list();
+        account_unit_failures.extend(home_failures.into_list());
+        account_unit_failures.extend(part_failures);
+        crate::account_units::save(self.store.root_dir(), &account_unit_failures)?;
+        let disk_limit_gaps = self.settle(&snapshot).await;
         self.db.reindex_from_state(&snapshot).await?;
         // nginx now writes only the logs of the sites this generation serves for each account.
         for acc in &snapshot.accounts {
@@ -1963,6 +2328,25 @@ impl HostReconciler {
             serde_json::json!(repaired_drift_count),
         );
         detail.insert("durationMs".into(), serde_json::json!(duration_ms));
+        if let Some(count) = pools_waiting {
+            detail.insert("accountPoolsWaiting".into(), serde_json::json!(count));
+        }
+        if databases_waiting.is_some() {
+            detail.insert("databasesWaiting".into(), serde_json::json!(true));
+        }
+        if !account_unit_failures.is_empty() {
+            let (paths, units): (Vec<_>, Vec<_>) =
+                account_unit_failures.iter().partition(|f| f.is_path());
+            for (key, failed) in [
+                ("accountUnitsNotStarted", units),
+                ("accountPathsNotDone", paths),
+            ] {
+                let failed: Vec<&str> = failed.iter().map(|f| f.unit.as_str()).collect();
+                if !failed.is_empty() {
+                    detail.insert(key.into(), serde_json::json!(failed));
+                }
+            }
+        }
         let audit = self
             .db
             .append_audit(NewAuditEntry {
@@ -1993,7 +2377,8 @@ impl HostReconciler {
             id: uuid::Uuid::new_v4().to_string(),
             at: audit.at,
             kind: "audit.entry".to_string(),
-            scope,
+            // Its detail names what failed in every account.
+            scope: LiveEventScope::default(),
             data: audit_data,
         });
 
@@ -2005,19 +2390,61 @@ impl HostReconciler {
             duration_ms: Some(duration_ms),
             removed_files_count: Some(diff.removed.len()),
             repaired_drift_count: Some(repaired_drift_count),
+            account_unit_failures,
+            pools_waiting,
+            disk_limit_gaps,
+            databases_waiting,
         })
+    }
+
+    /// Gives MariaDB the saved databases an earlier change left waiting. The files of the
+    /// generation are in place, so this makes no new one.
+    pub(crate) async fn apply_waiting_databases(&self) -> Result<()> {
+        let _guard = self.lock.lock().await;
+        let Some(before) = self.waiting.get().databases else {
+            return Ok(());
+        };
+        let compiled = compile_desired_generation_for_root(
+            &self.store.read_snapshot()?,
+            &self.os,
+            Some(self.store.root_dir()),
+            resolve_host_bin_dir().as_deref(),
+        )?;
+        let failed = apply_databases(&compiled.post_actions, ACTIVATION_DEADLINE, |step| {
+            self.executor.run_action(step)
+        })
+        .await;
+        self.waiting.set_databases(failed.clone())?;
+        if let Some(why) = failed {
+            return Err(xpanel_err(ErrorCode::ServiceUnavailable, why));
+        }
+        self.db
+            .append_audit(NewAuditEntry {
+                actor: "agent".to_string(),
+                action: "databases.applied".to_string(),
+                target: "server".to_string(),
+                detail: BTreeMap::from([(
+                    "waitingSince".to_string(),
+                    serde_json::json!(before.since),
+                )]),
+                outcome: AuditOutcome::Ok,
+                principal_id: None,
+                ip: None,
+            })
+            .await
+            .map(|_| ())
     }
 
     /// Clears the IP release holds the generation just applied makes safe: the account that left
     /// a held address no longer uses it and every address it uses now is bound on the host. A
     /// failure leaves the holds for a later reconcile.
     /// The work that follows an applied generation and never undoes it.
-    async fn settle(&self, snapshot: &StateSnapshot) {
-        if let Err(e) = crate::disk_limits::apply(&self.executor, snapshot).await {
-            tracing::warn!(error = %e.message, "the disk limits were not applied");
-        }
+    /// Answers the disk limits that are not in force.
+    async fn settle(&self, snapshot: &StateSnapshot) -> Vec<DiskLimitGap> {
+        let gaps = crate::disk_limits::apply(&self.executor, snapshot).await;
         self.release_verified_ips().await;
         self.apply_retention().await;
+        gaps
     }
 
     /// Removes the old generations. A failure never fails the change it follows: the next one
@@ -2109,14 +2536,77 @@ impl HostReconciler {
         UnitStates::read(units, answer.as_ref().map(|res| res.stdout.as_str()))
     }
 
-    /// Puts the previous generation's files back over a failed or interrupted activation, runs
-    /// the units it stopped as obsolete again and restores the web backends its post-actions
-    /// touched. True when all of it took.
+    /// The answer to `UnitStates::activity_question`.
+    async fn unit_activity(&self) -> Option<String> {
+        self.executor
+            .run_command(&UnitStates::activity_question())
+            .await
+            .ok()
+            .filter(|res| res.ok)
+            .map(|res| res.stdout)
+    }
+
+    /// What systemd holds of the units of `post` right after a reload: nothing is stale then, and
+    /// a question about each of them would cost seconds on a server with hundreds of accounts.
+    async fn unit_states_reloaded(&self, post: &[HostAction]) -> UnitStates {
+        let mut units = BTreeSet::new();
+        let mut switched = BTreeSet::new();
+        for action in post {
+            if let HostAction::Systemd { verb, unit } = action
+                && matches!(verb.as_str(), "enable" | "disable")
+            {
+                switched.insert(unit.as_str());
+            }
+            if let HostAction::Systemd { unit, .. } | HostAction::RestartOnChange { unit, .. } =
+                action
+            {
+                units.insert(unit.as_str());
+            }
+        }
+        let list = self.unit_activity().await.unwrap_or_default();
+        let enabled = enabled_units(Path::new("/etc/systemd/system"));
+        let (known, rest) = UnitStates::listed(&units, &switched, &list, &enabled);
+        known.and(self.unit_states(&rest).await)
+    }
+
+    /// The steps that bring back what the activation ends: the units of removed files and those
+    /// its post-actions stop or disable. The web backends have a way back of their own.
+    async fn way_back(
+        &self,
+        removed: &[String],
+        post: &[HostAction],
+        backends: &[&str],
+    ) -> Vec<HostAction> {
+        let ends: BTreeSet<&str> = removed
+            .iter()
+            .filter(|unit| stops_when_obsolete(unit))
+            .chain(post.iter().filter_map(|action| match action {
+                HostAction::Systemd { verb, unit }
+                    if ["stop", "disable"].contains(&verb.as_str())
+                        && !backends.contains(&unit.as_str()) =>
+                {
+                    Some(unit)
+                }
+                _ => None,
+            }))
+            .map(String::as_str)
+            .collect();
+        if ends.is_empty() {
+            return Vec::new();
+        }
+        let list = self.unit_activity().await.unwrap_or_default();
+        let enabled = enabled_units(Path::new("/etc/systemd/system"));
+        crate::unit_states::way_back(&ends, &list, &enabled)
+    }
+
+    /// Puts the previous generation's files back over a failed or interrupted activation, brings
+    /// back the units it ended and restores the web backends its post-actions touched. True when
+    /// all of it took.
     async fn roll_back_activation(
         &self,
         backups: &[PreviousFileBackup],
         touched: &BTreeSet<&str>,
-        stopped_units: &[String],
+        units_back: &[HostAction],
         attempted_post: &[HostAction],
         engines_running: &[String],
     ) -> Result<bool> {
@@ -2132,6 +2622,8 @@ impl HostReconciler {
             if !touched.contains(backup.path.as_str()) {
                 continue;
             }
+            // What the account does to its own files must not hold the server in a failed state.
+            let in_account = in_account_folder(Path::new(&backup.path));
             if backup.existed {
                 if let Some(ref content) = backup.content
                     && self
@@ -2146,44 +2638,20 @@ impl HostReconciler {
                         .await
                         .is_err()
                 {
-                    rb_ok = false;
+                    rb_ok &= in_account;
                 }
             } else if self.executor.remove_path(&backup.path).await.is_err() {
-                rb_ok = false;
+                rb_ok &= in_account;
             }
         }
-        // The units the failed generation stopped as obsolete (an engine switch stops every
-        // PHP-FPM pool) run again with their restored unit files.
-        if !stopped_units.is_empty() {
-            let systemctl = |args: &[&str]| {
-                std::iter::once("/usr/bin/systemctl")
-                    .chain(args.iter().copied())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            };
+        // systemd still holds the files of the failed generation, drop-ins too.
+        if !units_back.is_empty() || touched.iter().any(|p| needs_manager_reload(p)) {
             let _ = self
                 .executor
-                .run_command(&systemctl(&["daemon-reload"]))
+                .run_action(&HostAction::SystemdDaemonReload)
                 .await;
-            for unit in stopped_units.iter().rev() {
-                let verb = if unit.ends_with(".timer") {
-                    "start"
-                } else {
-                    "restart"
-                };
-                let enabled = self
-                    .executor
-                    .run_command(&systemctl(&["enable", "--", unit]))
-                    .await;
-                let started = self
-                    .executor
-                    .run_command(&systemctl(&[verb, "--", unit]))
-                    .await;
-                if !matches!((enabled, started), (Ok(e), Ok(s)) if e.ok && s.ok) {
-                    rb_ok = false;
-                }
-            }
         }
+        rb_ok &= crate::web_engine::bring_back(self.executor.as_ref(), units_back).await;
         let restored_units = crate::web_engine::unit_names(
             backups
                 .iter()
@@ -2198,6 +2666,29 @@ impl HostReconciler {
         .await
         {
             rb_ok = false;
+        }
+        // The processes the refused change reached run on with its files until they read again.
+        let put_back: BTreeSet<&str> = backups
+            .iter()
+            .map(|b| b.path.as_str())
+            .filter(|p| touched.contains(p))
+            .collect();
+        let services: BTreeSet<String> = put_back
+            .iter()
+            .flat_map(|p| infer_file_service_and_owner(p, &self.os).2)
+            .filter(|unit| !restored_units.contains(unit))
+            .collect();
+        crate::web_engine::reload_restored(
+            self.executor.as_ref(),
+            attempted_post,
+            &put_back,
+            &services,
+        )
+        .await;
+        let mut pools = crate::web_engine::pools_to_restart(attempted_post, &put_back);
+        pools.retain(|unit| !created_units.contains(unit));
+        if let Err(err) = self.waiting.add_pools(pools) {
+            tracing::warn!(error = %err.message, "the PHP pools to restart after the rollback were not recorded");
         }
         let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
         let backends = [
@@ -2291,18 +2782,11 @@ impl HostReconciler {
                 .filter(|b| b.content.is_some() || !b.existed)
                 .map(|b| b.path.as_str())
                 .collect();
-            let stopped: Vec<String> = record
-                .diff
-                .removed_units
-                .iter()
-                .filter(|u| stops_when_obsolete(u))
-                .cloned()
-                .collect();
             let rb_ok = self
                 .roll_back_activation(
                     &record.previous_files_backup,
                     &touched,
-                    &stopped,
+                    &record.units_back,
                     &record.post_systemd_actions,
                     &record.engines_running,
                 )
@@ -2402,24 +2886,17 @@ impl HostReconciler {
                 ],
             );
         }
-        let candidate = self.db.get_generation(gen_id).await?.ok_or_else(|| {
-            xpanel_err(
-                ErrorCode::NotFound,
-                format!("config generation {gen_id} not found"),
-            )
-        })?;
-        if matches!(
-            candidate.status,
-            GenerationStatus::Active | GenerationStatus::Superseded
-        ) {
+        // None after the database of a lost server was put back: it knows neither the failed
+        // change nor the one before it, and the files alone decide.
+        let candidate = self.db.get_generation(gen_id).await?.map(|g| g.status);
+        if let Some(status @ (GenerationStatus::Active | GenerationStatus::Superseded)) = candidate
+        {
             return refuse(
                 format!(
                     "generation {gen_id} is {} and cannot be cleared in place",
-                    serde_json::json!(candidate.status)
-                        .as_str()
-                        .unwrap_or_default()
+                    serde_json::json!(status).as_str().unwrap_or_default()
                 ),
-                &[("status", serde_json::json!(candidate.status))],
+                &[("status", serde_json::json!(status))],
             );
         }
         let attestation_needed = record.pre_actions_need_verification;
@@ -2430,7 +2907,7 @@ impl HostReconciler {
             );
         }
         let active = self.db.latest_active_generation().await?.map(|g| g.id);
-        if active != record.previous_active_generation_id {
+        if candidate.is_some() && active != record.previous_active_generation_id {
             return refuse(
                 "the active generation does not match the journal backup".to_string(),
                 &[
@@ -2442,8 +2919,13 @@ impl HostReconciler {
                 ],
             );
         }
+        let accounts = self.store.read_snapshot()?.accounts;
         let mut mismatches = Vec::new();
         for backup in &record.previous_files_backup {
+            // An account may change what is in its home at any time.
+            if (accounts.iter()).any(|a| Path::new(&backup.path).starts_with(&a.account.home)) {
+                continue;
+            }
             let live = self.executor.read_file(&backup.path).await?;
             let candidate_state = match &live {
                 Some(text) => {
@@ -2475,10 +2957,7 @@ impl HostReconciler {
             "operator resolved needs_attention after on-disk verification: {}",
             record.error.as_deref().unwrap_or("rollback failed")
         );
-        if matches!(
-            candidate.status,
-            GenerationStatus::Pending | GenerationStatus::Tested
-        ) {
+        if let Some(GenerationStatus::Pending | GenerationStatus::Tested) = candidate {
             self.db.mark_failed(gen_id, &reason).await?;
         }
         let checked_files = record.previous_files_backup.len();
@@ -2535,7 +3014,7 @@ impl HostReconciler {
             &gen_id.to_string(),
             &xpanel_state::MutationOptions {
                 expected_revision,
-                fencing_token: None,
+                ..xpanel_state::MutationOptions::default()
             },
         )?;
         self.reconcile_async(true, actor, LiveEventScope::default())
@@ -2544,20 +3023,28 @@ impl HostReconciler {
 
     pub async fn collect_account_metrics(&self) -> Result<usize> {
         let snapshot = self.store.read_snapshot()?;
-        let now = now_iso_utc();
-        let mut count = 0usize;
-        for acc in &snapshot.accounts {
+        let mut samples = Vec::new();
+        for acc in snapshot.accounts {
             if acc.account.status == AccountStatus::Terminating {
                 continue;
             }
-            if let Some(metrics) = self.executor.read_slice_metrics(acc.account.uid).await? {
-                let val = serde_json::to_value(&metrics).unwrap_or_default();
-                self.db
-                    .record_account_metrics(&acc.account.id, &now, &val)
-                    .await?;
-                count += 1;
+            match self.executor.read_slice_metrics(acc.account.uid).await {
+                Ok(Some(metrics)) => {
+                    let sample = serde_json::to_value(&metrics).unwrap_or_default();
+                    samples.push((acc.account.id, sample));
+                }
+                Ok(None) => {}
+                // The slice went away while it was read; the other accounts are still sampled.
+                Err(e) => tracing::warn!(
+                    account = %acc.account.username, error = %e.message,
+                    "usage of an account was not read"
+                ),
             }
         }
+        let count = samples.len();
+        self.db
+            .record_account_metrics(&now_iso_utc(), samples)
+            .await?;
         Ok(count)
     }
 }
@@ -2640,6 +3127,7 @@ mod tests {
             manifest_missing: false,
             generation_id: Some(3),
             managed_files: 1,
+            not_applied: None,
             items: vec![super::DriftItem {
                 path: file.path.clone(),
                 reason: "missing".into(),
@@ -2676,6 +3164,18 @@ mod tests {
             "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf"
         ));
         assert!(!is_unit_file("/etc/nginx/conf.d/xpanel.conf"));
+    }
+
+    #[test]
+    fn the_ports_of_ssh_reach_the_manager_like_a_unit_file() {
+        for path in [
+            "/etc/ssh/sshd_config",
+            "/etc/ssh/sshd_config.d/10-xpanel.conf",
+            "/etc/systemd/system/nginx.service.d/90-xpanel-restart.conf",
+        ] {
+            assert!(super::needs_manager_reload(path), "{path}");
+        }
+        assert!(!super::needs_manager_reload("/etc/nginx/nginx.conf"));
     }
 
     #[test]
@@ -2789,10 +3289,19 @@ mod tests {
             .find(concat!("for unit in &diff.", "removed_units {"))
             .unwrap();
         let remove = src
-            .find(concat!("remove_path(&rem.", "path).await?;"))
+            .find(concat!("remove_path(&rem.", "path).await {"))
             .unwrap();
         assert!(stop < remove);
         assert!(src[stop..remove].contains(concat!("\"reset-", "failed\"")));
+    }
+
+    #[test]
+    fn a_folder_a_change_empties_goes_only_once_the_change_is_applied() {
+        let src = include_str!("reconciler.rs");
+        let at = |step: &str| src.find(step).unwrap();
+        let refused = at(concat!("return Err(refused_", "change("));
+        let emptied = at(concat!("for dir in emptied_", "account_dirs("));
+        assert!(refused < emptied);
     }
 
     #[test]
@@ -2837,25 +3346,43 @@ mod tests {
     }
 
     #[test]
-    fn emptied_account_folders_go_right_after_the_removed_files() {
-        let src = include_str!("reconciler.rs");
-        let remove = src
-            .find(concat!("remove_path(&rem.", "path).await?;"))
-            .unwrap();
-        let folders = src
-            .find(concat!("for dir in emptied_", "account_dirs("))
-            .unwrap();
-        // The configuration tests that follow see the tree as the generation leaves it.
-        assert!(remove < folders);
-        assert!(
-            src[folders..]
-                .find(concat!("for test in &compiled.", "tests {"))
-                .is_some()
+    fn a_file_no_generation_has_is_removed_when_a_web_server_would_read_it() {
+        let os = test_os();
+        let file = |path: &str| RenderedConfigFile {
+            path: path.to_string(),
+            content: String::new(),
+            mode: 0o644,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        };
+        let manifest = |files: &[RenderedConfigFile]| {
+            super::build_generation_manifest(1, "", "", "", "test", files, &[], &[], &os)
+        };
+        let (site, dav, old) = (
+            "/etc/xpanel/accounts/alice/nginx/site.conf",
+            "/etc/xpanel/accounts/alice/nginx/dav.conf",
+            "/etc/xpanel/accounts/gone/apache/site-a.test.conf",
+        );
+        let found = || vec![site.to_string(), dav.to_string(), old.to_string()];
+        let files = [file(site)];
+        let previous = manifest(&[file(dav)]);
+        // The file only the last generation had is removed as its own.
+        assert_eq!(super::strays(found(), Some(&previous), &files), [old]);
+        let left = super::strays(found(), None, &files);
+        assert_eq!(left, [dav, old]);
+        let mut diff = super::diff_manifests(None, &manifest(&files));
+        super::remove_strays(&mut diff, left, &os);
+        let removed: Vec<&str> = diff.removed.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(removed, [dav, old]);
+        assert_eq!(diff.affected_services, ["nginx", "apache"]);
+        assert_eq!(
+            emptied_account_dirs(&diff.removed, &diff.added, &[]),
+            ["/etc/xpanel/accounts/gone"]
         );
     }
 
     #[test]
-    fn obsolete_anonymous_ftp_views_and_auth_unit_are_stopped() {
+    fn obsolete_units_are_stopped_sockets_first() {
         let manifest = |units: &[&str]| GenerationManifest {
             schema_version: 1,
             generation_id: 1,
@@ -2873,6 +3400,8 @@ mod tests {
             "run-xpanelftp-rw-home.mount",
             "xpanel-ftp-anonymous-auth.service",
             "pure-ftpd.service",
+            "xpanel-php-fpm-alice-8.3.service",
+            "xpanel-php-fpm-alice-8.3.socket",
         ]);
         let diff = diff_manifests(Some(&on), &manifest(&["pure-ftpd.service"]));
         let stopped: Vec<&str> = diff
@@ -2884,8 +3413,10 @@ mod tests {
         assert_eq!(
             stopped,
             [
+                "xpanel-php-fpm-alice-8.3.socket",
                 "run-xpanelftp-rw-home.mount",
-                "xpanel-ftp-anonymous-auth.service"
+                "xpanel-ftp-anonymous-auth.service",
+                "xpanel-php-fpm-alice-8.3.service"
             ]
         );
         assert!(!stops_when_obsolete("home.mount"));
@@ -3133,6 +3664,44 @@ mod tests {
             HostAction::CopyFile { path, mode, .. }
             if path == crate::mail_ops::LIST_GATE_PROGRAM && *mode == 0o755
         )));
+
+        // A suspension ends the run that is under way; switching the job off lets it finish.
+        let unit = "xpanel-cron-alice-22222222-2222-4222-8222-222222222222.service";
+        let ends_the_run = |status: AccountStatus, enabled: bool| {
+            let mut snap = snap.clone();
+            snap.accounts[0].account.status = status;
+            snap.cron_jobs[0].enabled = enabled;
+            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&bin_dir))
+                .unwrap()
+                .post_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::Systemd { verb, unit: u } if verb == "stop" && u == unit))
+        };
+        assert!(ends_the_run(AccountStatus::Suspended, true));
+        assert!(!ends_the_run(AccountStatus::Active, false));
+        assert!(!ends_the_run(AccountStatus::Active, true));
+
+        // A task starts on its timer, but not while the account waits for its files.
+        let starts = || {
+            let bin = Some(bin_dir.as_path());
+            compile_desired_generation_for_root(&snap, &test_os(), Some(&state_root), bin)
+                .unwrap()
+                .post_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::Systemd { verb, unit } if verb == "start" && unit.starts_with("xpanel-cron-alice-")))
+        };
+        assert!(starts());
+        let store = xpanel_state::StateStore::from_root(&state_root);
+        let waits = xpanel_state::paths::account_setting(
+            "alice",
+            xpanel_state::paths::AccountSetting::AwaitsFiles,
+        );
+        fs::create_dir_all(state_root.join(&waits).parent().unwrap()).unwrap();
+        fs::write(state_root.join(&waits), "{}").unwrap();
+        assert!(!starts());
+        assert!(store.release_tasks("alice").unwrap());
+        assert!(!store.release_tasks("alice").unwrap());
+        assert!(starts());
     }
 
     #[test]
@@ -3310,6 +3879,7 @@ mod tests {
                         )]),
                     }),
                     wildcard: false,
+                    wildcard_doc_root: None,
                     certificate_id: Some(cert_id.clone()),
                     suspended: false,
                     expires_at: None,
@@ -3341,6 +3911,7 @@ mod tests {
                         )]),
                     }),
                     wildcard: false,
+                    wildcard_doc_root: None,
                     certificate_id: None,
                     suspended: false,
                     expires_at: None,
@@ -3374,7 +3945,7 @@ mod tests {
                 services: ServiceCapabilities {
                     email: true,
                     ftp: true,
-                    webdisk: false,
+                    webdisk: true,
                 },
                 mail_quota_mb: Some(Limit::Bounded(512)),
                 ftp_dir: Some("public_html".to_string()),
@@ -3574,6 +4145,14 @@ mod tests {
             }
             None => assert!(!mpm.content.contains("LimitUIDRange")),
         }
+        // Apache reloads with each release, so it runs the panel's module of that release.
+        let release = format!("# Release {}\n", xpanel_os::panel_release::version());
+        assert!(
+            compiled
+                .files
+                .iter()
+                .any(|f| f.path.starts_with("/etc/apache2/") && f.content.contains(&release))
+        );
         assert!(main.content.contains("198.51.100.0/24 1;"));
         assert!(main.content.contains("sqlmap"));
         for user in ["alice", "bob"] {
@@ -3922,6 +4501,7 @@ mod tests {
             "/etc/xpanel/accounts/bob/php-fpm/8.3.pool.conf",
             "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
             "/etc/systemd/system/xpanel-php-fpm-bob-8.3.service",
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.socket",
             "/etc/systemd/system/xpanel-20003.slice",
             "/etc/systemd/system/xpanel-20004.slice",
             "/etc/systemd/system/user-20003.slice.d/50-xpanel.conf",
@@ -3954,25 +4534,22 @@ mod tests {
                 "missing compiled path: {required}"
             );
         }
-        // `/run` is empty after a restart of the server: what a PHP-FPM unit mounts from it is
-        // made again at the start, or the unit fails and its sites answer 503.
+        // `/run` is empty after a restart of the server.
         let at_start = &(compiled.files.iter())
             .find(|f| f.path == "/etc/tmpfiles.d/xpanel-account-probe.conf")
             .unwrap()
             .content;
         assert!(at_start.contains("\nd /run/xpanel-account-probe 0711 root root -\n"));
-        let mounted: Vec<&str> = (compiled.files.iter())
-            .filter(|f| f.path.contains("/xpanel-php-fpm-"))
-            .flat_map(|f| f.content.lines())
-            .filter_map(|l| l.strip_prefix("BindReadOnlyPaths=/run/"))
-            .filter_map(|l| l.split(':').next())
-            .collect();
-        assert_eq!(mounted.len(), 2);
-        for folder in mounted {
-            assert!(
-                at_start.contains(&format!("\nd /run/{folder} 0711 root root -\n")),
-                "{folder}"
-            );
+        // systemd mounts as root and follows links, so no mount starts or ends below a home.
+        for unit in (compiled.files.iter()).filter(|f| f.path.contains("/systemd/")) {
+            for mount in (unit.content.lines()).filter_map(|l| {
+                l.strip_prefix("BindPaths=")
+                    .or_else(|| l.strip_prefix("BindReadOnlyPaths="))
+            }) {
+                for end in mount.split(':').filter(|end| end.starts_with("/home/")) {
+                    assert_eq!(end.matches('/').count(), 2, "{}: {end}", unit.path);
+                }
+            }
         }
         // Every unit that runs as an account starts under the TCP bind guard, which holds
         // where systemd ignores SocketBindDeny (built without BPF).
@@ -4100,6 +4677,13 @@ mod tests {
             &compiled.post_actions,
             &test_os(),
         );
+        // A pool whose socket file is gone gets it back with any change.
+        let reopened = HostAction::OpenSocket {
+            socket: "xpanel-php-fpm-alice-8.3.socket".into(),
+            service: "xpanel-php-fpm-alice-8.3.service".into(),
+            path: "/run/xpanel-fpm/alice-8.3/php-fpm.sock".into(),
+        };
+        assert!(compiled.post_actions.contains(&reopened));
         // A pool restarts only when one of its own three files changes, so another account's
         // change never interrupts it.
         let pool = compiled
@@ -4155,6 +4739,19 @@ mod tests {
             content(xpanel_os::web::NGINX_LIMITS_DROPIN)
                 .contains("RuntimeDirectory=nginx-xpanel-status\nRuntimeDirectoryMode=0700")
         );
+        for (unit, after) in [
+            ("nginx", 2),
+            ("apache2", 2),
+            ("mariadb", 30),
+            ("postgresql@", 30),
+        ] {
+            assert!(
+                content(&format!(
+                    "/etc/systemd/system/{unit}.service.d/90-xpanel-restart.conf"
+                ))
+                .ends_with(&format!("Restart=on-failure\nRestartSec={after}\n"))
+            );
+        }
         let apache_include = content("/etc/apache2/sites-enabled/xpanel-accounts.conf");
         let includes: Vec<&str> = apache_include
             .lines()
@@ -4274,6 +4871,7 @@ mod tests {
             "xpanel-caldav-alice.service",
             "xpanel-caldav-alice.socket",
             "xpanel-php-fpm-alice-8.3.service",
+            "xpanel-php-fpm-alice-8.3.socket",
             "xpanel-php-fpm-bob-8.3.service",
         ] {
             assert!(
@@ -4301,6 +4899,10 @@ mod tests {
         assert!(
             nft.contains("oif \"lo\" tcp dport 20005 meta skuid != 20003 reject with tcp reset")
         );
+        // Of the local programs only nginx and root connect to the web server behind nginx.
+        assert!(nft.contains(
+            "oif \"lo\" tcp dport 8080 meta skuid != { \"root\", \"nginx\" } reject with tcp reset"
+        ));
         assert!(
             file(
                 &compiled,
@@ -4507,6 +5109,7 @@ mod tests {
             redirect: None,
             php: None,
             wildcard: false,
+            wildcard_doc_root: None,
             certificate_id: None,
             suspended: false,
             expires_at: None,
@@ -4645,6 +5248,7 @@ mod tests {
             redirect: None,
             php: None,
             wildcard: false,
+            wildcard_doc_root: None,
             certificate_id: None,
             suspended: false,
             expires_at: None,
@@ -4948,6 +5552,9 @@ mod tests {
         assert!(
             c.contains("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 8443 } drop")
         );
+        assert!(c.contains(
+            "oif \"lo\" tcp sport { 8080, 8443, 12083, 12087, 12096 } meta skuid { 1000-60000, 100000-4294967294 } drop"
+        ));
         // After the trial only the confirmed ports remain; 2087 stays as the saved panel port.
         let ports = std::collections::BTreeSet::from([2083, 2096, 8443]);
         let (nft, _) = crate::compiler::render_nftables_file(
@@ -4964,6 +5571,39 @@ mod tests {
             nft.content
                 .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443 } drop")
         );
+    }
+
+    #[test]
+    fn the_own_ports_of_openlitespeed_are_closed_before_it_starts_and_without_it() {
+        let compile = |engine| {
+            let mut snapshot = firewall_snapshot(
+                serde_json::json!({ "enabled": false, "rules": [], "prefixLists": [] }),
+            );
+            snapshot.server.as_mut().unwrap().settings.engine = engine;
+            compile_desired_generation_for_root(&snapshot, &test_os(), None, None).unwrap()
+        };
+        let drops = |generation: &super::CompiledGeneration| {
+            let mut files = generation.files.iter();
+            let nft = files.find(|f| f.path.ends_with("nftables.conf")).unwrap();
+            nft.content
+                .contains("tcp dport { 8080, 8443, 12083, 12087, 12096, 7080, 8088 } drop")
+        };
+        assert!(drops(&compile(xpanel_core::Engine::Apache)));
+        let generation = compile(xpanel_core::Engine::Openlitespeed);
+        assert!(drops(&generation));
+        // The configuration test needs the folder in memory, which a restart of the server removes.
+        assert!(generation.pre_actions.iter().any(|a| matches!(a,
+            HostAction::EnsureDir { path, owner, .. } if path == "/dev/shm/ols" && owner == "nobody")));
+        let at = |found: &dyn Fn(&HostAction) -> bool| {
+            generation.post_actions.iter().position(found).unwrap()
+        };
+        let closed = at(
+            &|a| matches!(a, HostAction::Exec { argv, .. } if argv[0] == "/usr/sbin/nft" && argv[1] == "-f"),
+        );
+        let started = at(
+            &|a| matches!(a, HostAction::Systemd { verb, unit } if verb == "start" && unit.starts_with("lshttpd")),
+        );
+        assert!(closed < started);
     }
 
     #[test]
@@ -5440,7 +6080,8 @@ mod tests {
             upstream: None,
             redirect: None,
             php: None,
-            wildcard: false,
+            wildcard: true,
+            wildcard_doc_root: Some(format!("{home}/wild")),
             certificate_id: None,
             suspended: false,
             expires_at: None,
@@ -5450,7 +6091,10 @@ mod tests {
             ipv6: None,
             proxy: None,
             force_https: None,
-            site: None,
+            site: Some(xpanel_os::SiteOptions {
+                run_directory: Some("public".to_string()),
+                ..Default::default()
+            }),
         }];
         snap.service_users = vec![ServiceUserRecord {
             id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
@@ -5506,6 +6150,15 @@ mod tests {
         // command walks the tree.
         let inside = |p: &str| p == home || p.starts_with(&format!("{home}/"));
         let mut folders = Vec::new();
+        // A wildcard's own folder and a site's run directory are made by the account.
+        for made in [format!("{home}/wild"), format!("{home}/public_html/public")] {
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::MakeAccountDir { path, .. } if *path == made)),
+                "{made}"
+            );
+        }
         for a in &actions {
             match a {
                 HostAction::EnsureDir {
@@ -5744,7 +6397,7 @@ mod recovery_tests {
                 completed_pre_actions: 0,
                 switched_file_paths: Vec::new(),
                 removed_file_paths: Vec::new(),
-                stopped_obsolete_units: Vec::new(),
+                units_back: Vec::new(),
                 completed_post_actions: 0,
                 reloaded_units: Vec::new(),
                 verified_units: Vec::new(),
@@ -5785,6 +6438,28 @@ mod recovery_tests {
     }
 
     #[tokio::test]
+    async fn no_other_change_is_applied_between_a_save_and_its_take_back() {
+        let fx = Fixture::new(true).await;
+        fx.journal(fx.candidate, "needs_attention", false);
+        let wait = std::time::Duration::from_millis(50);
+        let held = fx.rec.hold_applies().await;
+        let other = fx.rec.reconcile_async(false, "root", Default::default());
+        tokio::pin!(other);
+        assert!(tokio::time::timeout(wait, &mut other).await.is_err());
+        let own = fx.rec.reconcile_held(&held, "root", Default::default());
+        assert!(own.await.is_err(), "the host refuses this change");
+        assert_eq!(
+            fx.rec.waiting.get().refused,
+            None,
+            "its caller takes it back"
+        );
+        assert!(tokio::time::timeout(wait, &mut other).await.is_err());
+        drop(held);
+        let why = other.await.unwrap_err().message;
+        assert_eq!(fx.rec.settled_drift().await.unwrap().not_applied, Some(why));
+    }
+
+    #[tokio::test]
     async fn interrupted_render_or_test_marks_the_generation_failed_and_leaves_files() {
         for (phase, tested) in [("render", false), ("stage", false), ("test", true)] {
             let fx = Fixture::new(tested).await;
@@ -5815,9 +6490,19 @@ mod recovery_tests {
         fx.write("b.conf", "added");
         fx.journal(fx.candidate, "activate", false);
 
+        let mut record = fx.rec.journal.read_active_journal().unwrap().unwrap();
+        let pool = "xpanel-php-fpm-alice-8.3.service";
+        record.post_systemd_actions = vec![crate::executor::HostAction::RestartOnChange {
+            unit: pool.to_string(),
+            inputs: vec![fx.path("a.conf")],
+        }];
+        fx.rec.journal.save_journal(&mut record).unwrap();
+
         // The reconcile entry recovers by itself instead of refusing.
         fx.rec.admit_reconcile().await.unwrap();
         assert_eq!(fx.read("a.conf").as_deref(), Some("old"));
+        // The pool may run the file that is gone: it restarts, without holding the start.
+        assert!(fx.rec.waiting.get().pools.contains(pool));
         assert_eq!(fx.read("b.conf"), None);
         assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
         let history = fx
@@ -5835,6 +6520,23 @@ mod recovery_tests {
         assert_eq!(audit["outcome"], "rolled_back");
         assert_eq!(audit["restoredFilesCount"], 2);
         fx.rec.admit_reconcile().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_agent_does_not_wait_for_an_interrupted_activation_to_be_settled() {
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "new");
+        fx.journal(fx.candidate, "activate", false);
+        let rec = Arc::new(fx.rec);
+        let restarting_units = rec.hold_applies().await;
+        let admission = Arc::new(crate::LifecycleAdmissionController::new());
+        let settling = crate::settle_interrupted_apply(rec.clone(), admission);
+        assert!(rec.journal.read_active_journal().unwrap().is_some());
+        drop(restarting_units);
+        settling.await.unwrap();
+        assert!(rec.journal.read_active_journal().unwrap().is_none());
+        let restored = fs::read_to_string(fx.dir.join("host/a.conf")).unwrap();
+        assert_eq!(restored, "old");
     }
 
     #[tokio::test]
@@ -5936,6 +6638,17 @@ mod recovery_tests {
             2
         );
         fx.rec.admit_reconcile().await.unwrap();
+
+        // The database of a lost server was put back: it does not know the failed change.
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "old");
+        fx.journal(fx.candidate + 90, "needs_attention", false);
+        fx.rec
+            .resolve_failed_generation(fx.candidate + 90, "root", false)
+            .await
+            .unwrap();
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
+        assert_eq!(fx.status(fx.active).await, GenerationStatus::Active);
 
         // The active generation is never cleared in place.
         let fx = Fixture::new(true).await;
@@ -6060,7 +6773,7 @@ mod recovery_tests {
     #[tokio::test]
     async fn a_removal_that_fails_leaves_the_change_alone_and_is_done_later() {
         if nix::unistd::geteuid().is_root() {
-            return;
+            return xpanel_core::testing::skip("root may write and read everywhere");
         }
         use std::os::unix::fs::PermissionsExt;
         let fx = Fixture::new(true).await;

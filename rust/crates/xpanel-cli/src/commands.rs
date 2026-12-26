@@ -48,6 +48,12 @@ pub enum Take {
         from: &'static str,
         pointer: &'static str,
     },
+    /// Every setting of the object at `pointer` of what `from` answers is sent as it is saved
+    /// unless given, and no other name is taken: the API would pass over a wrong one in silence.
+    Saved {
+        from: &'static str,
+        pointer: &'static str,
+    },
 }
 
 const ACCOUNT: Take = Take::As {
@@ -65,6 +71,15 @@ const PLAN: Take = Take::Entry {
 const DOMAIN: Take = Take::Entry {
     given: "domain",
     sent: "id",
+    from: "/api/domains",
+    list: "/domains",
+    by: &["/name"],
+    also: &[],
+};
+/// The domain a subdomain or an alias belongs to.
+const PARENT: Take = Take::Entry {
+    given: "parent",
+    sent: "parentId",
     from: "/api/domains",
     list: "/domains",
     by: &["/name"],
@@ -102,6 +117,12 @@ const PHP_REVISION: Take = Take::Read {
     from: "/api/server/php/manage",
     pointer: "/revision",
 };
+const BACKUP_REVISION: Take = Take::Read {
+    sent: "expectedRevision",
+    method: Get,
+    from: "/api/backups/schedule",
+    pointer: "/revision",
+};
 const FIREWALL_REVISION: Take = Take::Read {
     sent: "expectedRevision",
     method: Get,
@@ -114,7 +135,7 @@ const IMPORT: Take = Take::Entry {
     from: "/api/transfers/sessions",
     list: "/cpanelImports",
     // A fetched account has its name at the source before its backup is read.
-    by: &["/filename", "/plan/account/username", "/ssh/cpanelUser"],
+    by: &["/filename", "/targetUsername", "/ssh/cpanelUser"],
     also: &[("expectedRevision", "/revision")],
 };
 const fn linked_node(sent: &'static str) -> Take {
@@ -175,6 +196,24 @@ const fn c(
 }
 
 use CliApiMethod::{Delete, Get, Patch, Post, Put};
+
+/// The settings and the secret of each type stand after its name; the test sends every one of them.
+const ADD_CHANNEL: &str = concat!(
+    "Add a channel; give type=, name=, enabled:=true, minSeverity= (info, warning or critical), ",
+    r#"categories:=["security","monitoring"] and settings:=<json>, and the secret as an object on "#,
+    "standard input, secret:=@-. Settings and secret by type: ",
+    r#"email {"addresses":["ops@example.com"]} and none; "#,
+    r#"telegram {"chatId":"-1001234567890"} and {"botToken":"<token>"}; "#,
+    r#"sms {"provider":{"name":"twilio","accountSid":"<sid>","from":"+15005550006"},"#,
+    r#""to":["+15005550007"]} and {"authToken":"<token>"}; "#,
+    r#"sms {"provider":{"name":"http","url":"https://sms.example.com/send"},"to":["+15005550007"]} "#,
+    r#"and {"token":"<token>"}; "#,
+    r#"webhook {"url":"https://hooks.example.com/alerts"} and none; "#,
+    r#"slack {} and {"webhookUrl":"<url>"}; "#,
+    r#"discord {} and {"webhookUrl":"<url>"}"#,
+);
+const CHANGE_CHANNEL: &str =
+    "Change a channel; give every field as on create, and secret:=@- only to replace the saved one";
 
 pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     c(
@@ -559,8 +598,8 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/domains",
         Some("name"),
         &[],
-        "Add a domain to an account; give account=, and kind=addon|subdomain|alias",
-    ).takes(&[ACCOUNT]),
+        "Add a domain to an account; give account= and kind=addon, or kind=subdomain|alias with parent=<domain>",
+    ).takes(&[ACCOUNT, PARENT]),
     c(
         "domain",
         "delete",
@@ -714,6 +753,41 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Back up an account",
     ),
     c(
+        "backup",
+        "run",
+        Post,
+        "/api/backups/workspace/runs",
+        None,
+        &[],
+        "Run the backup schedule now, with its accounts, contents and destinations",
+    ).takes(&[BACKUP_REVISION, Take::Read {
+        sent: "expectedRunsRevision",
+        method: Get,
+        from: "/api/backups/workspace/runs",
+        pointer: "/revision",
+    }]),
+    c(
+        "backup-schedule",
+        "show",
+        Get,
+        "/api/backups/schedule",
+        None,
+        &[],
+        "Show the backup schedule",
+    ),
+    c(
+        "backup-schedule",
+        "set",
+        Put,
+        "/api/backups/schedule",
+        None,
+        &[],
+        r#"Change the backup schedule, as enabled:=true frequency=daily kind=incremental selectedAccounts:=["alice"]"#,
+    ).takes(&[BACKUP_REVISION, Take::Saved {
+        from: "/api/backups/schedule",
+        pointer: "/schedule",
+    }]),
+    c(
         "import",
         "files",
         Get,
@@ -774,7 +848,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/transfers/cpanel-imports/{id}",
         Some("import"),
         &[("action", r#""import""#), ("cleanup", r#""all""#)],
-        "Import a read backup by file or account name; give plan=, or planFromSource:=true",
+        "Import a read backup by file or account name; give plan=, or planFromSource:=true, and importMailRouting:=true or false when it has mail routing",
     ).takes(&[IMPORT, PLAN]),
     c(
         "import",
@@ -1044,6 +1118,19 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "List the messages waiting to be sent",
     ),
     c(
+        "root",
+        "set-password",
+        Post,
+        "/api/auth/change-password",
+        None,
+        &[],
+        "Set root's own password for the panel, not the system's; give password=@-",
+    )
+    .takes(&[Take::As {
+        given: "password",
+        sent: "newPassword",
+    }]),
+    c(
         "login",
         "create",
         Post,
@@ -1214,7 +1301,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/alerting/channels",
         None,
         &[],
-        "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+        ADD_CHANNEL,
     ),
     c(
         "alert-channel",
@@ -1223,7 +1310,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/alerting/channels/{id}",
         Some("id"),
         &[],
-        "Change a channel; give every field as on create, and secret=@- only to replace it",
+        CHANGE_CHANNEL,
     ),
     c(
         "alert-channel",
@@ -1326,8 +1413,8 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "/api/domains",
         Some("name"),
         &[],
-        "Add a domain; give kind=addon|subdomain|alias",
-    ),
+        "Add a domain; give kind=addon, or kind=subdomain|alias with parent=<domain>",
+    ).takes(&[PARENT]),
     c(
         "domain",
         "delete",
@@ -1580,7 +1667,7 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "/api/account/alerting/channels",
         None,
         &[],
-        "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+        ADD_CHANNEL,
     ),
     c(
         "alert-channel",
@@ -1589,7 +1676,7 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "/api/account/alerting/channels/{id}",
         Some("id"),
         &[],
-        "Change a channel; give every field as on create, and secret=@- only to replace it",
+        CHANGE_CHANNEL,
     ),
     c(
         "alert-channel",

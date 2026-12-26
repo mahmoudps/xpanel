@@ -24,14 +24,13 @@ use crate::types::{
     StoredServiceUser, UidAllocation, UidAllocatorState,
 };
 use crate::validate::{
-    assert_sha256_hex, checksum_state_tree, effective_plan, validate_account_file,
-    validate_certificate_file, validate_cron_job, validate_database_file,
-    validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
-    validate_domain_file, validate_feature_list, validate_ip_pool, validate_ipv6_ranges,
-    validate_mail_ip_config, validate_plan, validate_postgresql_database_file,
-    validate_postgresql_user_file, validate_reseller_acl_list, validate_service_user_file,
-    validate_stored_firewall_state, validate_stored_reseller, validate_stored_server,
-    validate_uid_allocator,
+    assert_sha256_hex, checksum_state_tree, validate_account_file, validate_certificate_file,
+    validate_cron_job, validate_database_file, validate_database_user_file, validate_dns_zone_file,
+    validate_domain_custom_config, validate_domain_file, validate_feature_list, validate_ip_pool,
+    validate_ipv6_ranges, validate_mail_ip_config, validate_plan,
+    validate_postgresql_database_file, validate_postgresql_user_file, validate_reseller_acl_list,
+    validate_service_user_file, validate_stored_firewall_state, validate_stored_reseller,
+    validate_stored_server, validate_uid_allocator,
 };
 use crate::{MutationOptions, WriterLease};
 
@@ -144,23 +143,13 @@ pub fn validate_snapshot(snapshot: &StateSnapshot) -> Result<StateSnapshot> {
         plans.iter().map(|p| (p.id.clone(), p.clone())).collect();
     let accounts_by_id: BTreeMap<xpanel_core::Id, StoredAccount> =
         accounts.iter().map(|a| (a.id.clone(), a.clone())).collect();
-    let mut eff_plans_by_account: BTreeMap<xpanel_core::Id, Plan> = BTreeMap::new();
     for acc in &accounts {
-        let plan = plans_by_id.get(&acc.plan_id).ok_or_else(|| {
-            validation(format!(
+        if !plans_by_id.contains_key(&acc.plan_id) {
+            return Err(validation(format!(
                 "account {} references unknown plan {}",
                 acc.id, acc.plan_id
-            ))
-        })?;
-        eff_plans_by_account.insert(acc.id.clone(), effective_plan(plan, acc));
-    }
-
-    let mut reserved_ports = BTreeSet::from([80u16, 443u16, 2083u16, 2087u16, 2096u16]);
-    if let Some(srv) = &server {
-        reserved_ports.insert(srv.settings.panel_port);
-        reserved_ports.insert(srv.settings.ssh_port);
-        reserved_ports.insert(srv.settings.backend_port);
-        reserved_ports.insert(srv.settings.backend_tls_port);
+            )));
+        }
     }
 
     let domains: Vec<Domain> = snapshot
@@ -173,10 +162,7 @@ pub fn validate_snapshot(snapshot: &StateSnapshot) -> Result<StateSnapshot> {
                     d.id, d.account_id
                 ))
             })?;
-            let plan = eff_plans_by_account
-                .get(&d.account_id)
-                .ok_or_else(|| validation(format!("domain {} has no resolved plan", d.id)))?;
-            validate_domain_file(d, acc, plan, &reserved_ports)
+            validate_domain_file(d, acc)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -193,10 +179,7 @@ pub fn validate_snapshot(snapshot: &StateSnapshot) -> Result<StateSnapshot> {
                     u.id, u.account_id
                 ))
             })?;
-            let plan = eff_plans_by_account
-                .get(&u.account_id)
-                .ok_or_else(|| validation(format!("service user {} has no resolved plan", u.id)))?;
-            validate_service_user_file(u, acc, plan, &domains_by_id)
+            validate_service_user_file(u, acc, &domains_by_id)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -817,7 +800,7 @@ fn to_json_entry(rel: String, val: impl serde::Serialize, mode: u32) -> Result<R
     })
 }
 
-fn merge_uid_allocator_monotonically(
+pub(crate) fn merge_uid_allocator_monotonically(
     current: Option<&UidAllocatorState>,
     target: &UidAllocatorState,
 ) -> UidAllocatorState {

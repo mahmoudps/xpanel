@@ -135,6 +135,11 @@ pub(super) struct Inbox {
 }
 
 impl Inbox {
+    /// Its folder below the home.
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
     #[cfg(test)]
     pub(super) fn fixture(address: &str) -> Self {
         let parts = v::normalize_hosted_email(address, "main inbox").unwrap();
@@ -190,28 +195,9 @@ impl Inbox {
             Limit::Unlimited => None,
             Limit::Bounded(mb) => {
                 let used = if exists {
-                    let report = executor
-                        .run_command_as(
-                            &owned(&[
-                                "/usr/bin/du",
-                                "--summarize",
-                                "--bytes",
-                                "--one-file-system",
-                                "--",
-                                folder.to_str().ok_or_else(mismatch)?,
-                            ]),
-                            Some(&acc.username),
-                        )
-                        .await?;
-                    if !report.ok {
-                        return Err(mismatch());
-                    }
-                    report
-                        .stdout
-                        .split_whitespace()
-                        .next()
-                        .and_then(|n| n.parse::<u64>().ok())
-                        .ok_or_else(mismatch)?
+                    let folder = [folder.to_str().ok_or_else(mismatch)?.to_owned()];
+                    let used = executor.file_bytes(&folder, Some(&acc.username));
+                    used.await.ok_or_else(mismatch)?
                 } else {
                     0
                 };

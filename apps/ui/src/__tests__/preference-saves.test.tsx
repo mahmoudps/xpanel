@@ -11,8 +11,8 @@ import { renderLoaded } from './live-loaders.ts'
 
 const replies: Record<string, unknown> = {
   '/api/auth/personal-preferences': {
-    locale: 'en', noticePosition: 'center', timeZone: 'local', notifications: { disk: true, bandwidth: true, announcements: true },
-    onboardingDismissed: false, revision: 'p1', updatedAt: null, choices: { positions: ['center'], timeZones: ['local'] },
+    locale: 'en', timeZone: 'local', notifications: { announcements: true },
+    revision: 'p1', updatedAt: null, choices: { timeZones: ['local'] },
   },
   '/api/account/preferences': { preferences: { contactEmail: 'owner@example.test' }, revision: 'c1' },
   '/api/webmail/preferences': {

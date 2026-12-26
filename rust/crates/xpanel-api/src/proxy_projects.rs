@@ -10,8 +10,8 @@ use std::net::IpAddr;
 use uuid::Uuid;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_os::proxy_projects::{
-    self as record, DOMAINS_MAX, NAME_MAX, NOTE_MAX, NameOwners, PROJECTS_MAX, ProxyProject,
-    ProxyProjectRule, ProxyProjectSsl, ProxyProjectsFile, RULES_MAX, is_plain_text,
+    self as record, DOMAINS_MAX, NAME_MAX, NOTE_MAX, PROJECTS_MAX, ProxyProject, ProxyProjectRule,
+    ProxyProjectSsl, ProxyProjectsFile, RULES_MAX, is_plain_text,
 };
 use xpanel_os::types::{HostHeaderMode, ProxyHeader, ProxyOptions};
 use xpanel_os::validate::{
@@ -387,41 +387,9 @@ fn domain_conflict(message: &str, code: &str) -> XpanelError {
     )
 }
 
-/// Owners of every name on this server: sites and DNS zones of each account, and the server's
-/// hostname, management hosts and WHM domain forwards.
-fn name_owners(store: &StateStore) -> Result<NameOwners> {
-    let mut owners = NameOwners::default();
-    for d in store.list_domains(None)? {
-        owners.add(&d.name, Some(&d.account_id));
-    }
-    for z in store.list_zones(None)? {
-        owners.add(&z.name, z.account_id.as_deref());
-    }
-    if let Some(s) = store.get_server_settings()? {
-        owners.add(&s.settings.hostname, None);
-    }
-    for key in [
-        "XPANEL_PANEL_PUBLIC_ORIGIN",
-        "XPANEL_WHM_PUBLIC_ORIGIN",
-        "XPANEL_MAIL_PUBLIC_ORIGIN",
-    ] {
-        let origin = std::env::var(key).unwrap_or_default();
-        if let Some(host) = origin
-            .split_once("://")
-            .and_then(|(_, rest)| rest.split(['/', ':']).next())
-        {
-            owners.add(host, None);
-        }
-    }
-    for f in crate::domain_forwards::read(store)?.0 {
-        owners.add(&f.domain, None);
-    }
-    Ok(owners)
-}
-
-/// A project's names must not be, or sit under, a name another account or the server owns; nor
-/// be one of the account's website names (with its www twin), another account's project names, or
-/// another project's names of this account.
+/// A project's names must not be on, above or below a name of another account or of the server,
+/// nor be one of the account's website names (with its www twin) or another project's names of
+/// this account. The names the changed project `exclude` holds already stay its own.
 fn assert_domains_available(
     store: &StateStore,
     aid: &str,
@@ -429,8 +397,16 @@ fn assert_domains_available(
     current: &[ProxyProject],
     exclude: Option<&str>,
 ) -> Result<()> {
-    let owners = name_owners(store)?;
-    if names.iter().any(|n| owners.taken_from(n, aid)) {
+    let owners = store.name_owners(&store.list_domains(None)?)?;
+    let kept = |name: &String| {
+        current
+            .iter()
+            .any(|p| Some(p.id.as_str()) == exclude && p.domains.contains(name))
+    };
+    if names
+        .iter()
+        .any(|n| !kept(n) && owners.clashes(n, Some(aid)).next().is_some())
+    {
         return Err(domain_conflict(
             "one of the domains belongs to another account or to the server",
             "domain_taken",
@@ -443,23 +419,6 @@ fn assert_domains_available(
             return Err(domain_conflict(
                 "one of the domains is already configured as a website; use site reverse-proxy rules instead",
                 "duplicate",
-            ));
-        }
-    }
-    for (other, raw) in store.account_settings(AccountSetting::EdgeProxyProjects)? {
-        if other == aid {
-            continue;
-        }
-        let claimed = record::parse_file(&raw).is_some_and(|f| {
-            f.projects
-                .iter()
-                .flat_map(|p| &p.domains)
-                .any(|d| names.contains(d))
-        });
-        if claimed {
-            return Err(domain_conflict(
-                "one of the domains belongs to another account",
-                "domain_taken",
             ));
         }
     }

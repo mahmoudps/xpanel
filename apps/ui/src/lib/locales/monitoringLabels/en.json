@@ -9,7 +9,8 @@
     "drift": "Configuration drift",
     "certificates": "TLS certificates",
     "reboot": "Reboot requirement",
-    "bandwidth": "Account bandwidth"
+    "bandwidth": "Account bandwidth",
+    "separation": "Separation between accounts"
   },
   "healthStates": {
     "ok": "Healthy",
@@ -50,14 +51,20 @@
     "inodes_ok": "Enough inodes",
     "inodes_high": "Inodes filling up",
     "inodes_full": "Almost no inodes left",
-    "services_ok": "No failed service",
-    "services_failed": "A service has failed",
+    "services_ok": "No service has failed or stopped",
+    "services_failed": "A service that should run does not work",
     "services_partial": "Some services could not be checked",
     "services_unread": "The services could not be read",
     "service_failed": "The service has failed",
+    "service_stopped": "The service starts with the server and is stopped",
+    "service_unanswered": "The service runs but does not answer",
     "service_unchecked": "The service could not be checked",
+    "service_port_held": "Another program uses the port of the service",
+    "pool_socket_missing": "The socket of the PHP pool is missing, so its PHP pages answer with an error",
+    "databases_waiting": "Saved databases, users and rights wait until the database server takes them",
     "drift_none": "Configuration files match",
     "drift_found": "Configuration files were changed outside xPanel",
+    "change_not_applied": "The last saved change is not on the server: it refused the change",
     "drift_unread": "The configuration files could not be compared",
     "no_generation": "No configuration has been applied yet",
     "manifest_missing": "The list of managed files is missing",
@@ -67,10 +74,11 @@
     "certificates_none": "No saved certificates",
     "certificates_ok": "Every certificate is valid",
     "certificates_warning": "A certificate expires soon",
-    "certificates_problem": "A certificate has expired",
+    "certificates_problem": "A certificate has expired or is missing",
     "certificates_unread": "The certificates could not be read",
     "cert_expiring": "Expires soon",
     "cert_expired": "Expired",
+    "cert_lost": "Its files are not on this server",
     "cert_unread": "The expiry date could not be read",
     "reboot_required": "An installed update waits for a restart",
     "reboot_not_required": "No restart needed",
@@ -78,7 +86,13 @@
     "bandwidth_ok": "Within the monthly limits",
     "bandwidth_warning": "Close to the monthly limit",
     "bandwidth_problem": "Over the monthly limit",
-    "bandwidth_unread": "Traffic has not been measured yet"
+    "bandwidth_unread": "Traffic has not been measured yet",
+    "separation_ok": "No account shares a name or a service with another",
+    "separation_warning": "Something is open to more than its owner",
+    "separation_unread": "The saved accounts could not be read",
+    "name_of_account": "Beside a name of another account",
+    "name_of_server": "Beside a name of this server",
+    "service_open": "Open to every account"
   },
   "healthEvidence": {
     "load": "1 min {load1}, 5 min {load5}, 15 min {load15}. Processors: {processors}, load on each: {perProcessor}",
@@ -89,7 +103,7 @@
     "services": "Active: {active}, failed: {failed}, inactive: {inactive}, not used: {unused}, not installed: {notInstalled}, not checked: {unchecked}",
     "drift": "Generation #{generation}. Files that differ: {files}",
     "generation": "Generation #{generation}",
-    "certificates": "Saved: {saved}. Expiring within {days} days: {expiring}. Expired: {expired}",
+    "certificates": "Saved: {saved}. Expiring within {days} days: {expiring}. Expired: {expired}. Without files: {lost}",
     "bandwidth": "{month}. Accounts with a limit: {limited}, without: {unlimited}, showing the limit page: {serving}",
     "diskSpaceItem": "{device} ({type}): {used} used, {available} free ({percent} used)",
     "diskInodesItem": "{device}: {used} of {total} inodes used ({percent})",
@@ -100,7 +114,12 @@
       "limited": "The limit page is shown",
       "enforced": "The limit is enforced",
       "open": "The limit is not enforced"
-    }
+    },
+    "separation": "Sites beside a name of another holder: {names}. Services open to every account: {services}",
+    "separationItem": "Site of {account}. {held} belongs to {holder}",
+    "separationServer": "Site of {account}. {held} is a name of this server",
+    "separationService": "Answers without a password at {address}. Accounts have a Redis of their own",
+    "portHeld": "Port {port}: {program} of {user}, process {process}"
   },
   "disk": {
     "free": "{free} free",

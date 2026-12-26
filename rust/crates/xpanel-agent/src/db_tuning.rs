@@ -479,6 +479,7 @@ async fn restart_and_verify(
             .map_or_else(|| "mariadb.service".to_owned(), |(u, _, _)| u);
     let restarted = state
         .executor
+        .for_unit_job()
         .run_command(&[
             "/usr/bin/systemctl".into(),
             "restart".into(),

@@ -19,8 +19,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use base64::Engine;
 use serde_json::{Map, Value, json};
-use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode};
+use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode, TeamRole};
 use xpanel_db::NewAuditEntry;
+use xpanel_db::repos::principals::{delete_principal, find_principal_by_username};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -1179,6 +1180,21 @@ async fn account_home(
             .unwrap_or(Value::Null)
     };
 
+    // A team member reads the parts of the account its roles work on; null says what is left out.
+    let sees = |roles: &[TeamRole]| {
+        caller.team.as_ref().is_none_or(|team| {
+            team.roles
+                .iter()
+                .any(|r| *r == TeamRole::Administrator || roles.contains(r))
+        })
+    };
+    let part = |shown: bool, value: Value| if shown { value } else { Value::Null };
+    let (sees_databases, sees_logins, sees_all) = (
+        sees(&[TeamRole::Database]),
+        sees(&[TeamRole::Email, TeamRole::Web]),
+        sees(&[]),
+    );
+
     let gen_val = active_gen.ok().and_then(|v| v.get("generation").cloned());
     let generation_id = gen_val
         .as_ref()
@@ -1202,13 +1218,13 @@ async fn account_home(
         "generationActivatedAt": generation_activated_at,
         "autoSsl": auto_ssl.ok().unwrap_or(Value::Null),
         "usage": usage.ok().unwrap_or(Value::Null),
-        "databases": databases,
-        "databaseUsers": database_users,
-        "serviceUsers": safe_service_users,
+        "databases": part(sees_databases, databases),
+        "databaseUsers": part(sees_databases, json!(database_users)),
+        "serviceUsers": part(sees_logins, json!(safe_service_users)),
         "lastSignInAt": last_sign_in_at,
         "recentAudit": if caller.team.is_some() { json!([]) } else { audit.get("entries").cloned().unwrap_or_else(|| json!([])) },
-        "announcements": announcements.ok().and_then(|v| v.get("announcements").cloned()).unwrap_or_else(|| json!([])),
-        "plugins": plugins.ok().and_then(|v| v.get("items").cloned()).unwrap_or_else(|| json!([])),
+        "announcements": announcements.ok().filter(|_| sees_all).and_then(|v| v.get("announcements").cloned()).unwrap_or_else(|| json!([])),
+        "plugins": plugins.ok().filter(|_| sees_all).and_then(|v| v.get("items").cloned()).unwrap_or_else(|| json!([])),
     })))
 }
 
@@ -2633,7 +2649,7 @@ async fn domains_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let (account, _) =
+    let (account, dom) =
         assert_domain_access(&state, &caller, &domain_id, "domains.update", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
@@ -2658,6 +2674,7 @@ async fn domains_update(
             "index files must be changed through the root default-index workspace",
         ));
     }
+    require_run_directory(&state, &caller, &account, &dom, &parsed).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -2808,9 +2825,6 @@ fn default_custom_config_view(
         "domainId": domain_id,
         "accountId": account_id,
         "domainName": domain_name,
-        "nginxInclude": s.and_then(|o| o.get("nginxInclude")).cloned().unwrap_or_else(|| json!("")),
-        "apacheInclude": s.and_then(|o| o.get("apacheInclude")).cloned().unwrap_or_else(|| json!("")),
-        "userIni": s.and_then(|o| o.get("userIni")).cloned().unwrap_or_else(|| json!({})),
         "customHeaders": s.and_then(|o| o.get("customHeaders")).cloned().unwrap_or_else(|| json!({})),
         "cacheBypassPaths": s.and_then(|o| o.get("cacheBypassPaths")).cloned().unwrap_or_else(|| json!([])),
         "updatedAt": s.and_then(|o| o.get("updatedAt")).cloned().unwrap_or_else(|| json!("")),
@@ -2852,6 +2866,50 @@ async fn require_site_quota(
     ))
 }
 
+/// Refuses a run directory that is not there: the site would answer with an empty folder. Asked
+/// only when the save moves the folder the site serves.
+async fn require_run_directory(
+    state: &AppState,
+    caller: &CallerContext,
+    account: &Account,
+    dom: &Value,
+    body: &serde_json::Map<String, Value>,
+) -> Result<(), ApiError> {
+    let site = body.get("site").unwrap_or(&dom["site"]);
+    let Some(run) = site["runDirectory"].as_str() else {
+        return Ok(());
+    };
+    let saved = dom["docRoot"].as_str().unwrap_or_default();
+    let root = body.get("docRoot").and_then(Value::as_str).unwrap_or(saved);
+    let relative = |root: &str| -> String {
+        let inside = root.strip_prefix(&account.home).unwrap_or(root);
+        inside.trim_matches('/').to_owned()
+    };
+    let root = relative(root);
+    if dom["site"]["runDirectory"].as_str() == Some(run) && relative(saved) == root {
+        return Ok(());
+    }
+    let folder = format!("{root}/{run}");
+    let listed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/accounts/{}/files", account.username),
+            Some(json!({ "op": "list", "path": folder, "showHidden": false })),
+        )
+        .await;
+    match listed {
+        Ok(_) => Ok(()),
+        Err(e) if e.code == ErrorCode::NotFound.as_str() => Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            format!("the folder {folder} does not exist; create it, then set the run directory"),
+        )),
+        // A folder reached through a link, or one with too many files to list, is there.
+        Err(e) if matches!(e.code.as_str(), "FORBIDDEN" | "LIMIT_EXCEEDED") => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 async fn domain_site_settings_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
@@ -2880,9 +2938,7 @@ async fn domain_site_settings_get(
         )
         .await?;
     res["quota"] = site_quota(&state, &caller, &account.username, &domain_id).await;
-    if let Some(obj) = res.as_object_mut()
-        && !obj.contains_key("customConfigView")
-    {
+    if let Some(obj) = res.as_object_mut() {
         let acc_id = obj
             .get("domain")
             .and_then(|d| d.get("accountId"))
@@ -2895,7 +2951,7 @@ async fn domain_site_settings_get(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let saved = obj.get("customConfig").cloned();
+        let saved = obj.remove("customConfig");
         obj.insert(
             "customConfigView".to_owned(),
             default_custom_config_view(&domain_id, &acc_id, &dom_name, saved.as_ref()),
@@ -2933,34 +2989,14 @@ async fn domain_site_settings_put(
     {
         require_site_quota(&state, &caller, &account.username, &domain_id).await?;
     }
-    let mut res = state
+    require_run_directory(&state, &caller, &account, &dom, &parsed).await?;
+    let res = state
         .store_mutate(
             &caller,
             "domains.site_settings.put",
             json!({ "caller": caller, "domainId": domain_id, "body": parsed }),
         )
         .await?;
-    if let Some(obj) = res.as_object_mut()
-        && !obj.contains_key("customConfigView")
-    {
-        let acc_id = obj
-            .get("domain")
-            .and_then(|d| d.get("accountId"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let dom_name = obj
-            .get("domain")
-            .and_then(|d| d.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let saved = obj.get("customConfig").cloned();
-        obj.insert(
-            "customConfigView".to_owned(),
-            default_custom_config_view(&domain_id, &acc_id, &dom_name, saved.as_ref()),
-        );
-    }
     Ok(json_response(res))
 }
 
@@ -5086,7 +5122,7 @@ async fn account_job_log(
         "jobs.read",
     )
     .await?;
-    let query = super::job_log_query(q.as_deref())?;
+    let query = super::job_log_query(q.as_deref(), &headers)?;
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -5802,21 +5838,23 @@ async fn databases_rename(
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "name is required"))?
         .to_owned();
+    // The saved record takes no other name, and a database is not moved to be refused.
+    xpanel_core::validation::assert_db_name_owned(&acc.username, &to)?;
     let from = database_name(&state, &acc, "databases", &id).await?;
-    let agent_path = |op: &str| format!("/accounts/{}/databases/{op}", acc.username);
-    // 1. Copy the data under the new name; 2. move the desired state (grants follow the id);
-    // 3. drop the old copy. A failure before step 3 leaves the old database untouched. The host
-    // drops the copy that the saved state does not hold: the old name, or the new one when the
-    // saved rename failed.
-    state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &agent_path("copy"),
-            Some(json!({ "from": from, "to": to })),
-        )
-        .await?;
-    let res = match state
+    let move_on_host = |from: String, to: String| {
+        let path = format!("/accounts/{}/databases/rename", acc.username);
+        let (state, caller) = (&state, &caller);
+        async move {
+            let names = json!({ "from": from, "to": to });
+            state
+                .forward_agent_json(Some(caller), Method::POST, &path, Some(names))
+                .await
+        }
+    };
+    // The host moves the database first and the saved record follows (grants follow the id). When
+    // the record cannot follow, the database goes back to the name it records.
+    move_on_host(from.clone(), to.clone()).await?;
+    match state
         .store_mutate(
             &caller,
             "databases.rename",
@@ -5824,39 +5862,21 @@ async fn databases_rename(
         )
         .await
     {
-        Ok(res) => res,
-        Err(err) => {
-            if !err.detail.contains_key("stateChanged") {
-                let _ = state
-                    .forward_agent_json(
-                        Some(&caller),
-                        Method::POST,
-                        &agent_path("rename-leftover"),
-                        Some(json!({ "database": from, "leftover": to })),
-                    )
-                    .await;
+        Ok(res) => Ok(json_response(res)),
+        Err(mut err) => {
+            if !err.detail.contains_key("stateChanged")
+                && let Err(back) = move_on_host(to.clone(), from.clone()).await
+            {
+                err.message = format!(
+                    "The database is named {to} on the server but its record still says {from}: {}; it could not be renamed back: {}",
+                    err.message, back.message
+                );
+                err.detail
+                    .insert("stateChanged".to_owned(), Value::Bool(true));
             }
-            return Err(err);
+            Err(err)
         }
-    };
-    if let Err(mut err) = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &agent_path("rename-leftover"),
-            Some(json!({ "database": to, "leftover": from })),
-        )
-        .await
-    {
-        err.message = format!(
-            "The database was renamed but its old copy {from} could not be removed: {}",
-            err.message
-        );
-        err.detail
-            .insert("stateChanged".to_owned(), Value::Bool(true));
-        return Err(err);
     }
-    Ok(json_response(res))
 }
 
 async fn databases_maintenance(
@@ -7031,12 +7051,18 @@ async fn service_users_list(
             "accountId is required",
         ));
     };
-    let res = state
+    let mut res = state
         .store_read(
             "service_users.list_scoped",
             json!({ "caller": caller, "accountId": scoped_aid }),
         )
         .await?;
+    // Null on a system xPanel does not know: the form then says nothing about links.
+    res["ftpFolderFollowsLinks"] = json!(
+        xpanel_os::detect_os()
+            .ok()
+            .map(|os| !os.mounts_follow_no_links())
+    );
     Ok(json_response(res))
 }
 
@@ -7135,6 +7161,10 @@ async fn service_users_delete(
         &["user-manager"],
     )
     .await?;
+    let removed = state
+        .store
+        .get_service_user(&id)
+        .map_err(ApiError::from_xpanel)?;
     let res = state
         .store_mutate(
             &caller,
@@ -7142,6 +7172,42 @@ async fn service_users_delete(
             json!({ "caller": caller, "id": id }),
         )
         .await?;
+    // A mailbox made at this address later is another one: it must not ask for this one's codes,
+    // nor show its messages.
+    if let (Some(user), Some(db)) = (&removed, state.db.clone()) {
+        let username = crate::session::mailbox_principal_username(&user.login);
+        let gone = tokio::task::spawn_blocking(move || {
+            match find_principal_by_username(&db, &username)? {
+                Some(login) => delete_principal(&db, &login.id),
+                None => Ok(()),
+            }
+        })
+        .await;
+        if !matches!(gone, Ok(Ok(()))) {
+            tracing::warn!("the login record of a deleted mailbox was not removed");
+        }
+    }
+    if let Some(user) = removed {
+        state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/mail/op/mailbox.forget",
+                Some(json!({
+                    "accountId": user.account_id,
+                    "serviceUserId": user.id,
+                    "mailbox": user.login,
+                    "recoverable": !user.services.email,
+                })),
+            )
+            .await
+            .map_err(|mut e| {
+                e.detail.insert("reason".into(), json!(e.message));
+                e.detail.insert("stateChanged".into(), json!(true));
+                e.message = "the login is deleted, but the messages of its mailbox are still in the account's files; delete them in File Manager and empty the trash".into();
+                e
+            })?;
+    }
     Ok(json_response(res))
 }
 
@@ -10194,7 +10260,8 @@ async fn log_archive_download(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    if !archive.ends_with(".gz") || archive.contains('/') || archive.contains("..") {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+    if !archive.ends_with(".gz") || archive.contains("..") || !archive.bytes().all(plain) {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
             "invalid log archive name",

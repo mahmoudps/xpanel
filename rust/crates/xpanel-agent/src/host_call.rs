@@ -23,8 +23,8 @@ use crate::error::{json_no_store, xpanel_err_detail};
 use crate::peer_auth::{AgentCallerIdentity, CallerRole, VerifiedRequestPeer};
 use crate::ports::LiveEventScope;
 use crate::routes::{
-    AgentAppState, RECONCILE_ROUTE_TIMEOUT_MS, RouteError, acquire_inflight, parse_json_value,
-    require_root, with_route_timeout,
+    AgentAppState, RECONCILE_ROUTE_TIMEOUT_MS, RouteError, acquire_inflight, long_work_permit,
+    parse_json_value, require_root, with_route_timeout,
 };
 use crate::state_store::{read_json_if_exists, write_state_setting};
 
@@ -103,8 +103,13 @@ impl HostCall {
         previous: &T,
         next: &T,
     ) -> Result<()> {
+        let reconciler = &self.state.reconciler;
+        let held = reconciler.hold_applies().await;
         save(&self.state, file, next)?;
-        if let Err(mut e) = self.apply().await {
+        let applied = reconciler
+            .reconcile_held(&held, &self.caller.actor, LiveEventScope::default())
+            .await;
+        if let Err(mut e) = applied {
             save(&self.state, file, previous)?;
             e.detail.insert("stateChanged".to_owned(), json!(false));
             return Err(e);
@@ -182,7 +187,7 @@ where
               params: RawPathParams,
               Query(query): Query<HashMap<String, String>>,
               body: Bytes| async move {
-            let _permit = acquire_inflight(&state, &uri).await?;
+            let mut permit = acquire_inflight(&state, &uri).await?;
             let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
             let call = HostCall {
                 caller,
@@ -197,9 +202,11 @@ where
             let wait = if reads {
                 state.route_timeout_ms
             } else {
+                permit = long_work_permit(&state, permit, &uri)?;
                 state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS)
             };
             with_route_timeout(wait, uri.path().to_owned(), async move {
+                let _permit = permit;
                 let reply = run(call).await.map_err(|e| RouteError::from_err(e, &uri))?;
                 Ok(match reply.into() {
                     HostReply::Json(view) => json_no_store(StatusCode::OK, &view).into_response(),
@@ -254,7 +261,7 @@ pub(crate) fn argv<const N: usize>(items: [&str; N]) -> Vec<String> {
 
 /// Runs one command that has to succeed, or says which change failed.
 pub(crate) async fn run(state: &AgentAppState, argv: Vec<String>, failed: &str) -> Result<String> {
-    let done = state.executor.run_command(&argv).await?;
+    let done = state.executor.for_unit_job().run_command(&argv).await?;
     if !done.ok {
         return Err(xpanel_err_detail(
             ErrorCode::ServiceUnavailable,

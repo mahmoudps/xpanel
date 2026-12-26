@@ -1245,7 +1245,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     for site in &sites {
         let root = root_of(site.www_root.as_ref(), &site.name);
         if let Some(base) = site.name.strip_prefix("*.") {
-            wildcards.push((base, root));
+            wildcards.push((base, root, php(site)));
             continue;
         }
         let (kind, parent) = match parent_of(&domains, &site.name) {
@@ -1287,8 +1287,8 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             );
         }
     }
-    for (base, root) in &wildcards {
-        add_wildcard(s, &mut domains, base, Some(root));
+    for (base, root, php) in wildcards {
+        add_wildcard(s, &mut domains, base, Some(&root), php);
     }
     for site in std::iter::once(&sub.site).chain(&sub.sites) {
         if let Some(planned) = domains.iter_mut().find(|d| d.name == site.name) {
@@ -1378,29 +1378,30 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             ("expiration", None),
         ],
     );
-    let permissions: Vec<(String, Option<&str>)> = sub
+    let keys: Vec<(&str, Option<&str>)> = sub
         .permissions
         .keys()
-        .map(|name| {
-            let here = match name.as_str() {
-                "manage_dns" => Some("dns"),
-                "manage_crontab" => Some("cron-jobs"),
-                "manage_sh_access" => Some("shell"),
-                "manage_maillists" => Some("mailing-lists"),
-                "manage_spamfilter" => Some("spam"),
-                "manage_webstat" => Some("statistics"),
-                "manage_subdomains" => Some("subdomains"),
-                "manage_domain_aliases" => Some("alias-domains"),
-                "manage_ftp_users" => Some("ftp"),
-                "manage_php_settings" => Some("php"),
-                "allow_ftp_backups" | "allow_local_backups" => Some("backups"),
-                _ => None,
+        // The login shell carries this one.
+        .filter(|name| *name != "manage_sh_access")
+        .flat_map(|name| {
+            let here: &[&str] = match name.as_str() {
+                "manage_dns" => &["zone-editor", "dns-zone-manager"],
+                "manage_crontab" => &["cron-jobs"],
+                "manage_maillists" => &["mailing-lists"],
+                "manage_spamfilter" => &["spam-filters"],
+                "manage_webstat" => &["web-stats-awstats", "web-stats-webalizer"],
+                "manage_subdomains" => &["create-domain"],
+                "manage_ftp_users" => &["ftp-accounts"],
+                "manage_php_settings" => &["multiphp-ini-editor"],
+                "allow_local_backups" => &["backup"],
+                _ => &[],
             };
-            (name.clone(), here)
+            let none = here.is_empty().then_some((name.as_str(), None));
+            here.iter()
+                .map(move |h| (name.as_str(), Some(*h)))
+                .chain(none)
         })
         .collect();
-    let keys: Vec<(&str, Option<&str>)> =
-        permissions.iter().map(|(n, h)| (n.as_str(), *h)).collect();
     note_features(s, &sub.permissions, &keys, |v| v == "true");
     if let Some(shell) = &sub.shell {
         s.shell = Some(clip(shell, 200));
@@ -2785,6 +2786,10 @@ pub(super) mod tests {
                 .any(|d| d["name"].as_str().unwrap().contains('*'))
         );
         assert_eq!(domain("wp1.example")["wildcard"], true);
+        assert_eq!(
+            domain("wp1.example")["wildcardDocRoot"],
+            "wildcard.wp1.example"
+        );
         assert_eq!(domain("wp1.example")["suspended"], false);
         // The redirect to HTTPS works at the source only where HTTPS is on.
         assert_eq!(domain("blog.wp1.example")["forceHttps"], true);
@@ -2857,10 +2862,6 @@ pub(super) mod tests {
                 "frame.wp1.example showed another address inside a frame",
             ),
             ("site-suspended", "susp.wp1.example"),
-            (
-                "wildcard-docroot",
-                "*.wp1.example had its own document root; it now serves httpdocs",
-            ),
             ("autoresponder-subject-changed", "info@wp1.example"),
             (
                 "ftp-account-renamed",

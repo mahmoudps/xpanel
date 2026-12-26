@@ -284,8 +284,8 @@ pub const SYSTEM_TOP_DIRS: &[&str] = &[
 pub const SYSTEM_VAR_DIRS: &[&str] =
     &["cache", "lib", "lock", "log", "mail", "run", "spool", "tmp"];
 
-pub const DB_PRIVILEGES: &[&str] = &[
-    "ALL PRIVILEGES",
+/// The MariaDB privileges an account may hold on its own databases.
+pub const MARIADB_PRIVILEGES: &[&str] = &[
     "SELECT",
     "INSERT",
     "UPDATE",
@@ -1429,22 +1429,29 @@ pub fn assert_utc_day(v: &str, what: &str) -> Result<String> {
     }
 }
 
-pub fn assert_db_privileges(privs: &[&str]) -> Result<Vec<String>> {
+/// Database privileges as they are saved: upper case, each once, and `ALL PRIVILEGES` alone for every
+/// one of them. A request may name them in any case, and `ALL` is short for `ALL PRIVILEGES`, as in SQL.
+pub fn assert_db_privileges(privs: &[String]) -> Result<Vec<String>> {
     if privs.is_empty() {
         return Err(invalid("privileges must be a non-empty list"));
     }
+    let mut all = false;
     let mut set = BTreeSet::new();
-    for &p in privs {
-        if !DB_PRIVILEGES.contains(&p) {
-            return Err(invalid("unknown privilege"));
+    for raw in privs {
+        let name = raw.trim().to_ascii_uppercase();
+        if name == "ALL" || name == "ALL PRIVILEGES" {
+            all = true;
+        } else if MARIADB_PRIVILEGES.contains(&name.as_str()) {
+            set.insert(name);
+        } else {
+            return Err(invalid(format!("unknown privilege: {raw}")));
         }
-        set.insert(p);
     }
-    if set.contains("ALL PRIVILEGES") {
-        Ok(vec!["ALL PRIVILEGES".to_string()])
+    Ok(if all {
+        vec!["ALL PRIVILEGES".to_string()]
     } else {
-        Ok(set.into_iter().map(str::to_string).collect())
-    }
+        set.into_iter().collect()
+    })
 }
 
 /// A literal IP address that routes on the public internet: no private, shared (100.64/10),
@@ -1487,6 +1494,23 @@ pub fn is_public_ip(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_privileges_have_one_saved_form() {
+        let saved = |list: &[&str]| {
+            assert_db_privileges(&list.iter().map(|p| (*p).to_string()).collect::<Vec<_>>())
+        };
+        for all in ["ALL", "all", " All Privileges "] {
+            assert_eq!(saved(&["SELECT", all]).unwrap(), ["ALL PRIVILEGES"]);
+        }
+        assert_eq!(
+            saved(&["update", "SELECT", "select"]).unwrap(),
+            ["SELECT", "UPDATE"]
+        );
+        for refused in [&[][..], &["SUPER"], &["ALL", "SUPER"], &[""]] {
+            assert!(saved(refused).is_err(), "{refused:?}");
+        }
+    }
 
     #[test]
     fn database_names_may_hold_capitals_but_not_the_username() {

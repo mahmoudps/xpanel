@@ -27,6 +27,7 @@ import './messages.ts'
 
 type HealthState = 'ok' | 'problem' | 'unavailable'
 type HealthCheckId = 'dns' | 'http' | 'certificate' | 'php'
+type ServiceKind = 'app' | 'container' | 'cron' | 'calendar' | 'webDisk' | 'php' | 'cache' | 'folder' | 'settings'
 
 interface HealthCheck {
   readonly id: HealthCheckId
@@ -43,10 +44,19 @@ interface SiteHealthDomain {
   readonly checks: readonly HealthCheck[]
 }
 
+interface FailingService {
+  readonly unit: string
+  readonly kind: ServiceKind
+  readonly name: string | null
+  readonly fix: string
+  readonly message: string
+}
+
 interface SiteHealthView {
   readonly context: { readonly accountId: string }
   readonly checkedAt: string
   readonly domains: readonly SiteHealthDomain[]
+  readonly services: { readonly state: 'read' | 'unavailable'; readonly failing: readonly FailingService[] }
   readonly total: number
   readonly truncated: boolean
   readonly scope: {
@@ -59,16 +69,32 @@ interface SiteHealthView {
 
 interface HealthFindingRow {
   readonly id: string
-  readonly domainName: string
-  readonly domainKind: string
-  readonly checkId: HealthCheckId
+  readonly name: string
+  readonly checkId: HealthCheckId | 'service'
   readonly state: HealthState
   readonly cause: string
   readonly fix: string
   readonly detail: Record<string, unknown>
 }
 
-function checkLabel(checkId: HealthCheckId, locale: LocaleCode): string {
+const SERVICE_LABELS: Readonly<Record<ServiceKind, string>> = {
+  app: 'xpanelGeneral.siteHealth.serviceApp',
+  container: 'xpanelGeneral.siteHealth.serviceContainer',
+  cron: 'xpanelGeneral.siteHealth.serviceCron',
+  calendar: 'xpanelGeneral.siteHealth.serviceCalendar',
+  webDisk: 'xpanelGeneral.siteHealth.serviceWebDisk',
+  php: 'xpanelGeneral.siteHealth.servicePhp',
+  cache: 'xpanelGeneral.siteHealth.serviceCache',
+  folder: 'xpanelGeneral.siteHealth.serviceFolder',
+  settings: 'xpanelGeneral.siteHealth.serviceSettings',
+}
+
+const SERVICE_CAUSES: Partial<Record<ServiceKind, string>> = {
+  folder: 'folder_blocked',
+  settings: 'settings_refused',
+}
+
+function checkLabel(checkId: HealthFindingRow['checkId'], locale: LocaleCode): string {
   switch (checkId) {
     case 'dns':
       return 'DNS'
@@ -78,6 +104,8 @@ function checkLabel(checkId: HealthCheckId, locale: LocaleCode): string {
       return translate(locale, 'xpanelGeneral.siteHealth.sslCertificate')
     case 'php':
       return 'PHP'
+    case 'service':
+      return translate(locale, 'xpanelGeneral.siteHealth.service')
   }
 }
 
@@ -159,6 +187,14 @@ function causeLabel(cause: string, detail: Record<string, unknown>, locale: Loca
     }
     case 'runtime_unread':
       return translate(locale, 'xpanelGeneral.siteHealth.phpRuntimeServerCouldNot')
+    case 'service_not_running':
+      return translate(locale, 'xpanelGeneral.siteHealth.serviceNotRunning')
+    case 'folder_blocked':
+      return translate(locale, 'xpanelGeneral.siteHealth.folderBlocked')
+    case 'settings_refused':
+      return translate(locale, 'xpanelGeneral.siteHealth.settingsRefused')
+    case 'services_unread':
+      return translate(locale, 'xpanelGeneral.siteHealth.servicesUnread')
     default:
       return cause
   }
@@ -195,7 +231,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
       await reload()
       const problems = healthRes.domains.reduce(
         (sum, d) => sum + d.checks.filter(c => c.state === 'problem').length,
-        0,
+        healthRes.services.failing.length,
       )
       pushToast({
         title: translate(locale, 'xpanelGeneral.siteHealth.healthCheckCompleted'),
@@ -214,23 +250,44 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
 
   const allFindings = useMemo<HealthFindingRow[]>(() => {
     if (!health) return []
-    const rows: HealthFindingRow[] = []
+    const rows: HealthFindingRow[] = health.services.failing.map((service) => {
+      const label = translate(locale, SERVICE_LABELS[service.kind])
+      return {
+        id: service.unit,
+        name: service.name ? `${label}: \u2066${service.name}\u2069` : label,
+        checkId: 'service',
+        state: 'problem',
+        cause: SERVICE_CAUSES[service.kind] ?? 'service_not_running',
+        fix: service.fix,
+        detail: { message: service.message },
+      }
+    })
+    if (health.services.state === 'unavailable') {
+      rows.push({
+        id: 'services',
+        name: translate(locale, 'xpanelGeneral.siteHealth.allServices'),
+        checkId: 'service',
+        state: 'unavailable',
+        cause: 'services_unread',
+        fix: '',
+        detail: {},
+      })
+    }
     for (const domain of health.domains) {
       for (const check of domain.checks) {
         rows.push({
           id: `${domain.domainId}-${check.id}`,
-          domainName: domain.name,
-          domainKind: domain.kind,
+          name: domain.name,
           checkId: check.id,
           state: check.state,
           cause: check.cause,
-          fix: check.fix,
+          fix: `${check.fix}?domain=${encodeURIComponent(domain.name)}`,
           detail: check.detail,
         })
       }
     }
     return rows
-  }, [health])
+  }, [health, locale])
 
   const visibleFindings = useMemo(
     () => (problemsOnly ? allFindings.filter(row => row.state === 'problem') : allFindings),
@@ -277,12 +334,12 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<HealthFindingRow>[]>(() => [
     {
       id: 'domain',
-      header: translate(locale, 'xpanelGeneral.common.domain'),
-      sortValue: row => row.domainName,
+      header: translate(locale, 'xpanelGeneral.siteHealth.domainOrService'),
+      sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
-        <span className="font-mono text-[14px] leading-[22px] font-semibold text-text">
-          <Bdi>{row.domainName}</Bdi>
+        <span className="font-mono text-[14px] leading-[22px] font-semibold text-text wrap-anywhere">
+          {row.checkId === 'service' ? row.name : <Bdi>{row.name}</Bdi>}
         </span>
       ),
     },
@@ -317,6 +374,9 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => (
         <span className="text-[13px] leading-[20px] text-text-2">
           {causeLabel(row.cause, row.detail, locale)}
+          {typeof row.detail.message === 'string' && (
+            <Bdi className="block font-mono text-[12px] leading-[18px] text-muted break-words">{row.detail.message}</Bdi>
+          )}
         </span>
       ),
     },
@@ -325,9 +385,9 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
   const rowActions = useMemo<readonly RowAction<HealthFindingRow>[]>(() => [
     {
       id: 'fix',
-      action: row => (
+      action: row => row.fix && (
         <Link
-          to={`${row.fix}?domain=${encodeURIComponent(row.domainName)}`}
+          to={row.fix}
           className={`ds-btn ds-btn--sm ${row.state === 'problem' ? 'ds-btn--primary' : 'ds-btn--secondary'}`}
         >
           <span>{row.state === 'problem' ? translate(locale, 'xpanelGeneral.siteHealth.fixIssue') : translate(locale, 'xpanelGeneral.siteHealth.openTool')}</span>
@@ -376,11 +436,11 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
             columns={columns}
             rowActions={rowActions}
             getRowId={row => row.id}
-            getRowLabel={row => `${row.domainName} ${row.checkId}`}
+            getRowLabel={row => `${row.name} ${row.checkId}`}
             searchable
             searchPlaceholder={translate(locale, 'xpanelGeneral.siteHealth.searchDomainCheck')}
             searchMatcher={(row, q) =>
-              row.domainName.toLowerCase().includes(q)
+              row.name.toLowerCase().includes(q)
               || checkLabel(row.checkId, locale).toLowerCase().includes(q)
               || causeLabel(row.cause, row.detail, locale).toLowerCase().includes(q)
             }

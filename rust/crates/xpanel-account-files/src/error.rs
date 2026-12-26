@@ -1,6 +1,6 @@
 use nix::errno::Errno;
-use xpanel_core::ErrorCode;
 use xpanel_core::protocol::HelperErrorPayload;
+use xpanel_core::{ErrorCode, no_room};
 
 #[derive(Debug, Clone)]
 pub struct HelperError {
@@ -45,7 +45,10 @@ impl HelperError {
             code,
             errno: err,
             errno_name,
-            message: format!("{prefix}: {desc} ({errno_name})"),
+            message: no_room(&std::io::Error::from_raw_os_error(err)).map_or_else(
+                || format!("{prefix}: {desc} ({errno_name})"),
+                |refusal| refusal.message,
+            ),
             reason: None,
         }
     }
@@ -112,5 +115,22 @@ pub const fn errno_to_xpanel_code(err: i32) -> ErrorCode {
         libc::ENOSYS => ErrorCode::PreconditionFailed,
         libc::EINVAL | libc::ENAMETOOLONG => ErrorCode::Validation,
         _ => ErrorCode::ConfigTestFailed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_account_is_told_so_and_not_with_an_error_name() {
+        let full = HelperError::from_errno(libc::EDQUOT, "write");
+        assert_eq!(full.errno_name, "EDQUOT");
+        assert!(
+            full.message
+                .starts_with("The account has used all of its disk space")
+        );
+        let other = HelperError::from_errno(libc::EACCES, "write");
+        assert!(other.message.starts_with("write: "));
     }
 }

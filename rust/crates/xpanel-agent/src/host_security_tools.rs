@@ -282,23 +282,17 @@ async fn apply_dns_cluster(state: &AgentAppState, body: &Value, actor: &str) -> 
         return Ok(view);
     }
     write_tool_state(state, dns_transfer::STATE_KEY, &previous)?;
-    let restored = reconcile_refusal(state, actor).await.is_none();
+    let restored = state
+        .reconciler
+        .reconcile_async(false, actor, crate::ports::LiveEventScope::default())
+        .await
+        .is_ok();
     let mut e = dns_transfer::unproven();
     e.detail.insert("stateChanged".into(), json!(!restored));
     e.detail.insert("rolledBack".into(), json!(restored));
     e.detail
         .insert("observation".into(), view["observation"].clone());
     Err(e)
-}
-
-/// Applies the saved state to the host: `None` when it runs, otherwise why the host refused it.
-async fn reconcile_refusal(state: &AgentAppState, actor: &str) -> Option<String> {
-    state
-        .reconciler
-        .reconcile_async(false, actor, crate::ports::LiveEventScope::default())
-        .await
-        .err()
-        .map(|e| e.message)
 }
 
 /// Saves `next` and applies it. A host that refuses it keeps running the previous generation, so
@@ -313,8 +307,13 @@ async fn save_and_apply(
     reason: &str,
 ) -> Result<()> {
     let root = state.store.root_dir();
+    let held = state.reconciler.hold_applies().await;
     write_state_setting(root, rel, next, 0o600)?;
-    let Some(why) = reconcile_refusal(state, actor).await else {
+    let applied = state
+        .reconciler
+        .reconcile_held(&held, actor, crate::ports::LiveEventScope::default())
+        .await;
+    let Err(refusal) = applied else {
         return Ok(());
     };
     match previous {
@@ -328,7 +327,7 @@ async fn save_and_apply(
     e.detail.insert("rolledBack".to_owned(), json!(true));
     e.detail.insert("reason".to_owned(), json!(reason));
     e.detail.insert("stateChanged".to_owned(), json!(false));
-    e.detail.insert("detail".to_owned(), json!(why));
+    e.detail.insert("detail".to_owned(), json!(refusal.message));
     Err(e)
 }
 
@@ -1070,6 +1069,7 @@ async fn handle_isolation_policy(
             "application": shell_jail::application(
                 &policy,
                 &shell_jail::home_bases(accounts.iter()),
+                shell_jail::sudo(|p| Path::new(p).exists()),
                 |p| fs::read_to_string(p).ok(),
             ),
         },

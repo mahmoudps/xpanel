@@ -44,6 +44,19 @@ test('reads whole namespace keys and template heads, and no other namespace', ()
   assert.deepEqual([...refs.prefixes], ['demoPages.tweaks.'])
 })
 
+test('refuses an Arabic text whose value would show its sign on the wrong side', () => {
+  const shell = ar => ({
+    'apps/ui/src/lib/locales/en.json': json({ common: { save: 'Save .po' } }),
+    'apps/ui/src/lib/locales/ar.json': json({ common: { save: ar } }),
+  })
+  for (const turned of ['حفظ .po', 'مثل /checkout.', 'داخل ~/app', 'رقم مثل -100']) {
+    withRepo(shell(turned), result => assert.match(result.errors.join(), /between U\+2066 and U\+2069/, turned))
+  }
+  for (const right of ['حفظ \u2066.po\u2069', 'النواة / المحتجزة', 'المنفذ 80/443', 'من 1-5']) {
+    withRepo(shell(right), result => assert.doesNotMatch(result.errors.join(), /U\+2066/, right))
+  }
+})
+
 test('finds Arabic in code but not in comments', () => {
   assert.deepEqual(findArabicInCode("// حفظ\nconst label = locale === 'ar' ? 'حفظ' : 'Save'").map(({ text, line }) => [text, line]), [['حفظ', 2]])
 })

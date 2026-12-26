@@ -3,7 +3,7 @@
 //! A site's own configuration names its database and its database user, so a name stays as the
 //! source wrote it wherever this server has room for it. The rule is the state store's
 //! (`keep_database`, `keep_database_user`); here it is answered ahead, for the review, so a name
-//! with no room becomes `<target>_<name>` with a notice instead of an import that fails.
+//! with no room moves into the target's prefix with a notice instead of an import that fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,12 +110,17 @@ fn lower(name: &str) -> String {
 }
 
 /// Moves each database and database user name of a read plan that this server has no room for
-/// into the target's prefix, with the notice that tells the reader to use the new name.
+/// into the target's prefix, in place of the source account's when it carries that one, with the
+/// notice that tells the reader to use the new name.
 pub(super) fn settle(read: &mut ReadResult, server: &ServerNames) -> Result<()> {
     let target = read.plan["account"]["username"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    let source = format!(
+        "{}_",
+        read.plan["sourceUsername"].as_str().unwrap_or_default()
+    );
     let named = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
     if !server.mariadb_read && (named(&read.plan["databases"]) || named(&read.plan["dbUsers"])) {
         return Err(xpanel_err(
@@ -156,14 +161,19 @@ pub(super) fn settle(read: &mut ReadResult, server: &ServerNames) -> Result<()> 
                 settled.insert(lower(&name));
                 return true;
             };
-            let new = prefixed(what, &target, &name, max).and_then(|n| {
+            let mut place = |rest: &str| {
+                let n = prefixed(what, &target, rest, max)?;
                 let low = lower(&n);
                 if held.contains(&low) || written.contains(&low) || !settled.insert(low) {
                     Err("this server already has that name too".to_owned())
                 } else {
                     Ok(n)
                 }
-            });
+            };
+            let new = match name.strip_prefix(&source).map(&mut place) {
+                Some(Ok(n)) => Ok(n),
+                _ => place(&name),
+            };
             let (code, message) = match &new {
                 Ok(n) => (
                     "renamed",
@@ -397,6 +407,39 @@ mod tests {
             "wordpress is psrc1ftp_wordpress here, since this server already has that name;"
         ));
         assert_eq!(r.unmapped.len(), 5);
+    }
+
+    #[test]
+    fn a_name_of_the_old_account_moves_only_when_that_account_is_here_and_says_so() {
+        let archive = || {
+            let mut r = read(&["pwp1_wp"], &[("pwp1_wpuser", "pwp1_wp")]);
+            r.plan["sourceUsername"] = json!("pwp1");
+            r.plan["account"]["username"] = json!("wp1");
+            r
+        };
+        let mut free = archive();
+        settle(&mut free, &server(&["alice"], &[], &[])).unwrap();
+        assert_eq!(free.plan["databases"][0]["name"], "pwp1_wp");
+        assert_eq!(free.plan["dbUsers"][0]["name"], "pwp1_wpuser");
+        assert!(codes(&free).is_empty());
+
+        // The new account's name takes the place of the old one, not a place before it.
+        let mut taken = archive();
+        settle(&mut taken, &server(&["pwp1"], &[], &[])).unwrap();
+        assert_eq!(taken.plan["databases"][0]["name"], "wp1_wp");
+        assert_eq!(taken.plan["dbUsers"][0]["name"], "wp1_wpuser");
+        assert_eq!(taken.plan["dbUsers"][0]["grants"][0]["database"], "wp1_wp");
+        assert_eq!(codes(&taken), ["database-renamed", "database-user-renamed"]);
+        assert_eq!(
+            taken.plan["warnings"][0]["message"],
+            "pwp1_wp is wp1_wp here, since names that start with pwp1 are that account's; use the \
+             new name in the site's configuration"
+        );
+
+        // With that name taken too, the whole old name follows the new account's.
+        let mut both = archive();
+        settle(&mut both, &server(&["pwp1"], &["wp1_wp"], &[])).unwrap();
+        assert_eq!(both.plan["databases"][0]["name"], "wp1_pwp1_wp");
     }
 
     #[test]

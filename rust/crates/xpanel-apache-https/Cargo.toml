@@ -1,6 +1,6 @@
 [package]
 name = "xpanel-apache-https"
-description = "Apache module: a request that nginx received over HTTPS is HTTPS to Apache too"
+description = "Apache module: HTTPS as nginx received it, and the file rights of the site's account"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,3 +14,11 @@ name = "mod_xpanel_https"
 crate-type = ["cdylib"]
 test = false
 doctest = false
+
+# The part that needs no Apache.
+[[test]]
+name = "account"
+path = "src/account.rs"
+
+[dependencies]
+libc.workspace = true

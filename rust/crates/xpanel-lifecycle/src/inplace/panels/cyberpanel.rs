@@ -1,9 +1,12 @@
 //! CyberPanel: what it installs and owns, read on a lab server (section 14.7), and its sites
 //! from its own `cyberpanel` database.
 
+use std::collections::BTreeSet;
+
 use super::{db_client, read_text, sql, valid_package};
 use crate::error::{LifecycleError, Result};
 use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
+use crate::inplace::system::{run, run_ok};
 
 pub const FACTS: PanelFacts = PanelFacts {
     panel: Panel::Cyberpanel,
@@ -65,6 +68,70 @@ pub const FACTS: PanelFacts = PanelFacts {
     cron_marks: &["/usr/local/CyberCP/", "acme.sh"],
     measured: Some("CyberPanel 3.0 build 22 on Ubuntu 22.04"),
 };
+
+/// The command line of a watchdog: a loop of the panel's own, in no unit of its own, that starts
+/// a server again each minute it finds it down.
+const WATCHDOG: &str = "^([^ ]*/)?bash (/etc/cyberpanel/watchdog[.]sh|/usr(/local)?/bin/watchdog) ";
+
+/// The link the panel's installer makes to its watchdog, and where it leads.
+pub const WATCHDOG_LINK: [&str; 2] = ["/usr/local/bin/watchdog", "/etc/cyberpanel/watchdog.sh"];
+
+/// The watchdogs that run, each as its script and the server it watches.
+pub fn watchdogs(host: &dyn Host) -> Result<BTreeSet<String>> {
+    let out = run(host, &["pgrep", "-a", "-f", WATCHDOG])?;
+    // `<pid> bash <script> <server> ...`; nothing where none runs.
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().skip(2);
+            Some(format!("{} {}", words.next()?, words.next()?))
+        })
+        .collect())
+}
+
+pub fn stop_watchdogs(host: &dyn Host) -> Result<()> {
+    if !watchdogs(host)?.is_empty() {
+        run_ok(host, &["pkill", "-f", WATCHDOG])?;
+    }
+    Ok(())
+}
+
+/// Starts each of `recorded` ([`watchdogs`]) that does not run, outside the rollback's own unit.
+pub fn start_watchdogs(host: &dyn Host, recorded: &str) -> Result<()> {
+    let now = watchdogs(host)?;
+    for watchdog in recorded.lines().filter(|w| !now.contains(*w)) {
+        if let Some((script, server)) = watchdog.split_once(' ') {
+            let bash = "/bin/bash";
+            run_ok(
+                host,
+                &["systemd-run", "-q", "--collect", bash, script, server],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a line of `/etc/rc.local` is one of the two the panel's installer adds.
+pub fn watchdog_line(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().take(3).collect();
+    matches!(words[..], ["nohup", "watchdog", "lsws" | "mariadb"])
+}
+
+/// Whether the panel's installer made this `/etc/rc.local` and no one added to it.
+pub fn made_boot_file(text: &str) -> bool {
+    const PID_MAX: &str = "echo 1000000 > /proc/sys/kernel/pid_max";
+    let mut lines = text.lines().map(str::trim);
+    lines.clone().any(|l| l == PID_MAX)
+        && lines.all(|l| {
+            let own = [
+                "",
+                "#!/bin/bash",
+                PID_MAX,
+                "echo 1 > /sys/kernel/mm/ksm/run",
+            ];
+            own.contains(&l) || watchdog_line(l)
+        })
+}
 
 /// `version.txt` holds `{"version": "3.0", "build": 22}`: named `3.0 build 22`.
 pub(super) fn version(host: &dyn Host) -> Option<String> {

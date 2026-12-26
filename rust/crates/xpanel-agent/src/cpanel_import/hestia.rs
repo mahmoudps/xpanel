@@ -432,7 +432,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         add_domain(s, &mut domains, alias, "alias", Some(site), root, None);
     }
     for base in &wildcards {
-        add_wildcard(s, &mut domains, base, None);
+        add_wildcard(s, &mut domains, base, None, None);
     }
     s.suspended = account_off;
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();

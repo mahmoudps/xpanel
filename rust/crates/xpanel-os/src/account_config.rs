@@ -8,6 +8,8 @@
 //! stay in `/etc/systemd/system`, and OpenLiteSpeed requires its vhost files under its own
 //! `conf/vhosts`.
 
+use std::path::{Path, PathBuf};
+
 use crate::types::HostAction;
 
 /// The root of every account's generated configuration.
@@ -126,6 +128,20 @@ pub fn dirs(user: &str, part: Part) -> Vec<HostAction> {
     .collect()
 }
 
+/// The files in the tree at `root` that nginx and Apache read through their include patterns,
+/// whoever put them there.
+pub fn included_files(root: &Path) -> Vec<String> {
+    let entries = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut out: Vec<String> = entries(root.to_owned())
+        .flat_map(|user| [Part::Nginx, Part::Apache].map(|part| user.path().join(part.folder())))
+        .flat_map(entries)
+        .filter_map(|file| file.path().into_os_string().into_string().ok())
+        .filter(|path| path.ends_with(".conf"))
+        .collect();
+    out.sort();
+    out
+}
+
 /// The account and the part a path of the tree belongs to.
 pub fn owner_of(path: &str) -> Option<(&str, Part)> {
     let rest = path.strip_prefix(ACCOUNTS_ROOT)?.strip_prefix('/')?;
@@ -181,6 +197,33 @@ mod tests {
         ] {
             assert_eq!(owner_of(outside), None, "{outside}");
         }
+    }
+
+    #[test]
+    fn the_files_a_web_server_includes_are_found_whoever_put_them_there() {
+        let root = std::env::temp_dir().join(format!("xpanel-included-{}", std::process::id()));
+        for (dir, file) in [
+            ("alice/nginx", "dav.conf"),
+            ("alice/apache", "site-a.test.conf"),
+            ("alice/nginx", "dav.conf.bak"),
+            ("alice/runtime", "caldav.conf"),
+            ("gone/nginx", "site.conf"),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), "").unwrap();
+        }
+        let found = included_files(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let path = |p: &str| root.join(p).to_str().unwrap().to_owned();
+        assert_eq!(
+            found,
+            [
+                path("alice/apache/site-a.test.conf"),
+                path("alice/nginx/dav.conf"),
+                path("gone/nginx/site.conf"),
+            ]
+        );
+        assert!(included_files(&root).is_empty());
     }
 
     #[test]

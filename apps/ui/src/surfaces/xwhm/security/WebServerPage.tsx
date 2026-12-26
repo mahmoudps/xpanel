@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CheckCircle2, Eye, RefreshCw, Save } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Eye, RefreshCw, Save } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -766,7 +766,9 @@ export function WebServerPage(props: WorkspacePageProps) {
                       <CardHeader
                         title={
                           <span className="flex items-center gap-2">
-                            <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden="true" />
+                            {previewResult.valid === false
+                              ? <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden="true" />
+                              : <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden="true" />}
                             {t('xwhmSecurity.webServer.stackPlanPreview')}
                           </span>
                         }

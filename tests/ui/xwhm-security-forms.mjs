@@ -1,7 +1,8 @@
 // The forms of the xWHM service, security and server pages in the built interface, on synthetic data offline: the
 // header saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, a
 // firewall prefix list is never replaced unseen, the SSH form saves as one and asks before it closes a way in, every
-// changed page template is saved, the quotas start where the page says, and a DNS report reads every zone.
+// changed page template is saved, the quotas start where the page says, an S3 key for backups is saved and cleared from
+// the screen, and a DNS report reads every zone.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -21,9 +22,9 @@ const catalog = path => JSON.parse(readFileSync(resolve(root, 'apps/ui/src/lib/l
 const TEXT = Object.fromEntries(['en', 'ar'].map((language) => {
   const { common: shell, table } = catalog(`${language}.json`)
   const { templates } = catalog(`xwhmAccounts/${language}.json`)
-  const { setupServer } = catalog(`xwhmServer/${language}.json`)
+  const { setupServer, backupDestinations } = catalog(`xwhmServer/${language}.json`)
   const { dnsZones } = catalog(`xwhmMail/${language}.json`)
-  return [language, { ...catalog(`xwhmSecurity/${language}.json`), shell, table, templates, setupServer, dnsZones }]
+  return [language, { ...catalog(`xwhmSecurity/${language}.json`), shell, table, templates, setupServer, backupDestinations, dnsZones }]
 }))
 
 /** `replies` answers a call by method and path; any other read gets a complete generated reply. */
@@ -346,13 +347,39 @@ async function quotasStartWhereThePageSays(browser, language, width) {
     'GET /api/setup/wizard': {
       setupComplete: true, settings: null, quotaInitialized: false, quotaInitialization: { status: 'disabled', filesystem: '/srv/homes', reason: null },
     },
+    'POST /api/server/quotas/init': { filesystem: '/srv/homes', quota: { status: 'disabled' }, diskLimitGaps: [] },
   })
   await page.goto(`${origin}/whm/server/setup`)
   await expect(page.getByText('/srv/homes', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: text.initializeQuotas, exact: true }).click()
   await expect.poll(() => sent).toEqual([{ key: 'POST /api/server/quotas/init', body: { filesystem: '/srv/homes' } }])
+  // The page never says that quotas are on when the server answers that they are not.
+  await expect(page.locator('[data-toast]')).toContainText(text.quotasStillOff)
   await page.locator('.ds-page-head').getByRole('button', { name: text.saveServerSettings, exact: true }).click()
   await expect.poll(() => sent.at(-1).key).toBe('PUT /api/server/settings')
+  await context.close()
+}
+
+async function s3KeyIsSaved(browser, language, width) {
+  const { shell, backupDestinations: text } = TEXT[language]
+  const saved = { ref: 's3-offsite', label: 'Offsite', kind: 's3', accessKeyId: 'EXAMPLEKEY0000000001', secretAccessKey: 'example/secret+0000000000000000000000001' }
+  const { context, page, sent } = await open(browser, language, width)
+  await page.goto(`${origin}/whm/backups/destinations`)
+  await page.locator('.ds-page-head').getByRole('button', { name: shell.moreActions, exact: true }).click()
+  await page.getByRole('menuitem', { name: text.credentialProfiles, exact: true }).click()
+  const form = page.getByRole('region', { name: text.s3KeyPair, exact: true })
+  const save = form.getByRole('button', { name: text.saveS3Key, exact: true })
+  await expect(save).toBeDisabled()
+  const fields = form.getByRole('textbox')
+  await fields.nth(0).fill(saved.ref)
+  await fields.nth(1).fill(saved.label)
+  await fields.nth(2).fill(saved.accessKeyId)
+  const secret = form.getByLabel(text.secretAccessKey, { exact: true })
+  await expect(secret).toHaveAttribute('type', 'password')
+  await secret.fill(saved.secretAccessKey)
+  await save.click()
+  await expect.poll(() => sent).toEqual([{ key: 'POST /api/backups/workspace/credentials', body: saved }])
+  await expect(secret).toHaveValue('')
   await context.close()
 }
 
@@ -392,6 +419,7 @@ try {
     await sshFormSavesAsOne(browser, language, width)
     await everyChangedTemplateIsSaved(browser, language, width)
     await quotasStartWhereThePageSays(browser, language, width)
+    await s3KeyIsSaved(browser, language, width)
     await dnsReportReadsEveryZone(browser, language, width)
     console.log(`${language} ${width}: ok`)
   }

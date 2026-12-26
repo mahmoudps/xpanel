@@ -48,6 +48,8 @@ function checkName(locale: LocaleCode, name: string): string {
     case 'databases': return translate(locale, 'xwhmServer.common.databases')
     case 'mail': return translate(locale, 'xwhmServer.transferRunPanel.mail')
     case 'dns': return 'DNS'
+    case 'cron': return translate(locale, 'xwhmServer.transferRunPanel.cronJobs')
+    case 'mailRules': return translate(locale, 'xwhmServer.transferRunPanel.mailRules')
     case 'web': return translate(locale, 'xwhmServer.transferRunPanel.website')
     default: return name
   }

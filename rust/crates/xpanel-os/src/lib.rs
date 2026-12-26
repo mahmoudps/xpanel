@@ -777,6 +777,8 @@ mod tests {
             )
         );
         assert!(cron[0].content.contains("\nTimeoutStartSec=600s\n"));
+        // A closed account waits for its running job no longer than a change waits for the step.
+        assert!(cron[0].content.contains("\nTimeoutStopSec=10s\n"));
         let unbounded = CronJobInput {
             id: "backup".to_string(),
             schedule: "0 2 * * *".to_string(),

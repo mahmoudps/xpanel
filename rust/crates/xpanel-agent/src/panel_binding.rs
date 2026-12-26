@@ -197,7 +197,7 @@ pub fn listening_ports(stdout: &str) -> BTreeSet<u16> {
         .collect()
 }
 
-fn ss_argv() -> Vec<String> {
+pub fn ss_argv() -> Vec<String> {
     let bin = ["/usr/bin/ss", "/usr/sbin/ss"]
         .into_iter()
         .find(|p| std::path::Path::new(p).exists())

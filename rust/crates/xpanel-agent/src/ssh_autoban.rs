@@ -7,11 +7,15 @@
 //! banned, and every firewall generation puts the running bans back right after `nft -f`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_os::validate::{CidrVal, cidr_contains, format_ip, is_loopback, parse_cidr, parse_ip};
+use xpanel_os::validate::{
+    CidrVal, IpAddrVal, cidr_contains, format_ip, is_loopback, parse_cidr, parse_ip,
+};
 
 pub const MAX_FAILURES: u32 = 500;
 pub const MAX_WINDOW_MIN: u32 = 1440;
@@ -178,7 +182,7 @@ pub fn restore_argvs_from_root(root: &std::path::Path, now: i64) -> Vec<Vec<Stri
     }
 }
 
-/// sshd messages inside the window; Debian names the unit `ssh`, EL `sshd`.
+/// What the root sshd wrote inside the window; Debian names the unit `ssh`, EL `sshd`.
 pub fn journal_argv(window_min: u32) -> Vec<String> {
     [
         "/usr/bin/journalctl",
@@ -192,9 +196,29 @@ pub fn journal_argv(window_min: u32) -> Vec<String> {
         "cat",
         "-q",
         "--no-pager",
+        "_UID=0",
+        "_COMM=sshd",
+        "_COMM=sshd-session",
     ]
     .map(str::to_owned)
     .to_vec()
+}
+
+/// The address of each refused sign-in: the last one of its line, which is the connection's own.
+fn refused_addresses(journal: &str) -> impl Iterator<Item = IpAddrVal> + '_ {
+    static FORMS: OnceLock<Regex> = OnceLock::new();
+    let forms = FORMS.get_or_init(|| {
+        Regex::new(concat!(
+            r"^(?:Failed (?:password|keyboard-interactive/pam) for .* from (\S+) port \d{1,5} ssh2",
+            r"|Invalid user .* from (\S+) port \d{1,5}",
+            r"|error: PAM: .* for .* from (\S+))$",
+        ))
+        .expect("static regex")
+    });
+    journal.lines().filter_map(|line| {
+        let address = forms.captures(line)?.iter().skip(1).flatten().next()?;
+        parse_ip(address.as_str())
+    })
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -266,10 +290,7 @@ pub fn plan(
         .map(|b| (b.address.clone(), b.until - now))
         .collect();
     let mut counts = BTreeMap::<String, usize>::new();
-    for event in xpanel_os::systemd::parse_auth_failures(journal) {
-        let Some(ip) = parse_ip(&event.ip) else {
-            continue;
-        };
+    for ip in refused_addresses(journal) {
         let address = format_ip(ip);
         if is_loopback(ip)
             || allowlist.iter().any(|c| cidr_contains(*c, ip))
@@ -427,6 +448,36 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
             .bans
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_refused_sign_in_counts_to_the_address_of_its_connection() {
+        let read = |line: &str| refused_addresses(line).map(format_ip).collect::<Vec<_>>();
+        for (name, connection) in [
+            ("root", "203.0.113.9"),
+            ("invalid user a from 198.51.100.7", "203.0.113.9"),
+            (
+                "invalid user a from 198.51.100.7 port 22 ssh2",
+                "2001:db8::7",
+            ),
+        ] {
+            let name = format!("{name} from {connection}");
+            for line in [
+                format!("Failed password for {name} port 4022 ssh2"),
+                format!("Failed keyboard-interactive/pam for {name} port 4022 ssh2"),
+                format!("Invalid user {name} port 4022"),
+                format!("error: PAM: Authentication failure for {name}"),
+            ] {
+                assert_eq!(read(&line), [connection], "{line}");
+            }
+        }
+        for other in [
+            "Accepted password for root from 203.0.113.9 port 4022 ssh2",
+            "Connection closed by invalid user Failed password from 203.0.113.9 port 1 [preauth]",
+            "Invalid user a from 198.51.100.7 from host.example.test port 4022",
+        ] {
+            assert!(read(other).is_empty(), "{other}");
+        }
     }
 
     #[test]

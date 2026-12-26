@@ -1,5 +1,6 @@
-//! Checks of one moved account before it counts as moved: its files, databases, mailboxes and
-//! zones are here as the source sent them, and its site answers here as it does at the source.
+//! Checks of one moved account before it counts as moved: its files, the tables and rows of its
+//! databases, its mailboxes with their messages and its zones are here as the source sent them, and
+//! its site answers here as it does at the source.
 //! A live cutover needs complete, matching evidence from the initial and final copies.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +126,12 @@ struct Destination {
     databases: Option<BTreeSet<String>>,
     mailboxes: Option<BTreeSet<String>>,
     zones: Option<Vec<DnsZoneState>>,
+    cron_jobs: Option<u64>,
+    mail_rules: Option<u64>,
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
 }
 
 fn unknown(name: &str) -> Value {
@@ -171,6 +178,23 @@ fn zones_match(
     Some(true)
 }
 
+/// The rows the host counted after the load, one for each of `names`: a database against its dump,
+/// a mailbox against the messages it holds. None when one is missing or was not counted; else the
+/// rows that do not match.
+fn counted<'a>(rows: &'a Value, names: &BTreeSet<String>) -> Option<Vec<&'a Value>> {
+    let rows = rows.as_array()?;
+    let mut short = Vec::new();
+    for name in names {
+        let row = rows.iter().find(|r| r["subject"] == **name)?;
+        match row["state"].as_str()? {
+            "passed" => {}
+            "failed" => short.push(row),
+            _ => return None,
+        }
+    }
+    Some(short)
+}
+
 fn judge_records(
     imported: &Value,
     restored: &Value,
@@ -202,21 +226,39 @@ fn judge_records(
     });
     let databases = match (expected, loaded, &here.databases) {
         (Some(expected), Some(loaded), Some(saved)) => {
-            if expected == loaded && expected == *saved {
-                check(
-                    "databases",
-                    "passed",
-                    format!(
-                        "{} databases loaded under the expected names",
-                        expected.len()
-                    ),
-                )
-            } else {
+            if expected != loaded || expected != *saved {
                 check(
                     "databases",
                     "failed",
                     "the restored database names do not match the import".to_owned(),
                 )
+            } else {
+                match counted(&restored["databaseChecks"], &expected).as_deref() {
+                    None => unknown("databases"),
+                    Some([]) => {
+                        let n = expected.len();
+                        check(
+                            "databases",
+                            "passed",
+                            format!("{n} databases hold the tables and rows of their dumps"),
+                        )
+                    }
+                    Some([row, ..]) => check(
+                        "databases",
+                        "failed",
+                        row["detail"].as_str().map_or_else(
+                            || {
+                                format!(
+                                    "{} holds {} tables of {}",
+                                    text(&row["subject"]),
+                                    row["here"],
+                                    row["source"]
+                                )
+                            },
+                            |said| format!("{}: {said}", text(&row["subject"])),
+                        ),
+                    ),
+                }
             }
         }
         _ => unknown("databases"),
@@ -240,14 +282,31 @@ fn judge_records(
         });
     let mail = match (expected, imported["mailboxes"].as_u64(), &here.mailboxes) {
         (Some(expected), Some(n), Some(saved)) => {
-            if n == expected.len() as u64 && expected == *saved {
-                check("mail", "passed", format!("{n} mailboxes exist here"))
-            } else {
+            if n != expected.len() as u64 || expected != *saved {
                 check(
                     "mail",
                     "failed",
                     "the destination mailboxes do not match the import".to_owned(),
                 )
+            } else {
+                match counted(&restored["mailboxChecks"], &expected).as_deref() {
+                    None => unknown("mail"),
+                    Some([]) => check(
+                        "mail",
+                        "passed",
+                        format!("{n} mailboxes open here with every message"),
+                    ),
+                    Some([row, ..]) => check(
+                        "mail",
+                        "failed",
+                        format!(
+                            "{} shows {} messages of {}",
+                            text(&row["subject"]),
+                            row["here"],
+                            row["source"]
+                        ),
+                    ),
+                }
             }
         }
         _ => unknown("mail"),
@@ -268,7 +327,34 @@ fn judge_records(
         ),
         _ => unknown("dns"),
     };
-    vec![files, databases, mail, dns]
+    // The source's lists cannot have changed since the import: a changed source stops the move.
+    let kept = |name, what, imported: &Value, here: Option<u64>| {
+        let Some((wanted, here)) = imported.as_u64().zip(here) else {
+            return unknown(name);
+        };
+        if here < wanted {
+            let detail = format!("only {here} of {wanted} {what} of the source are here");
+            return check(name, "failed", detail);
+        }
+        check(
+            name,
+            "passed",
+            format!("{wanted} {what} of the source are here"),
+        )
+    };
+    let cron = kept(
+        "cron",
+        "scheduled tasks",
+        &imported["cronJobs"],
+        here.cron_jobs,
+    );
+    let rules = kept(
+        "mailRules",
+        "mail rules",
+        &imported["mailRules"],
+        here.mail_rules,
+    );
+    vec![files, databases, mail, dns, cron, rules]
 }
 
 /// A live transfer suspends the source before the final sync. Compare both destination
@@ -310,6 +396,13 @@ impl SourcePages {
                     .collect()
             }),
             zones: store.list_zones(id).ok(),
+            cron_jobs: store.list_cron_jobs(id).ok().map(|jobs| jobs.len() as u64),
+            mail_rules: xpanel_state::account_mail::read_of(
+                store.root(),
+                std::slice::from_ref(&account.username),
+            )
+            .ok()
+            .map(|mail| mail.map_or(0, |mut mail| mail.lists_mut().flatten().count() as u64)),
         };
         let mut checks = judge_records(
             imported,
@@ -458,9 +551,10 @@ mod tests {
 
     #[test]
     fn records_need_matching_names_and_readable_destination_evidence() {
-        let imported = json!({"domains":["example.test"],"databases":["account_shop"],"mailboxes":1,"zones":["example.test"]});
-        let restored =
-            json!({"home":{"bytes":10,"compared":true},"databases":[{"name":"account_shop"}]});
+        let imported = json!({"domains":["example.test"],"databases":["account_shop"],"mailboxes":1,"zones":["example.test"],"cronJobs":2,"mailRules":3});
+        let restored = json!({"home":{"bytes":10,"compared":true},"databases":[{"name":"account_shop"}],
+            "databaseChecks":[{"kind":"database","subject":"account_shop","state":"passed","source":2,"here":2}],
+            "mailboxChecks":[{"kind":"mailbox","subject":"help@example.test","state":"passed","source":3,"here":3}]});
         let bundle = json!({"account":{"ipv4":"192.0.2.1"},"mailboxes":[
             {"login":"help@example.test","services":{"email":true}},
             {"login":"files@example.test","services":{"email":false}},
@@ -481,6 +575,8 @@ mod tests {
             databases: Some(["account_shop".to_owned()].into()),
             mailboxes: Some(["help@example.test".to_owned()].into()),
             zones: Some(vec![zone]),
+            cron_jobs: Some(2),
+            mail_rules: Some(4),
         };
         let states = |here: &Destination, restored: &Value| {
             judge_records(&imported, restored, &bundle, "192.0.2.2", here, true)
@@ -488,17 +584,56 @@ mod tests {
                 .map(|c| c["state"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(states(&here, &restored), ["passed"; 4]);
+        assert_eq!(states(&here, &restored), ["passed"; 6]);
         assert_eq!(
             states(&Destination::default(), &json!({})),
-            ["unverified"; 4]
+            ["unverified"; 6]
         );
+        // A task or a rule that did not arrive is named; one made here since is no fault.
+        (here.cron_jobs, here.mail_rules) = (Some(1), Some(0));
+        assert_eq!(states(&here, &restored)[4..], ["failed"; 2]);
+        let rows = judge_records(&imported, &restored, &bundle, "192.0.2.2", &here, true);
+        assert_eq!(
+            rows[4]["detail"],
+            "only 1 of 2 scheduled tasks of the source are here"
+        );
+        (here.cron_jobs, here.mail_rules) = (Some(2), Some(3));
+        let judged = |restored: &Value| {
+            let rows = judge_records(&imported, restored, &bundle, "192.0.2.2", &here, true);
+            [1, 2].map(|i| {
+                let text = |key: &str| rows[i][key].as_str().unwrap().to_owned();
+                (text("state"), text("detail"))
+            })
+        };
+        // The right names with a table, rows or messages missing are no moved account.
+        let mut short = restored.clone();
+        short["databaseChecks"][0]["state"] = json!("failed");
+        short["databaseChecks"][0]["here"] = json!(1);
+        short["mailboxChecks"][0]["state"] = json!("failed");
+        short["mailboxChecks"][0]["here"] = json!(0);
+        assert_eq!(
+            judged(&short),
+            [
+                ("failed", "account_shop holds 1 tables of 2"),
+                ("failed", "help@example.test shows 0 messages of 3")
+            ]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        );
+        short["databaseChecks"][0]["detail"] = json!("orders holds 4 rows of 5");
+        assert_eq!(
+            judged(&short)[0].1,
+            "account_shop: orders holds 4 rows of 5"
+        );
+        // Names alone, as before anything was counted, prove nothing.
+        let named =
+            json!({"home":{"bytes":10,"compared":true},"databases":[{"name":"account_shop"}]});
+        assert_eq!(judged(&named).map(|(state, _)| state), ["unverified"; 2]);
         here.databases = Some(["wrong_name".to_owned()].into());
         here.mailboxes = Some(["files@example.test".to_owned()].into());
         here.zones.as_mut().unwrap()[0].records[1].priority = Some(20);
         assert_eq!(
             states(&here, &restored),
-            ["passed", "failed", "failed", "failed"]
+            ["passed", "failed", "failed", "failed", "passed", "passed"]
         );
         let empty = judge_records(
             &json!({"databases":[],"mailboxes":0,"zones":[],"domains":[]}),

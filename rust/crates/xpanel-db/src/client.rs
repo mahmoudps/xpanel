@@ -2,12 +2,18 @@ use crate::errors::{SqliteResultExt, fail_precondition, fail_validation};
 use crate::migrate::{Migration, current_schema_version_conn, embedded_migrations, migrate_conn};
 use crate::repos::official_references::initialize_operational_metadata_tx;
 use crate::{DbConfig, DurabilityMode, MigrateResult, MigrationRunner, OperationalMigrationMode};
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
-use std::os::unix::fs::MetadataExt;
+use rusqlite::{Connection, FileControl, OpenFlags, Transaction, TransactionBehavior};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xpanel_core::Result;
+
+/// What the database keeps free inside its own files for a full disk.
+const ROOM_BYTES: u64 = 8 * 1024 * 1024;
+/// How long a write waits for the one another program makes.
+pub const BUSY_TIMEOUT_MS: u32 = 15_000;
+const SLOW_TRANSACTION: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrictDatabaseIdentity {
@@ -132,6 +138,51 @@ fn canonicalize_target_path(path_str: &str) -> Result<String> {
     }
 }
 
+/// Writes a whole copy of the live database `from` to the new private file `to` (`0600`), as of
+/// one moment, and checks it. It uses a connection of its own, so the programs that hold the
+/// database open go on reading and writing.
+pub fn copy_database(from: &Path, to: &Path) -> Result<()> {
+    let to_str = to
+        .to_str()
+        .ok_or_else(|| fail_validation("database path must be valid UTF-8"))?;
+    // An empty private file, which `VACUUM INTO` fills: the copy is never readable by others.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)
+        .map_err(|e| fail_precondition(format!("cannot create the database copy: {e}")))?;
+    let copied = (|| {
+        let conn = Connection::open_with_flags(
+            from,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_db()?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_db()?;
+        conn.execute("VACUUM INTO ?1", [to_str]).map_db()?;
+        let copy = Connection::open_with_flags(
+            to,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_db()?;
+        let state: String = copy
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .map_db()?;
+        if state == "ok" {
+            Ok(())
+        } else {
+            Err(fail_precondition(format!(
+                "the database copy is damaged: {state}"
+            )))
+        }
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
+}
+
 pub fn verify_strict_connection(
     conn: &Connection,
     expected: Option<&StrictDatabaseIdentity>,
@@ -215,6 +266,10 @@ impl Db {
                 "PRAGMA journal_mode = WAL;\nPRAGMA synchronous = {sync_mode};"
             ))
             .map_db()?;
+            // The write log keeps its blocks when the last program closes the database, so a
+            // restart on a full disk still has them.
+            conn.file_control(Some("main"), FileControl::PersistWal(&mut 1))
+                .map_db()?;
         } else if !is_memory && config.durability == DurabilityMode::Strict {
             conn.execute_batch("PRAGMA synchronous = FULL;").map_db()?;
         }
@@ -244,7 +299,7 @@ impl Db {
         Self::open(DbConfig {
             path: path.into(),
             durability: DurabilityMode::Strict,
-            busy_timeout_ms: 5000,
+            busy_timeout_ms: BUSY_TIMEOUT_MS,
             wal: true,
             migrations: OperationalMigrationMode::Complete,
         })
@@ -254,7 +309,7 @@ impl Db {
         Self::open(DbConfig {
             path: path.into(),
             durability: DurabilityMode::Strict,
-            busy_timeout_ms: 5000,
+            busy_timeout_ms: BUSY_TIMEOUT_MS,
             wal: true,
             migrations: OperationalMigrationMode::PreMigration,
         })
@@ -264,7 +319,7 @@ impl Db {
         Self::open(DbConfig {
             path: PathBuf::from(":memory:"),
             durability: DurabilityMode::Normal,
-            busy_timeout_ms: 5000,
+            busy_timeout_ms: BUSY_TIMEOUT_MS,
             wal: false,
             migrations: OperationalMigrationMode::Complete,
         })
@@ -328,6 +383,7 @@ impl Db {
         f(&mut guard)
     }
 
+    #[track_caller]
     pub fn transaction<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&Transaction<'_>) -> Result<T>,
@@ -344,12 +400,44 @@ impl Db {
         let tx = guard
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_db()?;
+        let held = std::time::Instant::now();
         let result = f(&tx)?;
         if self.inner.config.durability == DurabilityMode::Strict {
             verify_strict_connection(&tx, self.inner.file_identity.as_ref())?;
         }
         tx.commit().map_db()?;
+        // Every other writer waited for this one: it is named, should one of them give up.
+        let held = held.elapsed();
+        if held > SLOW_TRANSACTION {
+            let at = std::panic::Location::caller();
+            tracing::warn!(at = %at, seconds = held.as_secs_f32(), "a change of the panel's database took long");
+        }
         Ok(result)
+    }
+
+    /// Tops up the room the database keeps for a full disk. Its free pages and its write log then
+    /// take new rows, such as a session, without a new block of the disk.
+    pub fn keep_room(&self) -> Result<()> {
+        if self.inner.file_identity.is_none() || !self.inner.config.wal {
+            return Ok(());
+        }
+        let free = self.with_conn(|conn| {
+            let number = |name| conn.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+            Ok(number("freelist_count").map_db()? * number("page_size").map_db()?)
+        })?;
+        let log = std::fs::metadata(format!("{}-wal", self.inner.canonical_path))
+            .map_or(0, |meta| meta.len());
+        if free.unsigned_abs().min(log) >= ROOM_BYTES / 2 {
+            return Ok(());
+        }
+        self.transaction(|tx| {
+            tx.execute_batch(&format!(
+                "CREATE TABLE room (taken BLOB);
+                 INSERT INTO room VALUES (zeroblob({ROOM_BYTES}));
+                 DROP TABLE room;"
+            ))
+            .map_db()
+        })
     }
 
     pub fn migrate_with(&self, migrations: &[Migration]) -> Result<MigrateResult> {
@@ -373,5 +461,64 @@ impl MigrationRunner for Db {
 
     fn current_schema_version(&self) -> Result<usize> {
         Db::current_schema_version(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xpanel_core::ErrorCode;
+
+    /// A database file that cannot grow by a page, as on a full disk.
+    fn full(db: &Db) {
+        db.with_conn(|conn| {
+            conn.pragma_update_and_check(None, "max_page_count", 1, |r| r.get::<_, i64>(0))
+                .map_db()?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn write(db: &Db, rows: usize) -> Result<()> {
+        (0..rows).try_for_each(|_| {
+            db.transaction(|tx| {
+                tx.execute("INSERT INTO kept VALUES (zeroblob(400))", [])
+                    .map_db()?;
+                Ok(())
+            })
+        })
+    }
+
+    #[test]
+    fn a_full_disk_takes_rows_from_the_room_the_database_keeps() {
+        let dir = std::env::temp_dir().join(format!("xpanel-db-room-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("control.db");
+        let log = dir.join("control.db-wal");
+        let db = Db::open_path(&path).unwrap();
+        db.with_conn(|conn| conn.execute_batch("CREATE TABLE kept (b BLOB)").map_db())
+            .unwrap();
+
+        full(&db);
+        let refused = write(&db, 100).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::LimitExceeded);
+        assert!(refused.message.starts_with("The server's disk is full"));
+
+        drop(db);
+        let db = Db::open_path(&path).unwrap();
+        db.keep_room().unwrap();
+        let size = |file: &Path| std::fs::metadata(file).unwrap().len();
+        let (data, held) = (size(&path), size(&log));
+        assert!(data >= ROOM_BYTES && held >= ROOM_BYTES);
+        full(&db);
+        write(&db, 1000).unwrap();
+        // Neither file took a new block, and a second call has nothing to top up.
+        db.keep_room().unwrap();
+        assert_eq!((size(&path), size(&log)), (data, held));
+
+        // The log keeps its blocks when the last program closes the database.
+        drop(db);
+        assert_eq!(size(&log), held);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -172,8 +172,9 @@ export interface AccountHomePayload {
   readonly generationActivatedAt: string | null
   readonly autoSsl: AutoSslStatus | null
   readonly usage: AccountUsageObservation | null
-  readonly databases: readonly DatabaseInfo[]
-  readonly serviceUsers: readonly ServiceUserInfo[]
+  /** Null for a team member whose roles do not work on them, as `serviceUsers`. */
+  readonly databases: readonly DatabaseInfo[] | null
+  readonly serviceUsers: readonly ServiceUserInfo[] | null
   readonly lastSignInAt: string | null
   readonly recentAudit: readonly AccountHomeAuditEntry[]
   readonly announcements: readonly AccountAnnouncement[]
