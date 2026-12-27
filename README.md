@@ -1,181 +1,286 @@
-# xPanel
+<div align="center">
 
-xPanel is an open-source web hosting control panel for Linux servers, in the class of cPanel and WHM, built as a compiled Pure-Rust control plane with a prebuilt static React/TypeScript SPA (`apps/ui/dist/`). It ships as three separate products on one server:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/xpanel-hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/xpanel-hero-light.png">
+  <img alt="xPanel — open-source web hosting control panel. Technology by Atyaf. xpanel.atyaf.co" src="assets/xpanel-hero-light.png" width="100%">
+</picture>
 
-| Product | For | Public HTTPS port |
+### Three portals. One Linux server. Open source.
+
+The account panel, the server and reseller panel, and webmail — built in Rust, free under AGPL-3.0.
+
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-0A6A5F?style=flat)](LICENSE)
+[![CI](https://github.com/mahmoudps/xpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/mahmoudps/xpanel/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/mahmoudps/xpanel?style=flat&color=0A1830&label=release)](https://github.com/mahmoudps/xpanel/releases)
+![Backend: Rust](https://img.shields.io/badge/backend-Rust-0A1830?style=flat&logo=rust&logoColor=white)
+![Interface: React and TypeScript](https://img.shields.io/badge/interface-React%20%2B%20TypeScript-1A51C2?style=flat&logo=react&logoColor=white)
+![Status: prelaunch](https://img.shields.io/badge/status-prelaunch-B45309?style=flat)
+[![Website: xpanel.atyaf.co](https://img.shields.io/badge/website-xpanel.atyaf.co-1A51C2?style=flat)](https://xpanel.atyaf.co)
+[![Technology by Atyaf](https://img.shields.io/badge/technology%20by-Atyaf-0A6A5F?style=flat)](https://atyaf.co)
+
+[Features](#features) · [Migration](#migration-and-transfer) · [vs cPanel](#xpanel-and-cpanel--whm-a-factual-comparison) · [Architecture](#architecture) · [Quick Start](#installation) · [Commercial License](COMMERCIAL-LICENSE.md) · [العربية](README.ar.md)
+
+</div>
+
+**xPanel** is an open-source web hosting control panel for Linux servers. It brings the account panel, the server and reseller panel, and webmail together on one server, in the same class of software as cPanel and WHM. The control plane is written in Rust and compiled to native binaries; the interface is a static React and TypeScript application served by nginx.
+
+xPanel is founded and maintained by **Eng. Mahmoud Matar** (Founder & Principal Engineer) in the [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel) repository, in collaboration with **[Atyaf for Technology](https://atyaf.co)**. Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co).
+
+> [!NOTE]
+> **Prelaunch.** xPanel is under active development, and production readiness is not claimed yet. Signed releases are published on the [releases page](https://github.com/mahmoudps/xpanel/releases) and tried on real servers. See [Project status](#project-status).
+
+## The three portals
+
+| Portal | Who uses it | HTTPS port |
 |---|---|---|
-| **xPanel** | Account owners and their team members | `2083` |
+| **xPanel** | Hosting account owners and their team members | `2083` |
 | **xWHM** | The server administrator (root) and resellers | `2087` |
 | **xMail** | Mailbox users: webmail, calendars and contacts | `2096` |
 
-> **Project status: prelaunch.** Production readiness is not claimed. Releases are tried on real servers, but no catalog tool has published acceptance evidence yet. See [Project status](#project-status).
+Each portal is served on its own HTTPS origin and host name. Sessions are bound to the portal they belong to, and moving between portals happens only through single-use, audited sign-in handoffs.
 
-## Contents
-
-- [Why xPanel](#why-xpanel)
-- [Capabilities by area](#capabilities-by-area)
-- [Architecture](#architecture)
-- [Security model](#security-model)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Upgrade and rollback](#upgrade-and-rollback)
-- [Development and testing](#development-and-testing)
-- [Project status](#project-status)
-- [Contributing, security and license](#contributing-security-and-license)
+<!-- Screenshots: add real captures from a running server (light/dark, English/Arabic) in assets/screenshots/ when available. Do not use mockups. -->
 
 ## Why xPanel
 
-- **Real per-account isolation.** Each account gets its own UID and GID, a private home, an Apache `mpm-itk` identity, its own PHP-FPM pools, a systemd cgroup v2 slice with plan limits, and kernel disk quotas.
-- **Configuration files are the source of truth.** Desired hosting state lives in plain entity files, as on cPanel. The SQLite index is derived and can be rebuilt; identity and security records are authoritative and live beside it in the SQLite control database.
-- **Privilege separation.** The web API runs unprivileged. One root agent performs host changes through explicit, validated contracts over a protected local socket.
-- **Safe changes.** The agent compiles desired state into a configuration generation, validates it with each service's own config test before any reload, and restores the previous generation when verification fails.
-- **Signed releases and a native lifecycle.** Releases are authenticated archives with an Ed25519 publisher signature. Upgrades install side by side, snapshot state, migrate, switch atomically and rewind automatically when the health gate fails.
-- **Zero runtime interpreter on production servers.** Production hosts run compiled Rust binaries (`rust/bin/*`) with bundled SQLite (`rusqlite`) and static `apps/ui/dist/` assets served directly by nginx—zero Node.js or TypeScript runtime on target servers. The lifecycle coordinator (`xpanel-lifecycle`) is socket-activated on `xpanel-lifecycle.socket` (`0 MB` idle RSS after `15s` idle grace). The control plane targets a 1 vCPU / 1 GB server.
-- **Truthful by design.** An unavailable capability refuses with a stable machine code and shows its real state. The catalog opens a tool only on native evidence.
-- **English and Arabic.** Full right-to-left support, JSON locale catalogs (`apps/ui/src/lib/locales/{en,ar}.json`), Light and Dark themes across all three portals, `<bdi dir="ltr">` technical isolation, and ASCII `0-9` digits throughout.
+- **Per-account isolation.** Each account gets its own user and group ID, a private home directory, an Apache `mpm-itk` identity, its own PHP-FPM pools, a systemd cgroup v2 slice with the plan's limits, and kernel disk quotas.
+- **Configuration files are the source of truth.** Desired hosting state is stored in plain files. The SQLite index is derived from them and can be rebuilt.
+- **Privilege separation.** The web API runs unprivileged. A separate root agent carries out host changes through validated requests over a protected local socket.
+- **Checked changes.** The agent writes configuration as a generation, tests it with each service's own configuration check before reloading, and restores the previous generation if verification fails.
+- **Signed releases with rollback.** Releases are signed with Ed25519. Upgrades install side by side, snapshot state, switch over, and roll back automatically if the health check fails.
+- **Native binaries on the server.** Production servers run compiled Rust binaries and static interface files. Node.js is needed only to build the interface, not to run the panel.
+- **English and Arabic.** Both languages, full right-to-left layout for Arabic, and light and dark modes across all three portals.
 
-## Capabilities by area
+## Features
 
-The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `602` tools: `538` in scope across `205` canonical pages (`69` in xPanel, `117` in xWHM, and `19` in xMail), of which `5` are not implemented and carry the reason, and `64` out of scope. All in-scope tools are `researched` until a release publishes acceptance evidence; see [Project status](#project-status).
+### At a glance
 
-| Area | Implemented in source |
+| | |
 |---|---|
-| Accounts, plans and resellers | Account creation, suspension and target-bound termination; plans with feature lists and resource limits; reseller ACLs; account team members; bulk account actions; one-time sign-in handoffs from xWHM to xPanel and from xPanel to xMail |
-| Web hosting | nginx edge in front of Apache `mpm-itk`; per-account PHP-FPM and PHP version management; redirects, domain forwarding and reverse-proxy rules; `.htaccess` editing; directory privacy and hotlink protection; optional ModSecurity; AWStats, Webalizer and access-log analytics; application catalog and installer |
-| Domains, DNS and TLS | PowerDNS with BIND-backend zone files; zone editor with candidate validation; DNSSEC; DNS cluster sync; dynamic DNS; ACME certificates for sites; Let's Encrypt certificates for the three management origins |
-| Email | Postfix and Dovecot with maildir, IMAP, POP3, LMTP and Sieve; OpenDKIM; forwarders, autoresponders and filters; mailing lists; BoxTrapper and spam controls; xMail webmail; CalDAV and CardDAV through Radicale |
-| Files | File manager confined by a native helper; Web Disk (WebDAV); FTP with Pure-FTPd; Git repositories; file share links; browser terminal through a native PTY helper; jailed login shell |
-| Databases | MariaDB and PostgreSQL databases and users; phpMyAdmin and phpPgAdmin single sign-on; remote access rules |
-| Security | nftables firewall with ban lists and flood limits; SSH policy that refuses lock-out; optional TOTP two-factor sign-in; scoped API tokens; panel access allowlists and entrance controls; ClamAV account scans; SELinux enforcing on Enterprise Linux |
-| Backups and transfers | Scheduled backups with a control-state snapshot per run; gzip or zstd; local disk, S3-compatible and SFTP destinations; granular restore; account transfers between servers; cPanel backup import |
-| Operations | Server health and resource observations; service manager; logs; rootless container tools; `xuapi` and `xwhmapi` command-line APIs with the same authorization as the web |
+| 🧩 **Three portals, one server**<br>xPanel `2083`, xWHM `2087` and xMail `2096`, each on its own HTTPS origin | 🔒 **Isolation by design**<br>Per-account users, PHP-FPM pools, cgroup v2 limits and disk quotas |
+| 🚚 **Migration built in**<br>cPanel, DirectAdmin, Plesk, HestiaCP, CyberPanel, aaPanel and servers without a panel, with a review before anything changes | 🦀 **Rust control plane**<br>Compiled binaries and a static React interface; no Node.js on production servers |
+| ✍️ **Signed releases**<br>Ed25519-signed archives, side-by-side upgrades and automatic rollback | 🌍 **English and Arabic**<br>Full right-to-left layout, light and dark modes, installable color themes |
+
+### Migration and transfer
+
+| Capability | How it works |
+|---|---|
+| **Import from cPanel** | Upload a cPanel full backup (`cpmove-<user>.tar.gz` or `backup-<date>_<user>.tar.gz`), pull accounts from a cPanel server over pinned SSH, where xPanel runs `pkgacct` on the source, or import one cPanel account with that account's own sign-in, without root or reseller access. |
+| **What a cPanel import brings over** | The home directory, databases, mailboxes with their mail, DNS zones, SSL certificates, FTP accounts, cron jobs (they arrive paused) and mail rules such as forwarders, filters and vacation messages. Where the stored password hash is one this server can check (including bcrypt hashes), the account, mailbox, FTP and database-user passwords keep working; otherwise a new password is required and the review says so. A domain's DKIM key moves too, so outgoing mail keeps signing under the selector its DNS zone already publishes. |
+| **Review before anything changes** | Every import is inspected and shown as a plan first. The review lists every service of the account (websites, PHP, databases, mail, DNS, FTP, scheduled tasks, certificates, limits) with what the source holds and what moves, plus conflicts, PHP versions and what is left to do by hand. After the import, each site is opened here and at the source, and the report names any difference. |
+| **Sync changes before cut-over** | For accounts fetched over SSH, **Sync changes** copies home files changed since the last copy and takes fresh database dumps, so the final switch can happen later. |
+| **Plans and server settings from cPanel** | Import a cPanel server's packages as plans, and review its WHM settings (nameservers, contact email, default DNS TTL, default PHP version, SQL auto-tuning, feature lists) item by item before taking the ones you choose. |
+| **Other panels** | Import accounts from DirectAdmin, Plesk, HestiaCP and CyberPanel, from an uploaded backup or over SSH, and from aaPanel over SSH, through the same review. Each reader takes folders, PHP versions, rules and redirects from the source panel's own records and the configuration its services run with, not from an expected layout. xPanel can also import sites from a Linux server that runs no panel. Nothing is installed on the source server. |
+| **Move a whole server** | In xWHM, **Transfers > Move a server** reads a source over SSH, lists every account with its domains, and moves the chosen accounts one after the other; the panel holds the queue, so the page can be closed. The same move runs from `xwhmapi import server`. A searchable log of every moved account, with its steps, times, result and what needs work by hand, can be downloaded. |
+| **Server-to-server transfer between xPanel servers** | Link two xPanel servers, grant a time-limited migration permission on the source, then move one account, several, or the whole server (up to 5,000 accounts per session). Conflicts are resolved in a review, a pre-flight checks free space, memory and versions, and each moved account is verified afterwards: files, databases, mailboxes, DNS zones and the site's response. |
+| **Live transfer with a short cut-over** | Between linked xPanel servers, an account is copied first while the source keeps serving. The source is then frozen briefly, only the changes since the first copy are sent, and the cut-over points the account's DNS records, sites and mail at the destination. If the cut-over fails, the source is asked to revert. |
+
+> [!IMPORTANT]
+> **In-place conversion.** xPanel includes a converter (`scripts/convert-server.sh` and `scripts/install.sh --migrate-in-place`) that turns a server running cPanel & WHM, Plesk, HestiaCP or CyberPanel into an xPanel server on the same machine, with rollback. It has passed lab-server rounds, but in release 0.1.277 it only plans a conversion: `--dry-run` shows what would happen and changes nothing, and the conversion itself is refused. Until it is enabled, move accounts by installing xPanel on another server and transferring them from xWHM → Transfers. See [docs/CONVERT.md](docs/CONVERT.md).
+
+<details>
+<summary><b>Migration matrix: sources, methods and what moves</b></summary>
+
+| Source | Methods | Notes |
+|---|---|---|
+| cPanel | Uploaded full backup (`cpmove-<user>.tar.gz`, `backup-<date>_<user>.tar.gz`); pinned SSH with `pkgacct`; the account's own sign-in | Home directory, databases, mailboxes and mail, DNS zones, SSL certificates, FTP accounts, cron jobs (paused), mail rules, PHP versions per domain; **Sync changes** before cut-over for SSH |
+| cPanel server settings | Pinned SSH, reviewed item by item | Packages as plans; nameservers, contact email, default DNS TTL, default PHP version, SQL auto-tuning, feature lists |
+| DirectAdmin | Uploaded account backup, or SSH with DirectAdmin's own backup tool | Same review |
+| Plesk, HestiaCP | Uploaded account backup, or SSH with the panel's own backup tool or a stream from disk | Content delta and fresh dumps for **Sync changes** |
+| CyberPanel | Uploaded website backup, or SSH stream from disk | CyberPanel's own backup leaves much of a site behind, so SSH always streams |
+| aaPanel | SSH stream | aaPanel's own site backup holds only the files |
+| Linux server without a panel | SSH stream | Settings of its web servers, PHP, databases and cron |
+| Another xPanel server | Linked servers with a time-limited migration permission | One account, several, or up to 5,000 accounts per session; verified after the move |
+| Another xPanel server (live) | Linked servers | First copy, freeze, final sync, cut-over, source asked to revert on failure |
+| Server running cPanel, Plesk, HestiaCP or CyberPanel, in place | `scripts/convert-server.sh` | Plan only in release 0.1.277 (`--dry-run`) |
+
+</details>
+
+### Everything else, by area
+
+| Area | What xPanel provides |
+|---|---|
+| **Accounts, plans and resellers** | Account creation, suspension and termination; account trash; plans with feature lists, resource limits and account enhancements; resellers with their own permissions; skeleton directories and account templates; demo mode; converting an addon domain into its own account; moving an account's home to another disk; the IP migration wizard; bulk account actions; account health checks |
+| **Web hosting** | nginx at the edge in front of Apache `mpm-itk`, or OpenLiteSpeed as an alternative backend engine; per-account PHP-FPM and PHP version selection; staging copies of a site with review and promote; web apps deployed from Git or an archive; signed application catalog; Site Publisher templates; redirects, domain forwarding and reverse-proxy rules and projects; `.htaccess` editing and web directives; directory privacy with leech protection; response compression; nginx cache control per account; Cloudflare cache purge for linked zones; AWStats and Webalizer statistics |
+| **Domains, DNS and TLS** | PowerDNS with BIND-format zones; zone editor with BIND zone file import and export; DNSSEC; DNS cluster between xPanel servers; zone transfers to secondary nameservers; dynamic DNS (dyndns2); DNS provider accounts (Cloudflare); AutoSSL with Let's Encrypt; per-account SSL store for keys, signing requests and certificates |
+| **Email** | Postfix and Dovecot; DKIM signing with OpenDKIM; SPF, DKIM, DMARC, MX and reverse-DNS checks on the mail quality page; forwarders, autoresponders, Sieve filters and mailing lists; address importer from CSV; spam filters, greylisting and spam quarantine; BoxTrapper; outbound sending limits with held-mail release; mail queue, delivery reports and route tracing; read receipts in xMail; xMail webmail with calendars, contacts and tasks synced to devices over CalDAV and CardDAV; optional mailbox two-factor sign-in for xMail |
+| **Files** | File manager confined to the account; trash; backup and restore wizard; image tools; Web Disk (WebDAV); FTP with Pure-FTPd, anonymous FTP and live FTP sessions; Git repositories with `.cpanel.yml` deployments; website backups of one site and its databases; browser terminal; jailed login shell |
+| **Databases** | MariaDB and PostgreSQL databases and users; phpMyAdmin and phpPgAdmin single sign-on; database size limits; database insights; MariaDB check, repair and character-set tools; remote access hosts; MongoDB databases, users and backups; Redis or Valkey key browser and backups; MariaDB tuning and upgrades; snapshots of one database that an account can take, schedule, restore and delete, with a snapshot taken before a dump is loaded |
+| **Security** | nftables firewall with confirm-or-revert changes; ban lists; SSH auto-ban; per-source traffic limits; SSH login alarm and a sign-in policy that refuses lock-out; per-account IP blocker; ModSecurity WAF with vendor rule sets; access-log security analysis; optional TOTP two-factor sign-in; security questions for sign-in from new addresses; OpenID Connect sign-in; scoped API tokens with call limits and idempotency keys; panel access allowlists and entrance controls; ClamAV account scans with quarantine; compiler access control; fork-bomb protection; SELinux enforcing on Enterprise Linux |
+| **Backups** | Scheduled backups, full and incremental (a full archive, then differential archives of what changed); gzip, zstd or uncompressed; read-back verification; destinations on local disk, S3-compatible storage, SFTP, rsync over SSH or FTP over TLS; granular restore of files or databases; website backups; restoring a backup from `xuapi`; bringing a lost server back on a new one, as described in the operations guide |
+| **Operations and monitoring** | Server health report; alerts by email, signed webhook or Telegram; performance history and daily process log; the slowest pages of a site in Metrics; alerts that name an application or container that stopped and can start it; traffic monitor; service manager and service watchdog with PHP-FPM guardian; logs and log cleanup; repair center; configuration drift detection; configuration as code; configuration cluster that pushes portable settings to linked servers; scheduled tasks with triggers and inbound webhooks; lifecycle hooks; OS updates; Linux tools (time zone, swap, hosts, RAM disks); NFS file sharing; frp tunnels; rootless containers and compose stacks; application runtimes for Python and Node.js accounts |
+| **Automation** | HTTP API for each portal with OpenAPI documents; `xuapi` and `xwhmapi` command line; TypeScript and Python SDKs; MCP server over stdio and HTTP; API shell in the panel; WHMCS provisioning endpoint; optional server assistant that connects to Anthropic Claude, OpenAI, DeepSeek or Google Gemini with the operator's own key |
+| **Interface and branding** | English and Arabic with right-to-left layout; server languages with uploaded translations; light and dark modes; tools-grid home page with search; command palette; installable color themes; custom logo and favicon; bilingual notification templates; announcements |
+
+## xPanel and cPanel / WHM: a factual comparison
+
+Each row states facts that can be checked: xPanel facts against this repository, and cPanel & WHM facts against cPanel's public pricing page, its imprint and its Wikipedia entry (checked December 2026). It is not a benchmark.
+
+| | xPanel | cPanel & WHM |
+|---|---|---|
+| **License and price** | Free and open source under AGPL-3.0-only, with no account limit set by a license; a commercial license is available from Atyaf | Proprietary commercial license, sold in tiers by number of accounts (Solo: 1 account; Admin: up to 5; Pro: up to 30; Premier: up to 100, then a fee per additional account) |
+| **Source code** | Public on GitHub; hosting configuration is kept in plain state files that can be read and rebuilt | Proprietary |
+| **Implementation** | Compiled Rust binaries with bundled SQLite and a static React interface; Node.js is not needed on production servers | Written in Perl, PHP, C/C++ and JavaScript |
+| **Migration sources** | cPanel by uploaded backup, over SSH, or with the account's own sign-in, including cPanel packages as plans and reviewed WHM server settings; DirectAdmin, Plesk, HestiaCP, CyberPanel and aaPanel; Linux servers without a panel; transfers between linked xPanel servers; an in-place converter for cPanel, Plesk, HestiaCP and CyberPanel servers, plan-only in release 0.1.277 | Built-in Transfer Tool and self-guided migration tools |
+| **Passwords and DKIM on import** | Carries over account, mailbox, FTP and database-user password hashes that this server can check, including bcrypt and yescrypt, and the domain's DKIM key | Migrates accounts with its built-in Transfer Tool |
+| **Live transfer** | Between linked xPanel servers: first copy while the source keeps serving, short freeze, final sync, cut-over, and revert if the cut-over fails | Built-in Transfer Tool for moving accounts between servers |
+| **Portals and ports** | xPanel `2083`, xWHM `2087`, xMail `2096` | cPanel `2083`, WHM `2087`, Webmail `2096` |
+| **Languages** | English and Arabic, with full right-to-left layout | Languages and right-to-left support as documented by cPanel |
+| **Automation and AI** | HTTP API, `xuapi` / `xwhmapi`, OpenAPI documents, TypeScript and Python SDKs, MCP server, optional server assistant | UAPI, WHM API 1, command-line tools; AI Assistant and MCP from v138 |
+| **Included security features** | nftables firewall, SSH auto-ban, ModSecurity WAF with vendor rule sets, ClamAV scans, TOTP two-factor sign-in, OpenID Connect sign-in | Part of its core product; its pricing page also lists separately priced add-ons and extensions, starting at US$3.18 to US$47.70 a month |
+| **Maturity and ecosystem** | Prelaunch; signed releases published and tested on real servers; production readiness not claimed yet | First released in 1996; commercially available, with paid add-ons and extensions |
+
+The table lists features; it does not rank them.
+
+<sub>cPanel® and WHM® are registered trademarks of WebPros International L.L.C. This comparison is for informational purposes only. xPanel is not affiliated with, endorsed by or sponsored by WebPros.</sub>
+
+## Why is xPanel free?
+
+xPanel is **free and open-source software** under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). You can run it, study it, modify it and share it under that license. If you modify xPanel and let users interact with your modified version over a network, the AGPL requires you to offer those users its source code.
+
+Some organizations need terms other than the AGPL, for example to offer xPanel under their own brand or to keep their modifications private. For them, a **commercial license from Atyaf for Technology** is available, covering white-label use, proprietary modifications and commercial support. This dual-license model keeps xPanel open source while allowing commercial use under separate terms. See [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   browser[Browser: xPanel / xWHM / xMail]
-  ingress[nginx TLS ingress 2083 / 2087 / 2096 + static apps/ui/dist]
-  api[xpanel-api: unprivileged Rust HTTP/WS/CLI daemon]
-  state[(Desired state files)]
-  db[(SQLite control database)]
-  agent[xpanel-agent: root Rust reconciler]
-  lifecycle[xpanel-lifecycle: socket-activated coordinator]
-  host[Host services and confined Rust helpers]
+  ingress[nginx TLS 2083 / 2087 / 2096 + static interface]
+  api[xpanel-api: unprivileged Rust daemon]
+  state[(State files)]
+  db[(SQLite)]
+  agent[xpanel-agent: root Rust agent]
+  host[Host services]
   browser --> ingress
-  ingress -->|static SPA + auth_request| api
-  ingress -->|/api/ and WebSocket| api
+  ingress --> api
   api --> state
   api --> db
-  api <-->|protected AF_UNIX socket + SO_PEERCRED| agent
-  agent --> state
-  agent --> db
-  agent <-->|upgrade.sock| lifecycle
+  api <-->|protected local socket| agent
   agent --> host
 ```
 
-The workspace consists of 17 Rust crates under `rust/crates/` and the prebuilt SPA under `apps/ui/`:
+- **Rust workspace:** 17 crates covering the API, the root agent, lifecycle and upgrades, state, the database, OS profiles, command-line clients, the MCP server and confined helpers.
+- **Storage:** plain state files for hosting configuration, and bundled SQLite for identities, sessions, two-factor secrets, API tokens, jobs and the audit log.
+- **Supported systems:** Ubuntu 22.04, 24.04 and 26.04 LTS; Debian 12 and 13; AlmaLinux and Rocky Linux 8, 9 and 10; CentOS Stream 9 and 10.
+- **Details:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-- **API daemon** (`xpanel-api`): unprivileged Rust process (`rust/bin/xpanel-api`) with three immutable HTTP/WS listeners on loopback ports `12083`, `12087`, and `12096` behind nginx, plus `SO_PEERCRED` CLI sockets under `/run/xpanel-api/{xuapi,xwhmapi}.sock`. It enforces authentication and authorization and never runs host commands.
-- **Privileged agent** (`xpanel-agent`): root Rust daemon (`rust/bin/xpanel-agent` on `/run/xpanel/agent.sock`). It revalidates every request, reconciles desired state into host configuration, runs allowlisted commands as argv arrays, and dispatches confined Rust host helpers.
-- **Lifecycle & control CLI** (`xpanel-lifecycle`, `xpanel-ctl`): socket-activated root lifecycle coordinator (`rust/bin/xpanel-lifecycle`, `LISTEN_FDS=2` on `/run/xpanel-lifecycle/{upgrade,operator}.sock`, `0 MB` idle RSS) and operator CLI (`rust/bin/xpanel-ctl`) for installation, release verification, management TLS, kernel quotas, DB migrations, retention pruning, upgrades and release rollback.
-- **Native CLI & confined helpers** (`xpanel-cli`, `xpanel-host-programs`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-peer-identity`): `xuapi`/`xwhmapi` socket clients, `xpanel-boxtrapper`/`xpanel-list-gate`/`xpanel-host-task`, confined tenant file and PTY helpers, and Linux `SO_PEERCRED` identity verification.
-- **Core, OS, state & SQLite** (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`): domain rules, catalog manifest, OS profiles and service config renderers, atomic desired-state files (`/var/lib/xpanel/state`) with `flock(2)` writer fencing and generation snapshots, and bundled SQLite (`/var/lib/xpanel/control.db`) for identity, sessions, MFA, API tokens, jobs, audit, and derived indexes.
-- **Programmatic access** uses the [role-bound contract, SDK and MCP tools](docs/API-PLATFORM.md) from `xpanel-contract` and `xpanel-mcp`. The [optional server assistant](docs/decisions/ai-server-assistant.md) uses `xpanel-assistant` and the same API.
-- **Static frontend** (`apps/ui/`): React + TypeScript + Tailwind CSS v4 SPA compiled at build time into `apps/ui/dist/` and served directly by nginx behind `auth_request /_xpanel_gate`.
+<details>
+<summary><b>The 17 Rust crates</b></summary>
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design and [docs/STANDARDS.md](docs/STANDARDS.md) for the engineering rules.
+| Crate | Role |
+|---|---|
+| `xpanel-api` | HTTP, WebSocket and command-line socket API server for xPanel, xWHM and xMail |
+| `xpanel-agent` | Privileged root agent on a local socket with kernel peer checks; reconciler, backups, metrics, terminal sessions |
+| `xpanel-core` | Domain types, validation, authorization, feature catalog and bilingual text |
+| `xpanel-state` | Atomic desired-state store in plain files, with locking and generation snapshots |
+| `xpanel-db` | SQLite operational database, migrations, and a SHA-256 hash-chained audit log |
+| `xpanel-os` | Linux distribution detection and configuration renderers for host services |
+| `xpanel-lifecycle` | Installs, upgrades, release verification, kernel quotas and management TLS |
+| `xpanel-cli` | Command-line clients `xuapi` and `xwhmapi` |
+| `xpanel-contract` | The API contract: every function an API token may call |
+| `xpanel-mcp` | MCP server whose tools follow the API contract and the caller's access |
+| `xpanel-assistant` | Optional xWHM server assistant for Anthropic Claude, OpenAI, DeepSeek or Google Gemini |
+| `xpanel-account-files` | Confined helper for account file operations |
+| `xpanel-terminal-pty` | Pseudo-terminal helper for the browser terminal |
+| `xpanel-host-programs` | Small host programs (BoxTrapper, list gate, host tasks, BIND guard) |
+| `xpanel-peer-identity` | Local-socket ownership and peer verification |
+| `xpanel-setup` | The setup page a new server serves while xPanel is installed on it |
+| `xpanel-apache-https` | Apache module that passes on HTTPS as nginx received it and enforces the file rights of the site's account |
+
+</details>
 
 ## Security model
 
-- **Three separate origins.** Each product has its own HTTPS origin on its own host name. Sessions and CSRF values are bound to their audience, mutations require the exact `Origin`, and the only crossings are single-use, audited handoffs.
-- **Content Security Policy on every document:** `script-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, with no inline scripts.
-- **Tenant isolation:** per-account UID, `mpm-itk`, PHP-FPM, cgroup slice and quota; `/home` at `0711`; tenant identities never join the service groups.
-- **Credentials:** Argon2id password hashes, optional TOTP with single-use recovery codes, hashed scoped API tokens, and session revocation on credential changes.
-- **Privileged boundary:** kernel peer-credential checks on the agent socket, a protected service credential, config tests before every reload, and native file and terminal helpers that the agent runs only while they match their root-owned digests.
-- **Signed releases:** the installer and upgrader verify the archive inventory and the Ed25519 publisher signature before any file is extracted.
-- **Native lifecycle with rollback:** writers are drained under an admission lock, state is snapshotted, and a failed health gate rewinds the release link, state files, index and units.
+- Three separate HTTPS origins, one per portal, with sessions bound to their portal.
+- A Content Security Policy on every page, with no inline scripts.
+- Argon2id password hashing, optional TOTP with single-use recovery codes, and hashed, scoped API tokens.
+- Kernel peer-credential checks on the root agent's socket.
+- Signed release archives, verified before extraction.
+- Per-account isolation, as described above.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-## Requirements
+## Automation: API, SDKs and MCP
 
-| Item | Requirement |
-|---|---|
-| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, CentOS Stream 9 or 10 ([details](docs/INSTALL.md#1-check-the-host)) |
-| Host | A fresh, dedicated server with root access, systemd and the cgroup v2 `cpu`, `memory`, `io` and `pids` controllers |
-| Size | The control plane targets 1 vCPU and 1 GB of memory; hosted services and accounts need more |
-| Account storage | `/home` on ext4 (the installer enables journaled quota) or XFS mounted with `uquota` |
-| Runtime (production host) | None — compiled Rust binaries + static `apps/ui/dist/` only (no Node.js/TypeScript on target hosts) |
-| Build-time toolchain | Rust `1.100.1` (`rust-toolchain.toml`) + Node `>=26.12.1 <27` / pnpm `12.15.0` to build `apps/ui/` and run QA gates |
-| DNS | Three names on the management address: `<name>`, `whm.<name>` and `mail.<name>` |
-| Ports | `2083`, `2087`, `2096`, `80` and `443` reachable; `80` serves the ACME HTTP-01 challenge |
+- **HTTP API** for each portal, described by OpenAPI documents in [`packages/sdk/openapi/`](packages/sdk/openapi/).
+- **Command line:** `xuapi` for account operations and `xwhmapi` for server operations, with the same authorization rules as the web interface.
+- **SDKs:** TypeScript ([`packages/sdk`](packages/sdk/)) and Python ([`packages/sdk-python`](packages/sdk-python/)). Both live in this repository and are not yet published to npm or PyPI.
+- **MCP server** ([`xpanel-mcp`](docs/API-PLATFORM.md)), so AI assistants can work with the panel through scoped tokens.
+- **Optional server assistant** in xWHM, which uses an AI provider configured by the operator.
 
 ## Installation
+<a id="quick-start"></a>
 
-Run as root on a fresh server dedicated to xPanel, after its DNS names point at it:
+On a fresh, dedicated server, as root:
 
-```sh
+```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-The terminal then shows an address and a one-time code. Open the address in your browser: the **setup page** measures the server, fills every field with a value that suits it, lets you review the choices and try the install without changes, and shows the install as it happens. It works in English and Arabic, on a phone too.
+The command downloads the latest release, checks it against the release signing key, and installs xPanel. When it finishes, it prints the address of the setup page, where you check the server, set its name and certificate, choose services and PHP, review, and watch the installation. The [install command generator](https://mahmoudps.github.io/xpanel/install/) builds the same command with options, such as `--dry-run` to see the planned changes first, or `--with-mail`, `--with-dns`, `--with-ftp`, `--with-mariadb` and `--with-modsecurity`.
 
-To install in the terminal instead, give the command options (`| sudo bash -s -- OPTIONS`). `--dry-run` alone shows the plan. An install needs `--management-hostname=NAME`, the name the panel answers on. Add the management certificate options so it opens in the browser at once, and options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb` and `--php=8.3`; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing; this release refuses the conversion itself.
+| Item | Requirement |
+|---|---|
+| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS; Debian 12 or 13; AlmaLinux or Rocky Linux 8, 9 or 10; CentOS Stream 9 or 10 |
+| Host | A fresh, dedicated server with root access and systemd |
+| Storage | `/home` on ext4, or on XFS mounted with `uquota` |
+| DNS | Three names for the portals: `<name>`, `whm.<name>` and `mail.<name>` |
+| Ports | `2083`, `2087`, `2096`, `80` and `443` |
 
-`xpanel-install.sh` downloads one release, checks its SHA-256 and the publisher's Ed25519 signature against the keys pinned in the script, and only then runs that release's `scripts/install.sh`. The [releases page](https://github.com/mahmoudps/xpanel/releases) lists what is published.
-
-[docs/INSTALL.md](docs/INSTALL.md) is the complete guide: host requirements, DNS, firewall ports, the management TLS step, the download-verify-run form, and the same installation by hand from release files you hold. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel keeps its panel: install xPanel on another server and move the accounts from xWHM → Transfers. Converting such a server in place is a plan only for now ([docs/CONVERT.md](docs/CONVERT.md)).
-
-## Upgrade and rollback
-
-Upgrades run side by side under the socket-activated root lifecycle coordinator (`xpanel-lifecycle.socket` / `xpanel-lifecycle.service`, `0 MB` idle RSS):
-
-1. **Stage** the signed release: authenticate the archive and prepare `/opt/xpanel/releases/<version>` (`rust/bin/*` + `apps/ui/dist/`).
-2. **Verify / Plan** with `xpanel-ctl update --check` or `xpanel-ctl upgrade` (`--plan` by default).
-3. **Apply** the upgrade from xWHM (**Server > Upgrade**) or via `xpanel-ctl upgrade --apply --yes` / `xpanel-lifecycle` operator socket.
-
-The upgrade snapshots state, applies expand-only SQLite migrations, switches the `current` link and passes a health gate. A failure after the switch rewinds the release link, state files, index and units to the snapshot (`xpanel-ctl recover` handles interrupted operations, and `xpanel-ctl rollback-release --release VER` rolls back to an installed release). After a successful upgrade, `xpanel-ctl releases prune` removes unneeded releases (`--dry-run` previews retention). `xpanel-ctl status` and `xpanel-ctl doctor` report lifecycle health. Configuration generations roll back separately through the API/agent generation controls.
-
-See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the exact commands, recovery, backups and TLS.
-
-## Development and testing
-
-Build and test the Rust workspace with the toolchain in [rust-toolchain.toml](rust-toolchain.toml), and build/verify `apps/ui/` with Node `>=26.12.1 <27` ([.node-version](.node-version)) and pnpm `12.15.0` ([package.json](package.json)):
-
-```sh
-cargo test --workspace
-pnpm --filter @xpanel/ui typecheck
-pnpm --filter @xpanel/ui test
-pnpm --filter @xpanel/ui build
-pnpm --filter @xpanel/ui check:bundle
-node scripts/design-qa-gates.mjs --static
-node scripts/i18n-catalog.mjs check
-node --test scripts/*.test.mjs
-node scripts/test-browser.mjs
-node tests/ui/playwright-spa-smoke.mjs --rust
-```
-
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): local runtime, watch mode and development MFA policy.
-- [docs/TESTING.md](docs/TESTING.md): test layers, the fast, full and release lanes, browser and native Linux suites.
-- [docs/decisions/](docs/decisions/): architecture decision records.
+The full guide is [docs/INSTALL.md](docs/INSTALL.md). Upgrades and rollback are described in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Project status
 
-xPanel is **prelaunch**. Production readiness is not claimed.
+xPanel is **prelaunch**. Signed releases are published and installed on real servers for testing, but production readiness is not claimed yet.
 
-- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` lists all **538** in-scope tools as `researched`: no release has published that evidence yet, and gated controls stay disabled without matching host admission.
-- **Stage is not production.** Stage runs each release through `xpanel-ctl upgrade`; prelaunch host/production readiness remain gated on release-specific deployment, recovery, and pilot acceptance.
-- **What tests prove.** Unit, loopback HTTP, and Playwright browser smoke/acceptance suites use disposable fixtures where marked; they do not by themselves prove live hosting, mail delivery, recovery, or capacity on a target host.
+- The feature catalog tracks the qualification status of each tool, and a tool stays disabled until it has the required evidence.
+- Automated tests run at the unit, HTTP and browser levels. On their own, they do not prove live hosting, mail delivery, recovery or capacity on a target server.
+- The remaining work before launch is listed in [docs/STATUS.md](docs/STATUS.md).
 
-See [docs/STATUS.md](docs/STATUS.md), [docs/CAPABILITY-BOUNDARIES.md](docs/CAPABILITY-BOUNDARIES.md) and [docs/decisions/qualification.md](docs/decisions/qualification.md).
+## Technology by Atyaf
 
-## Contributing, security and license
+xPanel is founded and maintained by **Eng. Mahmoud Matar**, Founder & Principal Engineer, and designed and built in collaboration with **[Atyaf for Technology](https://atyaf.co)** (أطياف للتكنولوجيا).
 
-- **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign the [Contributor License Agreement](CLA.md) once, and everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
-- **Security:** report vulnerabilities privately through [SECURITY.md](SECURITY.md). Do not open public issues for security problems.
-- **License:** [GNU Affero General Public License v3.0 only](LICENSE) (AGPL-3.0-only). Commercial licensing is available from the maintainer.
+- Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co)
+- Atyaf for Technology: [atyaf.co](https://atyaf.co)
+- LinkedIn: [Atyaf](https://www.linkedin.com/company/atyaf)
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Contributors agree once to the [Contributor License Agreement](CLA.md), and everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+xPanel is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (AGPL-3.0-only). A [commercial license](COMMERCIAL-LICENSE.md) is available from Atyaf for Technology.
+
+| File | What it contains |
+|---|---|
+| [LICENSE](LICENSE) | The AGPL-3.0 license text |
+| [NOTICE](NOTICE) | Copyright, the "xPanel · Technology by Atyaf" attribution notice, and pointers to the other license files |
+| [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) | Dual licensing: the free AGPL community edition and the commercial license |
+| [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | Licenses and notices of third-party components, including MPL-2.0 source availability |
+| [CLA.md](CLA.md) | The Contributor License Agreement |
+| [README.ar.md](README.ar.md) | This README in Arabic |
 
 ### Trademarks
 
-cPanel® and WHM® are registered trademarks of cPanel, L.L.C. aaPanel, CloudLinux, WHMCS, Cloudflare and other product names are trademarks of their respective owners. xPanel is an independent project and is not affiliated with, endorsed by or sponsored by any of them; these names are used only to describe compatibility and migration paths.
+cPanel® and WHM® are registered trademarks of WebPros International L.L.C. DirectAdmin, Plesk, HestiaCP, CyberPanel and other product names are trademarks of their respective owners. xPanel is an independent project and is not affiliated with, endorsed by or sponsored by any of them; these names are used only to describe compatibility and migration paths.
+
+---
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/xpanel-mark-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/xpanel-mark.svg">
+  <img alt="xPanel" src="assets/xpanel-mark.svg" width="48" height="48">
+</picture>
+
+**xPanel · Technology by Atyaf**
+
+Founded and maintained by Eng. Mahmoud Matar, Founder & Principal Engineer, in collaboration with Atyaf for Technology.
+
+[xpanel.atyaf.co](https://xpanel.atyaf.co) · [atyaf.co](https://atyaf.co) · [LinkedIn](https://www.linkedin.com/company/atyaf) · [العربية](README.ar.md)
+
+</div>
