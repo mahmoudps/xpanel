@@ -93,6 +93,8 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | `node allow <node> hours:=24`, `node disallow <node>` | On the source server: let a linked server copy the accounts for 1 to 168 hours (`standing:=true` until withdrawn), or end it |
 | `transfer create <node>`, `transfer read`, `transfer select`, `transfer resolve`, `transfer review`, `transfer start` | Move accounts from a linked xPanel server, step by step (below) |
 | `transfer list`, `transfer check`, `transfer stop`, `transfer retry`, `transfer cancel`, `transfer delete` | The transfers with their conflicts and results; check both servers; end, go on with or remove one |
+| `import key`, `import accounts <host>`, `import server <host> --all`, `import stop <host>`, `import fetch <account> host=<host>` | Bring accounts from a server of another panel over SSH: show the key to add there, list its accounts, move them all or some of them with the settings of the server, or fetch one (below) |
+| `import start <import>`, `import sync <import>`, `import discard <import>`, `import list`, `import report` | Import a fetched or added backup, bring over what changed since, remove one, list them, and show what needs work by hand |
 | `xuapi cron-job list`, `xuapi cron-job enable <id>`, `xuapi cron-job disable <id>`, `xuapi cron-job run <id>` | An account's scheduled tasks; let one run, pause it, or run it once now. An import leaves every task paused |
 | `xuapi database-snapshot list <database>`, `xuapi database-snapshot create <database> label=<name>`, `xuapi database-snapshot restore <id> database=<database>`, `xuapi database-snapshot delete <id> database=<database>` | The snapshots of one database; take, restore and delete one. A PostgreSQL database is given by its id, `databaseId=` |
 | `xuapi database-snapshot schedule <database> every=<off\|daily\|weekly> keep:=7` | Take snapshots of a database by itself and keep the newest 1 to 10 of them |
@@ -117,8 +119,92 @@ xwhmapi transfer list                             # what arrived, account by acc
 
 A `transfer start` that leaves an account behind ends as failed and prints the reason of each such account.
 After `transfer read` the source's hostname names the transfer too. `transfer start` moves exactly what was reviewed: the
-command sends the digest of the review it reads, and a change in between is refused. `import start` finds a fetched
-account by its name at the source; while its backup is still being read it says that only a reviewed import can start.
+command sends the digest of the review it reads, and a change in between is refused.
+
+### Moving a server of another panel
+
+On the server that receives the accounts. `import key` prints a public key: add it to `/root/.ssh/authorized_keys` of
+the source first.
+
+```bash
+xwhmapi import key                                        # the public key to add on the source
+xwhmapi import accounts old.example                       # what the source holds; port=2222 for another SSH port
+xwhmapi import server old.example --all                   # every account
+xwhmapi import server old.example --account shop.example  # one account, by its name or one of its domains
+xwhmapi import server old.example --webserver             # the PHP settings of the server (cPanel)
+xwhmapi import server old.example --all --settings        # the server settings first, then every account
+xwhmapi import stop old.example                           # end the move after the account it works on
+xwhmapi import report                                     # what each import moved and what needs work by hand
+```
+
+| Option | What it does |
+|---|---|
+| `--all` | Moves every account. An account that was imported before and deleted here since stays out. |
+| `--account <name>` | Moves one account, by its name on the source or by one of its domains. Repeat it for more. A name the source does not have stops the command before anything is moved. |
+| `--webserver` | Takes the default PHP version and the values of each `php.ini`. cPanel only. |
+| `--settings` | Takes every server setting this server can use, the PHP settings among them. cPanel only. |
+| `--plan <name>` | Gives the accounts this plan of this server in place of their own. |
+| `--port <number>` | The SSH port of the source, when it is not 22. |
+
+Without `--all`, `--account`, `--webserver` or `--settings` the command lists them and changes nothing. `--all` alone never
+changes a setting of this server. `cleanup=none` keeps the leftovers of the old panel in the accounts, and
+`importMailRouting:=false` leaves forwarders and default addresses behind. `--no-wait` starts the move and ends the
+command.
+
+An account whose name is in use here stays out, and the table says so. Fetch it alone under another name with
+`xwhmapi import fetch shop host=old.example targetUsername=shop2`, then import it with
+`xwhmapi import start shop2 planFromSource:=true importMailRouting:=true`.
+
+The same move is on a page in xWHM, **Transfers > Move a server**: the list of accounts and domains with search and
+filters, the settings, the progress, and the log of every account that was moved.
+
+The first command for a source shows the fingerprint of its SSH host key and the command that prints the same
+fingerprint on the source (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, or the file of the key's type). Compare
+the two and type `yes`; any other answer stops the command and changes nothing. A fetch keeps the confirmed fingerprint
+with its import, and later commands for the same host and port use it without asking. Until something was fetched from
+the source, each command asks again. Without a terminal nothing is confirmed: the command exits with `1` and prints the
+`hostKeyFingerprint=` to add. If the source shows another key later, the command is refused and does not ask for the new
+one: read the new fingerprint on the source, and only if its administrator changed the key give it as
+`hostKeyFingerprint=`.
+
+The panel makes the move, not the command: it goes on when the connection to this server is lost or Ctrl-C ends the
+command. The same command shows it again and starts what is left.
+
+- An account is fetched and imported before the next one starts, or two at once when both servers have the room. Its
+  archive is removed once the account is in place. The space for all chosen accounts is checked before the first.
+- Each account keeps the plan it had on the source, which is made here when it is missing. An account whose source names
+  no plan, as on aaPanel and a server without a panel, gets the plan `default`.
+- An account that was imported from this source before is passed over. One that was fetched is imported. A fetch that
+  failed is made again.
+- These accounts stay out and are named with the reason: one whose name is in use here or cannot be used here, one larger
+  than an import takes, one its panel can make no backup of, and a folder of a server without a panel that no web server
+  serves. Fetch that folder alone and choose its domain in xWHM.
+- An account that fails does not stop the others. After 3 failures in a row the move ends, because a source that is away
+  or a full disk fails every account that is left.
+- A restart of the panel ends the move. The same command goes on. An account whose import was cut in the middle stays
+  here unfinished: delete it first.
+
+The command ends with a table of the accounts: the result, the time and the reason. The settings come in a table of
+their own: the value before, the value now and the reason one was left; more than ten left for one reason share a row.
+With `--json` the last line is one JSON document with every one of them, `{"data":{"host":"old.example","settings":[],"accounts":[{"account":"alice","result":"moved","seconds":724,"reason":null}]}}`.
+A result is `moved`, `already here`, `skipped`, `failed`, `stopped`, `started` or `goes on`. The exit status is `0` when
+every account was moved or is already here, `130` after Ctrl-C and `3` otherwise.
+
+One account alone:
+
+```bash
+xwhmapi import fetch alice host=old.example       # reviews the fetch and makes it
+xwhmapi import list                               # its plan, its conflicts and what stays behind
+xwhmapi import start alice planFromSource:=true
+```
+
+`import fetch` sends the digest of the review it reads. When a check blocks the fetch, nothing is fetched and the answer
+says what is missing. To see the review without fetching, make the call without a digest:
+`xwhmapi transfers cpanel_imports_ssh host=old.example port:=22 hostKeyFingerprint=<fingerprint> cpanelUser=alice`.
+Repeat it with `reviewDigest=` to fetch exactly what was reviewed, on `import fetch` too.
+
+`import start` finds a fetched account by its name at the source; while its backup is still being read it says that only
+a reviewed import can start.
 An account whose review shows mail routing (forwarders, default addresses) also needs the choice
 `importMailRouting:=true` or `importMailRouting:=false`; without it `import start` is refused.
 

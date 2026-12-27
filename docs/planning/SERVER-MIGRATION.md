@@ -295,8 +295,9 @@ sections of section 7 came on 2026-12-20.
 - Select 1 to 50 accounts. Send the pinned endpoint and `cpanelUsers` (or `cpanelUser` with optional
   `targetUsername`) to `POST .../ssh`. The response previews the accounts in fetch order with a method for each,
   a worker count, warnings, blocking checks and a digest. Review it, then repeat the same request with that digest
-  as `reviewDigest`. The server rechecks the inventory. Changed selections, methods, sizes or checks require
-  another review. Only an approved plan without blockers creates queued records. Each archive still needs inspection
+  as `reviewDigest`. The server rechecks the inventory. Changed selections, domains, databases, methods or checks
+  require another review; a size that changed alone does not, as a site in use writes all the time, and every check
+  measures it again. Only an approved plan without blockers creates queued records. Each archive still needs inspection
   and separate approval before an account is created here.
 - The queue takes the smallest known accounts first. It uses two slots only when both servers have at least four
   CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Each server needs a 256 MiB reserve. The destination also needs the estimated total plus 10 percent, because an archive goes when its account is in place, and room for the largest account of known size twice more: the copy its home is unpacked from, and that home beside its archive. Where `/home` is a disk of its own, the homes are checked there (`homeSpace`). This counts one restore at a time; each restore checks its own room again when it starts.
@@ -801,6 +802,19 @@ server, one taken from the import folder too, so keep your own copy of a backup 
 its result and its report. An import that failed, left something out or could not be read back keeps its archive, and
 `import start` runs a failed one again from it; `import discard` removes the archive with the record.
 `import sync alice` brings an account that came over SSH up to its source: fresh databases and every file it lacks.
+`import server <host> --all` moves the accounts of a source over SSH, and `--account`, `--webserver` and `--settings` a part
+of it (`docs/OPERATIONS.md`). The page **Transfers > Move a server** makes the same move.
+
+The panel holds the queue, so the move does not depend on the command or the page that started it.
+`POST /api/transfers/cpanel-imports/ssh` with `importWith` creates one import record for each account, all with the same
+`queue`, and works through them: fetch, read, import, remove the archive. `importWith` names the plan (`planId` or
+`planFromSource`), `cleanup` (`all`, which is the default, or `none`) and `importMailRouting` (on by default). Without
+`importWith` a fetched account waits for its review as before. The review of a move lists under `skipped` the accounts it
+leaves out, each with its state and reason, and `blocking` names only what stops the whole move.
+`POST /api/transfers/cpanel-imports/ssh/stop` ends the queue of a source after the account at work.
+
+A record keeps `jobIds`, every job of the account in order, its `domain`, and the `seconds` from its start to its end. A
+job's log gives the time each step ended. The log of the moves is these records, so it stays until a record is discarded.
 
 A suspended cPanel account keeps folders closed to everyone, its owner too (`public_ftp`, mode 0000). They are
 restored with that mode. The comparison runs as the account, so it cannot read inside them: those entries are not

@@ -3225,6 +3225,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -9079,6 +9082,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -10454,6 +10460,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -11359,6 +11368,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -13447,6 +13459,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -22692,6 +22707,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -23051,6 +23069,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -60998,6 +61019,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -81723,6 +81747,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -89181,6 +89208,27 @@
                   "hostKeyFingerprint": {
                     "type": "string"
                   },
+                  "importWith": {
+                    "properties": {
+                      "cleanup": {
+                        "examples": [
+                          "all",
+                          "none"
+                        ],
+                        "type": "string"
+                      },
+                      "importMailRouting": {
+                        "type": "boolean"
+                      },
+                      "planFromSource": {
+                        "type": "boolean"
+                      },
+                      "planId": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "port": {
                     "type": "number"
                   },
@@ -89213,56 +89261,11 @@
                     "accounts": {
                       "items": {
                         "properties": {
-                          "databases": {
-                            "items": {
-                              "type": "string"
-                            },
-                            "type": [
-                              "array",
-                              "null"
-                            ]
-                          },
-                          "diskBytes": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "domain": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "method": {
-                            "examples": [
-                              "panel",
-                              "panelStream",
-                              "site",
-                              "tar"
-                            ],
-                            "type": "string"
-                          },
-                          "plan": {
-                            "type": "string"
-                          },
-                          "sourceAccount": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "suspended": {
-                            "type": "boolean"
-                          },
                           "user": {
                             "type": "string"
                           }
                         },
                         "required": [
-                          "databases",
-                          "diskBytes",
-                          "method",
                           "user"
                         ],
                         "type": "object"
@@ -89313,86 +89316,53 @@
                     "parallelism": {
                       "type": "number"
                     },
+                    "skipped": {
+                      "items": {
+                        "properties": {
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "examples": [
+                              "failed",
+                              "fetched",
+                              "moved",
+                              "moving",
+                              "refused",
+                              "removed",
+                              "taken"
+                            ],
+                            "type": "string"
+                          },
+                          "user": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "reason",
+                          "state",
+                          "user"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "source": {
                       "properties": {
-                        "databasesRead": {
-                          "type": "boolean"
-                        },
-                        "freeBytes": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
                         "importLimit": {
-                          "type": "number"
-                        },
-                        "os": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "otherPanel": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "panel": {
-                          "examples": [
-                            "aapanel",
-                            "cpanel",
-                            "cyberpanel",
-                            "directadmin",
-                            "hestia",
-                            "linux",
-                            "plesk",
-                            "xpanel"
-                          ],
-                          "type": "string"
-                        },
-                        "stagingFreeBytes": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
-                        "tools": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "unlisted": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "unlistedMore": {
                           "type": "number"
                         }
                       },
                       "required": [
-                        "databasesRead",
-                        "freeBytes",
-                        "importLimit",
-                        "os",
-                        "panel",
-                        "stagingFreeBytes",
-                        "tools"
+                        "importLimit"
                       ],
                       "type": "object"
                     },
                     "stagingRequiredBytes": {
                       "type": "number"
-                    },
-                    "targetUsername": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
                     },
                     "warnings": {
                       "items": {
@@ -89418,7 +89388,7 @@
             ]
           }
         ],
-        "summary": "Fetch an account over SSH; give host=, then hostKeyFingerprint= and reviewDigest= as the answers show them",
+        "summary": "Fetch an account of a source server over SSH; give host=",
         "tags": [
           "transfers"
         ],
@@ -89507,12 +89477,54 @@
                               "null"
                             ]
                           },
+                          "domains": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
                           "plan": {
                             "type": "string"
                           },
                           "sourceAccount": {
                             "type": [
                               "string",
+                              "null"
+                            ]
+                          },
+                          "standing": {
+                            "properties": {
+                              "importId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "fetched",
+                                  "moved",
+                                  "moving",
+                                  "removed",
+                                  "taken"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "importId",
+                              "reason",
+                              "state"
+                            ],
+                            "type": [
+                              "object",
                               "null"
                             ]
                           },
@@ -89525,6 +89537,8 @@
                         },
                         "required": [
                           "diskBytes",
+                          "domains",
+                          "standing",
                           "user"
                         ],
                         "type": "object"
@@ -89537,6 +89551,12 @@
                           "type": "boolean"
                         },
                         "freeBytes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "homeFreeBytes": {
                           "type": [
                             "number",
                             "null"
@@ -89625,7 +89645,7 @@
             ]
           }
         ],
-        "summary": "List the accounts of a source server; give hostKeyFingerprint=",
+        "summary": "List the accounts of a source server over SSH",
         "tags": [
           "transfers"
         ],
@@ -90063,6 +90083,80 @@
         "x-xpanel-scope": "lifecycle:write"
       }
     },
+    "/api/transfers/cpanel-imports/ssh/stop": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "transfers_cpanel_imports_ssh_stop_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "host",
+                  "port"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "stopped": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "stopped"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:write"
+            ]
+          }
+        ],
+        "summary": "End the move of a source server after the account it works on; port:= when it is not 22",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_ssh_stop_create",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:write"
+      }
+    },
     "/api/transfers/cpanel-imports/{id}": {
       "patch": {
         "operationId": "transfers_cpanel_imports_update",
@@ -90262,6 +90356,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -91133,8 +91230,20 @@
                             },
                             "type": "array"
                           },
+                          "createdAccountId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "createdAt": {
                             "type": "string"
+                          },
+                          "domain": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "error": {
                             "type": [
@@ -91147,6 +91256,12 @@
                           },
                           "id": {
                             "type": "string"
+                          },
+                          "jobIds": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
                           },
                           "lastSync": {
                             "properties": {
@@ -91226,6 +91341,15 @@
                           "revision": {
                             "type": "string"
                           },
+                          "running": {
+                            "type": "boolean"
+                          },
+                          "seconds": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
                           "sha256": {
                             "type": [
                               "string",
@@ -91245,6 +91369,13 @@
                             ]
                           },
                           "sourceLeftover": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "ssh": {},
+                          "startedAt": {
                             "type": [
                               "string",
                               "null"
@@ -91311,6 +91442,7 @@
                           "id",
                           "origin",
                           "revision",
+                          "running",
                           "sha256",
                           "source",
                           "state",

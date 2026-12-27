@@ -3,6 +3,8 @@
 pub mod commands;
 mod follow;
 pub mod functions;
+mod host_key;
+mod import_server;
 
 use bytes::{Buf, Bytes};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
@@ -152,6 +154,9 @@ pub trait CliIo {
     fn default_account(&self) -> Option<String>;
     /// The terminal standard error goes to, where a job's progress is redrawn in place.
     fn stderr_terminal(&self) -> Option<Terminal>;
+    /// The line the reader types on the terminal after `question`; `None` when no terminal is
+    /// there to ask on, so that a pipe never answers.
+    fn ask(&mut self, question: &str) -> Option<String>;
 }
 
 /// Resolves the CLI persona (`xuapi` or `xwhmapi`) from `XPANEL_CLI_COMMAND` or `argv[0]` basename.
@@ -231,7 +236,7 @@ pub fn help_text(command: CliApiCommand) -> String {
         "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: a list of steps with times on a terminal, one line a step otherwise. NO_COLOR switches the colors off.".to_string(),
         "--no-wait answers as soon as the job started; --json writes the progress as one JSON object a line on standard output, then the result.".to_string(),
         "Ctrl-C stops following, not the job: job watch <id> follows it again, job stop <id> stops it where it can stop safely.".to_string(),
-        "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable, 4 the job was stopped before it finished, 130 Ctrl-C stopped following.".to_string(),
+        "Output is one JSON document; import server ends with a table, or with one JSON document with --json. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable, 4 the job was stopped before it finished, 130 Ctrl-C stopped following.".to_string(),
     ]);
     lines.join("\n")
 }
@@ -419,7 +424,11 @@ impl OrderedParams {
     }
 
     fn has(&self, key: &str) -> bool {
-        self.entries.iter().any(|(k, _)| k == key)
+        self.get(key).is_some()
+    }
+
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     fn take(&mut self, key: &str) -> Option<Value> {
@@ -530,8 +539,10 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
     let mut rest: Vec<&str> = Vec::new();
     let mut wait = true;
     let mut json = false;
+    let mut params = OrderedParams::new();
 
-    for arg in argv {
+    let mut words = argv.iter();
+    while let Some(arg) = words.next() {
         if arg == "--help" || arg == "-h" {
             let noun = rest
                 .first()
@@ -577,7 +588,15 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
                 name: name.to_string(),
             });
         } else if arg.starts_with("--") {
-            return Err(CliUsageError::new(format!("unknown option {arg}")));
+            let moves_server = find_command(
+                command,
+                rest.first().unwrap_or(&""),
+                rest.get(1).unwrap_or(&""),
+            )
+            .is_some_and(commands::moves_server);
+            if !moves_server || !import_server::take_option(arg, &mut words, &mut params)? {
+                return Err(CliUsageError::new(format!("unknown option {arg}")));
+            }
         } else {
             rest.push(arg);
         }
@@ -616,7 +635,6 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
     let first_param = if target.is_some() { 3 } else { 2 };
 
     let mut stdin_used = false;
-    let mut params = OrderedParams::new();
     for arg in &rest[first_param..] {
         let mut read_once = || -> Result<String, CliUsageError> {
             if stdin_used {
@@ -765,8 +783,26 @@ impl From<CliUsageError> for Stopped {
     }
 }
 
-/// Looks up what the command [`Take`]s and answers its call.
-async fn look_up<I, T, Fut>(lookup: Lookup, io: &I, transport: &mut T) -> Result<CliCall, Stopped>
+/// What the API answers to `call`; a refusal stops the command with that answer.
+async fn send<T, Fut>(transport: &mut T, call: CliCall) -> Result<Value, Stopped>
+where
+    T: FnMut(CliCall) -> Fut,
+    Fut: Future<Output = Result<CliResponse, CliTransportError>>,
+{
+    let answer = transport(call).await.map_err(Stopped::Transport)?;
+    if !(200..300).contains(&answer.status) {
+        return Err(Stopped::Answer(answer));
+    }
+    serde_json::from_slice(&answer.body)
+        .map_err(|err| Stopped::Transport(CliTransportError::new(err.to_string())))
+}
+
+/// Looks up what the command [`Take`]s and answers its call with the parameters it is filled with.
+async fn look_up<I, T, Fut>(
+    lookup: Lookup,
+    io: &mut I,
+    transport: &mut T,
+) -> Result<(CliCall, OrderedParams), Stopped>
 where
     I: CliIo + ?Sized,
     T: FnMut(CliCall) -> Fut,
@@ -777,29 +813,23 @@ where
         mut params,
         call,
     } = lookup;
-    // A lookup reads as whoever makes the call.
-    let mut read = async |method: CliApiMethod, from: &str, params: &OrderedParams| {
-        let path = substitute_path_placeholders(
-            from,
-            call.command,
-            call.act_as.as_ref(),
-            &mut params.clone(),
-            &mut || None,
-        )?;
-        let answer = transport(CliCall {
-            method,
-            path,
-            ..call.clone()
-        })
-        .await
-        .map_err(Stopped::Transport)?;
-        if !(200..300).contains(&answer.status) {
-            return Err(Stopped::Answer(answer));
-        }
-        serde_json::from_slice::<Value>(&answer.body)
-            .map_err(|err| Stopped::Transport(CliTransportError::new(err.to_string())))
-    };
     for take in command.takes {
+        // A lookup reads as whoever makes the call.
+        let mut read = async |method: CliApiMethod, from: &str, params: &OrderedParams| {
+            let path = substitute_path_placeholders(
+                from,
+                call.command,
+                call.act_as.as_ref(),
+                &mut params.clone(),
+                &mut || None,
+            )?;
+            let read = CliCall {
+                method,
+                path,
+                ..call.clone()
+            };
+            send(transport, read).await
+        };
         match *take {
             Take::As { given, sent } => {
                 if let Some(value) = params.take(given) {
@@ -903,9 +933,17 @@ where
                     }
                 }
             }
+            Take::HostKey => host_key::confirm(&call, &mut params, io, transport).await?,
+            Take::Review => {
+                if !params.has("reviewDigest") {
+                    let unconfirmed = fill_call(call.clone(), params.clone(), io)?;
+                    let review = send(transport, unconfirmed).await?;
+                    params.insert("reviewDigest".to_owned(), review["digest"].clone());
+                }
+            }
         }
     }
-    Ok(fill_call(call, params, io)?)
+    Ok((call, params))
 }
 
 /// The one entry with this id, or with this value at one of the pointers `by`. A server is saved
@@ -1108,6 +1146,7 @@ where
     Fut: Future<Output = Result<CliResponse, CliTransportError>>,
 {
     let mut transport = transport;
+    let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     let call = {
         let parsed = parse_cli_args(command, argv, io);
         match parsed {
@@ -1133,7 +1172,15 @@ where
                 }
             }
             Ok(CliInvocation::Call(call)) => Ok(call),
-            Ok(CliInvocation::Lookup(lookup)) => look_up(lookup, io, &mut transport).await,
+            Ok(CliInvocation::Lookup(lookup)) if commands::moves_server(lookup.command) => {
+                match import_server::run(lookup, io, &mut transport, interrupt.as_mut()).await {
+                    Ok(exit) => return exit,
+                    Err(stopped) => Err(stopped),
+                }
+            }
+            Ok(CliInvocation::Lookup(lookup)) => look_up(lookup, io, &mut transport)
+                .await
+                .and_then(|(call, params)| Ok(fill_call(call, params, io)?)),
             Err(err) => Err(err.into()),
         }
     };
@@ -1196,8 +1243,9 @@ where
         call.wait
             && (follow::started_job(response.status, &parsed) || follow::watched_job(call, &parsed))
     }) {
-        return follow::follow(&call, parsed, io, &mut transport).await;
+        return follow::follow(&call, parsed, io, &mut transport, interrupt).await;
     }
+    let key_changed = host_key::is_refused(response.status, &parsed);
 
     let mut wrapper = Map::new();
     wrapper.insert("status".to_string(), Value::from(response.status));
@@ -1208,11 +1256,14 @@ where
         serde_json::to_string_pretty(&Value::Object(wrapper)).unwrap_or_else(|_| "{}".to_string());
     io.write_stdout(formatted.as_bytes());
     io.write_stdout(b"\n");
+    if key_changed {
+        io.write_stderr(&format!("{}: {}\n", command.as_str(), host_key::CHANGED));
+    }
     exit
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hyper::service::service_fn;
     use serde_json::json;
@@ -1220,26 +1271,29 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::net::UnixListener;
 
-    struct MockIo {
+    pub(crate) struct MockIo {
         stdin_data: Option<String>,
         account: Option<String>,
         stdout: Vec<u8>,
-        stderr: String,
+        pub(crate) stderr: String,
         terminal: bool,
+        /// What the reader types on the terminal; `None` without one.
+        pub(crate) typed: Option<&'static str>,
     }
 
     impl MockIo {
-        fn new(stdin_data: Option<&str>, account: Option<&str>) -> Self {
+        pub(crate) fn new(stdin_data: Option<&str>, account: Option<&str>) -> Self {
             Self {
                 stdin_data: stdin_data.map(ToString::to_string),
                 account: account.map(ToString::to_string),
                 stdout: Vec::new(),
                 stderr: String::new(),
                 terminal: false,
+                typed: None,
             }
         }
 
-        fn stdout_str(&self) -> String {
+        pub(crate) fn stdout_str(&self) -> String {
             String::from_utf8_lossy(&self.stdout).into_owned()
         }
     }
@@ -1270,9 +1324,15 @@ mod tests {
                 color: false,
             })
         }
+
+        fn ask(&mut self, question: &str) -> Option<String> {
+            let typed = self.typed?;
+            self.stderr.push_str(question);
+            Some(format!("{typed}\n"))
+        }
     }
 
-    fn s(items: &[&str]) -> Vec<String> {
+    pub(crate) fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|v| (*v).to_string()).collect()
     }
 
@@ -2047,7 +2107,7 @@ mod tests {
     #[test]
     fn catalog_has_complete_unique_entries() {
         assert_eq!(XUAPI_FUNCTIONS.len(), 349);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 871);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 872);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();

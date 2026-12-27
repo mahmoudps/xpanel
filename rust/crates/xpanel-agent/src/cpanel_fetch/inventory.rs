@@ -3,7 +3,7 @@
 //! accounts are the ones the settings of its services make; a folder /home/<user>/public_html that
 //! no web server there is seen to serve is offered beside them, for a domain the operator gives.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 
 use super::export::{is_panel, is_panel_account, named_by_domain};
@@ -103,7 +103,13 @@ home() { getent passwd "$1" | awk -F: -v u="$1" '$1 == u { home = $6 } END { pri
 disk() { case "${1%%.*}" in ''|*[!0-9]*|0) measure "$(home "$2")" ;; *) echo "$((${1%%.*} * 1048576))" ;; esac; }
 value() { sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\).*/\1/p" "$2" 2>/dev/null | head -n 1 || :; }
 account() { printf 'account\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; }
+# Every domain of an account goes out as a line `name`. Past 2 MiB of them the rest stays untold, so
+# that a server with very many still gives its accounts.
+bounded() { awk '!/^name\t/ || (size += length($0) + 1) < 2097152'; }
 case "$panel" in
+cpanel)
+    awk -F': *' '$2 != "nobody" { print "name\t" $2 "\t" $1 }' /etc/userdomains 2>/dev/null | bounded || :
+    ;;
 directadmin)
     if [ -x /usr/local/directadmin/directadmin ]; then printf 'tool\taccount-backup\n'; fi
     for dir in /usr/local/directadmin/data/users/*/; do
@@ -112,6 +118,11 @@ directadmin)
         user=$(basename "$dir")
         account "$user" "$(value domain "$conf")" "$(value package "$conf")" "$(disk "$(value quota "$dir/user.usage")" "$user")" "$(value suspended "$conf")" yes
     done
+    # A subdomain stands there as its label, a pointer as `<name>=type=<kind>`.
+    (cd /usr/local/directadmin/data/users && find . -mindepth 2 -maxdepth 3 -type f \
+        \( -name domains.list -o -path './*/domains/*.subdomains' -o -path './*/domains/*.pointers' \) -exec awk -F= '
+        FNR == 1 { split(FILENAME, at, "/"); below = FILENAME ~ /\.subdomains$/ ? "." at[4] : ""; sub(/\.subdomains$/, "", below) }
+        { print "name\t" at[2] "\t" $1 below }' {} +) 2>/dev/null | bounded || :
     ;;
 plesk)
     if [ -x /usr/sbin/plesk ]; then
@@ -125,6 +136,9 @@ plesk)
             if [ -d "$boxes/$domain" ]; then set -- "$@" "$boxes/$domain"; fi
             account "$domain" "$domain" '' "$(measure "$@")" '' yes
         done
+        plesk db -Ne "SELECT 'name', w.name, d.name FROM domains d JOIN domains w ON w.id = d.webspace_id;
+            SELECT 'name', w.name, a.name FROM domain_aliases a JOIN domains d ON d.id = a.dom_id
+                JOIN domains w ON w.id IN (d.id, d.webspace_id) AND w.webspace_id = 0" </dev/null 2>/dev/null | bounded || :
     fi
     ;;
 hestia)
@@ -144,6 +158,13 @@ hestia)
         esac
         account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" "$ready"
     done
+    (cd "$hestia/data/users" && awk -F"'" '{
+        split(FILENAME, at, "/")
+        for (i = 1; i < NF; i += 2) if ($i ~ /^ *(DOMAIN|ALIAS)=$/) {
+            n = split($(i + 1), names, ",")
+            for (k = 1; k <= n; k++) print "name\t" at[2] "\t" names[k]
+        }
+    }' ./*/web.conf) 2>/dev/null | bounded || :
     ;;
 cyberpanel)
     if [ -x /usr/bin/cyberpanel ]; then
@@ -153,12 +174,23 @@ cyberpanel)
             home=${dir%/public_html}
             [ -d "$dir" ] && printf 'size\t%s\t%s\n' "${home##*/}" "$(measure "$home")"
         done
+        /usr/local/CyberCP/bin/python - <<'PY' 2>/dev/null | bounded || :
+import os, sys
+sys.path.insert(0, '/usr/local/CyberCP')
+os.environ['DJANGO_SETTINGS_MODULE'] = 'CyberCP.settings'
+import django
+django.setup()
+from websiteFunctions.models import ChildDomains, aliasDomains
+for records, name in (ChildDomains, 'domain'), (aliasDomains, 'aliasDomain'):
+    for row in records.objects.values_list('master__domain', name):
+        print('name', *row, sep='\t')
+PY
     fi
     ;;
 aapanel)
     if [ -x /www/server/panel/pyenv/bin/python3 ]; then
         printf 'tool\taccount-backup\n'
-        /www/server/panel/pyenv/bin/python3 - <<'PY'
+        /www/server/panel/pyenv/bin/python3 - domains <<'PY' | bounded
 @AAPANEL@
 PY
     fi
@@ -210,6 +242,42 @@ fn file_accounts(text: &str) -> Result<Vec<Value>> {
 
 /// The most names of what is not offered that the review shows. It counts the others.
 const MAX_UNLISTED: usize = 200;
+
+/// The most other domains an account's row holds.
+const MAX_DOMAINS: usize = 500;
+
+/// The domains among `names` beside the `main` one, sorted. A site answers at `www.` by itself, so
+/// that name of a domain in the row is none of its own.
+fn other_domains<'a>(main: &str, names: impl IntoIterator<Item = &'a str>) -> Value {
+    let names: BTreeSet<String> = names
+        .into_iter()
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| xpanel_os::validate::is_domain_name(n))
+        .collect();
+    let known = |n: &str| n.eq_ignore_ascii_case(main) || names.contains(n);
+    names
+        .iter()
+        .filter(|n| !n.eq_ignore_ascii_case(main) && !n.strip_prefix("www.").is_some_and(known))
+        .take(MAX_DOMAINS)
+        .map(String::as_str)
+        .collect()
+}
+
+/// Gives each account its other domains, from the lines `name` of the [`PROBE`].
+fn add_domains(rows: &mut [Value], text: &str) {
+    let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for line in text.lines().filter_map(|l| l.strip_prefix("name\t")) {
+        if let Some((account, name)) = line.split_once('\t') {
+            names.entry(account).or_default().push(name);
+        }
+    }
+    for row in rows {
+        let account = row["sourceAccount"].as_str().or(row["user"].as_str());
+        let names = names.remove(account.unwrap_or_default());
+        let main = row["domain"].as_str().unwrap_or_default();
+        row["domains"] = other_domains(main, names.unwrap_or_default());
+    }
+}
 
 fn clean_name(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(120).collect()
@@ -416,6 +484,7 @@ fn parse_probe(text: &str) -> Result<Value> {
     if panel != "linux" && is_panel(panel) {
         rows = panel_accounts(panel, text, &mut unlisted)?;
     }
+    add_domains(&mut rows, text);
     let unlisted_more = unlisted.len().saturating_sub(MAX_UNLISTED);
     let unlisted: Vec<String> = unlisted
         .iter()
@@ -477,6 +546,7 @@ fn add_plain(inventory: &mut Value, server: &generic::Server, sizes: &[Option<u6
             .collect();
         let row = json!({
             "user": user, "sourceAccount": account.name, "domain": account.domain,
+            "domains": other_domains(&account.domain, account.names()),
             "diskBytes": sizes.get(at).copied().flatten(), "databases": databases,
             "suspended": false, "exportable": true
         });
@@ -554,8 +624,8 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
             )
             .await
             .and_then(|out| parse_accounts(&out));
-        inventory["accounts"] = match listed {
-            Ok(rows) => json!(rows),
+        let mut rows = match listed {
+            Ok(rows) => rows,
             // A lapsed licence stops the API; the account files and pkgacct go on working.
             Err(_) => {
                 let out = remote
@@ -569,9 +639,11 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
                 if !out.ok || out.stdout.len() > 4 * 1024 * 1024 {
                     return Err(malformed());
                 }
-                json!(file_accounts(&out.stdout)?)
+                file_accounts(&out.stdout)?
             }
         };
+        add_domains(&mut rows, &out.stdout);
+        inventory["accounts"] = json!(rows);
     }
     if inventory["source"]["panel"] == "linux" {
         let server = plain_server(&remote.source, &remote.known_hosts, "list").await?;
@@ -608,6 +680,21 @@ fn add_room(source: &mut Value, state_root: &Path, homes: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the probe finds when it runs here as `script`.
+    fn probed(script: &str) -> Value {
+        let ran = std::process::Command::new("bash")
+            .args(["-c", script])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        parse_probe(&String::from_utf8(ran.stdout).unwrap()).unwrap()
+    }
+
+    fn write(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
 
     #[test]
     fn homes_on_a_disk_of_their_own_are_measured_there() {
@@ -654,12 +741,15 @@ mod tests {
 
         let v = parse_probe(
             "panel\tcyberpanel\nwebsites\t[{\"domain\":\"../shop\"},{\"domain\":\"a-very-long-shop-name.example.test\",\"package\":\"Default\",\"state\":\"Suspended\"}]\n\
-             size\ta-very-long-shop-name.example.test\t42\nend\tok\n",
+             size\ta-very-long-shop-name.example.test\t42\n\
+             name\ta-very-long-shop-name.example.test\tblog.example.test\n\
+             name\tanother.example.test\tother.example.test\nend\tok\n",
         )
         .unwrap();
         assert_eq!(v["source"]["unlisted"], json!(["../shop"]));
         assert_eq!(v["accounts"][0]["user"], "averylongshopnam");
         assert_eq!(v["accounts"][0]["diskBytes"], 42);
+        assert_eq!(v["accounts"][0]["domains"], json!(["blog.example.test"]));
         assert_eq!(v["accounts"][0]["suspended"], true);
     }
 
@@ -680,6 +770,9 @@ mod tests {
         assert_eq!(row(0, "user"), "annb");
         assert_eq!(row(0, "sourceAccount"), "ann-b");
         assert_eq!(row(0, "diskBytes"), 5);
+        assert_eq!(row(0, "domains"), json!(["blog.example.net"]));
+        assert_eq!(row(1, "domains"), json!([]));
+        assert_eq!(row(2, "domains"), json!(["old-shop.example"]));
         assert_eq!(row(1, "user"), "bob");
         assert_eq!(row(1, "sourceAccount"), Value::Null);
         assert_eq!(row(2, "user"), "shop");
@@ -709,10 +802,26 @@ mod tests {
             )
             .unwrap();
             std::fs::write(records.join("user.usage"), format!("quota={usage}\n")).unwrap();
+            write(
+                records.join("domains.list"),
+                &format!("{user}.example.test\n"),
+            );
             let home = dir.join(format!("home/{user}"));
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("index.html"), vec![b'x'; 300_000]).unwrap();
         }
+        let bob = dir.join("directadmin/data/users/bob");
+        write(bob.join("domains.list"), "bob.example.test\nShop.test\n");
+        write(bob.join("domains/shop.test.subdomains"), "blog\n\n../x\n");
+        write(
+            bob.join("domains/shop.test.subdomains.docroot.override"),
+            "no.test\n",
+        );
+        write(bob.join("domains/bob.example.test.subdomains"), "");
+        write(
+            bob.join("domains/bob.example.test.pointers"),
+            "bob-alias.test=type=alias\nold-bob.test=type=pointer\n",
+        );
         let homes = dir.join("home").display().to_string();
         let probe = PROBE
             .replace(
@@ -724,18 +833,23 @@ mod tests {
         let script = format!(
             "df() {{ [ \"$2\" = '{homes}' ] && n=7 || n=1; printf 'head\\ndisk 0 0 %s\\n' $n; }}\n{probe}"
         );
-        let ran = std::process::Command::new("bash")
-            .args(["-c", &script])
-            .output()
-            .unwrap();
-        assert!(ran.status.success(), "{ran:?}");
-        let found = parse_probe(&String::from_utf8(ran.stdout).unwrap()).unwrap();
+        let found = probed(&script);
         assert_eq!(found["source"]["panel"], "directadmin");
         assert_eq!(found["source"]["freeBytes"], 7);
         let size = |n: usize| found["accounts"][n]["diskBytes"].as_u64().unwrap_or(0);
         assert!((300_000..400_000).contains(&size(0)), "{found}");
         assert!((300_000..400_000).contains(&size(1)), "{found}");
         assert_eq!(size(2), 12 * 1_048_576);
+        assert_eq!(
+            found["accounts"][0]["domains"],
+            json!([
+                "blog.shop.test",
+                "bob-alias.test",
+                "old-bob.test",
+                "shop.test"
+            ])
+        );
+        assert_eq!(found["accounts"][1]["domains"], json!([]));
     }
 
     #[test]
@@ -744,21 +858,160 @@ mod tests {
         let backup = dir.join("backup").display().to_string();
         let panel = dir.join("hestia").display().to_string();
         std::fs::create_dir_all(&backup).unwrap();
-        std::fs::create_dir_all(&panel).unwrap();
+        let user = |name: &str| dir.join("hestia/data/users").join(name);
+        write(
+            user("ann").join("user.conf"),
+            "PACKAGE='default'\nU_DISK='3'\nSUSPENDED='no'\n",
+        );
+        write(
+            user("ann").join("web.conf"),
+            "DOMAIN='ann.test' IP='192.0.2.7' ALIAS='www.ann.test,ann-alias.test' TPL='default'\n\
+             DOMAIN='blog.ann.test' IP='192.0.2.7' ALIAS='*.blog.ann.test' TPL='default'\n\
+             DOMAIN='second.test' IP='192.0.2.7' ALIAS='' TPL='default'\n",
+        );
+        write(
+            user("mail").join("user.conf"),
+            "U_DISK='3'\nSUSPENDED='no'\n",
+        );
         let probe = PROBE
             .replace("/usr/local/hestia", &panel)
             .replace("/backup", &backup);
         let script = format!(
             "df() {{ [ \"$2 $3\" = '/root {backup}' ] && printf 'head\\nd 0 0 90\\nd 0 0 7\\n'; }}\n{probe}"
         );
-        let ran = std::process::Command::new("bash")
-            .args(["-c", &script])
-            .output()
-            .unwrap();
-        assert!(ran.status.success(), "{ran:?}");
-        let found = parse_probe(&String::from_utf8(ran.stdout).unwrap()).unwrap();
+        let found = probed(&script);
         assert_eq!(found["source"]["panel"], "hestia");
         assert_eq!(found["source"]["freeBytes"], 7);
+        assert_eq!(found["accounts"][0]["domain"], "ann.test");
+        assert_eq!(
+            found["accounts"][0]["domains"],
+            json!(["ann-alias.test", "blog.ann.test", "second.test"])
+        );
+        assert_eq!(found["accounts"][1]["domains"], json!([]));
+    }
+
+    #[test]
+    fn a_cpanel_account_has_the_domains_the_server_records_for_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-probe-cpanel");
+        std::fs::create_dir(dir.join("cpanel")).unwrap();
+        let list = dir.join("userdomains");
+        let probe = PROBE
+            .replace("/usr/local/cpanel", dir.join("cpanel").to_str().unwrap())
+            .replace("/etc/userdomains", list.to_str().unwrap());
+        let said = || {
+            let ran = std::process::Command::new("bash")
+                .args(["-c", &probe])
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        let accounts = || {
+            file_accounts("account\tbob\tbob.test\t\t\t\naccount\tfred\tfred.test\t\t\t\nend\tok\n")
+                .unwrap()
+        };
+        // Without its list the accounts are there all the same.
+        let mut rows = accounts();
+        add_domains(&mut rows, &said());
+        assert_eq!(rows[0]["domains"], json!([]));
+
+        write(
+            list.clone(),
+            "*: nobody\nserver.test: nobody\nshop.test: bob\nbob.test: bob\n*.bob.test: bob\nblog.bob.test: bob\nfred.test: fred\n",
+        );
+        let text = said();
+        assert!(!text.contains("nobody"), "{text}");
+        let mut rows = accounts();
+        add_domains(&mut rows, &text);
+        assert_eq!(rows[0]["domains"], json!(["blog.bob.test", "shop.test"]));
+        assert_eq!(rows[1]["domains"], json!([]));
+
+        // The accounts come through whatever the number of names.
+        let many: String = (0..60_000)
+            .map(|n| format!("a-rather-long-name-of-a-domain-{n:05}.test: bob\n"))
+            .collect();
+        write(list.clone(), &many);
+        let text = said();
+        assert!(text.len() < 2_200_000 && text.ends_with("end\tok\n"));
+        let mut rows = accounts();
+        add_domains(&mut rows, &text);
+        assert_eq!(rows[0]["domains"].as_array().unwrap().len(), MAX_DOMAINS);
+    }
+
+    #[test]
+    fn the_other_domains_of_a_row_are_clean_names_told_once() {
+        let names = [
+            "shop.test",
+            "SHOP.test",
+            " blog.main.test ",
+            "main.test",
+            "Main.Test",
+            "www.main.test",
+            "www.shop.test",
+            "www.alone.test",
+            "*.main.test",
+            "_.main.test",
+            "a..b",
+            "localhost",
+            "",
+            "x.test/../y",
+            "xn--mgbh0fb.test",
+        ];
+        assert_eq!(
+            other_domains("main.test", names),
+            json!([
+                "blog.main.test",
+                "shop.test",
+                "www.alone.test",
+                "xn--mgbh0fb.test"
+            ])
+        );
+        assert_eq!(other_domains("", []), json!([]));
+    }
+
+    #[test]
+    fn a_site_of_aapanel_has_the_other_names_of_its_records() {
+        let dir = crate::test_dir::TestDir::new("xpanel-probe-aapanel");
+        let panel = dir.join("server/panel");
+        write(
+            panel.join("pyenv/bin/python3"),
+            "#!/bin/sh\nexec python3 \"$@\"\n",
+        );
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(panel.join("pyenv/bin/python3"), runs).unwrap();
+        std::fs::create_dir(panel.join("data")).unwrap();
+        let records = format!(
+            r#"
+import sqlite3
+c = sqlite3.connect('{}/data/default.db')
+c.executescript("""
+CREATE TABLE sites (id, name, path, status, project_type, parent_id);
+CREATE TABLE domain (id, pid, name, port);
+CREATE TABLE binding (id, pid, domain, path, port);
+INSERT INTO sites VALUES (1, 'shop.test', '/none', '1', 'PHP', 0), (2, 'app', '/none', '1', 'Node', 0);
+INSERT INTO domain VALUES (1, 1, 'shop.test', 80), (2, 1, 'Second.test', 80), (3, 1, 'موقع.test', 80),
+    (4, 1, 'www.shop.test', 80), (5, 1, 'second.test', 8080), (6, 2, 'app.test', 80);
+INSERT INTO binding VALUES (1, 1, 'forum.test', '/forum', 80);
+""")
+c.commit()
+"#,
+            panel.display()
+        );
+        let made = std::process::Command::new("python3")
+            .args(["-I", "-c", &records])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let probe = PROBE.replace("@AAPANEL@", &export::aapanel());
+        let found = probed(&probe.replace("/www/server", dir.join("server").to_str().unwrap()));
+        assert_eq!(found["source"]["panel"], "aapanel");
+        assert_eq!(found["accounts"][0]["domain"], "app.test");
+        assert_eq!(found["accounts"][0]["domains"], json!([]));
+        assert_eq!(found["accounts"][1]["domain"], "shop.test");
+        assert_eq!(
+            found["accounts"][1]["domains"],
+            json!(["forum.test", "second.test", "xn--4gbrim.test"])
+        );
     }
 
     #[test]
@@ -783,7 +1036,7 @@ mod tests {
         let v = parse_probe("panel\tlinux\nos\tLinux 9\nfree\t10240\ntool\ttar\nsite\tbob\t1002\t543\nsite\troot\t1001\t1\ndatabase\tbob_shop\t400\ndatabase\tdave_shop\t20\ndatabase\tbob_../escape\t30\ndatabases\tok\nend\tok\n").unwrap();
         assert_eq!(
             v["accounts"],
-            json!([{"user":"bob","uid":1002,"diskBytes":543,"databases":[{"name":"bob_shop","bytes":400}]}])
+            json!([{"user":"bob","uid":1002,"diskBytes":543,"databases":[{"name":"bob_shop","bytes":400}],"domains":[]}])
         );
         assert_eq!(v["source"]["tools"], json!(["tar"]));
         assert_eq!(v["source"]["freeBytes"], 10240);
@@ -826,13 +1079,15 @@ mod tests {
         let ran = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!(
-                "set -eu\nplesk() {{ echo shop.example; }}\nmeasure() {{ echo \"$*\"; }}\naccount() {{ echo \"$4\"; }}\n{step}"
+                "set -eu\nplesk() {{ case $1 in db) printf 'name\\tshop.example\\tblog.example\\n' ;; *) echo shop.example ;; esac; }}\nbounded() {{ cat; }}\nmeasure() {{ echo \"$*\"; }}\naccount() {{ echo \"$4\"; }}\n{step}"
             ))
             .output()
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&ran.stdout),
-            format!("tool\taccount-backup\n{base}/sites/shop.example/ {base}/mail/shop.example\n"),
+            format!(
+                "tool\taccount-backup\n{base}/sites/shop.example/ {base}/mail/shop.example\nname\tshop.example\tblog.example\n"
+            ),
             "{ran:?}"
         );
     }

@@ -2145,6 +2145,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -2784,6 +2787,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -6439,6 +6445,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -10305,6 +10314,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -12576,6 +12588,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -27875,6 +27890,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -28681,6 +28699,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },
@@ -32243,6 +32264,9 @@
                             "steps": {
                               "items": {
                                 "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
                                   "id": {
                                     "type": "string"
                                   },

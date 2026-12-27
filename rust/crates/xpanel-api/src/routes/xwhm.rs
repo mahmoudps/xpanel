@@ -521,6 +521,10 @@ pub fn router() -> Router<AppState> {
             post(transfers_cpanel_ssh_accounts),
         )
         .route(
+            "/api/transfers/cpanel-imports/ssh/stop",
+            post(transfers_cpanel_ssh_stop),
+        )
+        .route(
             "/api/transfers/cpanel-imports/ssh/packages",
             post(transfers_cpanel_ssh_packages),
         )
@@ -9544,12 +9548,26 @@ async fn transfers_cpanel_imports_ssh(
     }
     let request = Value::Object(parsed);
     let selection = crate::cpanel_imports::source_plan::Selection::parse(&request)?;
-    let inventory = ssh_inventory(&state, &caller, selection.endpoint.clone()).await?;
-    let plan = crate::cpanel_imports::source_plan::review(selection, &inventory)?;
+    let endpoint = selection.endpoint.clone();
+    let target = selection.target.as_deref();
+    let inventory = ssh_inventory(&state, &caller, endpoint, target).await?;
+    let mut plan = crate::cpanel_imports::source_plan::review(selection, &inventory)?;
+    translate_texts(
+        &mut plan.view["skipped"],
+        &["reason"],
+        reader_locale(&headers),
+    );
     let Some(digest) = request.get("reviewDigest") else {
         return Ok(json_response(plan.view));
     };
     plan.confirm(digest)?;
+    let skipped = plan.view["skipped"].take();
+    if plan.queue["sources"] == json!([]) {
+        return Ok(json_response(
+            json!({ "cpanelImports": [], "skipped": skipped, "stateChanged": false }),
+        ));
+    }
+    let moves = plan.queue["importWith"].is_object();
     let mut res = state
         .store_mutate(
             &caller,
@@ -9558,6 +9576,7 @@ async fn transfers_cpanel_imports_ssh(
         )
         .await?;
     let sources = res.as_object_mut().and_then(|o| o.remove("sources"));
+    res["skipped"] = skipped;
     let mut ids: Vec<String> = res["cpanelImports"]
         .as_array()
         .into_iter()
@@ -9566,17 +9585,16 @@ async fn transfers_cpanel_imports_ssh(
         .collect();
     match sources {
         // The fetch of one account answers its job; each of a group's has its own in the jobs list.
-        Some(Value::Array(mut sources)) if sources.len() == 1 && ids.len() == 1 => {
+        Some(Value::Array(mut sources)) if !moves && sources.len() == 1 && ids.len() == 1 => {
             let (id, source) = (ids.remove(0), sources.remove(0));
             return cpanel_fetch_reply(&state, caller, &headers, id, source, res).await;
         }
         Some(Value::Array(sources)) if sources.len() == ids.len() && !ids.is_empty() => {
-            tokio::spawn(crate::cpanel_imports::fetch_queue(
-                state.clone(),
-                caller,
-                ids.into_iter().zip(sources).collect(),
-                plan.workers,
-            ));
+            let records = res["cpanelImports"].clone();
+            let (state, workers) = (state.clone(), plan.workers);
+            tokio::spawn(async move {
+                crate::cpanel_imports::fetch_queue(state, caller, &records, sources, workers).await;
+            });
         }
         _ => ids.iter().for_each(|id| crate::cpanel_imports::stop(id)),
     }
@@ -9587,13 +9605,14 @@ async fn ssh_inventory(
     state: &AppState,
     caller: &CallerContext,
     source: Value,
+    target: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let listed = state
+    let mut listed = state
         .forward_agent_json(
             Some(caller),
             Method::POST,
             "/transfers/cpanel-accounts",
-            Some(source),
+            Some(source.clone()),
         )
         .await?;
     if !listed["accounts"].is_array()
@@ -9605,6 +9624,8 @@ async fn ssh_inventory(
             "the source inventory is incomplete",
         ));
     }
+    crate::cpanel_imports::server_move::add_standings(&state.store, &source, target, &mut listed)
+        .map_err(ApiError::from_xpanel)?;
     Ok(json!({"source":listed["source"],"accounts":listed["accounts"],"stateChanged":false}))
 }
 
@@ -9631,8 +9652,37 @@ async fn transfers_cpanel_ssh_accounts(
         "listing cPanel accounts",
     )?;
     let endpoint = crate::cpanel_imports::source_plan::endpoint(&Value::Object(parsed))?;
+    let mut inventory = ssh_inventory(&state, &caller, endpoint, None).await?;
+    translate_texts(
+        &mut inventory["accounts"],
+        &["reason"],
+        reader_locale(&headers),
+    );
+    Ok(json_response(inventory))
+}
+
+/// Takes the accounts of a source that did not start yet out of the queue.
+async fn transfers_cpanel_ssh_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/stop",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let op = "transfers.cpanel_imports.stop";
     Ok(json_response(
-        ssh_inventory(&state, &caller, endpoint).await?,
+        state
+            .store_mutate(&caller, op, json!({ "body": parsed }))
+            .await?,
     ))
 }
 
@@ -9945,46 +9995,16 @@ async fn transfers_cpanel_imports_patch(
             state.store_mutate(&caller, op, params).await?,
         ));
     }
-    let started = match state.store_mutate(&caller, op, params).await {
-        Ok(res) => crate::cpanel_imports::start_restore(&state, &caller, &id)
-            .await
-            .map(|started| (res, started)),
-        Err(err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => Err(err),
-        Err(err) => return Err(err),
-    };
-    match started {
-        // The restore runs as a job: the reply names it, and the import finishes when it ends.
-        Ok((res, started)) => {
-            tokio::spawn(crate::cpanel_imports::restore(
-                state.clone(),
-                caller.clone(),
-                id,
-                started.clone(),
-            ));
-            agent_reply(
-                &state,
-                &caller,
-                &headers,
-                json!({ "cpanelImport": res["cpanelImport"], "job": started["job"] }),
-                StatusCode::ACCEPTED,
-            )
-            .await
-        }
-        // The account was saved but the host did not apply it or refused its restore: remove
-        // it, then say so.
-        Err(mut err) => {
-            if !crate::cpanel_imports::rollback(&state, &caller, &id, err.message.clone()).await {
-                crate::cpanel_imports::stop(&id);
-            }
-            err.message = format!(
-                "{}; see the import record for whether the partial account was removed",
-                err.message
-            );
-            err.detail
-                .insert("verificationRequired".to_owned(), Value::Bool(true));
-            Err(err)
-        }
-    }
+    // The restore runs as a job: the reply names it, and the import finishes when it ends.
+    let (res, started) = crate::cpanel_imports::start_import(&state, &caller, &id, params).await?;
+    let reply = json!({ "cpanelImport": res["cpanelImport"], "job": started["job"] });
+    tokio::spawn(crate::cpanel_imports::restore(
+        state.clone(),
+        caller.clone(),
+        id,
+        started,
+    ));
+    agent_reply(&state, &caller, &headers, reply, StatusCode::ACCEPTED).await
 }
 
 async fn transfers_ssh_key(

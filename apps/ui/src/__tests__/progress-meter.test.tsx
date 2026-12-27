@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { JobProgress, ProgressBar, ProgressMeter } from '../components/ProgressMeter.tsx'
+import { JobLine, JobProgress, ProgressBar, ProgressMeter } from '../components/ProgressMeter.tsx'
 import { ToastProvider } from '../components/Toast.tsx'
 import { ApiError, setReaderLocale } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
@@ -236,5 +236,25 @@ describe('job results', () => {
     expect(html).toContain('Outcome unverified')
     expect(html).toContain('The agent stopped while this job ran')
     expect(html).not.toContain('Failed')
+  })
+})
+
+describe('a job in a row and in a record', () => {
+  it('shows its share, its step and the time left on one line, and no share that was not measured', () => {
+    const line = (over: Partial<Meter>) => render(<JobLine job={job({ meter: meter(over) })} label="bob.example.test" />)
+    const measured = line({ percent: 42, etaSeconds: 90 })
+    expect(measured).toContain('aria-label="bob.example.test"')
+    expect(measured).toContain('value="42"')
+    expect(measured).toContain('1m 30s')
+    expect(line({})).not.toContain(' value=')
+  })
+
+  it('dates the run and each step that ended', () => {
+    const steps = [{ id: 'databases', state: 'done', finishedAt: '2026-12-21T10:00:12Z' }, { id: 'store', state: 'skipped' }] as const
+    const past = job({ status: 'succeeded', meter: meter({ steps }) })
+    const dated = render(<JobProgress job={past} dated />)
+    expect(dated).toContain('2026-12-21 10:00 UTC')
+    expect(dated.match(/2026-12-21 10:00:\d\d UTC/g)).toEqual(['2026-12-21 10:00:12 UTC'])
+    expect(render(<JobProgress job={past} />)).not.toContain('2026-12-21')
   })
 })

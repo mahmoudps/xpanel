@@ -1,4 +1,6 @@
-import { formatDateTime } from '../../../lib/formatters.ts'
+import { apiGet } from '../../../lib/api-client.ts'
+import { downloadTextFile } from '../../../lib/download.ts'
+import { formatDateTime, isolate } from '../../../lib/formatters.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
@@ -144,6 +146,19 @@ function detail(n: ReportNotice): string {
 const problems = (report: AccountReport) => report.checks.filter(c => c.state !== 'passed')
 const missing = (report: AccountReport) => [...new Set(report.notices.filter(n => n.missing).map(detail))]
 
+/** What did not arrive or arrived with another count, a line for each. */
+export function notArrived(locale: LocaleCode, report: AccountReport): readonly string[] {
+  const text = (key: string) => translate(locale, `xwhmServer.transferReport.${key}`)
+  return [
+    ...missing(report),
+    ...problems(report).filter(c => c.state === 'failed').map(c => [
+      [text(`checks.${c.kind}`), c.subject && isolate(c.subject, locale)].filter(Boolean).join(' '),
+      ...(typeof c.source === 'number' ? [`${text('counted')} ${isolate(`${c.here ?? '?'}/${c.source}`, locale)}`] : []),
+      ...(c.detail ? [c.detail] : []),
+    ].join(' · ')),
+  ]
+}
+
 type Child = Node | string
 
 /**
@@ -280,3 +295,14 @@ dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:16
 .box{display:inline-block;inline-size:12px;block-size:12px;border:1px solid;margin-inline-end:8px}
 @media print{:root{color-scheme:light}body{background:none}section{break-inside:avoid-page}}
 `
+
+/** Downloads the report of one import, or of those among all of them that `chosen` names. */
+export async function downloadReport(locale: LocaleCode, id: string | null, chosen?: ReadonlySet<string>): Promise<void> {
+  const { imports } = await apiGet<{ imports: readonly AccountReport[] }>(`/api/transfers/cpanel-imports/report${id ? `?id=${id}` : ''}`)
+  const reports = chosen ? imports.filter(report => chosen.has(report.id)) : imports
+  downloadTextFile(
+    transferReport(locale, reports, window.location.hostname, new Date()),
+    `transfer-report${id && reports[0]?.username ? `-${reports[0].username}` : ''}.html`,
+    'text/html;charset=utf-8',
+  )
+}

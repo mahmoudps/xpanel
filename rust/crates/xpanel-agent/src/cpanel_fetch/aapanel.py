@@ -1,6 +1,7 @@
-# Describes one site of aaPanel, or with no account lists them all: the panel's records, what the
-# site's web server really serves, its databases, logins and tasks. Runs on the source with the
-# panel's own Python, which holds nothing but the standard library here.
+# Describes one site of aaPanel, or with no account lists them all, with `domains` each of their names
+# as well: the panel's records, what the site's web server really serves, its databases, logins and
+# tasks. Runs on the source with the panel's own Python, which holds nothing but the standard
+# library here.
 import base64, binascii, glob, hashlib, json, os, re, shlex, sqlite3, subprocess, sys, time
 
 @NAMED_FILE@
@@ -57,9 +58,10 @@ def title(site):
     return bare if '.' in bare and bare not in [dns(d['name']) for d in domains] else name
 
 
-if len(sys.argv) == 1:
+if sys.argv[1:] in ([], ['domains']):
     # The list is waited for: a size that is not known by then stays unknown.
     end = time.monotonic() + 60
+    bound = rows('binding') if sys.argv[1:] else []
     for site in top:
         names, path = names_of(site), str(site['path'])
         size = ''
@@ -72,6 +74,9 @@ if len(sys.argv) == 1:
                 pass
         off = 'yes' if str(site['status']) == '0' else 'no'
         print('account', title(site), title(site) if names else '', '', size, off, 'yes', sep='\t')
+        if sys.argv[1:]:
+            for name in names + [dns(b['domain']) for b in bound if b['pid'] == site['id']]:
+                print('name', title(site), name, sep='\t')
     sys.exit()
 
 account, out, work = sys.argv[1:4]

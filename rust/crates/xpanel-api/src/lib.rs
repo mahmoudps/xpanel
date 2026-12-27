@@ -6670,6 +6670,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "transfers.cpanel_imports.account",
         "transfers.cpanel_imports.put",
         "transfers.cpanel_imports.discard",
+        "transfers.cpanel_imports.stop",
         "transfers.cpanel_imports.sync",
         "transfers.cpanel_imports.complete",
     ];
@@ -7016,6 +7017,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.account" => cpanel_imports::account_create(store, caller, body),
         "transfers.cpanel_imports.put" => cpanel_imports::put(store, params),
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
+        "transfers.cpanel_imports.stop" => cpanel_imports::server_move::stop_queue(store, body),
         "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
         "transfers.inplace_imports.import" => {

@@ -875,6 +875,7 @@ fn meter(job: &DurableJobRecord, rows: &[Value], progress: usize) -> Progress {
                 Some("skipped") => StepState::Skipped,
                 _ => StepState::Pending,
             },
+            finished_at: row["finishedAt"].as_str().map(str::to_owned),
         })
         .collect();
     let total = steps.len() as u64;

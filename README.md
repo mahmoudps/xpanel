@@ -36,7 +36,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 
 ## Capabilities by area
 
-The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `602` tools: `538` in scope across `204` canonical pages (`69` in xPanel, `116` in xWHM, and `19` in xMail), of which `5` are not implemented and carry the reason, and `64` out of scope. All in-scope tools are `researched` until a release publishes acceptance evidence; see [Project status](#project-status).
+The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `602` tools: `538` in scope across `205` canonical pages (`69` in xPanel, `117` in xWHM, and `19` in xMail), of which `5` are not implemented and carry the reason, and `64` out of scope. All in-scope tools are `researched` until a release publishes acceptance evidence; see [Project status](#project-status).
 
 | Area | Implemented in source |
 |---|---|

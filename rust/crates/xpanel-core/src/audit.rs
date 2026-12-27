@@ -1076,6 +1076,7 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "transfers.cpanel_imports.complete" => Some("Finished an account import"),
         "transfers.cpanel_imports.create" => Some("Added an account archive to import"),
         "transfers.cpanel_imports.discard" => Some("Discarded an account import"),
+        "transfers.cpanel_imports.stop" => Some("Stopped moving accounts from a source server"),
         "transfers.cpanel_imports.fetch" => Some("Requested account archives from another server"),
         "transfers.cpanel_imports.import" => Some("Imported an account archive"),
         "transfers.cpanel_imports.put" => Some("Changed the choices of an account import"),

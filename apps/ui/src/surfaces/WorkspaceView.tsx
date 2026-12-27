@@ -242,6 +242,7 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'restore-accounts',
     'restore-files',
     'transfer-tool',
+    'move-server',
     'convert-addon',
     'server-migration',
     'terminal',

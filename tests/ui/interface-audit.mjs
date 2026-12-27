@@ -508,6 +508,7 @@ const KEPT = [
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
   { route: '/whm/panel/branding', signal: 'outer-gap', size: 305, reason: 'an installed theme and an uploaded logo: a list held to its neighbour shows one theme only' },
   { route: '/whm/support', signal: 'uneven-peers', size: 44, reason: 'a support contact nobody has set yet is shorter than the list beside it' },
+  { route: '/whm/move-server', signal: 'uneven-peers', size: 34, reason: 'one card grows with the servers used before' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
   { route: '/whm/server/nodes', signal: 'uneven-peers', size: 30, reason: 'only a server with a single member' },

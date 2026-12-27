@@ -334,7 +334,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (854). */
+/** Operations of the xWHM server API (855). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -1160,12 +1160,13 @@ export const serverOperations = {
   "transfers.cpanel_imports_inbox_get": {"method":"GET","path":"/api/transfers/cpanel-imports/inbox","scope":"lifecycle:read","effect":"read","idempotent":true,"roles":["root"],"summary":"List the backup files in this server's import folder"},
   "transfers.cpanel_imports_replace": {"method":"PUT","path":"/api/transfers/cpanel-imports/{id}","scope":"lifecycle:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Transfers: cpanel imports replace"},
   "transfers.cpanel_imports_report_get": {"method":"GET","path":"/api/transfers/cpanel-imports/report","scope":"lifecycle:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Show what each import moved and what needs work by hand"},
-  "transfers.cpanel_imports_ssh": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Fetch an account over SSH; give host=, then hostKeyFingerprint= and reviewDigest= as the answers show them"},
-  "transfers.cpanel_imports_ssh_accounts_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/accounts","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"List the accounts of a source server; give hostKeyFingerprint="},
+  "transfers.cpanel_imports_ssh": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Fetch an account of a source server over SSH; give host="},
+  "transfers.cpanel_imports_ssh_accounts_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/accounts","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"List the accounts of a source server over SSH"},
   "transfers.cpanel_imports_ssh_packages_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/packages","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh packages create"},
   "transfers.cpanel_imports_ssh_packages_import_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/packages/import","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh packages import create"},
   "transfers.cpanel_imports_ssh_settings_apply": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/settings/apply","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh settings apply"},
   "transfers.cpanel_imports_ssh_settings_review": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/settings","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh settings review"},
+  "transfers.cpanel_imports_ssh_stop_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/stop","scope":"lifecycle:write","effect":"destructive","idempotent":false,"roles":["root"],"summary":"End the move of a source server after the account it works on; port:= when it is not 22"},
   "transfers.cpanel_imports_update": {"method":"PATCH","path":"/api/transfers/cpanel-imports/{id}","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports update"},
   "transfers.credentials_create": {"method":"POST","path":"/api/transfers/credentials","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: credentials create"},
   "transfers.credentials_delete": {"method":"DELETE","path":"/api/transfers/credentials/{id}","scope":"lifecycle:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Transfers: credentials delete"},

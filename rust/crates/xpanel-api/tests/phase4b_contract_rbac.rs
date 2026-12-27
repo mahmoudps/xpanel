@@ -1172,8 +1172,14 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82","phpIni":{"8.2":{"short_open_tag":"On","error_reporting":"E_ALL & ~E_NOTICE","memory_limit":"a lot"}}}"#
+                    } else if head.starts_with("POST /transfers/cpanel-accounts ")
+                        && let Ok(listed) =
+                            fs::read_to_string(drop_log.with_file_name("cpanel-source-accounts"))
+                    {
+                        // A test's own source server.
+                        Box::leak(listed.into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":8589934592,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":8589934592,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","domains":["bob.example.test"],"plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","domains":["dave.example.test"],"plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","domains":["erin.example.test"],"plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","domains":["frank.example.test"],"plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("GET /transfers/inbox ") {
                         r#"{"folder":"/var/lib/xpanel/state/server/transfers/inbox","files":[{"name":"cpmove-bob.tar.gz","bytes":2048,"modifiedAt":1766140000}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-account/certificate ") {
@@ -29587,6 +29593,194 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     assert_eq!(ended["status"], "failed", "{ended}");
     assert_eq!(ended["failure"]["status"], 412, "{ended}");
     assert_eq!(ended["failure"]["message"], ended["error"]);
+}
+
+#[tokio::test]
+async fn a_server_is_moved_in_one_request_that_goes_on_by_itself_and_ends_with_its_log() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let pinned = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+    let source = json!({ "host": "cp.example.test", "port": 22, "hostKeyFingerprint": pinned });
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let sources = fix._sandbox.root.join("cpanel-source-accounts");
+    let serve = |users: &[String]| {
+        let rows: Vec<Value> = users
+            .iter()
+            .map(|u| json!({ "user": u, "domain": format!("{u}.example.test"), "domains": [], "diskBytes": 4096, "suspended": false }))
+            .collect();
+        let listed = json!({
+            "source": { "panel": "cpanel", "os": "Linux 9", "workers": 1, "freeBytes": 1u64 << 40, "stagingFreeBytes": 1u64 << 40,
+                "importLimit": 1u64 << 35, "databasesRead": true, "tools": ["tar", "gzip", "sha256sum", "nice", "ionice", "pkgacct", "whmapi1"] },
+            "accounts": rows });
+        fs::write(&sources, listed.to_string()).unwrap();
+    };
+    let ask = |users: Value, more: Value| {
+        let mut body = source.clone();
+        body["cpanelUsers"] = users;
+        for (k, v) in more.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        body
+    };
+    // Reviews `body`, then starts what the review found.
+    let start = |mut body: Value| {
+        let root = &root;
+        async move {
+            let (st, review) = root(Method::POST, path.into(), Some(body.clone())).await;
+            assert_eq!(st, StatusCode::OK, "{review}");
+            body["reviewDigest"] = review["digest"].clone();
+            let (st, created) = root(Method::POST, path.into(), Some(body)).await;
+            (review, st, created)
+        }
+    };
+    let settled = || {
+        let root = &root;
+        async move {
+            let mut all = Vec::new();
+            for _ in 0..800 {
+                let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+                all = ws["cpanelImports"].as_array().unwrap().clone();
+                if all.iter().all(|r| r["running"] == false) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            all
+        }
+    };
+    let standing = |user: &'static str| {
+        let (root, source) = (&root, source.clone());
+        async move {
+            let accounts = format!("{path}/accounts");
+            let (st, listed) = root(Method::POST, accounts, Some(source)).await;
+            assert_eq!(st, StatusCode::OK, "{listed}");
+            let rows = listed["accounts"].as_array().unwrap().clone();
+            rows.into_iter().find(|r| r["user"] == user).unwrap()["standing"].take()
+        }
+    };
+
+    for bad in [
+        json!({ "importWith": {} }),
+        json!({ "importWith": { "planId": "x", "planFromSource": true } }),
+        json!({ "importWith": { "planFromSource": true, "cleanup": "some" } }),
+        json!({ "importWith": { "planFromSource": true, "importMailRouting": "no" } }),
+        json!({ "importWith": { "planFromSource": true, "expectedRevision": "x" } }),
+    ] {
+        let (st, body) = root(Method::POST, path.into(), Some(ask(json!(["bob"]), bad))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    // One request brings the account over: nobody has to confirm its review.
+    serve(&["bob".to_owned()]);
+    let with = json!({ "planFromSource": true });
+    let mut one = source.clone();
+    one["cpanelUser"] = json!("bob");
+    one["targetUsername"] = json!("bobimp");
+    one["importWith"] = with.clone();
+    let mut other = one.clone();
+    let (review, st, created) = start(one.clone()).await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        (&review["skipped"], &created["skipped"]),
+        (&json!([]), &json!([]))
+    );
+    // What it is imported with is part of what was reviewed.
+    other["importWith"]["cleanup"] = json!("none");
+    other["reviewDigest"] = review["digest"].clone();
+    let (st, body) = root(Method::POST, path.into(), Some(other)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let moved = settled().await.remove(0);
+    assert_eq!(moved["state"], "imported", "{moved}");
+    assert!(
+        moved["seconds"].is_u64() && moved["startedAt"].is_string(),
+        "{moved}"
+    );
+    let jobs: Vec<&str> = moved["jobIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        jobs.len(),
+        3,
+        "the fetch, the reading and the import: {moved}"
+    );
+    let (_, last) = root(Method::GET, format!("/api/jobs/{}", jobs[2]), None).await;
+    assert_eq!(last["job"]["kind"], "restore.cpanel-import", "{last}");
+    assert_eq!(moved["domain"], "bob.example.test");
+    let stands = standing("bob").await;
+    assert_eq!(
+        stands,
+        json!({ "state": "moved", "reason": null, "importId": moved["id"] })
+    );
+    // Asked again, the account is left alone.
+    let (review, st, again) = start(one).await;
+    assert_eq!((&review["accounts"], st), (&json!([]), StatusCode::OK));
+    let left = json!([{ "user": "bob", "state": "moved", "reason": null }]);
+    assert_eq!((&review["skipped"], &again["skipped"]), (&left, &left));
+    assert_eq!(again["cpanelImports"], json!([]));
+
+    // A name that is in use here is left out with its reason, and three failures in a row end the
+    // queue: the rest say why they never started.
+    let users: Vec<String> = ["alice", "u1", "u2", "u3", "u4", "u5"]
+        .map(String::from)
+        .into();
+    serve(&users);
+    let archive = fix._sandbox.root.join("cpanel-fetched-archive");
+    fs::write(&archive, "no archive").unwrap();
+    let all = ask(json!(users), json!({ "importWith": with }));
+    let (review, st, _) = start(all.clone()).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let reason = "an account named alice is here, and no import from this source made it; give this one another name";
+    assert_eq!(
+        review["skipped"],
+        json!([{ "user": "alice", "state": "taken", "reason": reason }])
+    );
+    let of = |all: &[Value], user: &str| {
+        let mine = |r: &&Value| r["ssh"]["cpanelUser"] == user;
+        let found: Vec<Value> = all.iter().filter(mine).cloned().collect();
+        assert_eq!(found.len(), 1, "one record for {user}");
+        found[0].clone()
+    };
+    let ended = settled().await;
+    let unstarted = "not started: three accounts before it failed in a row; move it again once their cause is gone";
+    for user in ["u1", "u2", "u3"] {
+        let rec = of(&ended, user);
+        assert_eq!(rec["state"], "failed", "{rec}");
+        assert_ne!(rec["error"], unstarted);
+    }
+    for user in ["u4", "u5"] {
+        assert_eq!(of(&ended, user)["error"], unstarted);
+    }
+    assert_eq!(standing("u1").await["state"], "failed");
+    assert_eq!(standing("u4").await["reason"], unstarted);
+
+    // Moved again, a failed account starts anew and keeps the log of its first try.
+    let log = of(&ended, "u1")["jobIds"].clone();
+    let (_, st, created) = start(all).await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(created["cpanelImports"].as_array().unwrap().len(), 5);
+    // The rest of a queue is taken out before its turn.
+    let stop = format!("{path}/stop");
+    let place = json!({ "host": "cp.example.test", "port": 22 });
+    let (st, stopped) = root(Method::POST, stop.clone(), Some(place.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{stopped}");
+    let ended = settled().await;
+    let retried = of(&ended, "u1");
+    let jobs = retried["jobIds"].as_array().unwrap();
+    assert!(
+        jobs.starts_with(log.as_array().unwrap()) && jobs.len() > log.as_array().unwrap().len()
+    );
+    let kept = ended.len() as u64 - 1;
+    assert_eq!(kept + stopped["stopped"].as_u64().unwrap(), 5, "{stopped}");
+    let (_, none) = root(Method::POST, stop, Some(place)).await;
+    assert_eq!(none["stopped"], 0);
+
+    // A fetch without an import takes the place of the try before it as well.
+    let (_, st, created) = start(ask(json!(["u1"]), json!({}))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{created}");
+    assert_eq!(of(&settled().await, "u1")["importWith"], Value::Null);
 }
 
 async fn xmail_sign_in(router: &Router, body: Value) -> (StatusCode, Option<String>, Value) {

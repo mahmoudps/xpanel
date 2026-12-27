@@ -1041,6 +1041,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.transfer-tool"
         },
         {
+          "id": "move-server",
+          "name": "Move a server",
+          "route": "/whm/move-server",
+          "template": "wizard",
+          "primaryAction": "Move accounts",
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.move-server"
+        },
+        {
           "id": "convert-addon",
           "name": "Convert addon domain",
           "route": "/whm/transfers/convert-addon",

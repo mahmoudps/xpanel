@@ -566,6 +566,33 @@ mod tests {
     }
 
     #[test]
+    fn a_fetched_account_whose_source_names_no_plan_gets_the_default_one() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-no-plan");
+        let store = store(&dir);
+        for user in ["bob", "ann"] {
+            let mut plan = read()["plan"].take();
+            plan["sourceUsername"] = json!(user);
+            plan["account"]["username"] = json!(user);
+            plan["account"]["primaryDomain"] = json!(format!("{user}.example.test"));
+            plan["account"]["sourcePlan"] = Value::Null;
+            plan["domains"][0]["name"] = json!(format!("{user}.example.test"));
+            plan["databases"] = json!([]);
+            let rec = json!({ "id": user, "origin": "ssh", "state": "review", "targetUsername": user, "plan": plan });
+            write_all(&store, std::slice::from_ref(&rec)).unwrap();
+            let mut params = request(json!({
+                "expectedRevision": super::super::revision(&rec), "action": "import", "planFromSource": true,
+            }));
+            params["id"] = json!(user);
+            super::super::import(&store, &params).unwrap();
+            let account = store.get_account(user).unwrap().unwrap();
+            let plan = store.get_plan(&account.plan_id).unwrap().unwrap();
+            assert_eq!(plan.name, "default");
+        }
+        let plans = store.list_plans(None).unwrap();
+        assert_eq!(plans.iter().filter(|p| p.name == "default").count(), 1);
+    }
+
+    #[test]
     fn a_rehearsal_answers_each_account_the_import_would_refuse_and_leaves_nothing() {
         let dir = crate::test_dir::TestDir::new("xpanel-inplace-rehearsal");
         let request = |user: &str, domain: &str, uid: u64| {

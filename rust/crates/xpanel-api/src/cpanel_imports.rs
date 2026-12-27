@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use axum::http::Method;
 use base64::Engine as _;
@@ -22,7 +26,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use xpanel_core::domain_names::{NameClash, name_clash};
 use xpanel_core::progress::Outcome;
-use xpanel_core::{Account, DomainKind, ErrorCode, Limit, SiteType, XpanelError};
+use xpanel_core::{Account, DomainKind, ErrorCode, Limit, SiteType, XpanelError, msgid};
 use xpanel_db::repos::jobs::{self, JobStatus};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
@@ -40,8 +44,8 @@ const UPLOAD_DIR: &str = "transfers/cpanel";
 pub(crate) const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_IMPORTS: usize = 500;
-/// The most accounts one SSH fetch queues.
-const MAX_BATCH: usize = 50;
+/// The most accounts one SSH fetch queues: as many as there is a record for.
+const MAX_BATCH: usize = MAX_IMPORTS;
 const SYNC_REVIEW: &str = "the sync may have changed the account; verify it stopped and undo any partial changes before retrying";
 const JOB_INTERRUPTED: &str = "the panel restarted before this import ended; its import record says what was left and what to do";
 const UNSAVED: &str = "the import record could not be saved; review the account before you go on";
@@ -202,10 +206,15 @@ fn update<T>(
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
     let out = f(rec)?;
     rec["updatedAt"] = json!(crate::session::now_iso_utc());
-    let settled = matches!(
-        rec["state"].as_str(),
-        Some("review" | "failed" | "imported")
-    );
+    let settled = match rec["state"].as_str() {
+        // The run of an account that is moved goes on from its review to its import.
+        Some("review") => rec["importWith"].is_null(),
+        Some("failed" | "imported") => true,
+        _ => false,
+    };
+    if settled && rec["seconds"].is_null() {
+        rec["seconds"] = json!(rec["startedAt"].as_str().and_then(seconds_since));
+    }
     write_all(store, &imports)?;
     // A run ends with the record that settles it, under the same lock, so a reader that sees the
     // settled state never finds the run still marked as running.
@@ -213,6 +222,11 @@ fn update<T>(
         set_running(id, false);
     }
     Ok(out)
+}
+
+fn seconds_since(at: &str) -> Option<i64> {
+    let began = OffsetDateTime::parse(at, &Rfc3339).ok()?;
+    Some((OffsetDateTime::now_utc() - began).whole_seconds().max(0))
 }
 
 /// Refuses `more` records past the limit. An in-place migration's records are its run's and take
@@ -258,6 +272,9 @@ fn project(rec: &Value) -> Value {
         if let Some(a) = plan.get_mut("account").and_then(Value::as_object_mut) {
             a.remove("authString");
         }
+    }
+    if out["domain"].is_null() {
+        out["domain"] = rec["plan"]["account"]["primaryDomain"].clone();
     }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
@@ -313,12 +330,20 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
         if pending && !rec["id"].as_str().is_some_and(running) {
             let was = rec["state"].as_str().unwrap_or_default().to_owned();
             rec["state"] = json!("failed");
-            rec["error"] = json!(if was == "importing" {
-                "the import stopped when the panel restarted; the account it created needs review before it is used or removed"
-            } else if was == "fetching" || was == "queued" {
-                "fetching the archive stopped when the panel restarted; discard it and fetch it again"
+            rec["error"] = json!(if was == "queued" && rec["plan"].is_object() {
+                msgid("the import had not started when the panel restarted; start it again")
+            } else if was == "queued" {
+                msgid("the panel restarted before its turn; fetch it again")
+            } else if was == "importing" {
+                msgid(
+                    "the import stopped when the panel restarted and left the account unfinished; delete that account here, then move it again",
+                )
+            } else if was == "fetching" {
+                msgid("fetching the archive stopped when the panel restarted; fetch it again")
             } else {
-                "reading the archive stopped when the panel restarted; discard it and upload it again"
+                msgid(
+                    "reading the archive stopped when the panel restarted; discard it and upload it again",
+                )
             });
             rec["updatedAt"] = json!(crate::session::now_iso_utc());
             changed = true;
@@ -327,16 +352,27 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     if changed {
         write_all(store, &imports)?;
     }
-    let held = retained_import_counts(store, &imports)?;
+    let accounts = if imports.is_empty() {
+        Vec::new()
+    } else {
+        store.list_stored_accounts(None)?
+    };
+    let in_trash = |rec: &Value| {
+        accounts
+            .iter()
+            .any(|a| a.trash.is_some() && rec["createdAccountId"] == a.id)
+    };
     let mut out: Vec<Value> = imports
         .iter()
-        .filter(|rec| {
-            rec["origin"] != inplace::ORIGIN
-                && !rec["createdAccountId"]
-                    .as_str()
-                    .is_some_and(|id| held.contains_key(id))
+        .filter(|rec| rec["origin"] != inplace::ORIGIN && !in_trash(rec))
+        .map(|rec| {
+            let mut out = listed(rec);
+            // A finished import names the account it made while that one is here.
+            if server_move::is_done(rec) && server_move::created(rec, &accounts).is_none() {
+                out["createdAccountId"] = Value::Null;
+            }
+            out
         })
-        .map(listed)
         .collect();
     out.sort_by(|a, b| b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
     Ok(out)
@@ -458,6 +494,7 @@ pub(crate) fn create(
 }
 
 pub(crate) mod inplace;
+pub(crate) mod server_move;
 pub(crate) mod source_plan;
 
 /// The cPanel users one SSH fetch takes: `cpanelUser` with an optional `targetUsername`, or a
@@ -504,46 +541,59 @@ pub(crate) fn fetch_create(
         .filter(|w| (1..=2).contains(w))
         .ok_or_else(|| invalid("the source inventory is incomplete"))? as usize;
     let target = target_username(body)?;
+    let import = &body["importWith"];
     let now = crate::session::now_iso_utc();
-    let records: Vec<Value> = sources
-        .iter()
-        .enumerate()
-        .map(|(n, source)| {
-            json!({
-                "id": Uuid::new_v4().to_string(), "origin": "ssh",
-                // Another panel's backup is that panel's own archive, not a cPanel one.
-                "filename": match (source["panel"].as_str(), source["cpanelUser"].as_str().unwrap_or_default()) {
-                    (Some(panel), user) => format!("{panel}-{user}.tar"),
-                    (None, user) => format!("cpmove-{user}.tar.gz"),
-                },
-                "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
-                // Kept so the account can be synced again before the cut-over.
-                "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
-                "actor": caller.username(), "createdAt": now, "updatedAt": now,
-                "state": if n < workers { "fetching" } else { "queued" },
-                // Another panel's account name may not be one this server takes.
-                "targetUsername": target.clone().or_else(|| source["panel"].is_string()
-                    .then(|| source["cpanelUser"].as_str().unwrap_or_default().to_owned())),
-                "bytes": null, "sha256": null, "plan": null,
-                "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
-            })
-        })
-        .collect();
+    let queue = json!(Uuid::new_v4().to_string());
     let _guard = DOC_LOCK.lock().map_err(|_| {
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
     let mut imports = read_all(store)?;
-    has_place(&imports, records.len())?;
+    let mut records = Vec::new();
+    // What each record is fetched from; nothing for one whose archive is here.
+    let mut fetches = Vec::new();
+    for (n, source) in sources.iter().enumerate() {
+        if import.is_object()
+            && let Some(rec) = server_move::requeue(&mut imports, source, import, &queue, &now)?
+        {
+            records.push(rec);
+            fetches.push(Value::Null);
+            continue;
+        }
+        let jobs = server_move::clear_failed(store, &mut imports, source)?;
+        let rec = json!({
+            "id": Uuid::new_v4().to_string(), "origin": "ssh",
+            // Another panel's backup is that panel's own archive, not a cPanel one.
+            "filename": match (source["panel"].as_str(), source["cpanelUser"].as_str().unwrap_or_default()) {
+                (Some(panel), user) => format!("{panel}-{user}.tar"),
+                (None, user) => format!("cpmove-{user}.tar.gz"),
+            },
+            "domain": body["domains"][n], "queue": queue,
+            "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
+            // Kept so the account can be synced again before the cut-over.
+            "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
+            "actor": caller.username(), "createdAt": now, "updatedAt": now,
+            "state": if n < workers { "fetching" } else { "queued" },
+            // Another panel's account name may not be one this server takes.
+            "targetUsername": target.clone().or_else(|| source["panel"].is_string()
+                .then(|| source["cpanelUser"].as_str().unwrap_or_default().to_owned())),
+            "bytes": null, "sha256": null, "plan": null,
+            "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
+            "importWith": import, "jobIds": jobs,
+        });
+        imports.push(rec.clone());
+        records.push(rec);
+        fetches.push(source.clone());
+    }
+    has_place(&imports, 0)?;
     let dir = store.server_settings().resolve_rel(UPLOAD_DIR)?;
     xpanel_state::atomic::ensure_state_dir(&dir, store.state_gid())?;
-    imports.extend(records.iter().cloned());
     write_all(store, &imports)?;
     for rec in &records {
         set_running(rec["id"].as_str().unwrap_or_default(), true);
     }
     Ok(json!({
         "cpanelImports": records.iter().map(project).collect::<Vec<_>>(),
-        "sources": sources,
+        "sources": fetches,
         "capabilities": crate::transfer_sessions::capabilities(),
     }))
 }
@@ -634,40 +684,120 @@ pub(crate) fn account_source(rec: &Value, sign_in: &Value) -> Value {
     source
 }
 
-/// Fill each reviewed slot in order. A discarded record never reaches the host.
+/// Fill each reviewed slot in order. A discarded record never reaches the host. An account that is
+/// moved is imported in its slot, so its archive is gone before the next one comes.
 pub(crate) async fn fetch_queue(
     state: AppState,
     caller: CallerContext,
-    queue: Vec<(String, Value)>,
+    records: &Value,
+    sources: Vec<Value>,
     workers: usize,
 ) {
     use futures::{StreamExt, stream};
-    stream::iter(queue.into_iter().enumerate())
-        .for_each_concurrent(workers, |(n, (id, source))| {
+    let queue = &records[0]["queue"];
+    let ids = list_ref(records).filter_map(|r| r["id"].as_str().map(str::to_owned));
+    let failures = &AtomicUsize::new(0);
+    stream::iter(ids.zip(sources))
+        .for_each_concurrent(workers, |(id, source)| {
             let state = state.clone();
             let caller = caller.clone();
+            let queue = queue.clone();
             async move {
-                if n >= workers {
-                    let store = state.store.clone();
-                    let id_c = id.clone();
-                    let turn = tokio::task::spawn_blocking(move || {
-                        update(&store, &id_c, |rec| {
-                            rec["state"] = json!("fetching");
-                            Ok(())
-                        })
-                    })
-                    .await;
-                    if !matches!(turn, Ok(Ok(()))) {
-                        set_running(&id, false);
-                        return;
+                let stopped = failures.load(Ordering::Relaxed) >= server_move::FAILURES_IN_A_ROW;
+                let fetches = source.is_object();
+                let turn = change(&state, &id, move |rec| {
+                    let waits = matches!(rec["state"].as_str(), Some("queued" | "fetching"));
+                    // Taken out of this queue, and perhaps put into a later one.
+                    if !waits || rec["queue"] != queue {
+                        return Ok(false);
                     }
+                    if stopped {
+                        rec["error"] = json!(server_move::NOT_STARTED);
+                    } else {
+                        rec["startedAt"] = json!(crate::session::now_iso_utc());
+                    }
+                    let next = if fetches { "fetching" } else { "review" };
+                    rec["state"] = json!(if stopped { "failed" } else { next });
+                    Ok(!stopped)
+                });
+                match turn.await {
+                    Some(true) => {}
+                    Some(false) => return,
+                    None => return set_running(&id, false),
                 }
-                if let Ok(started) = start_fetch(&state, &caller, &id, source).await {
-                    fetched(state, caller, id, started).await;
+                if fetches && let Ok(started) = start_fetch(&state, &caller, &id, source).await {
+                    fetched(state.clone(), caller.clone(), id.clone(), started).await;
+                }
+                import_read(&state, &caller, &id).await;
+                match saved_record(&state, &id) {
+                    Ok(rec) if rec["state"] == "failed" => {
+                        failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(_) => failures.store(0, Ordering::Relaxed),
+                    Err(_) => {}
                 }
             }
         })
         .await;
+}
+
+/// Imports the account `id` when it was read and is to be imported at once.
+async fn import_read(state: &AppState, caller: &CallerContext, id: &str) {
+    let Ok(rec) = saved_record(state, id) else {
+        return;
+    };
+    if rec["state"] != "review" || !rec["importWith"].is_object() {
+        return;
+    }
+    match start_import(state, caller, id, server_move::import_request(&rec)).await {
+        Ok((_, started)) => {
+            restore(state.clone(), caller.clone(), id.to_owned(), started).await;
+        }
+        Err(e) => {
+            change(state, id, move |rec| {
+                // An import that got further settled the record with its own reason.
+                if rec["state"] == "review" {
+                    rec["state"] = json!("failed");
+                    rec["error"] = json!(e.message);
+                }
+                Ok(())
+            })
+            .await;
+        }
+    }
+}
+
+/// Builds the account of a read import and starts its restore: the reply of the change and the
+/// host's, with its job. An account the host does not take is removed again.
+pub(crate) async fn start_import(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    params: Value,
+) -> std::result::Result<(Value, Value), ApiError> {
+    let saved = state
+        .store_mutate(caller, "transfers.cpanel_imports.import", params)
+        .await;
+    let mut err = match saved {
+        Ok(res) => match start_restore(state, caller, id).await {
+            Ok(started) => return Ok((res, started)),
+            Err(err) => err,
+        },
+        Err(err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => err,
+        Err(err) => return Err(err),
+    };
+    // The account was saved but the host did not apply it or refused its restore: remove it, then
+    // say so.
+    if !rollback(state, caller, id, err.message.clone()).await {
+        stop(id);
+    }
+    err.message = format!(
+        "{}; see the import record for whether the partial account was removed",
+        err.message
+    );
+    err.detail
+        .insert("verificationRequired".to_owned(), Value::Bool(true));
+    Err(err)
 }
 
 /// The received archive can change even if the account never accepts its contents.
@@ -703,14 +833,38 @@ async fn host_start(
     step: &str,
     request: Value,
 ) -> std::result::Result<Value, ApiError> {
-    state
+    let started = state
         .forward_agent_json(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/{step}"),
             Some(request),
         )
-        .await
+        .await?;
+    // The record names its jobs, the current one last: who opens it later follows that one, and
+    // together they are the log of the account's move.
+    if let Some(job) = started.pointer("/job/id").cloned() {
+        change(state, id, |rec| {
+            match rec["jobIds"].as_array_mut() {
+                Some(jobs) => jobs.push(job),
+                None => rec["jobIds"] = json!([job]),
+            }
+            Ok(())
+        })
+        .await;
+    }
+    Ok(started)
+}
+
+/// [`update`] away from the async threads; nothing when the record is gone or was not saved.
+async fn change<T: Send + 'static>(
+    state: &AppState,
+    id: &str,
+    f: impl FnOnce(&mut Value) -> xpanel_core::Result<T> + Send + 'static,
+) -> Option<T> {
+    let (store, id) = (state.store.clone(), id.to_owned());
+    let changed = tokio::task::spawn_blocking(move || update(&store, &id, f)).await;
+    changed.ok()?.ok()
 }
 
 /// Starts a fetch or a read, which leave a failed record behind when the host refuses them.
@@ -1281,6 +1435,25 @@ fn unknown_native_hash() -> xpanel_core::Result<String> {
 pub(crate) const SOURCE_ACCOUNT_INVALID: &str =
     "the source account name is invalid; give the user name its account list shows";
 
+/// The plan an import names, or `None` for the one its source had.
+fn chosen_plan(body: &Value) -> xpanel_core::Result<Option<&str>> {
+    let from_source = body.get("planFromSource") == Some(&json!(true));
+    let chosen = body["planId"].as_str();
+    if from_source == chosen.is_some() {
+        return Err(invalid(
+            "give planId, or planFromSource true to use the plan the archive names",
+        ));
+    }
+    Ok(chosen)
+}
+
+/// Whether the account was read and can be imported: an import that failed after its review kept
+/// its archive and starts again from it.
+fn is_ready(rec: &Value) -> bool {
+    rec["state"] == "review"
+        || rec["state"] == "failed" && rec["plan"].is_object() && rec["origin"] != inplace::ORIGIN
+}
+
 /// `transfers.cpanel_imports.import`: saves the reviewed account. Nothing is kept when a step
 /// fails; the host applies the account after this returns, then the agent restores the archive.
 /// An account an in-place migration adopted ([`inplace`]) keeps the uid and home base its record
@@ -1299,13 +1472,8 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "importMailRouting",
         ],
     )?;
-    let from_source = body.get("planFromSource") == Some(&json!(true));
-    let chosen = body["planId"].as_str();
-    if from_source == chosen.is_some() {
-        return Err(invalid(
-            "give planId, or planFromSource true to use the plan the archive names",
-        ));
-    }
+    let chosen = chosen_plan(body)?;
+    let from_source = chosen.is_none();
     if let Some(p) = chosen
         && store.get_plan(p)?.is_none()
     {
@@ -1326,10 +1494,8 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "this import is done: the account is here",
         ));
     }
-    // An import that failed after its review kept its archive and starts again from it.
-    let ready = rec["state"] == "review"
-        || rec["state"] == "failed" && rec["plan"].is_object() && rec["origin"] != inplace::ORIGIN;
-    if !ready || running(&id) {
+    // The queue of a move imports what it has just read, in the same run.
+    if !is_ready(rec) || running(&id) && rec["importWith"].is_null() {
         return Err(unchanged(
             ErrorCode::Conflict,
             "only a reviewed import that is not running can be imported",
@@ -1366,9 +1532,16 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let mut report = carry::Report::new(&username);
     let (plan_id, mut created) = match chosen {
         Some(p) => (p.to_owned(), Made::default()),
-        // Nobody is asked during a conversion: an account whose plan has no usable name gets one
-        // named after it.
-        None => source_plan(store, acc, adopted.is_some().then_some(&username), &opts)?,
+        // Some sources give an account no plan. A conversion then makes one named after it.
+        None => {
+            let otherwise = if adopted.is_some() {
+                &username
+            } else {
+                "default"
+            };
+            let name = acc["sourcePlan"].as_str().unwrap_or(otherwise);
+            plan_named(store, name, acc, &opts)?
+        }
     };
     let plan_id = plan_id.as_str();
     // What was made for this import goes again when the import does not happen.
@@ -1577,25 +1750,6 @@ fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Opt
             .collect(),
     );
     Some(e)
-}
-
-/// The plan the archive names: the plan of that name here, or a new one with the archive's disk,
-/// bandwidth and counts over this server's defaults. `otherwise` is the name for a source that
-/// names none. Returns its id and whether it was made now.
-fn source_plan(
-    store: &StateStore,
-    acc: &Value,
-    otherwise: Option<&String>,
-    opts: &MutationOptions,
-) -> xpanel_core::Result<(String, Made)> {
-    let named = acc["sourcePlan"].as_str();
-    let name = named.or(otherwise.map(String::as_str)).ok_or_else(|| {
-        unchanged(
-            ErrorCode::PreconditionFailed,
-            "the archive names no usable plan; choose a plan here",
-        )
-    })?;
-    plan_named(store, name, acc, opts)
 }
 
 /// The global feature list a new plan takes: the one called `named` when there is one, else the
@@ -3240,16 +3394,32 @@ mod tests {
     fn a_restart_settles_every_step_whose_job_nobody_follows_any_more() {
         let dir = crate::test_dir::TestDir::new("xpanel-import-restart");
         let store = StateStore::from_root(&*dir);
-        let states = ["fetching", "inspecting", "importing", "syncing", "review"];
+        let states = [
+            "fetching",
+            "inspecting",
+            "importing",
+            "syncing",
+            "review",
+            "queued",
+        ];
         let records = states.map(|s| json!({ "id": s, "state": s, "syncReviewRequired": false }));
         write_all(&store, &records).unwrap();
         list(&store).unwrap();
         let rows = read_all(&store).unwrap();
         let after: Vec<_> = rows.iter().map(|r| r["state"].as_str().unwrap()).collect();
-        assert_eq!(after, ["failed", "failed", "failed", "imported", "review"]);
+        assert_eq!(
+            after,
+            ["failed", "failed", "failed", "imported", "review", "failed"]
+        );
         for (rec, said) in rows.iter().zip(["fetching", "reading", "import"]) {
             assert!(rec["error"].as_str().unwrap().contains(said), "{rec}");
         }
+        assert!(
+            rows[5]["error"]
+                .as_str()
+                .unwrap()
+                .contains("before its turn")
+        );
         // The host may still be at the sync, or have ended it halfway.
         assert_eq!(rows[3]["syncError"], SYNC_REVIEW);
         assert_eq!(rows[3]["syncReviewRequired"], true);

@@ -364,7 +364,8 @@ media, web-application selectors) are not part of the base product and have no x
 | Account functions | 2 | Templates (`templates`) | `/whm/accounts/templates` | accounts |
 | Transfers | 1 | Convert addon domain (`convert-addon`) | `/whm/transfers/convert-addon` | backups |
 | Transfers | 2 | Transfer tool (`transfer-tool`) | `/whm/transfers` | backups |
-| Transfers | 3 | Server migration (`server-migration`) | `/whm/transfers/server` | backups |
+| Transfers | 3 | Move a server (`move-server`) | `/whm/move-server` | backups |
+| Transfers | 4 | Server migration (`server-migration`) | `/whm/transfers/server` | backups |
 | Themes | 1 | Branding & themes (`branding`) | `/whm/panel/branding` | panel |
 | Packages | 1 | Plans (`plans`) | `/whm/plans` | accounts |
 | Packages | 2 | Feature lists (`feature-lists`) | `/whm/plans/features` | accounts |

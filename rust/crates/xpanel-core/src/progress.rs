@@ -30,10 +30,21 @@ pub enum StepState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProgressStep {
     /// A stable step name (`databases`, `archive`, `store`); readers translate it.
     pub id: String,
     pub state: StepState,
+    /// When a step that ran was done or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+impl ProgressStep {
+    fn end(&mut self, state: StepState, now: OffsetDateTime) {
+        self.state = state;
+        self.finished_at = Some(iso(now.replace_nanosecond(0).unwrap_or(now)));
+    }
 }
 
 /// How a job ended, for its last progress.
@@ -121,6 +132,7 @@ impl Tracker {
                     .map(|id| ProgressStep {
                         id: (*id).to_owned(),
                         state: StepState::Pending,
+                        finished_at: None,
                     })
                     .collect(),
                 started_at: at.clone(),
@@ -153,15 +165,14 @@ impl Tracker {
         }
         if let Some(index) = self.progress.steps.iter().position(|s| s.id == phase) {
             for step in &mut self.progress.steps[..index] {
-                if matches!(step.state, StepState::Running | StepState::Pending) {
-                    step.state = if step.state == StepState::Running {
-                        StepState::Done
-                    } else {
-                        StepState::Skipped
-                    };
+                match step.state {
+                    StepState::Running => step.end(StepState::Done, now),
+                    StepState::Pending => step.state = StepState::Skipped,
+                    _ => {}
                 }
             }
             self.progress.steps[index].state = StepState::Running;
+            self.progress.steps[index].finished_at = None;
             // `3 of 3 databases` says nothing about the certificates that come after them.
             if self.progress.total.take().is_some() {
                 self.progress.done = None;
@@ -181,11 +192,12 @@ impl Tracker {
     pub fn end_step(&mut self, failed: bool, now: OffsetDateTime) {
         for step in &mut self.progress.steps {
             if step.state == StepState::Running {
-                step.state = if failed {
+                let ended = if failed {
                     StepState::Failed
                 } else {
                     StepState::Done
                 };
+                step.end(ended, now);
             }
         }
         self.touch(now);
@@ -261,12 +273,12 @@ impl Tracker {
     /// skipped, and nothing is moving any more.
     pub fn finish(&mut self, outcome: Outcome, now: OffsetDateTime) {
         for step in &mut self.progress.steps {
-            step.state = match (step.state, outcome) {
-                (StepState::Running, Outcome::Succeeded) => StepState::Done,
-                (StepState::Running, Outcome::Failed) => StepState::Failed,
-                (StepState::Running | StepState::Pending, _) => StepState::Skipped,
-                (state, _) => state,
-            };
+            match (step.state, outcome) {
+                (StepState::Running, Outcome::Succeeded) => step.end(StepState::Done, now),
+                (StepState::Running, Outcome::Failed) => step.end(StepState::Failed, now),
+                (StepState::Running | StepState::Pending, _) => step.state = StepState::Skipped,
+                _ => {}
+            }
         }
         self.progress.rate = None;
         self.samples.clear();
@@ -332,6 +344,9 @@ mod tests {
         assert_eq!(t.progress().phase.as_deref(), Some("upload"));
         t.finish(Outcome::Succeeded, at(7));
         assert_eq!(states(&t), [Done, Skipped, Done]);
+        // Each step that ran keeps the time it ended.
+        let ended: Vec<_> = t.progress().steps.iter().map(|s| &s.finished_at).collect();
+        assert_eq!(ended, [&Some(iso(at(5))), &None, &Some(iso(at(7)))]);
     }
 
     #[test]

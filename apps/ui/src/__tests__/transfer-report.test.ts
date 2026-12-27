@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from 'vitest'
 import { loadNamespace } from '../lib/i18n.tsx'
-import { manualWork, serviceStates, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
+import { manualWork, notArrived, serviceStates, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
 
 const readers: Record<string, string> = import.meta.glob(
   ['../../../../rust/crates/xpanel-agent/src/cpanel_import.rs', '../../../../rust/crates/xpanel-agent/src/cpanel_import/**/*.rs'],
@@ -39,6 +39,20 @@ describe('the report of a transfer', () => {
     expect(doc.querySelector('section ul')?.textContent).toContain('2/9')
     expect(doc.querySelector('tbody')?.textContent).toContain('Check now')
     expect(doc.body.textContent).not.toContain('arrived complete')
+  })
+
+  it('lists for the log what did not arrive, and nothing that only differs', () => {
+    expect(notArrived('en', account({
+      checks: [
+        { kind: 'files', state: 'passed', source: 12, here: 12 },
+        { kind: 'mailbox', subject: 'info@bob.example', state: 'failed', source: 9, here: 2 },
+        { kind: 'site', subject: 'bob.example', state: 'differs' },
+      ],
+      notices: [
+        { code: 'other-filesystem', message: 'A folder on another disk was not copied', path: 'cpmove-bob/homedir/backups', missing: true },
+        { code: 'cron-paused', message: '3 cron jobs arrive paused', path: null },
+      ],
+    }))).toEqual(['A folder on another disk was not copied: backups', 'Mailbox info@bob.example · here/source 2/9'])
   })
 
   it('counts the files themselves, and the checks of every other part', () => {

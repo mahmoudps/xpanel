@@ -10,10 +10,13 @@ import { SearchField } from './SearchField.tsx'
 
 export type SortDirection = 'asc' | 'desc'
 
+export type RowOffer = 'all' | 'alone' | 'never'
+
 export interface DataTableColumn<T> {
   readonly id: string
   readonly header: string
-  readonly cell: (row: T) => ReactNode
+  /** `query` is what the reader searches for, in lower case: a cell that folds a long list shows the match. */
+  readonly cell: (row: T, query: string) => ReactNode
   readonly sortValue?: (row: T) => string | number
   readonly align?: 'start' | 'end'
   /** A number or a size: digits of one width, and the value with its unit on one line of the table. */
@@ -67,6 +70,13 @@ export interface DataTableProps<T> {
   readonly selectable?: boolean
   /** Opt into selecting all local matches. A new filter scope or search clears the selection. */
   readonly matchingSelection?: { readonly scope: string; readonly label: string }
+  /** For a form beside the table: the page keeps what was picked, and a search or a filter that hides a row leaves it picked. */
+  readonly selection?: {
+    readonly ids: ReadonlySet<string>
+    readonly onChange: (ids: ReadonlySet<string>) => void
+    /** How a row can be picked: with all the others, only by its own checkbox, or not at all. */
+    readonly offer?: (row: T) => RowOffer
+  }
   readonly bulkActions?: readonly DataTableBulkAction<T>[]
   /** Controls shown in the bulk bar beside the actions, such as a value to apply to the selection. */
   readonly bulkContent?: (selectedRows: readonly T[], clearSelection: () => void) => ReactNode
@@ -99,6 +109,7 @@ export function DataTable<T>({
   getRowLabel,
   selectable = false,
   matchingSelection,
+  selection,
   bulkActions = [],
   bulkContent,
   searchable = true,
@@ -121,7 +132,11 @@ export function DataTable<T>({
   const [sortDir, setSortDir] = useState<SortDirection>('asc')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(() => Math.min(25, Math.max(1, initialPageSize)))
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [ownIds, setOwnIds] = useState<ReadonlySet<string>>(() => new Set())
+  const kept = selection !== undefined
+  const selectedIds = selection?.ids ?? ownIds
+  const setSelectedIds = (change: (ids: ReadonlySet<string>) => ReadonlySet<string>) =>
+    selection ? selection.onChange(change(selection.ids)) : setOwnIds(change)
   const search = useRef<HTMLInputElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<string | null>(null)
@@ -180,14 +195,18 @@ export function DataTable<T>({
   }, [sorted, currentPage, pageSize, paged])
 
   const visibleRowIds = useMemo(() => pagedRows.map(getRowId), [pagedRows, getRowId])
-  const allVisibleSelected = visibleRowIds.length > 0 && visibleRowIds.every(id => selectedIds.has(id))
-  const someVisibleSelected = !allVisibleSelected && visibleRowIds.some(id => selectedIds.has(id))
   const selectionScope = matchingSelection?.scope
   const rowIdSet = useMemo(() => new Set(selectable ? filtered.map(getRowId) : []), [filtered, getRowId, selectable])
   const selectedRows = useMemo(() => selectable ? filtered.filter(r => selectedIds.has(getRowId(r))) : [], [filtered, selectedIds, getRowId, selectable])
 
-  const canSelectMatches = selectable && selectedRows.length < filtered.length
-  const count = formatNumber(selectedRows.length, locale)
+  const offer = selection?.offer
+  const matchIds = useMemo(() => offer ? new Set(filtered.filter(row => offer(row) === 'all').map(getRowId)) : rowIdSet, [filtered, getRowId, offer, rowIdSet])
+  const visibleMatchIds = visibleRowIds.filter(id => matchIds.has(id))
+  const allVisibleSelected = visibleMatchIds.length > 0 && visibleMatchIds.every(id => selectedIds.has(id))
+  const someVisibleSelected = !allVisibleSelected && visibleRowIds.some(id => selectedIds.has(id))
+  const canSelectMatches = [...matchIds].some(id => !selectedIds.has(id))
+  const selectedCount = kept ? selectedIds.size : selectedRows.length
+  const count = formatNumber(selectedCount, locale)
   const selectionLabel = t('table.selectedCount', { count })
 
   // If a refresh removes the last page, do not jump back when new rows arrive.
@@ -198,8 +217,8 @@ export function DataTable<T>({
   useEffect(() => {
     if (selectionScope === undefined) return
     setPage(1)
-    setSelectedIds(prev => prev.size ? new Set() : prev)
-  }, [selectionScope, query, selectable])
+    if (!kept) setOwnIds(prev => prev.size ? new Set() : prev)
+  }, [selectionScope, query, selectable, kept])
 
   useEffect(() => {
     anchor.current = null
@@ -207,7 +226,7 @@ export function DataTable<T>({
   }, [currentPage, serverPage?.page, pageSize, sortCol, sortDir, query, selectionScope, selectable])
 
   useEffect(() => {
-    setSelectedIds((prev) => {
+    setOwnIds((prev) => {
       if (prev.size === 0) return prev
       if (!selectable) return new Set()
       let changed = false
@@ -222,13 +241,13 @@ export function DataTable<T>({
 
   const clearSelection = () => {
     anchor.current = null
-    setSelectedIds(new Set())
+    setSelectedIds(() => new Set())
   }
 
   const changeQuery = (value: string) => {
     setQuery(value)
     setPage(1)
-    clearSelection()
+    if (!kept) clearSelection()
   }
 
   const clearSearch = () => {
@@ -262,7 +281,8 @@ export function DataTable<T>({
     const start = range && anchor.current !== null ? visibleRowIds.indexOf(anchor.current) : -1
     const end = visibleRowIds.indexOf(id)
     anchor.current = id
-    toggleRows(start < 0 ? [id] : visibleRowIds.slice(Math.min(start, end), Math.max(start, end) + 1), checked)
+    const between = start < 0 ? [id] : visibleRowIds.slice(Math.min(start, end), Math.max(start, end) + 1)
+    toggleRows(checked ? between.filter(other => other === id || matchIds.has(other)) : between, checked)
   }
 
   const pageCheckbox = (
@@ -270,15 +290,15 @@ export function DataTable<T>({
       <input
         type="checkbox"
         checked={allVisibleSelected}
-        disabled={!visibleRowIds.length}
+        disabled={!visibleMatchIds.length}
         ref={el => { if (el) el.indeterminate = someVisibleSelected }}
         onChange={e => {
           anchor.current = null
-          toggleRows(visibleRowIds, e.target.checked)
+          toggleRows(e.target.checked ? visibleMatchIds : visibleRowIds, e.target.checked)
         }}
         aria-label={t('table.selectAll')}
         aria-controls={tableId}
-        className="size-4 accent-accent cursor-pointer"
+        className="size-4 accent-accent cursor-pointer disabled:cursor-not-allowed"
       />
     </label>
   )
@@ -339,7 +359,7 @@ export function DataTable<T>({
         </div>
       )}
 
-      {selectedRows.length > 0 && (
+      {selectedCount > 0 && (
         <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={selectionLabel}>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13px] leading-[var(--ds-lh-13)] font-semibold text-accent tabular-nums">
@@ -362,10 +382,10 @@ export function DataTable<T>({
               aria-disabled={!canSelectMatches}
               onClick={canSelectMatches ? () => {
                 anchor.current = null
-                setSelectedIds(rowIdSet)
+                setSelectedIds(prev => new Set([...prev, ...matchIds]))
               } : undefined}
             >
-              <span>{matchingSelection.label} (<Bdi>{formatNumber(filtered.length, locale)}</Bdi>)</span>
+              <span>{matchingSelection.label} (<Bdi>{formatNumber(matchIds.size, locale)}</Bdi>)</span>
             </Button>
           )}
           {(bulkContent || bulkActions.length > 0) && (
@@ -388,7 +408,7 @@ export function DataTable<T>({
 
       {selectable && (
         <span role="status" aria-atomic="true" className="sr-only">
-          {selectedRows.length ? selectionLabel : ''}
+          {selectedCount ? selectionLabel : ''}
         </span>
       )}
       <div
@@ -486,9 +506,10 @@ export function DataTable<T>({
                             type="checkbox"
                             data-row-select="true"
                             checked={isSelected}
+                            disabled={!isSelected && offer?.(row) === 'never'}
                             onChange={e => toggleOne(rowId, e.target.checked, e.nativeEvent instanceof MouseEvent && e.nativeEvent.shiftKey)}
                             aria-label={t('table.selectRow', { item: rowLabel })}
-                            className="size-4 accent-accent cursor-pointer"
+                            className="size-4 accent-accent cursor-pointer disabled:cursor-not-allowed"
                           />
                         </label>
                       </td>
@@ -497,7 +518,7 @@ export function DataTable<T>({
                       const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : col.numeric ? 'metric' : idx === 1 ? 'secondary' : 'detail')
                       const alignClass = alignment(col)
                       const numClass = col.numeric ? 'tabular-nums sm:whitespace-nowrap' : ''
-                      const value = col.cell(row)
+                      const value = col.cell(row, query.trim().toLowerCase())
                       const none = col.phone !== undefined && !value && value !== 0
                       const content = none ? <span className="text-muted">—</span> : value
                       return (

@@ -365,7 +365,7 @@ impl Pen {
 }
 
 /// A name or a reason may hold what a file name may hold: nothing of it steers the terminal.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { '?' } else { c })
         .collect()

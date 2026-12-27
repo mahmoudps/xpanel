@@ -54,6 +54,13 @@ pub enum Take {
         from: &'static str,
         pointer: &'static str,
     },
+    /// The SSH host key of the source at `host` and `port` is sent as `hostKeyFingerprint` unless
+    /// given: the one confirmed for an earlier import from there, or the one the reader confirms now.
+    HostKey,
+    /// The digest of the review the command's own call answers without one is sent as `reviewDigest`
+    /// unless given. A review that blocks has a digest too: the API refuses it, changes nothing and
+    /// says what each check found, which the review itself names by a code only.
+    Review,
 }
 
 const ACCOUNT: Take = Take::As {
@@ -866,8 +873,8 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/transfers/cpanel-imports/ssh/accounts",
         Some("host"),
         &[("port", "22")],
-        "List the accounts of a source server; give hostKeyFingerprint=",
-    ),
+        "List the accounts of a source server over SSH",
+    ).takes(&[Take::HostKey]),
     c(
         "import",
         "fetch",
@@ -875,7 +882,26 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/transfers/cpanel-imports/ssh",
         Some("cpanelUser"),
         &[("port", "22")],
-        "Fetch an account over SSH; give host=, then hostKeyFingerprint= and reviewDigest= as the answers show them",
+        "Fetch an account of a source server over SSH; give host=",
+    ).takes(&[Take::HostKey, Take::Review]),
+    // Its own call reads what is imported already; `import_server` makes the others.
+    c(
+        "import",
+        "server",
+        Get,
+        "/api/transfers/sessions",
+        Some("host"),
+        &[("port", "22")],
+        "Move a source server here: --all, --account <name or domain>, --webserver, --settings; --plan <name> replaces the accounts' own plans",
+    ).takes(&[Take::HostKey, PLAN]),
+    c(
+        "import",
+        "stop",
+        Post,
+        "/api/transfers/cpanel-imports/ssh/stop",
+        Some("host"),
+        &[("port", "22")],
+        "End the move of a source server after the account it works on; port:= when it is not 22",
     ),
     c(
         "import",
@@ -1903,6 +1929,11 @@ pub fn commands_for(command: CliApiCommand) -> &'static [CliCommand] {
 /// Whether the command follows the job it reads until the job ends, as a call that starts one.
 pub fn follows_job(cmd: &CliCommand) -> bool {
     cmd.noun == "job" && cmd.verb == "watch"
+}
+
+/// Whether the command moves the accounts of a source server, which takes many calls.
+pub fn moves_server(cmd: &CliCommand) -> bool {
+    cmd.noun == "import" && cmd.verb == "server"
 }
 
 /// The commands of one noun, such as `php`.

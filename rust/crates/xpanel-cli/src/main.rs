@@ -50,6 +50,16 @@ impl CliIo for StdCliIo {
             color: set("NO_COLOR").is_none(),
         })
     }
+
+    fn ask(&mut self, question: &str) -> Option<String> {
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return None;
+        }
+        self.write_stderr(question);
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).ok()?;
+        Some(line)
+    }
 }
 
 fn current_os_username() -> Option<String> {

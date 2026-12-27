@@ -209,7 +209,7 @@ export const WHM_GROUPS: readonly ToolGroupDef[] = [
     id: 'transfers',
     labelKey: 'toolsGrid.whm.transfers',
     icon: 'transfers',
-    tools: ['convert-addon', 'transfer-tool', 'server-migration'],
+    tools: ['convert-addon', 'transfer-tool', 'move-server', 'server-migration'],
   },
   { id: 'themes', labelKey: 'toolsGrid.whm.themes', icon: 'themes', tools: ['branding'] },
   { id: 'packages', labelKey: 'toolsGrid.whm.packages', icon: 'packages', tools: ['plans', 'feature-lists'] },

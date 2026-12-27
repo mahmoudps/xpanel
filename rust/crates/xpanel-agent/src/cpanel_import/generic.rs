@@ -1156,6 +1156,13 @@ impl Account {
         Ok(out)
     }
 
+    /// Every name the server answers for it, those it sends on to its sites included.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        let served = self.sites.iter().flat_map(|s| s.names.iter());
+        let sent = self.redirects.iter().map(|r| &r.name);
+        served.chain(sent).map(String::as_str)
+    }
+
     /// Whether it is a login's, and no folder named by its domain.
     pub(crate) fn is_user(&self) -> bool {
         self.shell.is_some()

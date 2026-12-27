@@ -1,7 +1,7 @@
 import { CheckCircle2, Circle, Loader2, MinusCircle, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAuth } from '../lib/auth-context.tsx'
-import { formatBytes, formatDuration, formatPercent, formatRate } from '../lib/formatters.ts'
+import { formatBytes, formatDateTime, formatDeadline, formatDuration, formatPercent, formatRate } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { isFinished, isUnverified, stopJob, useJobLog, useRunningJobs, type JobStatus, type JobView, type Meter, type MeterStep } from '../lib/jobs.ts'
 import { isLimitedMember } from '../lib/member-role.ts'
@@ -65,8 +65,20 @@ export interface ProgressMeterProps {
   readonly cancelRequested?: boolean
   /** Names of steps the catalog does not hold, such as a host job's own step titles. */
   readonly stepTitles?: Readonly<Record<string, string>>
+  /** In a record of past runs: says when the run started and when each of its steps ended. */
+  readonly dated?: boolean
   /** More about the run under its facts, such as its log. */
   readonly children?: ReactNode
+}
+
+/** Names a phase or a step: by the catalog, then by the job's own title, then by the code's words. */
+function usePhaseLabel(stepTitles?: Readonly<Record<string, string>>): (id: string) => string {
+  const { t, locale } = useI18n()
+  return id => {
+    const key = `progress.phase.${id}`
+    const label = t(key)
+    return label !== key ? label : stepTitles?.[id] ?? stateLabel(locale, id)
+  }
 }
 
 function useNow(active: boolean): number {
@@ -83,15 +95,11 @@ function useNow(active: boolean): number {
  * The live progress of one backup, restore or transfer: its bar, steps, current item, counts,
  * bytes, speed, elapsed time and, only when the server measured it, the time left.
  */
-export function ProgressMeter({ title, status, meter, error, unverified = false, percent, onCancel, cancelRequested = false, stepTitles, children }: ProgressMeterProps) {
+export function ProgressMeter({ title, status, meter, error, unverified = false, percent, onCancel, cancelRequested = false, stepTitles, dated = false, children }: ProgressMeterProps) {
   const { t, locale } = useI18n()
   const running = status === 'running' || status === 'queued'
   const now = useNow(running)
-  const phaseLabel = (id: string) => {
-    const key = `progress.phase.${id}`
-    const label = t(key)
-    return label !== key ? label : stepTitles?.[id] ?? stateLabel(locale, id)
-  }
+  const phaseLabel = usePhaseLabel(stepTitles)
   const statusLabel = unverified ? t('states.unknownOutcomeTitle') : t(`progress.status.${status}`)
   const phase = meter?.phase ? phaseLabel(meter.phase) : statusLabel
   const share = meter?.percent ?? (running && percent && percent > 0 ? percent : undefined)
@@ -119,6 +127,7 @@ export function ProgressMeter({ title, status, meter, error, unverified = false,
   }, [announcement])
 
   const facts: { key: string; label: string; value: ReactNode; wide?: boolean }[] = []
+  if (dated && meter) facts.push({ key: 'started', label: t('progress.started'), value: <Bdi>{formatDateTime(meter.startedAt, locale)}</Bdi> })
   if (meter?.unit && meter.done !== undefined) {
     facts.push({
       key: 'count',
@@ -140,7 +149,7 @@ export function ProgressMeter({ title, status, meter, error, unverified = false,
   if (running && meter?.etaSeconds !== undefined) {
     facts.push({ key: 'eta', label: t('progress.eta'), value: formatDuration(meter.etaSeconds, locale) })
   }
-  if (meter?.item) {
+  if (meter?.item && status !== 'succeeded') {
     // A path changes with every file: a row of its own keeps the figures in their places.
     const wide = meter.item.includes('/')
     facts.splice(wide ? facts.length : countFacts, 0, { key: 'item', label: t('progress.item'), value: <Bdi className="wrap-anywhere">{meter.item}</Bdi>, wide })
@@ -150,7 +159,7 @@ export function ProgressMeter({ title, status, meter, error, unverified = false,
   return (
     <section aria-label={title} className="grid gap-4 rounded-control border border-line bg-subtle p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-[13px] leading-(--ds-lh-13) font-semibold text-text wrap-anywhere">{title}</h3>
+        <h3 className="min-w-0 grow basis-32 text-[13px] leading-(--ds-lh-13) font-semibold text-text wrap-anywhere">{title}</h3>
         <StatusBadge tone={unverified ? 'warn' : TONES[status]} label={running ? phase : statusLabel} />
         {onCancel && running && (
           <Button size="sm" variant="secondary" onClick={onCancel} disabled={cancelRequested} loading={cancelRequested}>
@@ -180,12 +189,15 @@ export function ProgressMeter({ title, status, meter, error, unverified = false,
         </div>
       )}
       {steps.length > 1 && (
-        <ol aria-label={t('progress.steps')} className="flex flex-wrap gap-x-4 gap-y-2">
+        <ol aria-label={t('progress.steps')} className={dated ? 'grid grid-cols-[auto_1fr] gap-x-4 gap-y-2' : 'flex flex-wrap gap-x-4 gap-y-2'}>
           {steps.map(step => (
-            <li key={step.id} className="flex items-center gap-2 text-[13px] leading-(--ds-lh-13) text-text-2">
-              {STEP_ICONS[step.state]}
-              <span>{phaseLabel(step.id)}</span>
-              <span className="sr-only">{t(`progress.step.${step.state}`)}</span>
+            <li key={step.id} className={`text-[13px] leading-(--ds-lh-13) text-text-2${dated ? ' col-span-full grid grid-cols-subgrid items-center' : ''}`}>
+              <span className="flex items-center gap-2">
+                {STEP_ICONS[step.state]}
+                <span>{phaseLabel(step.id)}</span>
+                <span className="sr-only">{t(`progress.step.${step.state}`)}</span>
+              </span>
+              {dated && step.finishedAt && <Bdi className="text-[12px] tabular-nums">{formatDeadline(step.finishedAt, locale)}</Bdi>}
             </li>
           ))}
         </ol>
@@ -243,13 +255,14 @@ function JobLogDisclosure({ job }: { readonly job: JobView }) {
 export interface JobProgressProps {
   readonly job: JobView
   readonly title?: string
+  readonly dated?: boolean
 }
 
 /**
  * A job's live progress: the one view of every long job. A job that can stop safely offers
  * Stop, which the job honours at its next safe point; a job with a log offers its log.
  */
-export function JobProgress({ job, title }: JobProgressProps) {
+export function JobProgress({ job, title, dated }: JobProgressProps) {
   const { t } = useI18n()
   const { surface, principal } = useAuth()
   // Only root stops a job on the server's panel, and only the owner or an administrator one of an account.
@@ -281,9 +294,36 @@ export function JobProgress({ job, title }: JobProgressProps) {
       onCancel={job.cancellable && mayStop ? () => void stop() : undefined}
       cancelRequested={job.cancelRequested || (asked && !isFinished(job.status))}
       stepTitles={Object.fromEntries(job.steps.map(step => [step.id, step.title]))}
+      dated={dated}
     >
       {(job.logBytes > 0 || job.steps.length > 0) && <JobLogDisclosure job={job} />}
     </ProgressMeter>
+  )
+}
+
+export interface JobLineProps {
+  readonly job: JobView
+  /** What the job works on, the name of its bar. */
+  readonly label: string
+}
+
+/** A running job inside a row of a table: its bar over its step, its share and, when measured, the time left. */
+export function JobLine({ job, label }: JobLineProps) {
+  const { t, locale } = useI18n()
+  const phaseLabel = usePhaseLabel(Object.fromEntries(job.steps.map(step => [step.id, step.title])))
+  const phase = job.meter?.phase ? phaseLabel(job.meter.phase) : t(`progress.status.${job.status}`)
+  const share = job.meter?.percent ?? (job.progress > 0 ? job.progress : undefined)
+  const percent = share === undefined ? undefined : formatPercent(share, locale)
+  const eta = job.meter?.etaSeconds
+  return (
+    <div className="grid min-w-0 gap-2">
+      <ProgressBar percent={share} label={label} valueText={percent ? t('progress.valueText', { percent, phase }) : t('progress.unmeasured', { phase })} />
+      <p className="flex flex-wrap gap-x-2 text-[12px] leading-(--ds-lh-12) tabular-nums text-text-2">
+        <span>{phase}</span>
+        {percent && <Bdi>{percent}</Bdi>}
+        {eta !== undefined && <span>{t('progress.eta')} {formatDuration(eta, locale)}</span>}
+      </p>
+    </div>
   )
 }
 

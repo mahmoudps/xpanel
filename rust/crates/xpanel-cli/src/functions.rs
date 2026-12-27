@@ -5488,6 +5488,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "transfers",
+        "cpanel_imports_ssh_stop_create",
+        POST,
+        "/api/transfers/cpanel-imports/ssh/stop",
+    ),
+    f(
+        "transfers",
         "cpanel_imports_ssh_settings_review",
         POST,
         "/api/transfers/cpanel-imports/ssh/settings",

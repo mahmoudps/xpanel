@@ -1,7 +1,7 @@
 //! An SSH fetch is reviewed against a fresh host inventory before entering the archive queue.
 //! The client selects accounts, never a command, a path, a method or a worker count.
 
-use super::{fetch_users, invalid, only_keys, target_username, unchanged};
+use super::{fetch_users, invalid, only_keys, server_move, target_username, unchanged};
 use crate::transfer_preflight::gib;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +24,10 @@ pub(super) fn streams(panel: &Value) -> bool {
         .any(|p| *panel == *p)
 }
 
-pub(crate) fn endpoint(body: &Value) -> Result<Value> {
+pub(super) const PLAN_CHANGED: &str = "the transfer plan changed; review it again";
+
+/// The host and the SSH port of a source, as the records keep them.
+pub(super) fn address(body: &Value) -> Result<(String, u64)> {
     let host = body["host"]
         .as_str()
         .map(|h| h.trim().to_ascii_lowercase())
@@ -34,6 +37,11 @@ pub(crate) fn endpoint(body: &Value) -> Result<Value> {
         .as_u64()
         .filter(|p| (1..=65535).contains(p))
         .ok_or_else(|| invalid("the SSH port must be 1 to 65535"))?;
+    Ok((host, port))
+}
+
+pub(crate) fn endpoint(body: &Value) -> Result<Value> {
+    let (host, port) = address(body)?;
     let fingerprint = body["hostKeyFingerprint"]
         .as_str()
         .map(str::trim)
@@ -45,8 +53,10 @@ pub(crate) fn endpoint(body: &Value) -> Result<Value> {
 pub(crate) struct Selection {
     pub endpoint: Value,
     users: Vec<String>,
-    target: Option<String>,
+    pub target: Option<String>,
     sites: Option<Value>,
+    /// How each account is imported once it was read; without it they wait for a review.
+    import: Option<Value>,
 }
 
 impl Selection {
@@ -62,6 +72,7 @@ impl Selection {
                 "targetUsername",
                 "sites",
                 "reviewDigest",
+                "importWith",
             ],
         )?;
         let users = fetch_users(body)?
@@ -86,7 +97,29 @@ impl Selection {
             users,
             target: target_username(body)?,
             sites,
+            import: server_move::import_with(body)?,
         })
+    }
+
+    /// Takes out the accounts that need no move or cannot be moved, and names them. A fetch for a
+    /// review takes every account it was asked for.
+    fn leave_out(&mut self, rows: &[Value]) -> Vec<Value> {
+        let mut skipped = Vec::new();
+        if self.import.is_some() {
+            self.users.retain(|user| {
+                let row = rows.iter().find(|r| r["user"] == user.as_str());
+                let standing = row.map_or(&Value::Null, |r| &r["standing"]);
+                let state = standing["state"].as_str().unwrap_or_default();
+                let left = matches!(state, "moved" | "moving" | "taken");
+                if left {
+                    skipped.push(
+                        json!({ "user": user, "state": state, "reason": standing["reason"] }),
+                    );
+                }
+                !left
+            });
+        }
+        skipped
     }
 }
 
@@ -95,6 +128,42 @@ fn own_databases(row: &Value) -> (Vec<&Value>, Option<u64>) {
     let all = row["databases"].as_array().map_or(&[][..], Vec::as_slice);
     let size = all.iter().map(|db| db["bytes"].as_u64()).sum();
     (all.iter().map(|db| &db["name"]).collect(), size)
+}
+
+fn too_large(about: &str, limit: u64) -> String {
+    let limit = gib(limit);
+    format!(
+        "{about} exceeds {limit}, the most an import takes: make it smaller on the source or leave it out"
+    )
+}
+
+fn no_backup(about: &str) -> String {
+    format!(
+        "the source panel can make no backup of {about}: raise its backup limit there or lift its suspension, or upload a backup made elsewhere"
+    )
+}
+
+/// Why the account in `row` cannot be moved as it is, whatever the others do.
+fn cannot_come(source: &Value, row: &Value, choice: Option<&Value>, limit: u64) -> Option<String> {
+    let user = row["user"].as_str().unwrap_or_default();
+    let plain = source["panel"] == "linux";
+    if plain && row["sourceAccount"].is_null() && choice.is_none() {
+        return Some(
+            "no web server of the source serves this folder: fetch it alone and choose its domain"
+                .to_owned(),
+        );
+    }
+    let databases = if plain && choice.is_none() {
+        own_databases(row).1
+    } else {
+        Some(0)
+    };
+    let bytes = row["diskBytes"].as_u64().zip(databases);
+    if bytes.is_some_and(|(files, databases)| files.saturating_add(databases) > limit) {
+        return Some(too_large(user, limit));
+    }
+    let own_backup = !plain && source["panel"] != "cpanel" && !streams(&source["panel"]);
+    (own_backup && row["exportable"] != true).then(|| no_backup(user))
 }
 
 /// A plain site contributes only explicitly selected schemas from the live inventory.
@@ -139,10 +208,7 @@ pub(crate) struct Review {
 impl Review {
     pub fn confirm(&self, digest: &Value) -> Result<()> {
         if self.view["digest"] != *digest {
-            return Err(unchanged(
-                ErrorCode::Conflict,
-                "the transfer plan changed; review it again",
-            ));
+            return Err(unchanged(ErrorCode::Conflict, PLAN_CHANGED));
         }
         if !self.checks.is_empty() {
             let checks = self.checks.join("; ");
@@ -155,7 +221,7 @@ impl Review {
     }
 }
 
-pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> {
+pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Review> {
     let bad = || {
         unchanged(
             ErrorCode::PreconditionFailed,
@@ -164,6 +230,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     };
     let source = &inventory["source"];
     let rows = inventory["accounts"].as_array().ok_or_else(bad)?;
+    let mut skipped = selection.leave_out(rows);
     let tools = source["tools"].as_array().ok_or_else(bad)?;
     let has = |tool: &str| tools.iter().any(|name| name == tool);
     let plain = source["panel"] == "linux";
@@ -228,6 +295,13 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         let mut export_bytes = 0;
         let mut databases = Value::Null;
         let choice = selection.sites.as_ref().and_then(|s| s.get(user.as_str()));
+        // A move of a whole server leaves out the account that cannot come and takes the others.
+        if selection.import.is_some()
+            && let Some(reason) = cannot_come(source, row, choice, limit)
+        {
+            skipped.push(json!({ "user": user, "state": "refused", "reason": reason }));
+            continue;
+        }
         // A folder no web server is seen to serve has no domain there: the operator gives it.
         if choice.is_some() != (plain && row["sourceAccount"].is_null()) {
             return Err(invalid("choose one domain for each selected site"));
@@ -325,13 +399,28 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     if largest_export > free.saturating_sub(RESERVE) {
         blocking.entry("sourceSpace").or_default();
     }
+    // Never run two unknown exports together.
+    let workers = if entries.len() > 1
+        && source["workers"] == 2
+        && !warnings.contains("size")
+        && largest_export.max(largest_packed).saturating_mul(2) <= free.saturating_sub(RESERVE)
+    {
+        2
+    } else {
+        1
+    };
     // Every archive waits here for its import and goes when the account is in place, so archives
     // and homes hold each account once. The account being restored is here again as the copy its
     // home is unpacked from and, on the same disk, as the home itself; what an unknown size is
     // counted as has room for that.
     let own_disk = source.get("homeFreeBytes");
     let accounts_once = total.saturating_add(total / 10).saturating_add(RESERVE);
-    let copies = if own_disk.is_some() { 1 } else { 2 };
+    let restored_at_once = if selection.import.is_some() {
+        workers
+    } else {
+        1
+    };
+    let copies = restored_at_once as u64 * if own_disk.is_some() { 1 } else { 2 };
     let required = accounts_once.saturating_add(largest.saturating_mul(copies));
     if own_disk.is_some_and(|free| free.as_u64().is_none_or(|n| n < accounts_once)) {
         blocking.entry("homeSpace").or_default();
@@ -366,11 +455,8 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
                     let (needed, free) = space(accounts_once, &source["homeFreeBytes"]);
                     format!("the disk of the home folders here needs {needed} of free space and has {free}: free some or choose fewer accounts")
                 }
-                "limit" => {
-                    let limit = gib(limit);
-                    format!("{about} exceeds {limit}, the most an import takes: make it smaller on the source or leave it out")
-                }
-                "panelBackup" => format!("the source panel can make no backup of {about}: raise its backup limit there or lift its suspension, or upload a backup made elsewhere"),
+                "limit" => too_large(&about, limit),
+                "panelBackup" => no_backup(&about),
                 "tools" => format!("the source lacks {about}: install what is missing there"),
                 "databaseList" => "the database server of the source refused the list of its databases: let root sign in to it there without a password".to_owned(),
                 "dump" => "the source has no tool that dumps databases: install mariadb-dump there or leave the databases out".to_owned(),
@@ -386,27 +472,31 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             .then_with(|| a["user"].as_str().cmp(&b["user"].as_str()))
     });
     let (accounts, sources): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
-    // Never run two unknown exports together.
-    let workers = if sources.len() > 1
-        && source["workers"] == 2
-        && !warnings.contains("size")
-        && largest_export.max(largest_packed).saturating_mul(2) <= free.saturating_sub(RESERVE)
-    {
-        2
-    } else {
-        1
-    };
-    let queue = json!({"sources":sources,"parallelism":workers,"targetUsername":selection.target});
-    // Free space varies between probes. It is checked each time, not part of the approval.
+    let domains: Vec<_> = accounts.iter().map(|a| a["domain"].clone()).collect();
+    let queue = json!({"sources":sources,"domains":domains,"parallelism":workers,"targetUsername":selection.target,"importWith":selection.import});
+    // Sizes and free space vary between probes, as a site in use writes all the time, and with them
+    // the order and the number at once. The checks above measure them each time, and what a check
+    // finds is part of the approval.
+    let chosen: BTreeMap<_, _> = accounts
+        .iter()
+        .zip(&sources)
+        .map(|(a, job)| {
+            let name = a["user"].as_str().unwrap_or_default();
+            (
+                name,
+                json!([a["domain"], a["databases"], a["suspended"], job]),
+            )
+        })
+        .collect();
     let digest = panel_config_revision(
         "ssh-transfer-plan",
         &json!({
-            "panel":source["panel"],"os":source["os"],"queue":queue,"accounts":accounts,"blocking":blocking,"warnings":warnings,
-            "stagingRequiredBytes":required, "importLimit":limit, "largestExportBytes":largest_export
+            "panel":source["panel"],"os":source["os"],"accounts":chosen,"targetUsername":selection.target,
+            "blocking":blocking,"warnings":warnings,"importLimit":limit,"importWith":selection.import
         }),
     );
     let view = json!({"source": source, "accounts":accounts, "targetUsername":selection.target, "parallelism":workers,
-        "stagingRequiredBytes":required,"blocking":blocking,"warnings":warnings,"digest":digest,"stateChanged":false});
+        "skipped":skipped,"stagingRequiredBytes":required,"blocking":blocking,"warnings":warnings,"digest":digest,"stateChanged":false});
     Ok(Review {
         view,
         queue,
@@ -438,11 +528,29 @@ mod tests {
         assert_eq!(small.view["accounts"][0]["user"], "bob");
         assert_eq!(small.queue["sources"][0]["method"], "tar");
         inventory["accounts"][1]["diskBytes"] = json!(3_000_000_000u64);
-        let large = plan(&inventory);
-        assert_eq!(large.workers, 1);
-        assert!(large.confirm(&small.view["digest"]).is_err());
+        assert_eq!(plan(&inventory).workers, 1);
+    }
+
+    #[test]
+    fn a_site_that_writes_after_its_review_is_fetched_until_a_check_finds_something() {
+        let mut inventory = inventory();
+        let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
+        let reviewed = plan(&inventory).view["digest"].clone();
+        // The larger account is now the smaller one, which also turns their order.
+        inventory["accounts"][0]["diskBytes"] = json!(3_000_000_000u64);
+        let grown = plan(&inventory);
+        assert_eq!(grown.view["accounts"][0]["user"], "dave");
+        assert!(grown.confirm(&reviewed).is_ok());
+        let refused = |inventory: &Value| {
+            let changed = plan(inventory).confirm(&reviewed).unwrap_err();
+            assert_eq!(changed.status(), 409);
+        };
+        let mut other = inventory.clone();
+        other["accounts"][0]["domain"] = json!("other.test");
+        refused(&other);
         inventory["source"]["stagingFreeBytes"] = json!(3_000_000_000u64);
         assert_eq!(plan(&inventory).view["blocking"], json!(["stagingSpace"]));
+        refused(&inventory);
     }
 
     #[test]
@@ -691,6 +799,47 @@ mod tests {
             inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
             assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
         }
+    }
+
+    #[test]
+    fn a_move_leaves_out_the_account_that_cannot_come_and_takes_the_others() {
+        let mut request = request();
+        let mut inventory = inventory();
+        inventory["accounts"][1]["diskBytes"] = json!(60_000_000_000u64);
+        let plan = |body: &Value, i: &Value| review(Selection::parse(body).unwrap(), i).unwrap();
+        // A fetch that a person reviews names what blocks it.
+        let blocking = json!(["limit", "stagingSpace"]);
+        assert_eq!(plan(&request, &inventory).view["blocking"], blocking);
+        request["importWith"] = json!({ "planFromSource": true });
+        let left = |plan: &Review| {
+            let view = &plan.view;
+            assert_eq!(view["blocking"], json!([]));
+            assert_eq!(view["accounts"][0]["user"], "bob");
+            assert_eq!(plan.queue["sources"].as_array().unwrap().len(), 1);
+            assert_eq!(view["skipped"][0]["user"], "dave");
+            assert_eq!(view["skipped"][0]["state"], "refused");
+            view["skipped"][0]["reason"].as_str().unwrap().to_owned()
+        };
+        assert!(left(&plan(&request, &inventory)).starts_with("dave exceeds "));
+
+        inventory["accounts"][1]["diskBytes"] = json!(2000);
+        inventory["source"]["panel"] = json!("directadmin");
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "account-backup"
+        ]);
+        inventory["accounts"][0]["exportable"] = json!(true);
+        inventory["accounts"][1]["exportable"] = json!(false);
+        assert!(left(&plan(&request, &inventory)).contains("no backup of dave"));
+
+        inventory["source"]["panel"] = json!("linux");
+        inventory["source"]["databasesRead"] = json!(true);
+        inventory["accounts"][0]["sourceAccount"] = json!("bob.test");
+        assert!(left(&plan(&request, &inventory)).contains("choose its domain"));
     }
 
     #[test]

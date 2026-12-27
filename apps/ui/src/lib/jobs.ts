@@ -9,6 +9,8 @@ import { isLimitedMember } from './member-role.ts'
 export interface MeterStep {
   readonly id: string
   readonly state: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+  /** When a step that ran was done or failed; absent in a job of an earlier version. */
+  readonly finishedAt?: string
 }
 
 /**

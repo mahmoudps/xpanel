@@ -1,5 +1,6 @@
 import { Download, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import {
   Bdi,
   Button,
@@ -12,7 +13,6 @@ import {
   DateCell,
   ErrorState,
   Field,
-  FormScope,
   Input,
   IsolatedText,
   LiveReadState,
@@ -23,7 +23,6 @@ import {
   Switch,
   Tabs,
   Wizard,
-  useForm,
   useToast,
   type DataTableColumn,
   type RowAction,
@@ -50,15 +49,13 @@ import {
   type TransferSessionEntry,
 } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
-import { TransferSourcePlan, type SourceInventory } from './TransferSourcePlan.tsx'
 import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferCleanup.tsx'
 import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
 import { TransferInbox } from './TransferInbox.tsx'
 import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
-import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
-import { downloadTextFile } from '../../../lib/download.ts'
-import { transferReport, type AccountReport, type SourceService } from './transfer-report.ts'
+import { downloadReport, type SourceService } from './transfer-report.ts'
 import { TransferServices } from './TransferServices.tsx'
 import './messages.ts'
 
@@ -210,35 +207,6 @@ export function originLabel(locale: LocaleCode, origin: CpanelImportRecord['orig
   }
 }
 
-type SourceLimit = number | 'unlimited'
-
-interface CpanelSourcePackage {
-  readonly name: string
-  readonly diskQuotaMb?: SourceLimit
-  readonly bandwidthMbMonth?: SourceLimit
-  readonly caps: Readonly<Record<string, SourceLimit>>
-  readonly existsHere: boolean
-}
-
-type SettingValue = string | number | boolean | readonly string[] | Readonly<Record<string, string>> | null
-
-interface CpanelSettingItem {
-  readonly id: string
-  readonly group: 'server' | 'php' | 'tweak' | 'feature-list'
-  readonly source: readonly string[]
-  readonly sourceValue: SettingValue
-  readonly here: SettingValue
-  readonly value: SettingValue
-  readonly state: 'change' | 'same' | 'blocked' | 'not-mapped'
-  readonly reason: string | null
-  readonly notMapped?: readonly string[]
-}
-
-interface CpanelSettingsReview {
-  readonly digest: string
-  readonly items: readonly CpanelSettingItem[]
-}
-
 interface TransferCredential {
   readonly id: string
   readonly label: string
@@ -280,41 +248,6 @@ export function ArchiveState({ locale, state }: { locale: LocaleCode; state: Cpa
   return <StatusBadge tone={importStateTone(state)} label={stateLabel(locale, state)} />
 }
 
-function settingLabel(item: CpanelSettingItem, locale: LocaleCode): string {
-  switch (item.id) {
-    case 'nameservers': return translate(locale, 'xwhmServer.transferTool.nameservers')
-    case 'adminEmail': return translate(locale, 'xwhmServer.transferTool.serverContactEmail')
-    case 'defaultTtl': return translate(locale, 'xwhmServer.transferTool.defaultDnsTtl')
-    case 'defaultPhpVersion': return translate(locale, 'xwhmServer.transferTool.defaultPhpVersion')
-    case 'sql.autotuneLimits': return translate(locale, 'xwhmServer.transferTool.setOpenFilesLimitMax')
-    case 'sql.innodbBufferPoolByRam': return translate(locale, 'xwhmServer.transferTool.sizeInnodbBufferPoolServer')
-    default: return item.group === 'feature-list'
-      ? translate(locale, 'xwhmServer.transferTool.featureListSource', { source: item.source[0] ?? '' })
-      : item.source.join(', ')
-  }
-}
-
-function settingValueText(item: CpanelSettingItem, value: SettingValue, locale: LocaleCode): string {
-  if (value === null) return item.group === 'feature-list' ? translate(locale, 'xwhmServer.transferTool.notHereYet') : '—'
-  if (typeof value === 'boolean') return value ? translate(locale, 'xwhmServer.transferTool.on') : translate(locale, 'xwhmServer.transferTool.off')
-  if (Array.isArray(value)) {
-    return item.group === 'feature-list'
-      ? translate(locale, 'xwhmServer.transferTool.valuecountFeaturesOff', { valueCount: formatCount(value.length, locale) })
-      : value.join(', ')
-  }
-  if (typeof value === 'object') return Object.entries(value).map(([k, v]) => `${k}=${v}`).join(', ')
-  return String(value)
-}
-
-function settingStateBadge(item: CpanelSettingItem, locale: LocaleCode) {
-  switch (item.state) {
-    case 'change': return <StatusBadge tone="info" label={translate(locale, 'xwhmServer.transferTool.changesHere')} />
-    case 'same': return <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.transferTool.alreadySame')} />
-    case 'blocked': return <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.transferTool.cannotTaken')} />
-    default: return <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.transferTool.notMapped')} />
-  }
-}
-
 function unmappedTag(tag: string, locale: LocaleCode): string {
   switch (tag) {
     case 'paused': return translate(locale, 'xwhmServer.transferTool.paused')
@@ -346,15 +279,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   // cPanel archive wizard state
   const [archiveFile, setArchiveFile] = useState<File | null>(null)
   const [cpanelTargetUser, setCpanelTargetUser] = useState('')
-  const [sshHost, setSshHost] = useState('')
-  const [sshPort, setSshPort] = useState('22')
-  const [sshFingerprint, setSshFingerprint] = useState('')
-  const sshForm = useForm()
-  const [sshHostKeys, setSshHostKeys] = useState<readonly { readonly type: string; readonly fingerprint: string }[] | null>(null)
-  const [sshInventory, setSshInventory] = useState<SourceInventory | null>(null)
-  const [sshPackages, setSshPackages] = useState<readonly CpanelSourcePackage[] | null>(null)
-  const [sshSettings, setSshSettings] = useState<CpanelSettingsReview | null>(null)
-  const [transferKey, setTransferKey] = useState<{ readonly publicKey: string; readonly fingerprint: string } | null>(null)
   const [selectedImportId, setSelectedImportId] = useState('')
   const [planChoice, setSelectedPlanId] = useState('')
   const selectedPlanId = planChoice || plans[0]?.id || ''
@@ -406,7 +330,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const archiveError = (err: unknown) => {
     const info = extractErrorInfo(err, locale)
     return info.unknownOutcome || err instanceof SyntaxError || err instanceof TypeError
-      ? { title: t('states.unknownOutcomeTitle'), description: t('xwhmServer.sourcePlan.unknownResult'), tone: 'warn' as const }
+      ? { title: t('states.unknownOutcomeTitle'), description: t('xwhmServer.transferTool.unknownResult'), tone: 'warn' as const }
       : { title: translate(locale, 'xwhmServer.transferTool.archiveRequestFailed'), description: info.message, tone: 'bad' as const }
   }
 
@@ -483,156 +407,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     () => apiPost<ArchiveReply>('/api/transfers/cpanel-imports/account', request),
     translate(locale, 'xwhmServer.transferTool.fetchingAccountCpanel'),
   )
-
-  const port = Number(sshPort)
-  const validPort = Number.isInteger(port) && port > 0 && port <= 65535
-  const canScan = Boolean(sshHost.trim() && validPort && workspace?.capabilities.cpanelImport)
-  const pinnedSource = canScan && Boolean(sshFingerprint.trim())
-  const canReadCpanel = pinnedSource && (!sshInventory || sshInventory.source.panel === 'cpanel')
-
-  // Trust on first use: the source's host keys are shown, and root confirms one before any fetch.
-  const handleSshScan = async () => {
-    if (submitting || !canScan) return
-    changeSource()
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ hostKeys: readonly { type: string; fingerprint: string }[] }>('/api/transfers/cpanel-imports/ssh', {
-        host: sshHost.trim(),
-        port,
-      })
-      setSshHostKeys(res.hostKeys)
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.scanHostKeys') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleShowTransferKey = async () => {
-    try {
-      setTransferKey(await apiGet<{ publicKey: string; fingerprint: string }>('/api/transfers/ssh-key'))
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.showTransferKey') }), description: info.message, tone: 'bad' })
-    }
-  }
-
-  const sshSource = () => ({
-    host: sshHost.trim(),
-    port,
-    hostKeyFingerprint: sshFingerprint.trim(),
-  })
-
-  const changeSource = (fingerprint = '') => {
-    setSshFingerprint(fingerprint)
-    setSshInventory(null)
-    setSshPackages(null)
-    setSshSettings(null)
-    if (!fingerprint) setSshHostKeys(null)
-  }
-
-  const handleSshAccounts = async () => {
-    if (submitting || !pinnedSource) return
-    setSubmitting(true)
-    setSshInventory(null)
-    setSshPackages(null)
-    setSshSettings(null)
-    try {
-      setSshInventory(await apiPost<SourceInventory>('/api/transfers/cpanel-imports/ssh/accounts', sshSource()))
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.sourcePlan.discover') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleSshPackages = async () => {
-    if (submitting || !canReadCpanel) return
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ packages: readonly CpanelSourcePackage[] }>('/api/transfers/cpanel-imports/ssh/packages', sshSource())
-      setSshPackages(res.packages)
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.listSourcePackages') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  // Limits are read again from the source, so a plan always carries the package's own values.
-  const handleImportPackages = async (names: readonly string[]) => {
-    if (submitting || !canReadCpanel) return
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ created: readonly string[]; existing: readonly string[] }>(
-        '/api/transfers/cpanel-imports/ssh/packages/import',
-        { ...sshSource(), names },
-      )
-      pushToast({
-        title: translate(locale, 'xwhmServer.transferTool.createdcountPlansMade', { createdCount: formatCount(res.created.length, locale) }),
-        description: res.existing.length > 0
-          ? translate(locale, 'xwhmServer.transferTool.alreadyHereExisting', { existing: res.existing.join(translate(locale, 'common.listSeparator')) })
-          : undefined,
-        tone: 'ok',
-      })
-      const created = new Set(res.created)
-      setSshPackages(prev => prev?.map(p => (created.has(p.name) ? { ...p, existsHere: true } : p)) ?? null)
-      loadAll()
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.makePlansSelectedPackages') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleSshSettings = async () => {
-    if (submitting || !canReadCpanel) return
-    setSubmitting(true)
-    try {
-      setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.reviewSourceServerSettings') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  // The source is read again and the review must still match, so nothing changes on stale values.
-  const handleApplySettings = async (rows: readonly CpanelSettingItem[]) => {
-    if (submitting || !canReadCpanel || !sshSettings) return
-    const items = rows.filter(r => r.state === 'change').map(r => r.id)
-    if (items.length === 0) {
-      pushToast({ title: translate(locale, 'xwhmServer.transferTool.noneSelectedSettingsChangesAnything'), tone: 'warn' })
-      return
-    }
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ applied: readonly string[] }>(
-        '/api/transfers/cpanel-imports/ssh/settings/apply',
-        { ...sshSource(), digest: sshSettings.digest, items },
-      )
-      const left = rows.filter(row => !res.applied.includes(row.id))
-      pushToast({
-        title: translate(locale, 'xwhmServer.transferTool.appliedcountSettingsTaken', { appliedCount: formatCount(res.applied.length, locale) }),
-        description: left.length > 0
-          ? translate(locale, 'xwhmServer.transferTool.selectedSettingsLeft', { settings: left.map(row => settingLabel(row, locale)).join(translate(locale, 'common.listSeparator')) })
-          : undefined,
-        tone: left.length > 0 ? 'warn' : 'ok',
-      })
-      setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
-      loadAll()
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.transferTool.takeSelectedSettings') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
 
   // The account is saved at once; the host restores the archive into it as a job.
   const submitImport = async (item: CpanelImportRecord) => {
@@ -812,120 +586,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
-  const limitText = (value: SourceLimit | undefined, unit: string) =>
-    value === undefined ? '—' : value === 'unlimited' ? translate(locale, 'xwhmServer.transferTool.unlimited') : `${formatCount(value, locale)}${unit}`
-
-  const sshPackageColumns: DataTableColumn<CpanelSourcePackage>[] = [
-    {
-      id: 'name',
-      header: translate(locale, 'xwhmServer.transferTool.package'),
-      cell: p => (
-        <div className="space-y-1">
-          <div className="font-mono font-medium"><Bdi>{p.name}</Bdi></div>
-          {p.existsHere && <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.transferTool.planHereHasName')} />}
-        </div>
-      ),
-      sortValue: p => p.name,
-      mobileRole: 'primary',
-    },
-    {
-      id: 'disk',
-      header: translate(locale, 'xwhmServer.common.disk'),
-      align: 'end',
-      cell: p => <span className="tabular-nums"><Bdi>{limitText(p.diskQuotaMb, ' MB')}</Bdi></span>,
-      mobileRole: 'metric',
-    },
-    {
-      id: 'bandwidth',
-      header: translate(locale, 'xwhmServer.transferTool.monthlyBandwidth'),
-      align: 'end',
-      cell: p => <span className="tabular-nums"><Bdi>{limitText(p.bandwidthMbMonth, ' MB')}</Bdi></span>,
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'databases',
-      header: translate(locale, 'xwhmServer.common.databases'),
-      align: 'end',
-      cell: p => <span className="tabular-nums"><Bdi>{limitText(p.caps.databases, '')}</Bdi></span>,
-    },
-    {
-      id: 'mailboxes',
-      header: translate(locale, 'xwhmServer.common.mailboxes'),
-      align: 'end',
-      cell: p => <span className="tabular-nums"><Bdi>{limitText(p.caps.mailboxes, '')}</Bdi></span>,
-    },
-  ]
-
-  const settingColumns: DataTableColumn<CpanelSettingItem>[] = [
-    {
-      id: 'setting',
-      header: translate(locale, 'xwhmServer.transferTool.setting'),
-      cell: item => (
-        <div className="space-y-1">
-          <div className="font-medium">{settingLabel(item, locale)}</div>
-          <div className="text-xs text-muted font-mono"><Bdi>{item.source.join(', ')}</Bdi></div>
-        </div>
-      ),
-      sortValue: item => settingLabel(item, locale),
-      mobileRole: 'primary',
-    },
-    {
-      id: 'here',
-      header: translate(locale, 'xwhmServer.transferTool.hereNow'),
-      cell: item => <Bdi>{settingValueText(item, item.here, locale)}</Bdi>,
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'value',
-      header: translate(locale, 'xwhmServer.transferTool.source'),
-      cell: item => (
-        <div className="space-y-1">
-          <Bdi>{settingValueText(item, item.value, locale)}</Bdi>
-          {(item.notMapped?.length ?? 0) > 0 && (
-            <div className="text-xs text-muted">
-              {translate(locale, 'xwhmServer.transferTool.offSourceNoEquivalentHere')}
-              <Bdi>{item.notMapped?.join(', ')}</Bdi>
-            </div>
-          )}
-        </div>
-      ),
-      mobileRole: 'metric',
-    },
-    {
-      id: 'state',
-      header: translate(locale, 'common.status'),
-      cell: item => (
-        <div className="space-y-1">
-          {settingStateBadge(item, locale)}
-          {item.reason && <div className="text-xs text-muted">{reasonLabel(locale, item.reason)}</div>}
-        </div>
-      ),
-      sortValue: item => item.state,
-    },
-  ]
-
-  const unmappedSettingColumns: DataTableColumn<CpanelSettingItem>[] = [
-    {
-      id: 'setting',
-      header: translate(locale, 'xwhmServer.transferTool.cpanelSetting'),
-      cell: item => <span className="font-mono"><Bdi>{item.source.join(', ')}</Bdi></span>,
-      sortValue: item => item.source.join(','),
-      mobileRole: 'primary',
-    },
-    {
-      id: 'value',
-      header: translate(locale, 'xwhmServer.transferTool.valueSource'),
-      cell: item => <Bdi>{settingValueText(item, item.sourceValue, locale)}</Bdi>,
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'reason',
-      header: translate(locale, 'xwhmServer.transferTool.whyNotTaken'),
-      cell: item => item.reason ?? '',
-      mobileRole: 'metric',
-    },
-  ]
-
   const cpanelSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'acquire',
@@ -986,176 +646,10 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             onFetch={handleAccountFetch}
           />
 
-          {/* Another way in, like the sign-in above: what is missing here holds back its own buttons only. */}
-          <FormScope form={sshForm}>
-            <div className="border-t border-line pt-4 ds-form">
-              <h3 className="text-[15px] font-semibold text-text">
-                {translate(locale, 'xwhmServer.transferTool.fetchOverSsh')}
-              </h3>
-              <div className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[84rem]/wizard:grid-cols-3">
-                <Field label={translate(locale, 'xwhmServer.transferTool.remoteHost')}>
-                  {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
-                </Field>
-                <Field
-                  label={translate(locale, 'xwhmServer.transferTool.sshPort')}
-                  error={validPort ? null : translate(locale, 'xwhmServer.common.enterPort165535')}
-                >
-                  {({ id, describedBy, invalid }) => (
-                    <Input
-                      id={id}
-                      type="number"
-                      technicalLtr
-                      aria-describedby={describedBy}
-                      aria-invalid={invalid || undefined}
-                      min={1}
-                      max={65535}
-                      disabled={submitting}
-                      value={sshPort}
-                      onChange={event => {
-                        setSshPort(event.target.value)
-                        changeSource()
-                      }}
-                    />
-                  )}
-                </Field>
-                <Field className="@min-[32rem]/wizard:col-span-2 @min-[84rem]/wizard:col-span-1" label={translate(locale, 'xwhmServer.transferTool.hostKeyFingerprint')}>
-                  {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
-                </Field>
-              </div>
-              <p className="text-sm text-muted">
-                <IsolatedText
-                  text={translate(locale, 'xwhmServer.transferTool.sourceAcceptsServerThroughTransfer')}
-                  tokens={['/root/.ssh/authorized_keys']}
-                />
-              </p>
-              {transferKey && (
-                <div className="grid gap-2">
-                  <Bdi className="font-mono text-sm wrap-anywhere">{transferKey.publicKey}</Bdi>
-                  <span className="text-sm text-muted">
-                    {translate(locale, 'xwhmServer.transferTool.fingerprint')}: <Bdi>{transferKey.fingerprint}</Bdi>
-                  </span>
-                </div>
-              )}
-              {sshHostKeys && (
-                <div className="grid gap-2" aria-live="polite">
-                  <p className="text-sm text-text">
-                    {sshHostKeys.length > 0
-                      ? translate(locale, 'xwhmServer.transferTool.compareHostKeysSourceBefore')
-                      : translate(locale, 'xwhmServer.transferTool.sourceOfferedNoHostKey')}
-                  </p>
-                  <ul className="grid gap-2 p-0 list-none">
-                    {sshHostKeys.map((key) => (
-                      <li key={key.fingerprint} className="flex flex-wrap items-center gap-2">
-                        <Bdi>{key.type}</Bdi>
-                        <Bdi>{key.fingerprint}</Bdi>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          aria-pressed={sshFingerprint === key.fingerprint}
-                          disabled={submitting} onClick={() => changeSource(key.fingerprint)}
-                        >
-                          {translate(locale, 'xwhmServer.transferTool.trustKey')}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" onClick={() => void handleShowTransferKey()}>
-                  {translate(locale, 'xwhmServer.transferTool.showTransferKey')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  loading={submitting}
-                  disabled={submitting || !canScan}
-                  onClick={() => void handleSshScan()}
-                >
-                  {translate(locale, 'xwhmServer.transferTool.scanHostKeys')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  loading={submitting}
-                  disabled={submitting || !pinnedSource}
-                  onClick={() => void handleSshAccounts()}
-                >
-                  {t('xwhmServer.sourcePlan.discover')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  loading={submitting}
-                  disabled={submitting || !canReadCpanel}
-                  onClick={() => void handleSshPackages()}
-                >
-                  {translate(locale, 'xwhmServer.transferTool.listSourcePackages')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  loading={submitting}
-                  disabled={submitting || !canReadCpanel}
-                  onClick={() => void handleSshSettings()}
-                >
-                  {translate(locale, 'xwhmServer.transferTool.reviewSourceServerSettings')}
-                </Button>
-              </div>
-              {sshInventory && (
-                <TransferSourcePlan
-                  key={JSON.stringify([sshHost, sshPort, sshFingerprint, cpanelTargetUser])}
-                  endpoint={sshSource()}
-                  inventory={sshInventory}
-                  target={cpanelTargetUser}
-                  busy={submitting}
-                  enabled={Boolean(workspace?.capabilities.cpanelImport)}
-                  onBusy={setSubmitting}
-                  onStarted={id => { setSelectedImportId(id); void loadAll() }}
-                />
-              )}
-              {sshPackages && (
-                <DataTable
-                  rows={sshPackages}
-                  columns={sshPackageColumns}
-                  getRowId={p => p.name}
-                  getRowLabel={p => p.name}
-                  selectable
-                  searchable={sshPackages.length > 10}
-                  bulkActions={[{
-                    id: 'make-plans',
-                    label: translate(locale, 'xwhmServer.transferTool.makePlansSelectedPackages'),
-                    onAction: rows => void handleImportPackages(rows.map(p => p.name)),
-                  }]}
-                  emptyTitle={translate(locale, 'xwhmServer.transferTool.sourceHasNoPackages')}
-                  emptyDescription={translate(locale, 'xwhmServer.transferTool.packageWhoseNamePlanHere')}
-                />
-              )}
-              {sshSettings && (
-                <>
-                  <DataTable
-                    rows={sshSettings.items.filter(i => i.state !== 'not-mapped')}
-                    columns={settingColumns}
-                    getRowId={i => i.id}
-                    getRowLabel={i => settingLabel(i, locale)}
-                    selectable
-                    bulkActions={[{
-                      id: 'take-settings',
-                      label: translate(locale, 'xwhmServer.transferTool.takeSelectedSettings'),
-                      onAction: rows => void handleApplySettings(rows),
-                    }]}
-                    emptyTitle={translate(locale, 'xwhmServer.transferTool.noSourceSettingHasEquivalent')}
-                    emptyDescription={translate(locale, 'xwhmServer.transferTool.packagesBecomePlansThroughPackage')}
-                  />
-                  <DataTable
-                    rows={sshSettings.items.filter(i => i.state === 'not-mapped')}
-                    columns={unmappedSettingColumns}
-                    getRowId={i => i.id}
-                    getRowLabel={i => i.source.join(', ')}
-                    searchable
-                    scrollRegionLabel={translate(locale, 'xwhmServer.transferTool.sourceSettingsNotTaken')}
-                    emptyTitle={translate(locale, 'xwhmServer.transferTool.everySourceSettingHasEquivalent')}
-                  />
-                </>
-              )}
-            </div>
-          </FormScope>
+          <p className="border-t border-line pt-4 text-[14px] leading-(--ds-lh-14)">
+            {t('xwhmServer.transferTool.wholeServer')}{' '}
+            <Link to="/whm/move-server" className="text-accent underline underline-offset-2">{t('nav.pages.xwhm.move-server')}</Link>
+          </p>
         </div>
       ),
     },
@@ -1320,7 +814,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, sshForm, activeImport, plans, selectedPlanId, cleanup, mailRouting])
+  ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, activeImport, plans, selectedPlanId, cleanup, mailRouting])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {
@@ -1429,12 +923,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   async function handleReport(row?: CpanelImportRecord) {
     try {
-      const { imports } = await apiGet<{ imports: readonly AccountReport[] }>(`/api/transfers/cpanel-imports/report${row ? `?id=${row.id}` : ''}`)
-      downloadTextFile(
-        transferReport(locale, imports, window.location.hostname, new Date()),
-        `transfer-report${row && imports[0]?.username ? `-${imports[0].username}` : ''}.html`,
-        'text/html;charset=utf-8',
-      )
+      await downloadReport(locale, row?.id ?? null)
     } catch (e) {
       pushToast({ title: translate(locale, 'xwhmServer.transferReport.downloadFailed'), description: e instanceof Error ? e.message : undefined, tone: 'bad' })
     }

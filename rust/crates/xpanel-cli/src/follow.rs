@@ -4,12 +4,15 @@
 
 mod view;
 
+pub(crate) use view::plain;
+
 use crate::{
     ActAs, CliApiCommand, CliApiMethod, CliCall, CliIo, CliResponse, CliTransportError,
     EXIT_CANCELLED, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, EXIT_REFUSED, encode_uri_component,
 };
 use serde_json::{Value, json};
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -28,16 +31,61 @@ pub(crate) fn watched_job(call: &CliCall, reply: &Value) -> bool {
     call.watch && reply.pointer("/job/id").is_some_and(Value::is_string)
 }
 
-pub(crate) async fn follow<I, T, Fut>(
+/// How following a job ended.
+pub(crate) enum Followed {
+    /// The job ended: its exit status, its HTTP status and its result or reason.
+    Ended(i32, u64, Value),
+    /// Ctrl-C stopped following; the job goes on.
+    Interrupted,
+    /// The job's state could not be read.
+    Lost,
+}
+
+/// Follows the job `reply` names and writes what it answered; `interrupt` is Ctrl-C.
+pub(crate) async fn follow<I, T, Fut, S>(
     call: &CliCall,
-    mut reply: Value,
+    reply: Value,
     io: &mut I,
     transport: &mut T,
+    interrupt: Pin<&mut S>,
 ) -> i32
 where
     I: CliIo + ?Sized,
     T: FnMut(CliCall) -> Fut,
     Fut: Future<Output = Result<CliResponse, CliTransportError>>,
+    S: Future,
+{
+    let (exit, status, payload) = match to_end(call, reply, io, transport, interrupt).await {
+        Followed::Ended(exit, status, payload) => (exit, status, payload),
+        Followed::Interrupted => return EXIT_INTERRUPTED,
+        Followed::Lost => return EXIT_FAILED,
+    };
+    let key = if exit == EXIT_OK { "data" } else { "error" };
+    let document = json!({ "status": status, key: payload });
+    let text = if call.json {
+        serde_json::to_string(&document)
+    } else {
+        serde_json::to_string_pretty(&document)
+    };
+    io.write_stdout(text.unwrap_or_else(|_| "{}".to_owned()).as_bytes());
+    io.write_stdout(b"\n");
+    exit
+}
+
+/// Shows the progress of the job `reply` names until it ends, `interrupt` comes or its state
+/// cannot be read any more.
+pub(crate) async fn to_end<I, T, Fut, S>(
+    call: &CliCall,
+    mut reply: Value,
+    io: &mut I,
+    transport: &mut T,
+    mut interrupt: Pin<&mut S>,
+) -> Followed
+where
+    I: CliIo + ?Sized,
+    T: FnMut(CliCall) -> Fut,
+    Fut: Future<Output = Result<CliResponse, CliTransportError>>,
+    S: Future,
 {
     let command = call.command;
     let mut job = reply["job"].take();
@@ -63,8 +111,6 @@ where
     let mut shown = String::new();
     let mut first = true;
     let mut away: Option<Instant> = None;
-    // Ctrl-C ends the wait between two reads; the job itself goes on.
-    let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
         match (&mut view, io.stderr_terminal()) {
             (Some(view), Some(terminal)) => {
@@ -83,8 +129,10 @@ where
         };
         let answer = tokio::select! {
             answer = read_once => answer,
+            // Ctrl-C ends the wait between two reads; the job itself goes on.
             _ = &mut interrupt => {
-                return interrupted(io, command, call.act_as.as_ref(), &id, view.is_some());
+                interrupted(io, command, call.act_as.as_ref(), &id, view.is_some());
+                return Followed::Interrupted;
             }
         };
         let why = match answer {
@@ -118,14 +166,14 @@ where
         }
     }
 
-    let (exit, status, payload) = match job["status"].as_str() {
+    match job["status"].as_str() {
         Some("succeeded") => {
             // The start reply's own fields (zones restored at once) plus what the job answered.
             reply.as_object_mut().map(|o| o.remove("job"));
             merge(&mut reply, job["result"].take());
-            (EXIT_OK, 200, reply)
+            Followed::Ended(EXIT_OK, 200, reply)
         }
-        Some("cancelled") => (
+        Some("cancelled") => Followed::Ended(
             EXIT_CANCELLED,
             409,
             json!({
@@ -142,9 +190,9 @@ where
                 } else {
                     EXIT_FAILED
                 };
-                (exit, status, Value::Object(failure))
+                Followed::Ended(exit, status, Value::Object(failure))
             }
-            _ => (
+            _ => Followed::Ended(
                 EXIT_FAILED,
                 500,
                 json!({
@@ -154,17 +202,7 @@ where
                 }),
             ),
         },
-    };
-    let key = if exit == EXIT_OK { "data" } else { "error" };
-    let document = json!({ "status": status, key: payload });
-    let text = if call.json {
-        serde_json::to_string(&document)
-    } else {
-        serde_json::to_string_pretty(&document)
-    };
-    io.write_stdout(text.unwrap_or_else(|_| "{}".to_owned()).as_bytes());
-    io.write_stdout(b"\n");
-    exit
+    }
 }
 
 fn finished(job: &Value) -> bool {
@@ -189,7 +227,7 @@ fn interrupted<I: CliIo + ?Sized>(
     act_as: Option<&ActAs>,
     id: &str,
     terminal: bool,
-) -> i32 {
+) {
     // The terminal wrote ^C on the line the cursor was on.
     if terminal {
         io.write_stderr("\n");
@@ -200,16 +238,15 @@ fn interrupted<I: CliIo + ?Sized>(
         job_command(command, act_as, "watch", id),
         job_command(command, act_as, "stop", id),
     ));
-    EXIT_INTERRUPTED
 }
 
 /// The job's state could not be read: the work may still run, so the outcome is unknown.
-fn lost<I: CliIo + ?Sized>(io: &mut I, command: CliApiCommand, id: &str, why: &str) -> i32 {
+fn lost<I: CliIo + ?Sized>(io: &mut I, command: CliApiCommand, id: &str, why: &str) -> Followed {
     io.write_stderr(&format!(
         "{}: the job's state could not be read ({why}); it may still be running: job {id}\n",
         command.as_str()
     ));
-    EXIT_FAILED
+    Followed::Lost
 }
 
 /// Writes the job's progress when it changed: a line for each step, or a JSON object.
@@ -352,7 +389,7 @@ fn size(bytes: u64) -> String {
     }
 }
 
-fn duration(seconds: u64) -> String {
+pub(crate) fn duration(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
@@ -418,15 +455,14 @@ mod tests {
         assert_eq!(describe(&queued), "Install packages: queued");
     }
 
-    #[test]
-    fn ctrl_c_tells_how_to_follow_or_stop_the_job_again() {
+    #[tokio::test]
+    async fn ctrl_c_tells_how_to_follow_or_stop_the_job_again() {
         let mut io = Recorder::default();
         let as_user = ActAs {
             kind: crate::ActAsKind::User,
             name: "alice".to_owned(),
         };
-        let exit = interrupted(&mut io, CliApiCommand::Xuapi, Some(&as_user), "j-1", true);
-        assert_eq!(exit, EXIT_INTERRUPTED);
+        interrupted(&mut io, CliApiCommand::Xuapi, Some(&as_user), "j-1", true);
         assert_eq!(
             io.stderr,
             "\nxuapi: stopped following job j-1; the job goes on.\n  Follow it again: xuapi --user=alice job watch j-1\n  Stop it: xuapi --user=alice job stop j-1\n"
@@ -434,6 +470,22 @@ mod tests {
         let mut io = Recorder::default();
         interrupted(&mut io, CliApiCommand::Xwhmapi, None, "j-2", false);
         assert!(io.stderr.contains("Stop it: xwhmapi job stop j-2\n"));
+
+        let call = CliCall {
+            command: CliApiCommand::Xwhmapi,
+            act_as: None,
+            method: CliApiMethod::Post,
+            path: "/api/backups".to_owned(),
+            body: None,
+            wait: true,
+            json: false,
+            watch: false,
+        };
+        let mut never = |_: CliCall| std::future::pending();
+        let pressed = std::pin::pin!(std::future::ready(()));
+        let reply = json!({ "job": { "id": "j-3" } });
+        let exit = follow(&call, reply, &mut io, &mut never, pressed).await;
+        assert_eq!(exit, EXIT_INTERRUPTED);
     }
 
     #[derive(Default)]
@@ -453,6 +505,9 @@ mod tests {
             None
         }
         fn stderr_terminal(&self) -> Option<crate::Terminal> {
+            None
+        }
+        fn ask(&mut self, _: &str) -> Option<String> {
             None
         }
     }

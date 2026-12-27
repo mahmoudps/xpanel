@@ -425,6 +425,9 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
         "-L",
         "--max-redirs",
         "5",
+        // A source behind NAT names a public address that may not answer from here.
+        "--connect-timeout",
+        "5",
         "--max-time",
         "15",
         "--max-filesize",

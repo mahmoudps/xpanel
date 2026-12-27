@@ -25,6 +25,7 @@ const AssistantPage = lazy(() => import('./AssistantPage.tsx'))
 const RestoreAccountsPage = lazy(() => import('./RestoreAccountsPage.tsx'))
 const RestoreFilesPage = lazy(() => import('./RestoreFilesPage.tsx'))
 const TransferToolPage = lazy(() => import('./TransferToolPage.tsx'))
+const MoveServerPage = lazy(() => import('./MoveServerPage.tsx'))
 const ServerMigrationPage = lazy(() => import('./ServerMigrationPage.tsx'))
 const BackupDestinationsPage = lazy(() => import('./BackupDestinationsPage.tsx'))
 const ScheduledTasksPage = lazy(() => import('./ScheduledTasksPage.tsx'))
@@ -46,6 +47,7 @@ export {
   IntegrationsPage,
   IpAddressesPage,
   LanguagesPage,
+  MoveServerPage,
   MyPreferencesPage,
   NetworkingPage,
   NotificationsPage,
@@ -66,12 +68,13 @@ export {
 }
 
 export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProps>> = {
-  // Backups & Transfers (7)
+  // Backups & Transfers (8)
   backups: BackupsPage,
   'backup-destinations': BackupDestinationsPage,
   'restore-accounts': RestoreAccountsPage,
   'restore-files': RestoreFilesPage,
   'transfer-tool': TransferToolPage,
+  'move-server': MoveServerPage,
   'convert-addon': ConvertAddonPage,
   'server-migration': ServerMigrationPage,
 
