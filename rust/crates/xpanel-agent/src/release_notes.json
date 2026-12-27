@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.1.273",
+    "notes": [
+      "On Ubuntu and Debian a saved change is applied while no SSH service runs. On Ubuntu 24.04 SSH starts at the first sign-in after a restart of the server, and until then every change was saved and not applied, with the error \"Missing privilege separation directory\". The same happened where SSH was stopped. Your first change after the update also applies what was saved before.",
+      "After a restart of the server the panel waits for its services before it applies the configuration. Until now it could come too early for the DNS service, and tried again only an hour later. A server whose /etc/hosts is written anew at every start showed a difference for that hour.",
+      "A DNS zone gets a new serial number when its account or the whole server moves to another address, so that other DNS servers take the new address.",
+      "On AlmaLinux, Rocky and CentOS Stream the service that signs mail (OpenDKIM) starts on a new server before the first mail domain exists.",
+      "Mail that sites send is signed with DKIM on a server without a single mailbox too. Until now signing began with the first mailbox or forwarder on the server, while the DNS zones already published the keys."
+    ]
+  },
+  {
     "version": "0.1.272",
     "notes": [
       "Security: accounts, resellers, team members and temporary links are held more strictly to what is theirs. Update before you give an account to someone you do not trust. File share links made before this release must be made again, and a domain beside another account's name needs the administrator.",
