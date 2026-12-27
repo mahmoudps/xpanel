@@ -209,7 +209,8 @@ pub async fn load_into_database(
         None,
         &restore_argv(database, &owner),
         None,
-        std::time::Duration::from_secs(3600),
+        // A restore of a whole account's data brings a longer bound of its own.
+        exec.timeout.max(std::time::Duration::from_secs(3600)),
     )
     .await
 }

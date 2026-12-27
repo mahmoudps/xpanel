@@ -14,6 +14,10 @@ const NATIVE: &str = "native";
 pub(super) struct SourcePhp {
     /// The sites on PHP-FPM, by the name of their userdata file.
     pub(super) fpm: BTreeSet<String>,
+    /// The PHP settings of each of those sites' own pool, by the name of its userdata file.
+    pub(super) pools: BTreeMap<String, BTreeMap<String, String>>,
+    /// The same by domain, for the plan.
+    pub(super) own: BTreeMap<String, BTreeMap<String, String>>,
     /// The domains whose version PHP Selector does not change.
     pub(super) fixed: BTreeSet<String>,
     /// The version chosen in PHP Selector, or [`NATIVE`].
@@ -37,9 +41,49 @@ impl SourcePhp {
         }
     }
 
+    /// The pool file of `site`: cPanel writes a setting as `php_admin_value_memory_limit` with
+    /// its name for PHP-FPM and its value below. One that names a path of the server through a
+    /// template is the server's own. Answers with the limits of the pool itself.
+    pub(super) fn note_pool(&mut self, site: &str, text: &str) -> Vec<String> {
+        self.fpm.insert(site.to_owned());
+        let lines = parse_yaml(text).unwrap_or_default();
+        let limits = lines
+            .iter()
+            .filter(|(key, _)| key.starts_with("pm_"))
+            .filter_map(|(key, value)| match value {
+                Yaml::Str(v) if !v.is_empty() => Some(format!("{key} {v}")),
+                _ => None,
+            })
+            .collect();
+        let settings: BTreeMap<String, String> = lines
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let key = [
+                    "php_admin_value_",
+                    "php_admin_flag_",
+                    "php_value_",
+                    "php_flag_",
+                ]
+                .iter()
+                .find_map(|kind| key.strip_prefix(kind))?
+                .to_owned();
+                let value = match value {
+                    Yaml::Str(v) => v,
+                    Yaml::Map(m) => m.into_iter().find(|(k, _)| k == "value")?.1,
+                    Yaml::List(_) => return None,
+                };
+                (!value.is_empty() && !value.contains("[%")).then_some((key, value))
+            })
+            .collect();
+        if !settings.is_empty() {
+            self.pools.insert(site.to_owned(), settings);
+        }
+        limits
+    }
+
     /// For [`settle`], which knows the source server's own versions.
     pub(super) fn to_json(&self) -> Value {
-        json!({ "fixed": self.fixed, "selected": self.selected, "options": self.options })
+        json!({ "fixed": self.fixed, "selected": self.selected, "options": self.options, "own": self.own })
     }
 }
 
@@ -123,33 +167,101 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
             _ => named.or_else(|| default.clone()),
         };
         d["phpVersion"] = json!(runs);
+        if !alias
+            && let Some(own) = d["name"].as_str().and_then(|n| source["own"].get(n))
+            && own.is_object()
+        {
+            d["phpIni"] = own.clone();
+        }
     }
     let Some(chosen) = chosen else { return };
-    let mut notices = Vec::new();
     if !unsure.is_empty() {
-        notices.push((
+        read.note(
+            "partial",
             "php-selector-unsure",
             format!(
                 "the account chose PHP {chosen} in PHP Selector, which the old server used only for a site on its own default version; this archive does not name that default, so check {} on the old server",
                 clip(&unsure.join(", "), 400)
             ),
-        ));
+        );
     }
     if !unsure.is_empty() && options.is_some() {
-        notices.push((
+        read.note(
+            "partial",
             "php-selector-options",
             format!(
                 "the account's own settings for PHP {chosen} stay in {SELECTOR_DIR}/alt_php{}.cfg, which PHP does not read here; set the ones its sites need under PHP settings",
                 chosen.replace('.', "")
             ),
-        ));
+        );
     }
-    for (code, message) in notices {
-        read.unmapped
-            .push(json!({ "tag": "partial", "code": code, "message": message }));
-        if let Some(warnings) = read.plan["warnings"].as_array_mut() {
-            warnings.push(json!({ "code": code, "message": message }));
+}
+
+/// Whether the old server changed `key` for all its sites: `value` is not what PHP ships with. An
+/// upload counts only above `upload_mb`, which every site has here.
+fn changed(key: &str, value: &str, upload_mb: u64) -> bool {
+    let shipped = match key {
+        "post_max_size" | "upload_max_filesize" => {
+            return xpanel_os::validate::parse_ini_size(value)
+                .is_none_or(|bytes| bytes == 0 || bytes > upload_mb * 1024 * 1024);
         }
+        "memory_limit" => "128M",
+        "max_execution_time" => "30",
+        "max_input_time" => "60",
+        "max_input_vars" => "1000",
+        "session.gc_maxlifetime" => "1440",
+        _ => "UTC",
+    };
+    !value.is_empty() && value != shipped
+}
+
+/// Gives each site what its old server set for every site on that PHP version, where the site has
+/// no value of its own. `php` is what the server said of each version.
+pub(super) fn inherit(read: &mut ReadResult, php: &Value, upload_mb: u64) {
+    for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
+        let said = d["phpVersion"].as_str().and_then(|v| php[v].as_object());
+        let Some(said) = said.filter(|_| d["kind"] != "alias") else {
+            continue;
+        };
+        for (key, value) in said {
+            let differs = value.as_str().is_some_and(|v| changed(key, v, upload_mb));
+            if differs && d["phpIni"][key].is_null() {
+                d["phpIni"][key] = value.clone();
+            }
+        }
+    }
+}
+
+/// Gives a task that runs the old server's plain `php` the program of the same version here, and
+/// this server's default where the version is unknown or not installed. `said` is the version behind
+/// each of its names there; `here` answers with this server's program of a version.
+pub(super) fn tasks(read: &mut ReadResult, said: &Value, here: impl Fn(&str) -> Option<String>) {
+    static PATH: OnceLock<Regex> = OnceLock::new();
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    let path = re(
+        &PATH,
+        r"(^|[\s;&|('\x22=`])(/usr/(?:local/)?bin/php)($|[\s;&|)'\x22`])",
+    );
+    // Without a folder it is a command only where one begins.
+    let name = re(&NAME, r"(^|[;&|(`]\s*)php(\s)");
+    let of = |at: &str| said[at].as_str().and_then(&here);
+    let plain = ["/usr/bin/php", "/usr/local/bin/php"]
+        .into_iter()
+        .find(|at| said[at].is_string())
+        .and_then(of);
+    for job in read.plan["cronJobs"].as_array_mut().into_iter().flatten() {
+        let Some(command) = job["command"].as_str() else {
+            continue;
+        };
+        let command = path.replace_all(command, |c: &regex::Captures<'_>| {
+            let program = of(&c[2]).unwrap_or_else(|| crate::compiler::PHP_COMMAND.to_owned());
+            format!("{}{program}{}", &c[1], &c[3])
+        });
+        let command = match &plain {
+            Some(program) => name.replace_all(&command, format!("${{1}}{program}${{2}}")),
+            None => command.as_ref().into(),
+        };
+        job["command"] = json!(command);
     }
 }
 
@@ -315,5 +427,76 @@ mod tests {
             server_versions(""),
             json!({ "default": null, "selected": null })
         );
+    }
+
+    #[test]
+    fn a_site_takes_what_its_old_server_set_for_every_site() {
+        let mut read = ReadResult {
+            plan: json!({ "domains": [
+                { "name": "plain.example", "kind": "primary", "phpVersion": "8.2" },
+                { "name": "own.example", "kind": "addon", "phpVersion": "8.2", "phpIni": { "memory_limit": "64M" } },
+                { "name": "alias.example", "kind": "alias", "phpVersion": "8.2" },
+                { "name": "other.example", "kind": "addon", "phpVersion": "7.4" },
+                { "name": "static.example", "kind": "addon", "phpVersion": null },
+            ] }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
+        };
+        let php = json!({ "8.2": {
+            "memory_limit": "257M", "max_execution_time": "300", "max_input_time": "60", "max_input_vars": "1000",
+            "date.timezone": "PRC", "upload_max_filesize": "50M", "post_max_size": "2G", "session.gc_maxlifetime": "1440",
+        }, "7.4": { "memory_limit": "128M", "date.timezone": "UTC" } });
+        inherit(&mut read, &php, 128);
+        let ini = |n: usize| read.plan["domains"][n]["phpIni"].clone();
+        assert_eq!(
+            ini(0),
+            json!({ "memory_limit": "257M", "max_execution_time": "300", "date.timezone": "PRC", "post_max_size": "2G" })
+        );
+        assert_eq!(ini(1)["memory_limit"], "64M");
+        assert_eq!(ini(1)["date.timezone"], "PRC");
+        assert!((2..5).all(|n| ini(n).as_object().is_none_or(|o| o.is_empty())));
+        let before = read.plan.clone();
+        inherit(&mut read, &Value::Null, 128);
+        assert_eq!(read.plan, before);
+    }
+
+    #[test]
+    fn a_task_runs_the_version_the_plain_name_had_at_the_source() {
+        let ran = |said: Value, command: &str| {
+            let mut read = ReadResult {
+                plan: json!({ "cronJobs": [{ "schedule": "@daily", "command": command }] }),
+                unmapped: Vec::new(),
+                certificates: Vec::new(),
+                dkim: BTreeMap::new(),
+                user_ini: Vec::new(),
+            };
+            tasks(&mut read, &said, |v| {
+                (v != "8.5").then(|| format!("/here/php{v}"))
+            });
+            read.plan["cronJobs"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let both = json!({ "/usr/bin/php": "7.4", "/usr/local/bin/php": "8.3" });
+        assert_eq!(
+            ran(
+                both.clone(),
+                "cd /home/bob/php && php artisan x; /usr/local/bin/php y"
+            ),
+            "cd /home/bob/php && /here/php7.4 artisan x; /here/php8.3 y"
+        );
+        let same = "echo php is; /usr/bin/php8.3 x; /home/bob/usr/bin/php y; phpize z";
+        assert_eq!(ran(both, same), same);
+        // A version this server does not have, and a backup file, which says none.
+        let newer = json!({ "/usr/bin/php": "8.5" });
+        for said in [newer, Value::Null] {
+            assert_eq!(
+                ran(said, "/usr/bin/php -q x && php y"),
+                "/usr/local/bin/php -q x && php y"
+            );
+        }
     }
 }

@@ -27,6 +27,7 @@ use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor, command_failed};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
+mod aapanel;
 pub mod check;
 mod cleanup;
 mod cyberpanel;
@@ -34,18 +35,21 @@ mod db_names;
 mod directadmin;
 mod filters;
 mod formats;
-mod generic;
+pub(crate) mod generic;
 mod hestia;
 pub(crate) mod home_list;
 mod inbox;
 pub mod live;
+pub(crate) mod mail_route;
 mod mail_store;
 mod names;
 mod php_directives;
 mod plesk;
 pub(crate) mod proof;
+mod server_facts;
 pub(crate) mod source_php;
 mod tar_links;
+mod web_config;
 
 pub use db_names::ServerNames;
 
@@ -82,8 +86,6 @@ const MAX_WARNINGS: usize = 1000;
 const MAX_CRON_JOBS: usize = 200;
 const LEECH_MAX_FOLDERS: usize = 100;
 const MB: u64 = 1024 * 1024;
-const PASSWORDS_NOT_KEPT: &str =
-    "mailboxes and FTP accounts without a password this server can keep need new passwords";
 
 /// Top-level pkgacct items that carry nothing an xPanel account uses.
 const IGNORED_TOP: &[&str] = &[
@@ -108,10 +110,7 @@ const IGNORED_TOP: &[&str] = &[
     "ssldomain",
     "suspended",
     "suspendinfo",
-    "vad",
     "customizations",
-    "team",
-    "authnlinks",
     "homedir_paths",
     "pkgacct.version",
     "cpuser",
@@ -159,6 +158,23 @@ fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// A command without the words that can hold a secret: its variables, and what follows the first
+/// option.
+fn program_of(command: &str) -> String {
+    let mut words = command
+        .split_whitespace()
+        .skip_while(|w| w.contains('='))
+        .peekable();
+    let mut out: Vec<&str> = Vec::new();
+    while let Some(word) = words.next_if(|w| !w.starts_with('-') && !w.contains('=')) {
+        out.push(word);
+    }
+    if words.peek().is_some() {
+        out.push("…");
+    }
+    out.join(" ")
+}
+
 fn has_control(s: &str) -> bool {
     s.chars().any(char::is_control)
 }
@@ -190,7 +206,7 @@ fn is_username_syntax(u: &str) -> bool {
 
 // --- Parsers: all input is untrusted text; odd lines are skipped, never fatal -------------------
 
-/// `cp/<user>`: KEY=VALUE lines (PLAN, DNS, DNS1.., CONTACTEMAIL, MAXADDON, ...).
+/// `cp/<user>`: KEY=VALUE lines (PLAN, DNS, DNS1.., CONTACTEMAIL, MXCHECK-<domain>, ...).
 pub fn parse_cp_user_file(text: &str) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     for line in text.lines() {
@@ -199,10 +215,10 @@ pub fn parse_cp_user_file(text: &str) -> BTreeMap<String, String> {
         };
         let key = line[..eq].trim();
         let ok_key = !key.is_empty()
-            && key.len() <= 64
+            && key.len() <= 300
             && key
                 .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
         let value = &line[eq + 1..];
         if ok_key && value.len() <= 4096 && !has_control(value) {
             m.insert(key.to_owned(), value.trim().to_owned());
@@ -824,6 +840,9 @@ struct SqlRef {
 
 #[derive(Default)]
 struct ReadState {
+    spam: SpamPrefs,
+    /// The folders of the home that hold a Git repository.
+    repositories: BTreeSet<String>,
     top: String,
     format: &'static str,
     source_user: String,
@@ -860,10 +879,16 @@ struct ReadState {
     cgi_used: bool,
     valiases: BTreeMap<String, String>,
     vfilters: BTreeMap<String, usize>,
+    /// The domain that takes the mail of each domain forwarded as a whole, from `vad/<domain>`.
+    domain_forwards: BTreeMap<String, String>,
+    /// The account's PostgreSQL databases, which are not moved.
+    postgresql: BTreeSet<String>,
     certs: BTreeMap<String, String>,
     keys: BTreeMap<String, String>,
     /// The home folder at the source, by each absolute path it may have there.
     old_homes: Vec<String>,
+    /// The folder of the home here that the one at the source becomes; empty for the home itself.
+    old_home_place: String,
     /// The source server's public addresses, when it sits behind an address mapping.
     related_ips: Vec<String>,
     home_seen: bool,
@@ -1081,6 +1106,34 @@ fn read_capped(r: &mut impl Read, cap: u64) -> Result<Option<Vec<u8>>> {
     Ok((buf.len() as u64 <= cap).then_some(buf))
 }
 
+/// The code of a file of settings over its limit, by the service its name belongs to.
+fn too_large(path: &str) -> &'static str {
+    let part = |names: &[&str]| path.split('/').any(|p| names.contains(&p));
+    let ends = |ends: &[&str]| ends.iter().any(|end| path.ends_with(end));
+    if part(&["va", "vad", "vf", "mail", "imap", "email", "quotas"]) || ends(&[".sieve"]) {
+        "mail-file-too-large"
+    } else if part(&["mysql", "db"]) || ends(&[".sql", "-auth.json"]) {
+        "database-file-too-large"
+    } else if part(&["dnszones", "dns", "domainkeys"]) || ends(&[".db"]) {
+        "dns-file-too-large"
+    } else if part(&["cron", "crontab.conf"]) {
+        "cron-file-too-large"
+    } else if ends(&["proftpdpasswd", "ftp.passwd", "ftp.conf"]) {
+        "ftp-file-too-large"
+    } else if part(&[
+        "userdata",
+        "web",
+        "directives",
+        "home",
+        "homedir",
+        "domains",
+    ]) {
+        "web-file-too-large"
+    } else {
+        "file-too-large"
+    }
+}
+
 fn text_of(s: &mut ReadState, r: &mut impl Read, cap: u64, path: &str) -> Result<Option<String>> {
     match read_capped(r, cap)? {
         Some(b) => {
@@ -1089,7 +1142,7 @@ fn text_of(s: &mut ReadState, r: &mut impl Read, cap: u64, path: &str) -> Result
         }
         None => {
             s.warn(
-                "file-too-large",
+                too_large(path),
                 format!("{path} exceeds {cap} bytes and was ignored"),
                 Some(path),
             );
@@ -1118,8 +1171,9 @@ fn clean_path(raw: &[u8]) -> Result<Option<String>> {
 /// `dir` + a relative link target, or None when it climbs above the archive root.
 /// An absolute `target` into one of the source's home folders, written relative to `dir` (the
 /// link's folder below the home): the link then reaches the same file in the home here.
-fn link_into_home(target: &str, old_homes: &[String], dir: &str) -> Option<String> {
-    let tail = old_homes
+fn link_into_home(target: &str, s: &ReadState, dir: &str) -> Option<String> {
+    let tail = s
+        .old_homes
         .iter()
         .map(|h| h.trim_end_matches('/'))
         .filter(|h| !h.is_empty())
@@ -1128,7 +1182,11 @@ fn link_into_home(target: &str, old_homes: &[String], dir: &str) -> Option<Strin
             (t.is_empty() || t.starts_with('/')).then(|| t.trim_start_matches('/'))
         })?;
     let up = dir.split('/').filter(|s| !s.is_empty()).count();
-    let rel = format!("{}{tail}", "../".repeat(up));
+    let rel = format!(
+        "{}{}",
+        "../".repeat(up),
+        formats::join(&s.old_home_place, tail)
+    );
     let rel = rel.trim_end_matches('/');
     Some(if rel.is_empty() {
         ".".to_owned()
@@ -1219,6 +1277,76 @@ fn home_exclusion(rel: &str) -> Option<(&'static str, &'static str)> {
         ));
     }
     None
+}
+
+/// What the account chose for its spam filter: SpamAssassin's own file, and the two empty files
+/// that switch cPanel's filter and its spam folder on.
+#[derive(Default)]
+struct SpamPrefs {
+    allow: BTreeSet<String>,
+    block: BTreeSet<String>,
+    /// Rules with no counterpart here, as written.
+    left: Vec<String>,
+    on: bool,
+    folder_on: bool,
+}
+
+impl SpamPrefs {
+    fn read(&mut self, text: &str) {
+        for line in text.lines().map(str::trim) {
+            let mut words = line.split_whitespace();
+            let list = match words.next().unwrap_or_default() {
+                "whitelist_from" | "welcomelist_from" | "whitelist_auth" | "welcomelist_auth" => {
+                    &mut self.allow
+                }
+                "blacklist_from" | "blocklist_from" => &mut self.block,
+                "" => continue,
+                word if word.starts_with('#') => continue,
+                _ => {
+                    self.left.push(clip(line, 100));
+                    continue;
+                }
+            };
+            for sender in words {
+                let sender = sender.to_ascii_lowercase();
+                let entry = sender.strip_prefix("*@").unwrap_or(&sender);
+                if is_address(entry) || is_domain(entry) {
+                    list.insert(entry.to_owned());
+                } else {
+                    self.left.push(clip(line, 100));
+                }
+            }
+        }
+    }
+
+    /// The change Spam Filters saves, or null when the account chose nothing.
+    fn plan(&self) -> Value {
+        let mut change = serde_json::Map::new();
+        if self.on || self.folder_on {
+            change.insert("enabled".to_owned(), json!(self.on));
+            change.insert("spamBoxEnabled".to_owned(), json!(self.folder_on));
+        }
+        for (key, list) in [("allowlist", &self.allow), ("blocklist", &self.block)] {
+            if !list.is_empty() {
+                change.insert(key.to_owned(), json!(list));
+            }
+        }
+        if change.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(change)
+        }
+    }
+}
+
+/// The folder a home file shows to be a Git repository. One a package manager keeps for itself, or
+/// one in the trash, is nobody's to deploy from.
+fn repository_of(rel: &str) -> Option<&str> {
+    let folder = rel.strip_suffix("/.git/HEAD")?;
+    folder
+        .split('/')
+        .all(|part| !matches!(part, "vendor" | "node_modules" | ".trash" | "mail" | ".git"))
+        .then_some(folder)
 }
 
 /// `mail/<domain>/<local>/...` is a mailbox store; `mail/cur|new|tmp` is the default inbox.
@@ -1522,6 +1650,27 @@ fn on_home(
             .or_default()
             .insert(code);
     }
+    if e.kind == Kind::File {
+        match rel {
+            ".spamassassinenable" => s.spam.on = true,
+            ".spamassassinboxenable" => s.spam.folder_on = true,
+            ".spamassassin/user_prefs" if e.size <= RESPONDER_CAP => {
+                let mut bytes = Vec::new();
+                match replaced.take() {
+                    Some(read) => bytes = read,
+                    None => {
+                        body.read_to_end(&mut bytes).map_err(unreadable)?;
+                    }
+                }
+                s.spam.read(&String::from_utf8_lossy(&bytes));
+                replaced = Some(bytes);
+            }
+            _ => {}
+        }
+        if let Some(folder) = repository_of(rel).filter(|_| s.repositories.len() < MAX_CRON_JOBS) {
+            s.repositories.insert(folder.to_owned());
+        }
+    }
     s.note_inbox(&e);
     note_mail_store(s, rel);
     let link = linked.or_else(|| e.link.clone());
@@ -1610,7 +1759,7 @@ fn htaccess_for_here(
             bytes
         }
     };
-    let new_home = s.new_home();
+    let new_home = formats::join(&s.new_home(), &s.old_home_place);
     if let Some(text) = std::str::from_utf8(&bytes)
         .ok()
         .and_then(|t| formats::rehome(t, &s.old_homes, &new_home))
@@ -1834,12 +1983,7 @@ fn on_meta_file(
             }
             return Ok(());
         };
-        let ok = !db.is_empty()
-            && db.len() <= 64
-            && db
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !ok {
+        if !formats::is_db_name(db) {
             s.warn(
                 "database-skipped",
                 format!("database dump {} has an unsupported name", clip(name, 80)),
@@ -1865,7 +2009,19 @@ fn on_meta_file(
             None => n,
         };
         if let Some(site) = n.strip_suffix(".php-fpm.yaml") {
-            s.php.fpm.insert(site.to_owned());
+            let text = text_of(s, body, META_CAP, path)?.unwrap_or_default();
+            let limits = s.php.note_pool(site, &text);
+            if !limits.is_empty() {
+                s.warn(
+                    "php-settings-not-carried",
+                    format!(
+                        "the PHP-FPM pool of {} had limits of its own, which are not imported: {}; set the PHP workers of the site here",
+                        clip(site, 100),
+                        clip(&limits.join(", "), 300)
+                    ),
+                    None,
+                );
+            }
             return Ok(());
         }
         let domain_file = is_domain(n.strip_prefix("*.").unwrap_or(&n));
@@ -1887,6 +2043,14 @@ fn on_meta_file(
             parse_userdata_main(&t).map(|m| s.main = Some(m))
         } else {
             parse_userdata_domain(&t).map(|d| {
+                // Wherever the home lies: a path of it may stand in a task or a link.
+                if let Some(home) = &d.homedir
+                    && home.starts_with('/')
+                    && home.ends_with(&format!("/{}", s.source_user))
+                    && !s.old_homes.contains(home)
+                {
+                    s.old_homes.push(home.clone());
+                }
                 s.userdata.insert(n, d);
             })
         };
@@ -1936,7 +2100,7 @@ fn on_meta_file(
                 s.certs.insert(rel.to_owned(), chain);
             }
             None => s.warn(
-                "file-too-large",
+                "ssl-file-too-large",
                 format!("{rel} is too large for a PEM file"),
                 Some(path),
             ),
@@ -1974,7 +2138,7 @@ fn on_meta_file(
                 }
             }
             None => s.warn(
-                "file-too-large",
+                "ssl-file-too-large",
                 format!("{rel} is too large for a PEM file"),
                 Some(path),
             ),
@@ -2054,6 +2218,33 @@ fn on_meta_file(
     if rel == "meta/hostname" {
         s.source_hostname =
             text_of(s, body, META_CAP, path)?.map(|t| t.trim().to_ascii_lowercase());
+        return Ok(());
+    }
+    if dir == "vad" && flat {
+        if let Some((_, to)) = text_of(s, body, META_CAP, path)?
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(from, _)| from.trim().eq_ignore_ascii_case(name))
+        {
+            s.domain_forwards.insert(
+                name.to_ascii_lowercase(),
+                to.trim().trim_start_matches('@').to_ascii_lowercase(),
+            );
+        }
+        return Ok(());
+    }
+    if dir == "team" || dir == "authnlinks" {
+        s.warn_once(
+            dir,
+            "logins-not-imported",
+            if dir == "team" {
+                "the account's team users are not imported; give each person a login again"
+            } else {
+                "the sign-in through another service that the account linked is not imported; link it again"
+            },
+            Some(path),
+        );
         return Ok(());
     }
     if IGNORED_TOP.contains(&dir) {
@@ -2281,6 +2472,18 @@ pub struct ReadResult {
     pub user_ini: Vec<UserIniFile>,
 }
 
+impl ReadResult {
+    /// Adds a notice to a plan that is read already; `tag` says what became of the item.
+    fn note(&mut self, tag: &str, code: &str, message: impl Into<String>) {
+        let message = message.into();
+        self.unmapped
+            .push(json!({ "tag": tag, "code": code, "message": message }));
+        if let Some(warnings) = self.plan["warnings"].as_array_mut() {
+            warnings.push(json!({ "code": code, "message": message }));
+        }
+    }
+}
+
 /// Streams a cPanel account archive once. Traversal, absolute names, writes through links and
 /// hardlinks out of the home refuse the whole archive; symlinks leaving the home and device
 /// nodes are skipped and reported. With a sink, the home and the SQL dumps are staged.
@@ -2322,10 +2525,12 @@ pub fn read_archive(
 
 /// The in-place read of an account in pkgacct's layout: `tree.settings` holds its records as
 /// pkgacct lays them out, without the home or a dump; the home is walked where it lies and the
-/// databases come from the running server.
+/// databases come from the running server. `server` holds what the server says of the account
+/// outside its records: its PHP (`php`), its mail (`mail`) and its own Apache files (`webFiles`).
 fn read_live(
     mut s: ReadState,
     tree: &live::Tree,
+    server: &Value,
     limits: Limits,
     now_iso: &str,
 ) -> Result<ReadResult> {
@@ -2373,7 +2578,9 @@ fn read_live(
     })?;
     tree.lend_databases(&mut s);
     let mut read = finalize(s, now_iso)?;
-    source_php::settle(&mut read, &Value::Null);
+    source_php::settle(&mut read, &server["php"]);
+    mail_route::settle(&mut read, &server["mail"]);
+    note_web_files(&mut read, &server["webFiles"]);
     Ok(read)
 }
 
@@ -2503,7 +2710,8 @@ fn walk(
                 link = Some(target);
             }
         }
-        s.home_seen |= rel == "homedir" || in_home || packed_home;
+        // A home that is packed as a link holds nothing.
+        s.home_seen |= (rel == "homedir" && kind == Kind::Dir) || in_home || packed_home;
         if rel.is_empty() || rel == "homedir" {
             continue;
         }
@@ -2540,13 +2748,9 @@ fn walk(
             // An empty psql folder is in every archive; only a dump in it is a database.
             continue;
         }
-        if rel.starts_with("psql/") {
-            s.warn_once(
-                "psql",
-                "postgresql-unsupported",
-                "PostgreSQL databases are not supported",
-                Some(&path),
-            );
+        if let Some(name) = rel.strip_prefix("psql/") {
+            s.postgresql
+                .extend(name.strip_suffix(".tar").map(str::to_owned));
             continue;
         }
         match kind {
@@ -2572,7 +2776,7 @@ fn walk(
 fn home_symlink(s: &mut ReadState, path: &str, home_rel: &str, target: String) -> Option<String> {
     let home_root = format!("{}/homedir", s.top);
     let link_dir = home_rel.rsplit_once('/').map_or("", |(d, _)| d);
-    let target = link_into_home(&target, &s.old_homes, link_dir).unwrap_or(target);
+    let target = link_into_home(&target, s, link_dir).unwrap_or(target);
     let resolved = (!target.starts_with('/') && !has_control(&target))
         .then(|| resolve_link(&parent_dir(path), &target))
         .flatten();
@@ -2691,10 +2895,25 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         Some(n) => mb_of(n),
         None => b,
     });
-    let contact = cp
-        .get("CONTACTEMAIL")
-        .map(|c| c.to_ascii_lowercase())
-        .filter(|c| is_address(c));
+    let mut contacts: Vec<String> = ["CONTACTEMAIL", "CONTACTEMAIL2"]
+        .iter()
+        .filter_map(|key| cp.get(*key))
+        .flat_map(|c| c.split([',', ' ']))
+        .map(str::to_ascii_lowercase)
+        .filter(|c| is_address(c))
+        .collect();
+    contacts.dedup();
+    if contacts.len() > 1 {
+        s.warn(
+            "customer-not-carried",
+            format!(
+                "the account had more than one contact address; this server keeps the first and not {}",
+                contacts[1..].join(", ")
+            ),
+            None,
+        );
+    }
+    let contact = contacts.into_iter().next();
     let plan = cp.get("PLAN").cloned();
     if plan.as_deref().is_some_and(|p| !is_plan_name(p)) {
         s.warn(
@@ -2879,6 +3098,9 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
         {
             s.php.fixed.insert(name.to_owned());
         }
+        if let Some(own) = s.php.pools.get(ud_name).cloned() {
+            s.php.own.insert(name.to_owned(), own);
+        }
         out.push(PlanDomain {
             name: name.to_owned(),
             kind,
@@ -2997,7 +3219,7 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
     let rest = src
         .strip_prefix(&format!("{}_", s.source_user))
         .unwrap_or(src);
-    let moved = db_names::prefixed(what, &s.target, &rest.replace('-', "_"), max);
+    let moved = db_names::prefixed(what, &s.target, &rest.replace(['-', '.'], "_"), max);
     let (code, message) = match &moved {
         Ok(name) if name == src => return moved.ok(),
         Ok(name) if src.contains('-') => (
@@ -3507,7 +3729,11 @@ fn add_ftp(
 /// `va/<domain>` into forwarders and default addresses. Pipes and file deliveries are never kept.
 fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
     let mut out = Vec::new();
-    for (domain, text) in s.valiases.clone() {
+    let mut aliases = s.valiases.clone();
+    for domain in s.domain_forwards.keys() {
+        aliases.entry(domain.clone()).or_default();
+    }
+    for (domain, text) in aliases {
         if !own.contains(&domain) {
             s.warn(
                 "forwarder-skipped",
@@ -3523,6 +3749,13 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
         let mut forwarders: Vec<(String, Vec<String>)> = Vec::new();
         for (source, dests) in parse_valiases(&text) {
             if source == "*" {
+                if dests.len() > 1 {
+                    s.warn(
+                        "default-address-truncated",
+                        format!("mail for unknown addresses of {domain} went to {} places; here it goes to the first", dests.len()),
+                        None,
+                    );
+                }
                 match dests.first() {
                     Some(Dest::Fail) => default = json!({ "kind": "reject" }),
                     Some(Dest::Blackhole) => default = json!({ "kind": "discard" }),
@@ -3569,7 +3802,11 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
             }
             forwarders.push((local, to));
         }
-        out.push(formats::forwarders_json(s, &domain, forwarders, default));
+        let mut row = formats::forwarders_json(s, &domain, forwarders, default);
+        if let Some(to) = s.domain_forwards.get(&domain) {
+            row["forwardDomain"] = json!(to);
+        }
+        out.push(row);
     }
     // The domains' Exim filters are what cPanel makes of the account's own filter file.
     let account_filters = s.filter_files.has_account_filters();
@@ -3836,6 +4073,22 @@ fn select_certificates(
     (out.into_iter().map(|(c, _)| c).collect(), left)
 }
 
+/// `command` with each panel's own PHP programs under the name `os` has for the same version.
+fn php_programs(command: &str, os: &xpanel_os::types::XpanelOsProfile) -> String {
+    static PHP: OnceLock<Regex> = OnceLock::new();
+    let php = re(
+        &PHP,
+        r"(^|[\s;&|('\x22=`])(?:/opt/cpanel/ea-php|/usr/(?:local/)?bin/(?:ea-)?php|/opt/alt/php|/opt/plesk/php/|/usr/local/php|/www/server/php/|/usr/local/lsws/lsphp|/opt/remi/php)([5-9])\.?(\d)(?:(?:/root)?(?:/usr)?/bin/(?:ls)?php)?($|[\s;&|)'\x22`])",
+    );
+    php.replace_all(command, |c: &regex::Captures<'_>| {
+        match os.php_binary(&format!("{}.{}", &c[2], &c[3])) {
+            Ok(here) => format!("{}{here}{}", &c[1], &c[4]),
+            Err(_) => c[0].to_owned(),
+        }
+    })
+    .into_owned()
+}
+
 /// The account crontab as jobs in the new home. A variable goes before the command of each job
 /// after it, as cron gives it to them; those that steer cron itself and `@reboot` are reported, not
 /// imported. Every imported job starts paused so the owner reviews it before it runs here.
@@ -3853,7 +4106,7 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
     );
     let new_home = s.new_home();
     // Programs that came with the source panel and are not on this server.
-    const PANEL_PROGRAMS: [&str; 9] = [
+    const PANEL_PROGRAMS: [&str; 10] = [
         "/opt/plesk/",
         "/opt/psa/",
         "/opt/cpanel/",
@@ -3863,6 +4116,7 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
         "/usr/local/hestia/",
         "/usr/local/directadmin/",
         "/usr/local/CyberCP/",
+        "/www/server/",
     ];
     // They choose cron's own shell, home and clock, not something a command reads.
     const OF_CRON: [&str; 6] = [
@@ -3873,6 +4127,7 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
         "CRON_TZ",
         "CONTENT_TYPE",
     ];
+    let os = xpanel_os::profiles::detect_os().ok();
     let mut panel_programs = Vec::new();
     let mut jobs = Vec::new();
     let mut variables = std::collections::BTreeMap::new();
@@ -3935,6 +4190,9 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             .map(|c| {
                 let command = formats::rehome(&c[2], &s.old_homes, &new_home)
                     .unwrap_or_else(|| c[2].to_owned());
+                let command = os
+                    .as_ref()
+                    .map_or_else(|| command.clone(), |os| php_programs(&command, os));
                 let set: String = variables.values().map(String::as_str).collect();
                 (
                     c[1].split_whitespace().collect::<Vec<_>>().join(" "),
@@ -4084,13 +4342,6 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (databases, map) = build_databases(&mut s);
     let (db_users, remote) = build_db_users(&mut s, &map);
-    if db_users.iter().any(|u| u["passwordResetRequired"] == true) {
-        s.warn(
-            "password-not-kept",
-            "database users without a stored mysql_native_password hash need new passwords",
-            None,
-        );
-    }
     let zones = build_zones(&mut s, &own);
     s.panel_records(&zones);
     if s.cgi_dir && !s.cgi_used {
@@ -4100,13 +4351,9 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
     let mail = build_mail(&mut s, &own);
     s.add_inbox(&primary, &mut mailboxes, &ftp_accounts, &mail)?;
-    if mailboxes
-        .iter()
-        .chain(&ftp_accounts)
-        .any(|m| m["passwordResetRequired"] == true)
-    {
-        s.warn("password-not-kept", PASSWORDS_NOT_KEPT, None);
-    }
+    // A server without a panel is packed in the same layout, with less in it.
+    let panel = s.cp.as_ref().is_some_and(|cp| cp.get("SOURCE").is_none());
+    formats::password_notices(&mut s, &db_users, &mailboxes, &ftp_accounts);
     let planned = Planned {
         account,
         domains,
@@ -4117,8 +4364,23 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         mailboxes,
         ftp_accounts,
         mail,
+        services: Services {
+            web: Held::Read,
+            php: Held::Read,
+            databases: Held::Read,
+            mail: Held::when(panel && s.home_seen),
+            dns: Held::when(panel),
+            ftp: Held::when(panel),
+            cron: Held::Read,
+            certificates: Held::Read,
+            limits: Held::when(panel),
+        },
     };
     let php = s.php.to_json();
+    let choices: BTreeMap<String, &str> = own
+        .iter()
+        .filter_map(|d| Some((d.clone(), mail_route::choice(s.cp.as_ref()?, d)?)))
+        .collect();
     // cPanel names these pages for every site in its web server's settings, so no file of the site
     // says it.
     let pages: Vec<Value> = planned
@@ -4131,6 +4393,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         .collect();
     let mut read = assemble(s, planned, now_iso)?;
     read.plan["phpSource"] = php;
+    read.plan["mailChoices"] = json!(choices);
     read.plan["errorPages"] = json!(pages);
     Ok(read)
 }
@@ -4146,6 +4409,47 @@ struct Planned {
     mailboxes: Vec<Value>,
     ftp_accounts: Vec<Value>,
     mail: Vec<Value>,
+    services: Services,
+}
+
+/// What a source says of one service of an account.
+#[derive(Clone, Copy)]
+enum Held {
+    /// Its records were read: the account has what was found, and nothing when nothing was.
+    Read,
+    /// The source has no such service.
+    Never,
+    /// This archive does not say whether the account has it.
+    Unsaid,
+}
+
+impl Held {
+    fn when(read: bool) -> Self {
+        if read { Self::Read } else { Self::Unsaid }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Never => "never",
+            Self::Unsaid => "unsaid",
+        }
+    }
+}
+
+/// Every service an account can have. Each reader answers for all of them, so that one it does not
+/// read is told in the review and never left out in silence. The programs that run for the
+/// account are in no archive: [`server_facts`] answers for them.
+struct Services {
+    web: Held,
+    php: Held,
+    databases: Held,
+    mail: Held,
+    dns: Held,
+    ftp: Held,
+    cron: Held,
+    certificates: Held,
+    limits: Held,
 }
 
 /// Certificates, DKIM keys, cron jobs and Leech Protection, then the plan and its notices.
@@ -4160,6 +4464,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         mailboxes,
         ftp_accounts,
         mut mail,
+        services,
     } = p;
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (certificates, certificates_left) = select_certificates(&mut s, &domains, now_iso);
@@ -4209,6 +4514,25 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
             None,
         );
     }
+    if !s.postgresql.is_empty() {
+        let names: Vec<String> = std::mem::take(&mut s.postgresql).into_iter().collect();
+        s.warn(
+            "postgresql-unsupported",
+            format!(
+                "PostgreSQL databases are not moved: {}; move each with pg_dump and psql after the import",
+                clip(&names.join(", "), 400)
+            ),
+            None,
+        );
+    }
+    if !s.spam.left.is_empty() {
+        let left = clip(&s.spam.left.join("; "), 400);
+        s.warn(
+            "spam-not-carried",
+            format!("these spam filter settings have no counterpart here; the spam scores of this server are its own, so choose them in Spam Filters: {left}"),
+            None,
+        );
+    }
     let (leech, leech_refused) = build_leech(&s);
     if s.warning_count > s.warnings.len() {
         let more = s.warning_count - s.warnings.len();
@@ -4219,6 +4543,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     // A domain already rejects unknown recipients by default. Review only active rules.
     mail.retain(|d| {
         d["defaultAddress"]["kind"] != "reject"
+            || d["forwardDomain"].is_string()
             || d["forwarders"]
                 .as_array()
                 .is_some_and(|rows| !rows.is_empty())
@@ -4233,7 +4558,11 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
                 | "cron-source-program"
                 | "account-suspended"
                 | "site-suspended" => "paused",
-                "password-not-kept" | "protected-directory-users" => "reset",
+                "password-not-kept"
+                | "database-password-not-kept"
+                | "mailbox-password-not-kept"
+                | "ftp-password-not-kept"
+                | "protected-directory-users" => "reset",
                 "filters-not-imported" => "partial",
                 "htaccess-home-path"
                 | "htaccess-php-settings"
@@ -4256,8 +4585,46 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         })
         .collect();
     unmapped.extend(leech_refused);
+    let sites = domains.iter().filter(|d| d.kind != "alias");
+    let forwarders = mail
+        .iter()
+        .map(|d| d["forwarders"].as_array().map_or(0, Vec::len))
+        .sum::<usize>();
+    let limits = account["caps"].as_object().map_or(0, serde_json::Map::len);
+    let services: Vec<Value> = [
+        ("web", services.web, sites.clone().count()),
+        (
+            "php",
+            services.php,
+            sites.filter(|d| d.php_version.is_some()).count(),
+        ),
+        ("databases", services.databases, databases.len()),
+        ("mail", services.mail, mailboxes.len() + forwarders),
+        ("dns", services.dns, zones.len()),
+        ("ftp", services.ftp, ftp_accounts.len()),
+        ("cron", services.cron, cron.len()),
+        ("certificates", services.certificates, certificates.len()),
+        ("limits", services.limits, limits),
+        ("programs", Held::Unsaid, 0),
+    ]
+    .into_iter()
+    .map(|(name, held, found)| json!({ "service": name, "held": held.word(), "found": found }))
+    .collect();
+    // A repository inside another one is a part of it.
+    let repositories: Vec<Value> = s
+        .repositories
+        .iter()
+        .filter(|r| {
+            !r.match_indices('/')
+                .any(|(at, _)| s.repositories.contains(&r[..at]))
+        })
+        .map(|r| json!({ "path": r }))
+        .collect();
     let plan = json!({
         "format": s.format,
+        "services": services,
+        "spam": s.spam.plan(),
+        "gitRepositories": repositories,
         "cleanup": s.cleanup,
         "topDir": s.top,
         "sourceUsername": s.source_user,
@@ -4535,6 +4902,64 @@ pub(crate) fn inspect_job(
     Ok(archive)
 }
 
+/// Names in the stored review of import `id` the domains whose registrar publishes a DNSSEC key:
+/// while it does, resolvers refuse a zone this server answers unsigned or signs with its own key.
+/// A lookup that does not answer in time says nothing.
+pub(crate) async fn note_signed_domains(executor: &crate::executor::LinuxHostExecutor, id: &str) {
+    let names: Vec<String> = READS
+        .lock()
+        .expect("archive reads")
+        .get(id)
+        .and_then(|read| read["plan"]["domains"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["name"].as_str())
+        .filter(|name| !name.starts_with('*'))
+        .map(str::to_owned)
+        .collect();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let asked = names.into_iter().map(|name| async move {
+        let argv = crate::network_tools::dig_argv(&name, "DS");
+        let out = tokio::time::timeout_at(deadline, executor.run_command(&argv))
+            .await
+            .ok()?
+            .ok()?;
+        let said = crate::network_tools::parse_dig(out.code, &out.stdout, "DS");
+        (said["status"] == "answer").then_some(name)
+    });
+    let signed: Vec<String> = crate::dns_host::at_most(asked.collect())
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    if let Some(read) = READS.lock().expect("archive reads").get_mut(id) {
+        name_signed(read, &signed);
+    }
+}
+
+fn name_signed(read: &mut Value, signed: &[String]) {
+    if signed.is_empty() {
+        return;
+    }
+    let mut result = ReadResult {
+        plan: read["plan"].take(),
+        unmapped: read["unmapped"].as_array().cloned().unwrap_or_default(),
+        certificates: Vec::new(),
+        dkim: BTreeMap::new(),
+        user_ini: Vec::new(),
+    };
+    result.note(
+        "review",
+        "dnssec-keys-not-imported",
+        format!(
+            "the registrar publishes a DNSSEC key (DS) for these domains, and the keys of the old server do not move; before a domain points here, remove its DS record there, or sign its zone here and publish the new DS: {}",
+            clip(&signed.join(", "), 1000)
+        ),
+    );
+    read["plan"] = result.plan;
+    read["unmapped"] = json!(result.unmapped);
+}
+
 /// The answer of the read job of import `id`, given once.
 pub(crate) fn take_read(id: &str) -> Result<Value> {
     READS
@@ -4560,13 +4985,42 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
     db_names::settle(&mut read, server)?;
     php_directives::note_large_uploads(&mut read, server.upload_mb);
     source_php::settle(&mut read, &body["sourcePhp"]);
+    source_php::inherit(&mut read, &body["sourceFacts"]["php"], server.upload_mb);
+    let os = xpanel_os::profiles::detect_os().ok();
+    source_php::tasks(&mut read, &body["sourceFacts"]["phpCommands"], |version| {
+        let program = os.as_ref()?.php_binary(version).ok()?;
+        Path::new(&program).is_file().then_some(program)
+    });
+    mail_route::settle(&mut read, &body["sourceFacts"]["mail"]);
+    server_facts::note(&mut read, &body["sourceFacts"]);
     note_web_files(&mut read, &body["sourceWebFiles"]);
+    note_empty_mailboxes(&mut read);
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
 }
 
-/// Names the Apache files the source's administrator wrote for the account: a site that lives
+/// Names the mailboxes whose mail folder the source did not send.
+fn note_empty_mailboxes(read: &mut ReadResult) {
+    let empty: Vec<&str> = read.plan["mailboxes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["hasMaildir"] == false)
+        .filter_map(|m| m["address"].as_str())
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    let names = clip(&empty.join(", "), 1000);
+    read.note(
+        "review",
+        "mail-not-carried",
+        format!("these mailboxes came without a mail folder and arrive empty; one that nobody has used yet has none, so check the others on the old server: {names}"),
+    );
+}
+
+/// Names the web server files the source's administrator wrote for the account: a site that lives
 /// behind one, such as a proxy to an application, answers differently here without it.
 fn note_web_files(read: &mut ReadResult, files: &Value) {
     let names: Vec<&str> = files
@@ -4578,15 +5032,14 @@ fn note_web_files(read: &mut ReadResult, files: &Value) {
     if names.is_empty() {
         return;
     }
-    let message = format!(
-        "the old server's administrator wrote Apache settings for this account, which its archive does not hold: {}; set up here what its sites need of them, such as a proxy to an application",
-        clip(&names.join(", "), 600)
+    read.note(
+        "skipped",
+        "web-config-not-carried",
+        format!(
+            "the old server's administrator wrote web server settings for this account, which its archive does not hold: {}; set up here what its sites need of them, such as a proxy to an application",
+            clip(&names.join(", "), 600)
+        ),
     );
-    read.unmapped
-        .push(json!({ "tag": "skipped", "code": "web-config-not-carried", "message": message }));
-    if let Some(warnings) = read.plan["warnings"].as_array_mut() {
-        warnings.push(json!({ "code": "web-config-not-carried", "message": message }));
-    }
 }
 
 /// Why GNU tar `--compare`, run as the account, did not compare the restored `home`: what tar
@@ -4815,12 +5268,9 @@ fn parse_restore(body: &Value, account_id: &str) -> Result<RestoreRequest> {
     };
     let mut databases = Vec::new();
     for item in list("databases")? {
-        let source = item["sourceName"].as_str().filter(|s| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        });
+        let source = item["sourceName"]
+            .as_str()
+            .filter(|s| formats::is_db_name(s));
         // Whose a target is comes from the saved state: a dump loads only into a database of
         // this account (`load_into_database`).
         let target = item["target"]
@@ -5413,6 +5863,107 @@ mod tests {
     }
 
     #[test]
+    fn a_mailbox_that_came_without_its_mail_is_named() {
+        let mut read = ReadResult {
+            plan: json!({ "warnings": [], "mailboxes": [
+                { "address": "a@bob.example", "hasMaildir": true },
+                { "address": "b@bob.example", "hasMaildir": false },
+            ] }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
+        };
+        super::note_empty_mailboxes(&mut read);
+        assert_eq!(read.unmapped.len(), 1);
+        let said = read.unmapped[0]["message"].as_str().unwrap();
+        assert!(said.ends_with(": b@bob.example"), "{said}");
+    }
+
+    #[test]
+    fn a_domain_signed_at_its_registrar_is_named_in_the_review() {
+        let mut read = json!({ "plan": { "warnings": [] }, "unmapped": [] });
+        super::name_signed(&mut read, &[]);
+        assert_eq!(read["unmapped"], json!([]));
+        super::name_signed(&mut read, &["bob.example".to_owned()]);
+        assert_eq!(read["unmapped"][0]["code"], "dnssec-keys-not-imported");
+        assert!(
+            read["plan"]["warnings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .ends_with(": bob.example")
+        );
+    }
+
+    #[test]
+    fn the_accounts_own_spam_rules_are_read_and_the_rest_is_kept_by_name() {
+        let mut spam = super::SpamPrefs::default();
+        assert_eq!(spam.plan(), Value::Null);
+        spam.read(
+            "# a note\nrequired_score 4.5\nwhitelist_from Friend@Elsewhere.test *@partner.test\nblacklist_from *bad*\nblacklist_from ads@spam.test\n",
+        );
+        spam.on = true;
+        assert_eq!(
+            spam.plan(),
+            json!({
+                "enabled": true, "spamBoxEnabled": false,
+                "allowlist": ["friend@elsewhere.test", "partner.test"], "blocklist": ["ads@spam.test"],
+            })
+        );
+        assert_eq!(spam.left, ["required_score 4.5", "blacklist_from *bad*"]);
+    }
+
+    #[test]
+    fn a_repository_of_the_account_is_found_and_one_of_a_package_is_not() {
+        let of = super::repository_of;
+        assert_eq!(of("sites/shop/.git/HEAD"), Some("sites/shop"));
+        assert_eq!(of("public_html/.git/HEAD"), Some("public_html"));
+        for other in [
+            "public_html/vendor/a/b/.git/HEAD",
+            "app/node_modules/x/.git/HEAD",
+            "app/.git/modules/x/HEAD",
+            ".git/HEAD",
+            "app/.git/config",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_task_names_this_servers_program_of_the_same_php_version() {
+        use xpanel_os::profiles::profile_for_raw;
+        const DEBIAN: &str = "ID=debian\nVERSION_ID=\"13\"\n";
+        const ROCKY: &str = "ID=rocky\nID_LIKE=\"rhel\"\nVERSION_ID=\"9.6\"\n";
+        let on = |release: &str, command: &str| {
+            super::php_programs(command, &profile_for_raw(release).unwrap())
+        };
+        for (theirs, version) in [
+            ("/opt/cpanel/ea-php82/root/usr/bin/php", "8.2"),
+            ("/usr/local/bin/ea-php74", "7.4"),
+            ("/opt/plesk/php/8.1/bin/php", "8.1"),
+            ("/usr/local/php83/bin/php", "8.3"),
+            ("/www/server/php/82/bin/php", "8.2"),
+            ("/usr/local/lsws/lsphp81/bin/php", "8.1"),
+            ("/usr/bin/php8.3", "8.3"),
+        ] {
+            let command = format!("cd /home/bob && {theirs} -q cron.php >/dev/null");
+            let short = version.replace('.', "");
+            assert_eq!(
+                on(DEBIAN, &command),
+                format!("cd /home/bob && /usr/bin/php{version} -q cron.php >/dev/null")
+            );
+            assert_eq!(
+                on(ROCKY, &command),
+                format!(
+                    "cd /home/bob && /opt/remi/php{short}/root/usr/bin/php -q cron.php >/dev/null"
+                )
+            );
+        }
+        let same = "/home/bob/bin/php82 x; /usr/local/bin/php y; echo /usr/bin/php8.2-tool";
+        assert_eq!(on(DEBIAN, same), same);
+    }
+
+    #[test]
     fn written_bytes_hold_the_files_before_and_the_one_that_still_grows() {
         let dir = std::env::temp_dir().join(format!("xpanel-written-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5565,6 +6116,26 @@ mod tests {
         }
         assert!(verify_restore_account("original", None).is_err());
         assert!(verify_restore_account("original", Some("replacement")).is_err());
+    }
+
+    #[test]
+    fn a_restore_takes_each_database_name_the_review_takes() {
+        let restore = |source: &str| {
+            let map = json!([{ "sourceName": source, "target": "bob_shop" }]);
+            let body = json!({ "username": "bob", "accountId": "original", "sha256": "a".repeat(64), "databases": map });
+            parse_restore(&body, "original").map(|r| r.databases)
+        };
+        for name in ["bob_shop", "shop.old", "Shop-2"] {
+            assert!(formats::is_db_name(name));
+            let taken = restore(name).expect("the review takes this name");
+            assert_eq!(taken, [(name.to_owned(), "bob_shop".to_owned())]);
+        }
+        for name in ["", "../shop", "a/b", ".shop", "-shop"] {
+            assert!(
+                !formats::is_db_name(name) && restore(name).is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -5760,6 +6331,90 @@ DROP DATABASE bob_wp;\n";
     }
 
     const NOW: &str = "2026-12-16T00:00:00.000Z";
+
+    #[test]
+    fn a_home_packed_as_a_link_is_named_as_missing() {
+        let read = |home: Item<'_>| {
+            let bytes = archive(&[
+                Item::Dir("cpmove-bob"),
+                Item::File("cpmove-bob/cp/bob", CP),
+                Item::File("cpmove-bob/userdata/main", MAIN),
+                Item::File("cpmove-bob/userdata/bob.example", UD),
+                home,
+            ]);
+            let read = read_archive(bytes.as_slice(), None, Limits::default(), None, NOW).unwrap();
+            codes(&read.plan).contains(&"home-missing".to_owned())
+        };
+        assert!(read(Item::Symlink("cpmove-bob/homedir", "/disk2/bob")));
+        assert!(!read(Item::Dir("cpmove-bob/homedir")));
+    }
+
+    #[test]
+    fn a_cpanel_accounts_own_choices_come_along_and_the_rest_is_named() {
+        let cp = [
+            CP,
+            b"CONTACTEMAIL2=second@bob.example\nMXCHECK-shop.example=remote\nMXCHECK-bob.net=0\n",
+        ]
+        .concat();
+        let moved = String::from_utf8(UD.to_vec())
+            .unwrap()
+            .replace("/home/bob", "/srv/homes/bob");
+        let bytes = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", &cp),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", moved.as_bytes()),
+            Item::File(
+                "cpmove-bob/userdata/bob.example.php-fpm.yaml",
+                b"---\n_is_present: 1\npm_max_children: 9\nphp_admin_value_memory_limit:\n  name: php_admin_value[memory_limit]\n  value: 384M\nphp_admin_value_error_log:\n  name: php_admin_value[error_log]\n  value: '[% homedir %]/logs/x.log'\n",
+            ),
+            Item::File("cpmove-bob/vad/bob.net", b"bob.net: bob.example\n"),
+            Item::File(
+                "cpmove-bob/va/bob.example",
+                b"*: first@other.example,second@other.example\n",
+            ),
+            Item::File("cpmove-bob/psql/bob_stats.tar", b"dump"),
+            Item::File("cpmove-bob/team/bob", b"ann:x\n"),
+            Item::File("cpmove-bob/cron/bob", b"1 2 * * * /srv/homes/bob/bin/job\n"),
+            Item::Dir("cpmove-bob/homedir"),
+        ]);
+        let mut read = read_archive(bytes.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        source_php::settle(&mut read, &Value::Null);
+        mail_route::settle(&mut read, &Value::Null);
+        let plan = &read.plan;
+        assert_eq!(
+            plan["domains"][0]["phpIni"],
+            json!({ "memory_limit": "384M" })
+        );
+        assert_eq!(
+            plan["mailRoutes"],
+            json!([{ "domain": "shop.example", "mode": "remote" }])
+        );
+        let mail = |domain: &str| {
+            let rows = plan["mail"].as_array().unwrap();
+            rows.iter().find(|r| r["domain"] == domain).unwrap().clone()
+        };
+        assert_eq!(mail("bob.net")["forwardDomain"], "bob.example");
+        assert_eq!(
+            mail("bob.example")["defaultAddress"]["to"],
+            json!(["first@other.example"])
+        );
+        assert!(
+            plan["cronJobs"].to_string().contains("/home/bob/bin/job"),
+            "{}",
+            plan["cronJobs"]
+        );
+        let said = plan["warnings"].to_string();
+        for named in [
+            "default-address-truncated",
+            "bob_stats",
+            "logins-not-imported",
+            "pm_max_children 9",
+            "second@bob.example",
+        ] {
+            assert!(said.contains(named), "{named} in {said}");
+        }
+    }
 
     #[test]
     fn an_ftp_login_on_a_mailbox_with_the_same_password_becomes_ftp_on_that_mailbox() {
@@ -7065,7 +7720,17 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         let plan = read_archive(data.as_slice(), None, Limits::default(), None, NOW)
             .unwrap()
             .plan;
-        assert!(codes(&plan).iter().any(|c| c == "file-too-large"));
+        assert!(codes(&plan).iter().any(|c| c == "mail-file-too-large"));
+        for (path, code) in [
+            ("cpmove-bob/dnszones/bob.example.db", "dns-file-too-large"),
+            ("cpmove-bob/mysql.sql", "database-file-too-large"),
+            ("cpmove-bob/cron/bob", "cron-file-too-large"),
+            ("backup/bob.example/ftp.passwd", "ftp-file-too-large"),
+            ("web/bob.example/hestia/web.conf", "web-file-too-large"),
+            ("cpmove-bob/shadow", "file-too-large"),
+        ] {
+            assert_eq!(too_large(path), code);
+        }
     }
 
     #[test]
@@ -7147,7 +7812,10 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
 
     #[test]
     fn an_absolute_link_into_the_source_home_becomes_relative_to_its_folder() {
-        let homes = ["/home/bob".to_owned(), "/home2/bob".to_owned()];
+        let s = ReadState {
+            old_homes: vec!["/home/bob".to_owned(), "/home2/bob".to_owned()],
+            ..ReadState::default()
+        };
         for (target, dir, want) in [
             (
                 "/home/bob/public_html/a.txt",
@@ -7163,13 +7831,13 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             ("public_html/a.txt", "", None),
         ] {
             assert_eq!(
-                link_into_home(target, &homes, dir).as_deref(),
+                link_into_home(target, &s, dir).as_deref(),
                 want,
                 "{target} from {dir}"
             );
         }
         // A path that climbs out after the home stays outside, as before.
-        let out = link_into_home("/home/bob/../alice/f", &homes, "").unwrap();
+        let out = link_into_home("/home/bob/../alice/f", &s, "").unwrap();
         assert_eq!(
             resolve_link("cpmove-bob/homedir", &out).as_deref(),
             Some("cpmove-bob/alice/f")
@@ -7425,7 +8093,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             Item::File("cpmove-bob/userdata/bob.example", UD),
             Item::File(
                 "cpmove-bob/cron/bob",
-                b"0 3 * * * /usr/local/bin/ea-php82 /home/bob/public_html/cron.php\n15 4 * * * /home/bob/bin/run.sh >> /home/bobcat/log 2>&1\n",
+                b"0 3 * * * /usr/local/bin/ea-php82 /home/bob/public_html/cron.php\n15 4 * * * /home/bob/bin/run.sh >> /home/bobcat/log 2>&1\n5 5 * * * /usr/local/cpanel/scripts/own-task\n",
             ),
             Item::Dir("cpmove-bob/homedir"),
         ]);
@@ -7433,11 +8101,15 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             read_archive(data.as_slice(), Some("bobby"), Limits::default(), None, NOW).unwrap();
         let plan = &read.plan;
         assert_eq!(plan["account"]["suspended"], true);
+        let php = xpanel_os::profiles::detect_os()
+            .and_then(|os| os.php_binary("8.2"))
+            .unwrap();
         assert_eq!(
             plan["cronJobs"],
             json!([
-                { "schedule": "0 3 * * *", "command": "/usr/local/bin/ea-php82 /home/bobby/public_html/cron.php" },
+                { "schedule": "0 3 * * *", "command": format!("{php} /home/bobby/public_html/cron.php") },
                 { "schedule": "15 4 * * *", "command": "/home/bobby/bin/run.sh >> /home/bobcat/log 2>&1" },
+                { "schedule": "5 5 * * *", "command": "/usr/local/cpanel/scripts/own-task" },
             ])
         );
         for code in ["cron-source-program", "cron-paused", "account-suspended"] {

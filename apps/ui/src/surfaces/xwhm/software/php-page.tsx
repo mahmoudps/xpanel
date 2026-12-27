@@ -56,9 +56,6 @@ interface FpmSettings {
 
 interface PhpInventoryVersion {
   readonly version: string
-  readonly supported: boolean
-  readonly packages: readonly { readonly name: string; readonly version: string; readonly component: string }[]
-  readonly binary: { readonly state: 'read' | 'unavailable'; readonly version?: string }
 }
 
 interface PhpInventoryPayload {

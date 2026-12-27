@@ -12766,7 +12766,7 @@
             ]
           }
         ],
-        "summary": "Create a database, named <account>_<name>; give account=",
+        "summary": "Create a database; its name starts with <account>_; give account=",
         "tags": [
           "databases"
         ],
@@ -13322,11 +13322,15 @@
                 "properties": {
                   "path": {
                     "type": "string"
+                  },
+                  "snapshot": {
+                    "type": "boolean"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "path"
+                  "path",
+                  "snapshot"
                 ]
               }
             }
@@ -13337,7 +13341,302 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message",
+                            "status"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "state"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "steps",
+                            "updatedAt"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "exitCode",
+                              "id",
+                              "state",
+                              "title"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "detail",
+                            "ok"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "actor",
+                        "cancelRequested",
+                        "cancellable",
+                        "createdAt",
+                        "error",
+                        "failure",
+                        "failureClass",
+                        "finishedAt",
+                        "id",
+                        "kind",
+                        "logBytes",
+                        "meter",
+                        "progress",
+                        "referenceCode",
+                        "result",
+                        "startedAt",
+                        "status",
+                        "steps",
+                        "summary",
+                        "summaryValues",
+                        "updatedAt",
+                        "verification"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -27171,7 +27470,7 @@
             ]
           }
         ],
-        "summary": "Resellers: delete",
+        "summary": "End the reseller access of a login that owns no other account; an account of that name stays",
         "tags": [
           "resellers"
         ],
@@ -27381,7 +27680,7 @@
             ]
           }
         ],
-        "summary": "Resellers: suspend",
+        "summary": "Suspend a reseller and the accounts it owns",
         "tags": [
           "resellers"
         ],
@@ -27464,7 +27763,7 @@
             ]
           }
         ],
-        "summary": "Resellers: unsuspend",
+        "summary": "Open a suspended reseller and the accounts it owns again",
         "tags": [
           "resellers"
         ],
@@ -30679,7 +30978,10 @@
                       "items": {
                         "properties": {
                           "full": {
-                            "type": "string"
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "installed": {
                             "type": "boolean"
@@ -30915,7 +31217,10 @@
                       "items": {
                         "properties": {
                           "full": {
-                            "type": "string"
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "installed": {
                             "type": "boolean"
@@ -31916,15 +32221,11 @@
                     },
                     "desired": {
                       "properties": {
-                        "checksum": {
-                          "type": "string"
-                        },
                         "revision": {
                           "type": "number"
                         }
                       },
                       "required": [
-                        "checksum",
                         "revision"
                       ],
                       "type": [
@@ -31974,12 +32275,6 @@
                     },
                     "observedAt": {
                       "type": "string"
-                    },
-                    "pending": {
-                      "type": [
-                        "boolean",
-                        "null"
-                      ]
                     },
                     "repairReason": {
                       "examples": [
@@ -32081,7 +32376,6 @@
                     "managedFiles",
                     "manifest",
                     "observedAt",
-                    "pending",
                     "repairReason",
                     "revision",
                     "state",
@@ -43201,12 +43495,6 @@
                     "events": {
                       "items": {
                         "properties": {
-                          "account": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
                           "at": {
                             "type": "string"
                           },
@@ -43238,12 +43526,6 @@
                               "null"
                             ]
                           },
-                          "pathBase": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
                           "user": {
                             "type": [
                               "string",
@@ -43252,13 +43534,11 @@
                           }
                         },
                         "required": [
-                          "account",
                           "at",
                           "bytes",
                           "client",
                           "kind",
                           "path",
-                          "pathBase",
                           "user"
                         ],
                         "type": "object"
@@ -53147,7 +53427,10 @@
                       "items": {
                         "properties": {
                           "account": {
-                            "type": "string"
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "bytes": {
                             "type": "number"
@@ -87903,6 +88186,9 @@
                         "conflicts": {
                           "items": {
                             "properties": {
+                              "heldBy": {
+                                "type": "string"
+                              },
                               "kind": {
                                 "examples": [
                                   "database",
@@ -87911,6 +88197,9 @@
                                   "username"
                                 ],
                                 "type": "string"
+                              },
+                              "pending": {
+                                "type": "boolean"
                               },
                               "value": {
                                 "type": "string"
@@ -88003,6 +88292,9 @@
                                   "domain": {
                                     "type": "string"
                                   },
+                                  "forwardDomain": {
+                                    "type": "string"
+                                  },
                                   "forwarders": {
                                     "type": "array"
                                   }
@@ -88035,6 +88327,33 @@
                                 "required": [
                                   "address",
                                   "passwordResetRequired"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "services": {
+                              "items": {
+                                "properties": {
+                                  "found": {
+                                    "type": "number"
+                                  },
+                                  "held": {
+                                    "examples": [
+                                      "never",
+                                      "read",
+                                      "unsaid"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "service": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "found",
+                                  "held",
+                                  "service"
                                 ],
                                 "type": "object"
                               },
@@ -88743,6 +89062,36 @@
                             },
                             "type": "array"
                           },
+                          "services": {
+                            "items": {
+                              "properties": {
+                                "found": {
+                                  "type": "number"
+                                },
+                                "held": {
+                                  "examples": [
+                                    "never",
+                                    "read",
+                                    "unsaid"
+                                  ],
+                                  "type": "string"
+                                },
+                                "service": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "found",
+                                "held",
+                                "service"
+                              ],
+                              "type": "object"
+                            },
+                            "type": [
+                              "array",
+                              "null"
+                            ]
+                          },
                           "state": {
                             "type": "string"
                           },
@@ -88984,8 +89333,15 @@
                             "null"
                           ]
                         },
+                        "otherPanel": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "panel": {
                           "examples": [
+                            "aapanel",
                             "cpanel",
                             "cyberpanel",
                             "directadmin",
@@ -89007,6 +89363,15 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "unlisted": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "unlistedMore": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -89186,8 +89551,15 @@
                             "null"
                           ]
                         },
+                        "otherPanel": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "panel": {
                           "examples": [
+                            "aapanel",
                             "cpanel",
                             "cyberpanel",
                             "directadmin",
@@ -89209,6 +89581,15 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "unlisted": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "unlistedMore": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -90725,6 +91106,9 @@
                           "conflicts": {
                             "items": {
                               "properties": {
+                                "heldBy": {
+                                  "type": "string"
+                                },
                                 "kind": {
                                   "examples": [
                                     "database",
@@ -90733,6 +91117,9 @@
                                     "username"
                                   ],
                                   "type": "string"
+                                },
+                                "pending": {
+                                  "type": "boolean"
                                 },
                                 "value": {
                                   "type": "string"
@@ -90802,6 +91189,12 @@
                                 "type": "array"
                               },
                               "mailboxes": {
+                                "items": {
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "services": {
                                 "items": {
                                   "type": "object"
                                 },

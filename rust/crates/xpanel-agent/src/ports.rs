@@ -217,6 +217,8 @@ pub struct DatabaseRecord {
     pub engine: String,
     #[serde(default)]
     pub trashed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_schedule: Option<xpanel_state::SnapshotSchedule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

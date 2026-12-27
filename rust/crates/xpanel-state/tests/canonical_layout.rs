@@ -14,8 +14,8 @@ use xpanel_state::{
     MailOutboundMode, MailRoutingState, MutationOptions, NewAccount, NewCertificate,
     NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller,
     NewServiceUser, NginxWorkers, PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry,
-    ServerSettings, ServerWebSettings, ServiceUserServices, StateStore, StoredFirewallState,
-    TeamFile,
+    ServerSettings, ServerWebSettings, ServiceUserServices, SnapshotInterval, SnapshotSchedule,
+    StateStore, StoredFirewallState, TeamFile,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -510,6 +510,23 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
             .is_file()
     );
     assert!(!tmp.path().join("postgresql").exists());
+
+    // Either engine keeps its snapshot schedule in the database's own record.
+    let daily = |keep| {
+        Some(SnapshotSchedule {
+            every: SnapshotInterval::Daily,
+            keep,
+        })
+    };
+    for id in [&db.id, &pgdb.id] {
+        let set = |schedule| store.set_snapshot_schedule(id, schedule, &opts);
+        assert!(set(daily(0)).is_err() && set(daily(11)).is_err());
+        assert_eq!(set(daily(10)).unwrap().snapshot_schedule, daily(10));
+    }
+    let saved = store.get_postgresql_database(&pgdb.id).unwrap().unwrap();
+    assert_eq!(saved.snapshot_schedule, daily(10));
+    let saved = store.set_snapshot_schedule(&db.id, None, &opts).unwrap();
+    assert_eq!(saved.snapshot_schedule, None);
 
     let cj1 = store
         .create_cron_job(
@@ -1589,10 +1606,35 @@ fn records_live_in_the_scope_of_their_owner_and_go_with_it() {
     // A reseller that still owns a plan stays; once it owns none, its folder goes whole.
     assert!(store.delete_reseller(&reseller.id, &opts).is_err());
     store.delete_plan(&res_plan.id, &opts).unwrap();
+    // It owns its own account, which goes to root; another account of it would stop this.
+    let own = |name: &str| NewAccount {
+        username: name.to_owned(),
+        primary_domain: format!("{name}.example.com"),
+        plan_id: root_plan.id.clone(),
+        owner_id: Some(reseller.id.clone()),
+        contact_email: "res1@example.com".to_owned(),
+        ipv4: Some("192.0.2.10".to_owned()),
+        ipv6: None,
+        extra_ips: None,
+        shell: ShellAccess::None,
+        home_base: None,
+        php: default_php(),
+    };
+    store.create_account(&own("res1"), &opts).unwrap();
+    let (other, _) = store.create_account(&own("bob"), &opts).unwrap();
+    let refused = store.delete_reseller(&reseller.id, &opts).unwrap_err();
+    assert!(refused.to_string().contains("hosting accounts: bob"));
+    store.delete_account(&other.id, &opts).unwrap();
     store
         .delete_reseller(&reseller.id, &opts)
         .expect("delete reseller");
     assert!(!root.join(paths::reseller_dir("res1")).exists());
+    let accounts = store.list_stored_accounts(None).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(
+        (accounts[0].username.as_str(), &accounts[0].owner_id),
+        ("res1", &None)
+    );
     assert!(
         root.join(paths::plan(Scope::Server, &root_plan.id))
             .is_file()
@@ -1782,12 +1824,19 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
 
     // A rename is the panel's: the new name carries the prefix.
     assert!(store.rename_database(&kept.id, "shop2", &opts).is_err());
+    let weekly = Some(SnapshotSchedule {
+        every: SnapshotInterval::Weekly,
+        keep: 4,
+    });
+    store
+        .set_snapshot_schedule(&kept.id, weekly, &opts)
+        .unwrap();
+    let renamed = store
+        .rename_database(&kept.id, "alice_shop", &opts)
+        .unwrap();
     assert_eq!(
-        store
-            .rename_database(&kept.id, "alice_shop", &opts)
-            .unwrap()
-            .name,
-        "alice_shop"
+        (renamed.name.as_str(), renamed.snapshot_schedule),
+        ("alice_shop", weekly)
     );
     // Capitals make no other name, its own included: the host could not drop the old copy
     // beside a saved name that differs from it only in them.
@@ -2344,4 +2393,52 @@ fn a_name_beside_one_of_another_holder_takes_the_administrator() {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, r#"{"projects":[{"domains":["api.proxied.net"]}]}"#).unwrap();
     refused("proxied.net", &owner, account);
+}
+
+#[test]
+fn a_site_starts_with_its_mail_here_and_takes_its_route_along_when_renamed() {
+    let (tmp, store, _) = with_alice_in_the_trash();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let opts = MutationOptions::by_administrator();
+    let room = serde_json::json!({ "caps": { "addonDomains": "unlimited" } });
+    let room = serde_json::from_value(room).unwrap();
+    store.update_plan(&bob.plan_id, &room, &opts).unwrap();
+    let file = tmp.path().join(paths::MAIL_ROUTES_FILE);
+    assert!(paths::MAIL_ROUTES_FILE.ends_with(&xpanel_os::mail_policy::section_path("routing")));
+    let save = |names: &[&str]| {
+        let rows: Vec<_> = names
+            .iter()
+            .map(|n| serde_json::json!({ "domain": n, "mode": "remote", "auto": false }))
+            .collect();
+        let saved = serde_json::json!({ "section": "routing", "policy": { "domains": rows } });
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, saved.to_string()).unwrap();
+    };
+    let routed = || -> Vec<String> {
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let rows = saved["policy"]["domains"].as_array().unwrap();
+        rows.iter()
+            .map(|r| r["domain"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Rows an earlier site of the same name left.
+    save(&["carol.test", "shop.test", "other.test"]);
+    let mut carol = new_account("carol", &bob.plan_id);
+    carol.primary_domain = "carol.test".to_owned();
+    store.create_account(&carol, &opts).unwrap();
+    assert_eq!(routed(), ["shop.test", "other.test"]);
+    let site = serde_json::json!({
+        "accountId": bob.id, "name": "shop.test", "kind": "addon",
+        "docRoot": format!("{}/shop.test", bob.home), "siteType": "php",
+        "php": default_php(), "wildcard": false, "suspended": false,
+        "pathQuotaMb": "unlimited",
+    });
+    let site: NewDomain = serde_json::from_value(site).unwrap();
+    store.create_domain(&site, &opts).unwrap();
+    assert_eq!(routed(), ["other.test"]);
+
+    save(&["bob.example.com", "bob.test", "other.test"]);
+    let plan = store.plan_primary_rename(&bob.id, "bob.test").unwrap();
+    store.rename_primary_domain(&plan, &opts).unwrap();
+    assert_eq!(routed(), ["bob.test", "other.test"]);
 }

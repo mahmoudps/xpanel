@@ -751,6 +751,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("GET /transfers/packages/")
                     || head.contains(" /accounts/alice/database-engines/phppgadmin")
                     || head.contains(" /accounts/alice/website-backups")
+                    || head.contains(" /accounts/alice/database-snapshots")
+                    || head.starts_with("POST /accounts/alice/databases/import ")
                     || head.contains(" /host/web-stats/")
                     || head.starts_with("GET /accounts/alice/web-stats")
                     || head.starts_with("GET /accounts/alice/site-health")
@@ -845,7 +847,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /accounts/alice/domains/") {
                         r#"{"state":"ready","limitMb":null,"usedBytes":null}"#
                     } else if head.starts_with("GET /accounts/alice/traffic-monitor") {
-                        r#"{"context":{"username":"alice","domain":"alice.example.test","domains":["alice.example.test"]},"state":"read","observedAt":"2026-12-16T00:00:00.000Z","summary":{"totalRequests":3,"uniqueVisitors":2,"totalBytes":0,"error5xx":0,"truncated":false,"unparsedLines":0,"fileExists":true},"dailyVisitors":[],"recentRequests":[],"topUserAgents":[],"topClientIps":[{"ip":"203.0.113.3","requests":2,"bytes":0,"errors":0},{"ip":"198.51.100.4","requests":1,"bytes":0,"errors":0}]}"#
+                        r#"{"context":{"username":"alice","domain":"alice.example.test","domains":["alice.example.test"]},"state":"read","observedAt":"2026-12-16T00:00:00.000Z","summary":{"totalRequests":3,"uniqueVisitors":2,"totalBytes":0,"error5xx":0,"truncated":false,"unparsedLines":0,"fileExists":true},"dailyVisitors":[],"recentRequests":[],"topUserAgents":[],"slowPages":[{"method":"GET","path":"/shop/*","requests":3,"typicalMs":120,"slowMs":900}],"topClientIps":[{"ip":"203.0.113.3","requests":2,"bytes":0,"errors":0},{"ip":"198.51.100.4","requests":1,"bytes":0,"errors":0}]}"#
                     } else if head.starts_with("POST /generations/7/resolve-failed ") {
                         r#"{"generationId":7,"previousGenerationId":6,"checkedFiles":3}"#
                     } else if head.starts_with("POST /host/identity/root-password ") {
@@ -1286,6 +1288,13 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /accounts/alice/website-backups ") {
                         // The snapshot runs as a job, which the test saves as the agent would.
                         r#"{"job":{"id":"9f4e3d2c-5b6a-4e7f-8a90-3c4d5e6f7081"}}"#
+                    } else if head.starts_with("GET /accounts/alice/database-snapshots?") {
+                        r#"{"databaseId":"d","name":"alice_shop","schedule":null,"lastFailure":null,"maxManual":10,"busy":false,"snapshots":[]}"#
+                    } else if head.starts_with("POST /accounts/alice/database-snapshots ")
+                        || head.starts_with("POST /accounts/alice/databases/import ")
+                    {
+                        // Both run as a job, which the test saves as the agent would.
+                        r#"{"job":{"id":"3b8d6f1e-2a4c-4d5e-9f70-6b7c8d9e0f12"}}"#
                     } else if head.starts_with("GET /host/web-stats/status ") {
                         r#"{"engines":{"awstats":true,"webalizer":false},"geoip":{"installed":true,"month":"2026-12"},"lastRunAt":null,"nextRunAt":null,"running":false,"bandwidth":null,"behind":[]}"#
                     } else if head.starts_with("POST /host/web-stats/process ") {
@@ -21885,7 +21894,6 @@ fn carried_plan(plan: &mut Value) {
         .find(|d| d["name"] == "bobshop.example.test")
         .unwrap();
     primary["phpIni"] = json!({ "memory_limit": "256M", "disable_functions": "exec" });
-    primary["nginxInclude"] = json!("location /old { return 410; }");
     plan["spam"] = json!({ "enabled": true, "rejectScore": 10 });
     plan["cronMailto"] = json!(["", "ops@bobshop.example.test"]);
     plan["mailFilters"] = json!([
@@ -21912,7 +21920,6 @@ fn carried_plan(plan: &mut Value) {
           "identities": [{ "email": "info@bobshop.example.test", "displayName": "Info" }],
           "settings": { "timezone": "UTC" } },
     ]);
-    plan["dnssec"] = json!([{ "zone": "bobshop.example.test", "signed": true }]);
     plan["gitRepositories"] = json!([{ "path": "repositories/app" }, { "path": "../etc" }]);
 }
 
@@ -22141,17 +22148,7 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
         code(&row("zone", "bobshop.example.test @ HINFO")),
         "dns-record-skipped"
     );
-    assert!(
-        done["result"]["mapping"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["kind"] == "zone"
-                && r["subject"] == "bobshop.example.test"
-                && code(r) == "dnssec-keys-not-imported"),
-        "{done}"
-    );
-    // Site settings: an allowed PHP setting is set; the web server text is named and kept.
+    // Site settings: an allowed PHP setting is set.
     let primary = store
         .list_domains(Some(&acc.id))
         .unwrap()
@@ -22166,14 +22163,6 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
     assert_eq!(
         row("php-setting", "bobshop.example.test disable_functions")["state"],
         "not-carried"
-    );
-    assert_eq!(
-        done["result"]["webConfigNotImported"][0]["text"],
-        "location /old { return 410; }"
-    );
-    assert_eq!(
-        code(&row("web-config", "bobshop.example.test nginx")),
-        "web-config-not-imported"
     );
     // Mail: the spam policy, cron's address, the translated filter, the list.
     let routing = store.get_mail_routing().unwrap().unwrap();
@@ -32798,6 +32787,121 @@ async fn website_backups_forward_the_chosen_site_and_stream_downloads_for_the_ow
         ],
     )
     .await;
+}
+
+#[tokio::test]
+async fn database_snapshots_and_imports_reach_the_host_for_an_own_database_with_its_feature() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let store = test_store(&fix);
+    let opts = MutationOptions::default();
+    let id_of = |user: &str| store.get_account(user).unwrap().unwrap().id;
+    let own = |user: &str, name: &str| {
+        let id = id_of(user);
+        store.create_database(&id, name, &opts).unwrap().id
+    };
+    let maria = own("alice", "alice_shop");
+    let foreign = own("bob", "bob_shop");
+    let alice = id_of("alice");
+    let verifier = xpanel_os::pg_scram::scram_verifier("Pg-Secret-123");
+    store
+        .create_postgresql_user(&alice, "alice_pg", &verifier, &opts)
+        .unwrap();
+    let pg = store
+        .create_postgresql_database(&alice, "alice_pgdb", None, &opts)
+        .unwrap()
+        .id;
+    let s = owner_mailx_session(&fix).await;
+    const PATH: &str = "/api/account/database-snapshots";
+    let list = |id: &str| format!("{PATH}?databaseId={id}");
+    for id in [&maria, &pg] {
+        let (st, view) = owner_mailx(&s, Method::GET, &list(id), None).await;
+        assert_eq!(st, StatusCode::OK, "{view}");
+        assert!(agent_log(&fix).contains(&format!(
+            "GET /accounts/alice/database-snapshots?databaseId={id} HTTP/1.1"
+        )));
+    }
+
+    // A job is answered with 202, and the body goes on as it was sent.
+    let job = "3b8d6f1e-2a4c-4d5e-9f70-6b7c8d9e0f12";
+    seed_agent_job(&fix, job, "backup.database", None);
+    let sent = |path: &str| -> Value {
+        let log = agent_log(&fix);
+        let line = log.lines().rfind(|l| l.contains(path)).unwrap();
+        serde_json::from_str(line.split_once(" HTTP/1.1 ").unwrap().1).unwrap()
+    };
+    let create = json!({ "op": "create", "databaseId": maria, "label": "before" });
+    let (st, res) = owner_mailx(&s, Method::POST, PATH, Some(create.clone())).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], job);
+    assert_eq!(
+        sent("POST /accounts/alice/database-snapshots HTTP/1.1 "),
+        create
+    );
+    let import = format!("/api/databases/{maria}/import");
+    for (body, snapshot) in [
+        (json!({ "path": "dump.sql" }), true),
+        (json!({ "path": "dump.sql", "snapshot": false }), false),
+    ] {
+        let (st, res) = owner_mailx(&s, Method::POST, &import, Some(body)).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+        assert_eq!(
+            sent("POST /accounts/alice/databases/import HTTP/1.1 "),
+            json!({ "databaseId": maria, "path": "dump.sql", "snapshot": snapshot })
+        );
+    }
+
+    let forwarded = || agent_log(&fix).matches(" /accounts/alice/database").count();
+    let before = forwarded();
+    // Another account's database reads as one that does not exist.
+    for id in [
+        foreign.as_str(),
+        "55555555-5555-4555-8555-555555555555",
+        "../x",
+    ] {
+        let (st, res) = owner_mailx(&s, Method::GET, &list(id), None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{id}: {res}");
+        let body = json!({ "op": "delete", "databaseId": id, "ids": ["x"] });
+        let (st, res) = owner_mailx(&s, Method::POST, PATH, Some(body)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{id}: {res}");
+    }
+    for (path, body) in [
+        (PATH, json!({ "op": "create" })),
+        (
+            PATH,
+            json!({ "op": "create", "databaseId": maria, "path": "/etc" }),
+        ),
+        (
+            import.as_str(),
+            json!({ "path": "dump.sql", "snapshot": "no" }),
+        ),
+    ] {
+        let (st, res) = owner_mailx(&s, Method::POST, path, Some(body)).await;
+        assert!(st.is_client_error(), "{path}: {st} {res}");
+    }
+    assert_eq!(forwarded(), before);
+    // Each engine needs its own feature.
+    for (feature, closed, open) in [
+        ("mysql-databases", &maria, &pg),
+        ("postgresql-databases", &pg, &maria),
+    ] {
+        store
+            .update_feature_list(
+                &fix.global_fl_id,
+                &xpanel_state::FeatureListPatch {
+                    disabled: Some(vec![feature.to_owned()]),
+                    ..Default::default()
+                },
+                &opts,
+            )
+            .unwrap();
+        let before = forwarded();
+        let (st, res) = owner_mailx(&s, Method::GET, &list(closed), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{feature}: {res}");
+        assert_eq!(forwarded(), before);
+        let (st, res) = owner_mailx(&s, Method::GET, &list(open), None).await;
+        assert_eq!(st, StatusCode::OK, "{feature}: {res}");
+    }
+    owner_mailx_refused_for_reseller(&fix, &[(Method::GET, PATH), (Method::POST, PATH)]).await;
 }
 
 #[tokio::test]

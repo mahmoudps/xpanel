@@ -1,4 +1,5 @@
 import {
+  Camera,
   Check,
   Copy,
   Database,
@@ -29,14 +30,17 @@ import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useJobRun } from '../../../lib/jobs.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
@@ -58,6 +62,7 @@ import {
   trashMariaDbDatabase,
   validateOwnedSuffix,
 } from './api.ts'
+import { DatabaseSnapshots } from './DatabaseSnapshots.tsx'
 import type {
   MariaDbMaintenanceReport,
   MariaDbRecord,
@@ -131,8 +136,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   // Import dialog
   const [importTarget, setImportTarget] = useState<MariaDbRecord | null>(null)
   const [importPath, setImportPath] = useState('')
+  const [importSnapshot, setImportSnapshot] = useState(true)
   const [importError, setImportError] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const importJob = useJobRun()
+
+  const [snapshotsOf, setSnapshotsOf] = useState<MariaDbRecord | null>(null)
 
   // Password reset dialog
   const [passwordTarget, setPasswordTarget] = useState<MariaDbUserRecord | null>(null)
@@ -332,19 +341,27 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       setImportError(t('common.required'))
       return
     }
+    const { id, name } = importTarget
     setImporting(true)
     setImportError(null)
+    const started = importMariaDbDump(id, cleanPath, importSnapshot)
     try {
-      await importMariaDbDump(importTarget.id, cleanPath)
-      pushToast({ title: t('xpanelDatabases.mariadb.imported', { name: importTarget.name }), tone: 'ok' })
+      await started
       setImportTarget(null)
-      setImportPath('')
-      await loadWorkspace()
     } catch (err) {
       setImportError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
+      return
     } finally {
       setImporting(false)
     }
+    // The import goes on as a job, which the page shows.
+    try {
+      await importJob.follow(started)
+      pushToast({ title: t('xpanelDatabases.mariadb.imported', { name }), tone: 'ok' })
+    } catch (err) {
+      pushToast({ title: err instanceof ApiError ? err.message : t('states.errorDefaultBody'), tone: 'bad' })
+    }
+    await loadWorkspace()
   }
 
   const handlePasswordSubmit = async (e: FormEvent) => {
@@ -514,9 +531,16 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             icon: <Upload className="size-4" />,
             onSelect: () => {
               setImportPath('')
+              setImportSnapshot(true)
               setImportError(null)
               setImportTarget(row)
             },
+          },
+          {
+            id: 'snapshots',
+            label: t('xpanelDatabases.snapshots.title'),
+            icon: <Camera className="size-4" />,
+            onSelect: () => setSnapshotsOf(row),
           },
           {
             id: 'trash',
@@ -946,6 +970,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           onRetry={loadWorkspace}
         />
       )}
+      {importJob.job && <JobProgress job={importJob.job} />}
+      <RunningJobs kindPrefix="restore.database-import" except={importJob.job?.id} />
 
       {loading ? (
         <TableSkeleton rows={5} columns={4} />
@@ -1188,8 +1214,16 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
+          <Switch
+            checked={importSnapshot}
+            onCheckedChange={setImportSnapshot}
+            label={t('xpanelDatabases.mariadb.importSnapshot')}
+            description={t('xpanelDatabases.mariadb.importSnapshotHint')}
+          />
         </Form>
       </Dialog>
+
+      <DatabaseSnapshots database={snapshotsOf} onClose={() => setSnapshotsOf(null)} />
 
       {/* Reset User Password Dialog */}
       <Dialog

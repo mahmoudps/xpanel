@@ -89,11 +89,29 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
         return unknown("web");
     }
     if here["finalUrl"] != there["finalUrl"] {
+        let bare = |page: &Value, scheme: &str| {
+            page["finalUrl"]
+                .as_str()?
+                .strip_prefix(scheme)
+                .map(str::to_owned)
+        };
+        let secure = bare(there, "https://");
         // Redirect locations can include private query parameters.
+        let detail = if secure.is_some() && secure == bare(here, "http://") {
+            format!(
+                "{domain} opens over HTTP here and over HTTPS at the source; it goes to HTTPS here once it has a certificate"
+            )
+        } else {
+            format!("{domain} ends at a different address here")
+        };
+        return check("web", "differs", detail);
+    }
+    // A refusal is the web server's own page, which each server words differently.
+    if h >= 400 {
         return check(
             "web",
-            "differs",
-            format!("{domain} ends at a different address here"),
+            "passed",
+            format!("{domain} answers HTTP {h} in both places"),
         );
     }
     if here["title"] != there["title"] {
@@ -114,11 +132,14 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
             format!("{domain} sends {a} bytes here and {b} bytes at the source"),
         );
     }
-    check(
-        "web",
-        "passed",
-        format!("{domain} answers HTTP {h} with the same page in both places"),
-    )
+    let page = if here["title"].is_null() {
+        format!(
+            "{domain} answers HTTP {h} in both places with a page of similar size that has no title"
+        )
+    } else {
+        format!("{domain} answers HTTP {h} with the same page title in both places")
+    };
+    check("web", "passed", page)
 }
 
 #[derive(Default)]
@@ -514,7 +535,13 @@ mod tests {
         let none = json!({ "status": null, "title": null });
         let state = |h: &Value, t: &Value| judge_web("a.test", h, t)["state"].clone();
         assert_eq!(state(&page(200, "Shop"), &page(200, "Shop")), "passed");
-        assert_eq!(state(&page(401, ""), &page(401, "")), "passed");
+        assert_eq!(
+            state(
+                &page(401, "Unauthorized"),
+                &page(401, "Authorization Required")
+            ),
+            "passed"
+        );
         assert_eq!(state(&page(200, "Shop"), &page(200, "Old")), "differs");
         assert_eq!(state(&page(301, "Shop"), &page(200, "Shop")), "differs");
         assert_eq!(state(&page(200, "Shop"), &none), "unverified");
@@ -547,6 +574,13 @@ mod tests {
             ),
             "differs"
         );
+        let row = judge_web(
+            "a.test",
+            &full(200, "http://a.test/", 9000),
+            &full(200, at, 9000),
+        );
+        assert_eq!(row["state"], "differs");
+        assert!(row["detail"].as_str().unwrap().contains("a certificate"));
     }
 
     #[test]

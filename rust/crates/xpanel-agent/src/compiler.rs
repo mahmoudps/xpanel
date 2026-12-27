@@ -3293,6 +3293,7 @@ pub(crate) fn compile_mail_stack(
     let mut all_aliases: BTreeMap<String, String> = BTreeMap::new();
     let mut all_boxes: BTreeSet<String> = BTreeSet::new();
     let mut discards = false;
+    let elsewhere = policy.elsewhere();
 
     for dom_name in &hosted {
         let owner = ctx
@@ -3359,33 +3360,37 @@ pub(crate) fn compile_mail_stack(
                 group: "dovecot".to_string(),
             });
         }
-        // Postfix VIRTUAL_README: a forwarding-only domain is in the alias class, never both.
-        if boxes.is_empty() {
-            valias_domains.push(format!("{dom_name}\tOK"));
-        } else {
-            vdomains.push(format!("{dom_name}\tOK"));
-        }
-        if let Some(ip) = &moved_to {
-            transport.push(mail::moved_domain_transport(dom_name, ip));
-        }
-        if waits {
-            transport.push(mail::waiting_domain_transport(dom_name));
-        }
         let maps = xpanel_os::mail_routing::domain_maps(
             dom_name,
             &boxes,
             locked,
             plan.domains.get(dom_name),
         );
-        discards |= maps.discards;
-        for (k, v) in &maps.aliases {
-            valiases.push(format!("{k}\t{v}"));
-        }
         for (k, v) in &maps.senders {
             sender_logins.push(format!("{k}\t{v}"));
         }
-        for (k, v) in &maps.access {
-            recipient_access.push(format!("{k}\t{v}"));
+        // Mail of a domain routed elsewhere goes to its MX: this server delivers none of it, and
+        // the domain's mailboxes only sign in and send.
+        if !elsewhere.contains(dom_name.as_str()) {
+            // Postfix VIRTUAL_README: a forwarding-only domain is in the alias class, never both.
+            if boxes.is_empty() {
+                valias_domains.push(format!("{dom_name}\tOK"));
+            } else {
+                vdomains.push(format!("{dom_name}\tOK"));
+            }
+            if let Some(ip) = &moved_to {
+                transport.push(mail::moved_domain_transport(dom_name, ip));
+            }
+            if waits {
+                transport.push(mail::waiting_domain_transport(dom_name));
+            }
+            discards |= maps.discards;
+            for (k, v) in &maps.aliases {
+                valiases.push(format!("{k}\t{v}"));
+            }
+            for (k, v) in &maps.access {
+                recipient_access.push(format!("{k}\t{v}"));
+            }
         }
         all_aliases.extend(maps.aliases);
         all_boxes.extend(boxes);

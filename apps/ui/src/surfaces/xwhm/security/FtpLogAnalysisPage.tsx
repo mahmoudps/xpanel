@@ -32,9 +32,7 @@ interface FtpLogEvent {
   readonly kind: FtpEventKind
   readonly client: string
   readonly user: string | null
-  readonly account: string | null
   readonly path: string | null
-  readonly pathBase: 'home' | 'host' | null
   readonly bytes: number | null
 }
 

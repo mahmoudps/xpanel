@@ -692,6 +692,9 @@
       "restore_files": "File restore",
       "restore_mail": "Mail restore",
       "restore_databases": "Database restore",
+      "backup_database": "Database snapshot",
+      "restore_database": "Database restore from a snapshot",
+      "restore_database-import": "Database import",
       "backup_panel": "Panel snapshot",
       "restore_panel": "Panel settings restore",
       "transfer_run": "Server transfer",
@@ -720,6 +723,8 @@
       "retention": "Removing expired remote archives",
       "upload": "Sending to destinations",
       "databases": "Databases",
+      "database-copy": "Copying the database",
+      "database-load": "Loading the database",
       "archive": "Writing the archive",
       "store": "Saving the archive",
       "recovery": "Recovery archive of the current files",
@@ -885,6 +890,7 @@
       "account-disk": "Account disk space",
       "account-bandwidth": "Account bandwidth limit reached",
       "account-certificate": "Account certificates expiring",
+      "account-app": "Application or container stopped",
       "summary": "Summary"
     },
     "ruleHelp": {
@@ -912,7 +918,8 @@
       "update-available": "A newer panel release can be installed.",
       "account-disk": "An account uses more of its disk quota than the limit.",
       "account-bandwidth": "An account reached its monthly bandwidth and its sites show the limit page.",
-      "account-certificate": "A certificate of the account expires within the set number of days."
+      "account-certificate": "A certificate of the account expires within the set number of days.",
+      "account-app": "An application or container of an account is switched on and does not run."
     },
     "error": {
       "address_not_public": "the address is not a public internet address",
@@ -942,6 +949,10 @@
       "resolve": "Resolve",
       "acknowledgedToast": "Alert acknowledged",
       "resolvedToast": "Alert resolved",
+      "start": "Start again",
+      "startedToast": "Started again",
+      "startedBody": "The alert closes by itself after two checks that find it running.",
+      "startFailed": "It could not be started",
       "actionFailed": "The alert could not be changed",
       "search": "Search alerts",
       "filterLabel": "Show",

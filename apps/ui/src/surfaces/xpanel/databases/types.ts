@@ -33,6 +33,28 @@ export interface MariaDbRecord {
   readonly trashedAt: string | null
 }
 
+export type SnapshotInterval = 'daily' | 'weekly'
+
+export interface DatabaseSnapshot {
+  readonly id: string
+  readonly createdAt: string
+  readonly label: string | null
+  readonly reason: 'manual' | 'schedule' | 'import'
+  readonly bytes: number
+}
+
+export interface DatabaseSnapshotsView {
+  readonly databaseId: string
+  readonly name: string
+  readonly schedule: { readonly every: SnapshotInterval; readonly keep: number } | null
+  /** Why the schedule's last run took no snapshot; null once one was taken. */
+  readonly lastFailure: { readonly at: string; readonly message: string } | null
+  readonly maxManual: number
+  /** Other backup work of the account runs, so nothing else can start. */
+  readonly busy: boolean
+  readonly snapshots: readonly DatabaseSnapshot[]
+}
+
 export interface MariaDbGrant {
   readonly databaseId: string
   readonly privileges: readonly string[]
@@ -67,7 +89,7 @@ export interface PostgresLiveDatabase {
 
 export interface PostgresLiveRole {
   readonly name: string
-  readonly login: boolean
+  readonly canLogin: boolean
 }
 
 export interface PostgresSavedDatabase {

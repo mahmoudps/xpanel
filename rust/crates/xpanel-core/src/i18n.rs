@@ -964,11 +964,32 @@ fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
 /// A message the server builds from values, as a pattern to match an English text against.
 struct MessagePattern {
     english: String,
+    /// The pattern's own words: before its first value, between two values, and after the last one.
+    words: Vec<String>,
     names: Vec<String>,
     arabic: String,
     /// The pattern's own words; the longest wins when several match, after those whose first value
     /// is a name and not the start of another sentence.
     literal_len: usize,
+}
+
+impl MessagePattern {
+    /// The values `text` was built with, each as short as the words around it allow. Plain search:
+    /// a regex for each shipped pattern made the first Arabic reader wait for all of them.
+    fn values<'t>(&self, text: &'t str) -> Option<Vec<&'t str>> {
+        let (first, rest) = self.words.split_first()?;
+        let (last, between) = rest.split_last()?;
+        let mut left = text.strip_prefix(first.as_str())?;
+        let mut values = Vec::with_capacity(self.names.len());
+        for words in between {
+            let one = left.chars().next()?.len_utf8();
+            let end = one + left[one..].find(words.as_str())?;
+            values.push(&left[..end]);
+            left = &left[end + words.len()..];
+        }
+        values.push(left.strip_suffix(last.as_str()).filter(|v| !v.is_empty())?);
+        Some(values)
+    }
 }
 
 static PLACEHOLDER: OnceLock<Regex> = OnceLock::new();
@@ -979,35 +1000,31 @@ fn placeholder_re() -> &'static Regex {
     })
 }
 
-fn embedded_ar_patterns() -> &'static (regex::RegexSet, Vec<(Regex, MessagePattern)>) {
-    static PATTERNS: OnceLock<(regex::RegexSet, Vec<(Regex, MessagePattern)>)> = OnceLock::new();
+fn embedded_ar_patterns() -> &'static [MessagePattern] {
+    static PATTERNS: OnceLock<Vec<MessagePattern>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         let shipped: BTreeMap<String, String> =
             serde_json::from_str(EMBEDDED_BACKEND_AR_PATTERNS_JSON)
                 .expect("embedded backend_ar_patterns.json must be valid JSON");
-        let mut sources = Vec::new();
-        let mut patterns = Vec::new();
-        for (english, arabic) in shipped {
-            let regex = pattern_regex_source(&english);
-            let names = placeholder_re()
-                .captures_iter(&english)
-                .map(|c| c[1].to_owned())
-                .collect();
-            let literal_len = placeholder_re().replace_all(&english, "").chars().count();
-            let compiled = Regex::new(&regex).expect("a shipped pattern compiles");
-            sources.push(regex);
-            patterns.push((
-                compiled,
+        shipped
+            .into_iter()
+            .map(|(english, arabic)| {
+                let words: Vec<String> = placeholder_re()
+                    .split(&english)
+                    .map(str::to_owned)
+                    .collect();
                 MessagePattern {
+                    names: placeholder_re()
+                        .captures_iter(&english)
+                        .map(|c| c[1].to_owned())
+                        .collect(),
+                    literal_len: words.iter().map(|w| w.chars().count()).sum(),
+                    words,
                     english,
-                    names,
                     arabic,
-                    literal_len,
-                },
-            ));
-        }
-        let set = regex::RegexSet::new(&sources).expect("the shipped patterns compile");
-        (set, patterns)
+                }
+            })
+            .collect()
     })
 }
 
@@ -1032,9 +1049,10 @@ const ERROR_CONSTRUCTORS: &str = "xpanel_err|xpanel_err_detail|unchanged|unavail
     precondition|precondition_failed|not_found|conflict|bad|err|host_gated|with_reason|field_error|\
     unverified|rejected|in_use|bootstrap_refused|with_detail|forbidden|already_exists";
 
-/// The start of an import review warning up to its message: `.warn(code, ` or
-/// `.warn_once(key, code, `, the code a lowercase literal such as `"grant-dropped"`.
-const WARNING_CALL: &str = r#"\.warn(?:_once)?\([^;]*?"[a-z][a-z0-9-]*"\s*,\s*"#;
+/// The start of an import review warning up to its message: `.warn(code, `,
+/// `.warn_once(key, code, ` or `.note(tag, code, `, the code a lowercase literal such as
+/// `"grant-dropped"`; or the function that builds one, named `…_notice`.
+const WARNING_CALL: &str = r#"(?:\.(?:warn|warn_once|note)\([^;]*?"[a-z][a-z0-9-]*"\s*,\s*|\bfn [a-z_]+_notice\([^{]*\{[^;]*?)"#;
 
 /// A Rust string literal's text: its escapes resolved and its line continuations joined.
 fn rust_literal_text(raw: &str) -> String {
@@ -1222,29 +1240,14 @@ fn lacks_arabic(key: &str) -> bool {
     let shape = |text: &str| placeholder_re().replace_all(text, "{}").into_owned();
     let shapes = SHAPES.get_or_init(|| {
         embedded_ar_patterns()
-            .1
             .iter()
-            .map(|(_, p)| shape(&p.english))
+            .map(|p| shape(&p.english))
             .collect()
     });
     key.contains(' ')
         && word.is_match(&placeholder_re().replace_all(key, ""))
         && !embedded_ar_catalog().contains_key(key)
         && !shapes.contains(&shape(key))
-}
-
-/// The anchored regex that matches the texts `english` (a pattern) builds, a value for each `{name}`.
-fn pattern_regex_source(english: &str) -> String {
-    let mut regex = String::from("(?s)^");
-    let mut at = 0;
-    for found in placeholder_re().find_iter(english) {
-        regex.push_str(&regex::escape(&english[at..found.start()]));
-        regex.push_str("(.+?)");
-        at = found.end();
-    }
-    regex.push_str(&regex::escape(&english[at..]));
-    regex.push('$');
-    regex
 }
 
 /// The shipped backend messages as a catalog of `locale`: Arabic carries its translations, the
@@ -1352,19 +1355,16 @@ impl<'a> Translator<'a> {
     /// A message built from values, in Arabic: the values matched in the English text are put
     /// into the Arabic one, each translated itself when it is a message of the catalog.
     fn pattern_translation(&self, message: &str) -> Option<String> {
-        let (set, patterns) = embedded_ar_patterns();
-        let (found, pattern) = set
-            .matches(message)
-            .into_iter()
-            .filter_map(|i| Some((patterns[i].0.captures(message)?, &patterns[i].1)))
+        let (found, pattern) = embedded_ar_patterns()
+            .iter()
+            .filter_map(|p| Some((p.values(message)?, p)))
             .max_by_key(|(found, p)| {
                 let swallows = p.english.starts_with('{')
-                    && (found[1].contains(": ") || found[1].contains("; "));
+                    && (found[0].contains(": ") || found[0].contains("; "));
                 (!swallows, p.literal_len)
             })?;
         let mut values = BTreeMap::new();
-        for (i, name) in pattern.names.iter().enumerate() {
-            let value = &found[i + 1];
+        for (name, value) in pattern.names.iter().zip(found) {
             values
                 .entry(name.as_str())
                 .or_insert_with(|| self.value_translation(value));
@@ -1784,8 +1784,48 @@ mod error_message_tests {
     }
 
     #[test]
+    fn a_pattern_finds_its_values_between_its_words() {
+        let values = |english: &str, text: &'static str| {
+            let words: Vec<_> = placeholder_re().split(english).map(str::to_owned).collect();
+            let names = vec![String::new(); words.len() - 1];
+            MessagePattern {
+                english: english.to_owned(),
+                words,
+                names,
+                arabic: String::new(),
+                literal_len: 0,
+            }
+            .values(text)
+        };
+        assert_eq!(
+            values("{a} is {b} now", "موقع is on\nand off now"),
+            Some(vec!["موقع", "on\nand off"])
+        );
+        // The first value ends at the first place that lets the rest match.
+        assert_eq!(
+            values("move {a} to {b}", "move x to y to z"),
+            Some(vec!["x", "y to z"])
+        );
+        assert_eq!(values("{a}{b}!", "يوم!"), Some(vec!["ي", "وم"]));
+        for (english, text) in [
+            ("move {a} to {b}", "move  to y"),
+            ("move {a} to {b}", "move x to "),
+            ("move {a} to {b}", "we move x to y"),
+            ("{a} is on", "is on"),
+            ("{a} is on", "x is on now"),
+        ] {
+            assert_eq!(values(english, text), None, "{english} / {text}");
+        }
+    }
+
+    #[test]
     fn every_shipped_pattern_keeps_its_values() {
-        for (_, p) in &embedded_ar_patterns().1 {
+        for p in embedded_ar_patterns() {
+            assert!(
+                !p.names.is_empty(),
+                "a text without a value belongs in backend_ar.json: {:?}",
+                p.english
+            );
             let mut english = p.names.clone();
             let mut arabic: Vec<String> = placeholder_re()
                 .captures_iter(&p.arabic)
@@ -1801,7 +1841,7 @@ mod error_message_tests {
     #[test]
     fn a_built_message_is_answered_with_its_values() {
         let t = translator(Locale::Ar);
-        let (_, p) = embedded_ar_patterns().1.first().expect("patterns ship");
+        let p = embedded_ar_patterns().first().expect("patterns ship");
         let english = placeholder_re().replace_all(&p.english, "«$1»");
         let arabic = t
             .translation(&english)

@@ -274,11 +274,12 @@ sections of section 7 came on 2026-12-20.
   errors of their own. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
   the operating system, panel, tools, free space and account inventory over pinned SSH. A cPanel source supplies
   domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
-- A DirectAdmin, Plesk, HestiaCP or CyberPanel source lists its own accounts (a subscription on Plesk, a website on
-  CyberPanel). Each is exported with that panel's own backup tool (`directadmin admin-backup`, `pleskbackup`,
+- A DirectAdmin, Plesk, HestiaCP, CyberPanel or aaPanel source lists its own accounts (a subscription on Plesk, a
+  website on CyberPanel and aaPanel). An account whose name cannot be passed on safely is named (`source.unlisted`), and
+  so is a panel this server does not read (`source.otherPanel`). Each is exported with that panel's own backup tool (`directadmin admin-backup`, `pleskbackup`,
   `v-backup-user`), moved out of the panel's backup folder, copied, and read by the same archive reader as an
-  uploaded backup (section 13); a CyberPanel website is sent as a stream instead, because its own backup leaves much
-  of a site behind (14.5). `user` is the name the account gets here, made from its login or
+  uploaded backup (section 13); a CyberPanel or aaPanel website is sent as a stream instead, because the panel's own backup leaves
+  much of a site behind (14.5). `user` is the name the account gets here, made from its login or
   its domain. `sourceAccount` is its name on the source. HestiaCP deletes its oldest backup at the package's limit, and
   may send backups to another host, so an account at the limit, suspended, or on a server with remote backups blocks
   the review (`panelBackup`). These panels only make whole backups, so there is no **Sync changes** for them.
@@ -307,7 +308,7 @@ sections of section 7 came on 2026-12-20.
   For each unknown size the destination check counts 50 GiB before adding the margin. A batch with unknown sizes runs one account at a time if it fits. Select fewer
   accounts or refresh the source measurements if it does not. This checks capacity without reserving blocks.
 - On a server without a panel, the plan uses the apparent size of each site and the reported data and index
-  sizes of its selected databases. A measured empty database contributes zero. If a selected database has no
+  sizes of its databases. A measured empty database contributes zero. If a selected database has no
   usable size, review blocks with `databaseSize` because its uncompressed dump uses space on the source.
   Check its statistics or leave it out and review again. Unselected databases do not affect the calculation.
 - A cPanel account is `pkgacct --skiphomedir` for its settings and databases and a separate stream of its home, read
@@ -316,8 +317,10 @@ sections of section 7 came on 2026-12-20.
   server. A failed stream is reported with the last words of its command. The source must have space for settings and
   database dumps. The archive part is checked against the source's SHA-256. The whole archive goes
   through the upload reader and the restored files are compared individually.
-- With no detected panel, the source lists owners with UID 1000 to 65533 who own both `/home/<user>` and
-  `public_html` directly. Enter a domain for each site and explicitly choose MySQL or MariaDB databases from
+- With no detected panel, the accounts are the ones the settings of the server's own services make (14.11): the review
+  comes at once, with nothing to enter. Beside them the source lists owners with UID 1000 to 65533 who own both
+  `/home/<user>` and a `public_html` that no web server there is seen to serve; every other user with such a folder is
+  named (`source.unlisted`). Enter a domain for each of these sites and explicitly choose MySQL or MariaDB databases from
   that owner's prefix. The request adds `sites` keyed by username, each entry holding `domain` and `databases`.
   An empty list copies files alone. An unavailable database inventory is shown as a warning. The source rechecks
   ownership, exports only the selected databases through its local socket, and reads only `public_html` as its
@@ -478,24 +481,24 @@ A site that sent every visitor from HTTP to HTTPS does so here too (`forceHttps`
 cPanel's `ssl_redirect` in the domain's userdata, HestiaCP's `SSL_FORCE`, Plesk's `sslRedirect` and DirectAdmin's
 `force_ssl` are read where the source holds them; CyberPanel keeps its redirect in `.htaccess`, which moves with the site.
 
-Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
-`mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
-password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;
+Passwords move only where this server reads the hash as it is: SHA-512-crypt, bcrypt and yescrypt for the account,
+mailboxes and FTP (14.8), and `mysql_native_password` for database users. A plain password is hashed as it is read. Any
+other scheme (MD5-crypt, scrypt, a Plesk symmetric password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;
 the review names each other host with its users (`remote-mysql-hosts`). Cron jobs arrive paused, as from cPanel.
 
 | Panel | Moves | Does not move |
 |---|---|---|
-| DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits, contact and suspension from `backup/user.conf`; its `$6$` password (`backup/.shadow`); domains, alias pointers, and subdomains with the folder and PHP slot of their own (`domain.subdomains.docroot.override`); the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all (`email/email.conf`); the account's own inbox `~/Maildir` as the mailbox `<account>@<main domain>` when it holds a message; autoresponders and vacation messages (`email/reply/`); zones, those of the pointers included; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); Majordomo lists (named, to be set up again); the copy of each automatic reply; DKIM keys and mail filters, which the backup does not hold |
-| HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
-| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail, quotas, filters and autoresponder (14.5); forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; the service plan's name, which only a stream has (its limits come along); mailing lists; symmetric or plain passwords |
-| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail, filters and autoresponder (14.5); domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out (`database-objects-not-dumped` names each dump); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
+| DirectAdmin (`user.<reseller>.<user>.tar.gz`, `.tar.zst` or `.tar`) | account, package name, limits, contact and suspension from `backup/user.conf`; its `$6$` password (`backup/.shadow`); domains, pointers (an alias, or a redirect for one that redirects), and subdomains with the folder and PHP slot of their own (`domain.subdomains.docroot.override`), each served from the folder the web server or the domain's own text (`domain.cust_*`) names (14.11); the home (`backup/home.tar.gz` and `domains/`); databases (`<db>.sql`, also compressed), their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of each site's slot (`php1_select` with the releases of the server's `options.conf`, else the first slot's from the `PATH` DirectAdmin writes into `crontab.conf`) and the PHP settings of its domain (`domain.php.ini`); forwarders and the catch-all (`email/email.conf`); the account's own inbox `~/Maildir` as the mailbox `<account>@<main domain>` when it holds a message; autoresponders and vacation messages (`email/reply/`); Majordomo lists; mail filters (`email/email.conf`, a filter of each mailbox of the domain) and Dovecot's Sieve scripts; DKIM keys under the selector whose record holds them; mail routing of a domain whose mail is elsewhere (`local_domain=0`), and the mail of a pointer, which its domain takes; zones, those of the pointers included; certificates; cron | the version of another PHP slot when the archive comes without the server's own records (those domains run on the default version and the review names them); the files HTTPS showed from a real `private_html` folder (they stay in their folder and the review names them); `open_basedir=OFF`; the spam rules of the domain; the copy of each automatic reply |
+| HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the time to live of a zone (`dns.conf`); mail routing of a domain that has no mail here and an MX record elsewhere; the rest of the home (`user_dir/`) | PostgreSQL databases; a database whose name no dump file can hold (named); the forwarders of a mail domain that was switched off (named); `RATE_LIMIT` and `REJECT` of a mail domain; a forwarder without a copy keeps one here (`FWD_ONLY`, named); suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
+| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail, quotas, filters and autoresponder (14.5); forwarders; FTP accounts (renamed `<name>@<domain>`); scheduled tasks, which arrive paused; zones with the DKIM key of a domain; password-protected directories; certificates; hashes and plain passwords, which are hashed as they are read | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; web users; the quota of an FTP account (named); the service plan's name, which only a stream has (its limits come along); mailing lists; symmetric passwords |
+| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail, filters and autoresponder (14.5); domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out (`database-objects-not-dumped` names each dump); mailbox quotas (`mail-quota-unknown`); the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
 
 Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
 a home path or `<name> <type>`, an English `reason`, `selected: true`), for the review to offer removing after the
 restore: DirectAdmin's `domains/<d>/stats` and its `private_html` link to `public_html`, its `localhost` record and its
-`x._domainkey` record; HestiaCP's `web/<d>/document_errors`, `web/<d>/stats` and `webmail` record; Plesk's
+`x._domainkey` record (the server's own selector when its settings name another); HestiaCP's `web/<d>/document_errors`, `web/<d>/stats` and `webmail` record; Plesk's
 `error_docs`, `webmail` and `lists` records and `default._domainkey`; CyberPanel's `logs` and `default._domainkey`. A
-DKIM record is listed only where the key does not move (HestiaCP's key moves, so its record stays). Records for
+DKIM record is listed only where the key does not move (HestiaCP's and DirectAdmin's keys move, so their records stay). Records for
 `ftp`, `mail`, `pop` and `smtp` are not listed: an address that was the source's becomes this server's, and this
 server answers those services. These panels choose PHP in their own web server configuration, not in `.htaccess`, so
 their readers list no `htaccess-block` item.
@@ -578,8 +581,9 @@ into an xPanel server in place (section 15).
 | cPanel | `cpmove-<user>` or `backup-<date>_<user>` | `pkgacct` | `pkgacct --skiphomedir`, home by tar stream | home delta and fresh dumps | account sign-in (14.3) |
 | HestiaCP, Plesk | the panel's own account backup | the panel's own backup tool | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | CyberPanel | its own website backup | the stream, always: its own backup leaves much of a site behind (14.5) | the same stream | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
+| aaPanel | none: its backup of a site holds the files alone | the stream, always (14.11) | the same stream | content delta and fresh dumps by the same stream | none |
 | DirectAdmin | its own account backup | its own backup tool | none: upload a backup made elsewhere | none: a new import of a new backup | upload of a backup the user made |
-| No panel | none | site files and chosen databases | stream | home delta and fresh dumps | none |
+| No panel | none | the stream, always: the settings of its web servers, PHP, databases and cron (14.11); for a folder no web server serves, its files and chosen databases | the same stream | content delta and fresh dumps by the same stream | none |
 
 One import record, one review, one build and one restore serve every row: a method only decides how the archive
 reaches this server.
@@ -657,9 +661,10 @@ A backup the panel's tool then fails to make does not end the fetch for these tw
 account as a stream, and names both failures when the stream fails too.
 
 Plesk's backup leaves out a file the subscription's system user cannot read itself (seen in a trial: mode 0000). Before
-it runs, the export looks as that user for one such file or folder among what the stream would take. When there is one
-the backup is not made, and the account comes as a stream, which root reads: the file arrives with its mode. HestiaCP's
-backup packs the sites as root. A Plesk backup the operator uploads does not say what it left out.
+it runs, the export looks as that user for one such file or folder in the subscription's folder, `logs` aside. When there
+is one the backup is not made, and the account comes as a stream, which root reads: the file arrives with its mode, and
+the review names what the stream leaves. HestiaCP's backup packs the sites as root. A Plesk backup
+the operator uploads does not say what it left out.
 
 A CyberPanel website is always streamed (`panelStream`), with any amount of room on the source. Its own backup has
 no place for the site's forwarders and catch-all, FTP accounts, cron jobs and suspension, for the mailboxes and mail
@@ -687,9 +692,9 @@ are missing.
 
 | Panel | Settings | Dumps | Content in the stream |
 |---|---|---|---|
-| HestiaCP | the account's records below `/usr/local/hestia/data/users/<user>/`, copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below) | `mariadb-dump` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | `/home/<user>` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
-| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords; `plan`, the name of the service plan | `plesk db dump` with those options of each MySQL database of the subscription (without `--routines --events` the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83): `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
-| CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record) and written without its `token`, the owner's key to the old panel's API; the vhost files and certificates as its backup copies them; `stream.json` (below) | the panel's own `mysqlUtilities.createDatabaseBackup`, whose dump command is given those options, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), `/home/vmail/<domain>` as `vmail/`, and `/home/vmail/<child domain>` of each child domain that has mail as `child-vmail/<child domain>/` |
+| HestiaCP | the account's records below `data/users/<user>/` of the folder its profile names (`$HESTIA`; VestaCP's too), copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below) | `mariadb-dump` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | the home of `/etc/passwd` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
+| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords; `plan`, the name of the service plan; `vhost`, the subscription's folder as the records name it and where it is; `addresses`, the public addresses behind NAT; `quotas` of the FTP users; `directives/<site>/`, the site's own `vhost.conf`, `vhost_ssl.conf` and `vhost_nginx.conf`; `left`, what was not taken | `plesk db dump` with those options of each MySQL database of the subscription (without `--routines --events` the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83), without one on another database server: `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, and each folder a site is served from whoever owns it, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
+| CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record) and written without its `token`, the owner's key to the old panel's API; the vhost files and certificates as its backup copies them; `stream.json` (below) | the panel's own `mysqlUtilities.createDatabaseBackup`, whose dump command is given those options, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), the domain's mail folder as `vmail/`, and that of each child domain that has mail as `child-vmail/<child domain>/`. A home that is a link to another disk is read where it lies, and a mail folder is the one the mailbox records (`e_users.mail`) name |
 
 What a panel's own tool writes outside the export folder: `pleskbackup` keeps its working files in Plesk's dump
 folders while it runs; CyberPanel's description is written to `/tmp` and moved into the export folder at once, and
@@ -728,15 +733,23 @@ and privileges only and leaves FTP users and scheduled tasks to the operator.
 (the website's own state), `cron` (the crontab of the site's system user), `ftp`
 (user, folder, stored password and whether the account is active), `forwardings` (one row per destination;
 `@<domain>` is the catch-all, which the panel keeps in the same table), `pipes` and `patterns` (named in the
-review, never run), `emails` (the mailboxes of the child domains with their stored passwords) and `grants`. The
-reader maps them as follows:
+review, never run), `emails` (the mailboxes of the child domains with their stored passwords), `mail_elsewhere`
+(mailboxes in folders of their own), `containers` (the site's container applications), `records` (each DNS record below
+the site's names, from any zone, with its time and whether it is switched off) and `grants`. The reader maps them as follows:
+
+- The DNS records of a stream are these: `meta.xml` holds no times, and a zone only where it has the site's own name, so
+  not the one of a child domain or of a site below a registered domain. A record keeps its time, the shortest one where
+  the records of a name and type differ; one that is switched off is named (`dns-record-skipped`).
+- A site runs the PHP version its live `vhost.conf` names; where the panel's record says another, the review says both
+  (`php-version-differs`).
+- A mailbox in a folder of its own (`mail-not-carried`) and an application in containers (`app-not-carried`) are named.
 
 - An FTP account `<owner>_<name>` signs in here as `<name>@<main domain>` (`ftp-account-renamed`), with its folder
   below the new home and its SHA-512 password; one with a folder outside the site, or switched off, is named and
   left out.
 - A forwarding from a mailbox to itself is the copy that mailbox keeps, which every forwarded mailbox keeps here; a
   mailbox that forwarded without a copy is named (`forwarder-keeps-copy`). The first valid catch-all destination
-  becomes the domain's default address.
+  becomes the domain's default address; that there were more is named (`default-address-truncated`).
 - A cron job's paths below `/home/<domain>` name the new home; jobs arrive paused, as from every source.
 - The grants go through the reader of cPanel's `mysql.sql`: a user keeps exactly the privileges and hosts the
   server grants it on the account's databases; global, wildcard and table grants are dropped with a notice.
@@ -758,7 +771,9 @@ A suspended account is streamed with its state as the panel keeps it: HestiaCP's
 a stream or from any backup: the plan warns that the selection holds suspended accounts.
 
 DirectAdmin has no stream and no sync. Its accounts
-come from its own backup; the plan blocks on `panelBackup` or `sourceSpace` as before, and a sync of such an import
+come from its own backup, and the export script adds behind it a second tar with what the server knows and the backup
+leaves out (`backup/server/`): the account's `passwd` line, `httpd.conf`, `nginx.conf` or `openlitespeed.conf` as
+DirectAdmin wrote them for the account, the PHP releases of `options.conf` and the DKIM selector. The plan blocks on `panelBackup` or `sourceSpace` as before, and a sync of such an import
 is refused in plain words.
 
 ### 14.6 A backup that is already on this server
@@ -926,7 +941,8 @@ The same plan fields carry these for every panel; a reader fills them from what 
   `$2b$`, `$2y$`, cost 4 to 13) and yescrypt (`$y$`, kept as `{CRYPT}$y$…`), with or without a `{SCHEME}` prefix.
   Dovecot, Pure-FTPd and the panel sign-in check all three. A hash of another scheme (scrypt, MD5-crypt, Argon2),
   or one whose cost a sign-in does not spend, is not kept, and the review names the scheme once per kind of login
-  (`password-not-kept`). A password Plesk wrote plain
+  (`password-not-kept` for the account, `mailbox-password-not-kept`, `ftp-password-not-kept` and
+  `database-password-not-kept` for the others). A password Plesk wrote plain
   (the system user, a mailbox, an FTP account, as it already was for a database user) is hashed while it is read;
   only the hash is in the plan. The account then signs in with the Plesk system user's password
   (`account-password-kept`). A mailbox suspended at the source arrives without its password: no mailbox is
@@ -964,8 +980,9 @@ The same plan fields carry these for every panel; a reader fills them from what 
 - **Autoresponders.** `autoresponders[]` holds `address, enabled, subject, body, htmlBody, startDate, endDate,
   replyIntervalHours`, checked by the rules a saved one passes. cPanel: the message in `.autorespond/<address>`
   with its `Subject:` and `Content-type:` headers and the interval, start and stop of `<address>.json`; the files
-  stay in the home. HestiaCP: the text of `mail/<domain>/conf/autoreply.<mailbox>.msg`, under the subject
-  "Autoreply" its Exim used, answering a sender again after one hour. Plesk: subject, text, replies per day (as
+  stay in the home. HestiaCP: the text of `mail/<domain>/conf/autoreply.<mailbox>.msg` (a stream has it as
+  `hestia/<mailbox>@<domain>.msg`), under the subject "Autoreply" its Exim used, answering a sender again after one
+  hour. Plesk: subject, text, replies per day (as
   hours between two replies) and end day of each `autoresponder`. The apply step saves a mailbox's as its vacation
   and any other address's as an address autoresponder, whether or not the mail routing is imported; one the
   routing plan refuses is listed in the result (`autorespondersNotImported`) and does not stop the import.
@@ -1060,6 +1077,14 @@ file by file, row by row and page by page. What an archive alone does not say de
   setting on in the `.user.ini` of that site alone (`php-short-tags`). Dependency folders are not looked at.
 - **PHP settings of the server.** The review of server settings also reads each version's `php.ini` and offers what
   this server can keep per version. Upload sizes stay with this server's own upload limit.
+- **PHP settings every site shared.** What the administrator of the source set for a whole PHP version (`memory_limit`,
+  the upload and post sizes, execution and input time, `max_input_vars`, the time zone, the session lifetime) is asked of
+  each PHP program there and compared with what PHP ships with. A site of that version takes the values that differ, unless
+  it has its own; an upload size is taken only above this server's limit.
+- **PHP of a scheduled task.** A task that names a version (`/opt/cpanel/ea-php82/…`, `/usr/bin/php8.2`) gets this
+  server's program of that version. For one that says only `php`, `/usr/bin/php` or `/usr/local/bin/php`, the source is
+  asked which version that is; without an answer, or where this server lacks the version, a full path becomes
+  `/usr/local/bin/php`, this server's default PHP.
 - **ionCube.** Sites with encoded files are named (`php-encoded`). The loader is not installed by xPanel.
 - **Apache files of the administrator.** Files below `conf.d/userdata` belong to the server, not to the account's
   archive. A fetch over SSH lists the account's files and the review names them (`web-config-not-carried`).
@@ -1091,6 +1116,9 @@ Moving the same accounts on to a second xPanel server taught:
   leave the home: one Arabic file name kept the whole account from being restored or transferred. The names are now
   decoded before they are judged. A name that is not valid UTF-8 is moved with its account, but cannot be chosen alone
   in a restore of single files.
+- **The check of a site after an import.** Both forms of its name are asked at the source's own address, then at the
+  address the import used over SSH, never through public DNS. A site that only sends visitors on to another site is
+  compared by that answer.
 - **A name that refuses visitors at the source too.** A live transfer stopped when a domain used only for mail answered
   403 here, as it does there. The same 403 or 404 with the same page in both places now passes; a server error (5xx)
   never does.
@@ -1107,6 +1135,147 @@ Moving the same accounts on to a second xPanel server taught:
 
 The progress of a fetch shows bytes and speed for the home folder but no percentage: the source streams it, and its
 size is not known before the end.
+
+### 14.11 The settings of the source decide (2026-12-27)
+
+A panel's folders are where its settings say, and an operator moves them. No reader takes a path, a name or a PHP
+version from the layout a panel usually has: it asks the panel's own record, and the configuration the service on the
+source runs with. Where the two differ, the running configuration wins and the review names the difference.
+
+**The services of an account.** The plan answers for each service of the account in a fixed list (`services`): websites,
+PHP, databases, mail, DNS, FTP, scheduled tasks, certificates, limits and programs. Each answer is `read` (with how many
+were found), `never` (the panel has no such thing) or `unsaid` (this source did not say). A reader cannot leave one out:
+the list is a struct whose every field it must fill. The review shows the list before the import starts, with what is
+left to do by hand under its service, and the report after the import repeats it.
+
+**The web server's own configuration.** One reader (`cpanel_import/web_config.rs`) understands nginx, Apache and
+OpenLiteSpeed site configurations with their includes. It takes the names, document root, PHP version, certificate,
+forced HTTPS, redirects, rewrite rules, password-protected folders with their users, headers and PHP values of a site.
+What has a counterpart in xPanel is set there or written into the site's `.htaccess`; every other line is named in the
+review with the site (`web-config-not-imported`), and a protected folder that cannot be protected here is named as open
+(`protected-directory-open`).
+
+A rule that a site answers only for some of its names, or only over one scheme, keeps that condition in `.htaccess`; one
+whose condition has no counterpart is named and not applied. A folder that the source closes stays closed here, also
+where `Order allow,deny` closes it to whom no `Allow` names.
+
+- **Another form of the same rule.** A rule of a virtual host or of nginx meets a request once; an `.htaccess` is read
+  again after each rule that leads to another file. Such a rule counts for the first reading only
+  (`%{ENV:REDIRECT_STATUS}`). The file a virtual host asks about by `%{DOCUMENT_ROOT}%{REQUEST_FILENAME}` is
+  `%{REQUEST_FILENAME}` in an `.htaccess`. Rules under `RewriteEngine Off` stay out.
+- **The address as the visitor sent it.** nginx's `$request_uri` holds the query, so a condition with one reads
+  `%{THE_REQUEST}`. A redirect that takes a part of the address encodes it again (no `NE`); one with escapes of its own
+  beside such a part cannot be written and is named.
+- **Settings above the sites.** `<Directory>`, `<Location>` and `<Files>` sections outside the virtual hosts, and the
+  access lines of nginx's `http` block, count for each site they cover (a server without a panel). The closest section
+  decides who may come in, and the site's own comes after the server's for the same folder.
+- **A site in the folder of another.** Every `.htaccess` above a folder counts for it here. The outer site's rewrite
+  rules pass over the names of the inner one; the other lines, and its password, cannot be limited and are named with
+  the inner site (`web-config-not-imported`).
+- **A rule that let in only some visitors** and that no `.htaccess` holds, such as a required client certificate, is
+  named as open (`protected-directory-open`).
+- **Values.** A notice names a variable or a request header without its value, which can be a secret.
+
+**The notices and the table of services.** Each code of a notice belongs to one service, so the table never says
+"included" for a service with work left: a password that is not kept, and a file of settings over its limit, have a code
+for each service. A test compares the codes of the readers with the lists of the panel.
+
+A password file, certificate or key that a configuration names is read on the source only where every link on its way
+belongs to root (`cpanel_fetch/named_file.py`), and a password file only where the web server itself may read it. One
+that is not read is treated as missing, which the review names.
+
+**Facts of the server** (`cpanel_fetch/facts.rs`), read once per account over the same connection for every panel: PHP
+values of the version each site runs, which domains the mail server delivers itself and which it hands to another server,
+Redis or Memcached used by the account's own settings files, and containers that mount a folder of the home.
+
+**What every reader also does**
+
+- A domain whose mail is delivered elsewhere arrives with the matching mail routing, so this server does not keep its
+  mail.
+- A task that names the source panel's own PHP program names this server's program of the same version.
+- A folder with a Git repository, and the account's SpamAssassin settings, are carried; a SpamAssassin rule without a
+  counterpart is named (`spam-not-carried`).
+- A domain signed with DNSSEC is named (`dnssec-keys-not-imported`): its DS record must go before the name servers
+  change.
+- A site whose folder the source did not send (`files-not-in-backup`) and a mailbox that arrives empty although the
+  source holds mail for it (`mail-not-carried`) are named.
+- A database whose name cannot be kept gets a new one and is named; none is left out for its name, except one of
+  HestiaCP whose name no file and no query can hold: that database alone is left out and named (`database-skipped`).
+- A database that sites of two accounts of a server without a panel use goes to both and is named in both
+  (`database-shared`): each has a copy of its own from then on.
+- The home is the one of `/etc/passwd`. A file a site's configuration names is read as root only when no link on its way
+  was made by somebody else.
+
+**DirectAdmin** (`cpanel_import/directadmin.rs`, `directadmin/sites.rs`). The configuration its web server runs decides
+where a site lies, who may enter a folder and which rules it has; the rules DirectAdmin's templates give every site are
+left out. A suspended account is served from DirectAdmin's own page, so its folder then comes from the records. An
+archive without the server's records has the text an administrator added to a domain (`domain.cust_httpd`,
+`cust_nginx`, `cust_openlitespeed`): its tokens (`|DOCROOT|`, `|?NAME=value|`) are filled in, and a line only
+DirectAdmin can decide (`|*if …|`, a token of its own) is named (`web-config-not-imported`). A DirectAdmin mail filter
+throws a message away; it becomes a filter of each mailbox of its domain.
+
+**Plesk.** The subscription's description (`pleskbackup -c`) holds the settings of every site, so an uploaded backup is
+read by the same rules; only the `vhost`, `addresses`, `quotas`, `directives` and `left` files of 14.5 need the server.
+
+- The virtual hosts root and the mail root come from `psa.conf`. A subscription's folder that is a link is followed when
+  it leads to a folder the subscription's own user owns. Document roots, FTP folders, links and task commands are read
+  against both paths.
+- The PHP version is the one Plesk gives for the handler, whatever the handler's id says. A site's own PHP values become
+  its PHP settings here; those of its FPM pool are named (`php-settings-not-carried`).
+- The site's "Apache & nginx Settings" go through `web_config.rs`: index files, refused addresses, headers, MIME types,
+  expiry and the additional directives reach the `.htaccess` of the document root. The directives come from the files
+  the web server reads, which Plesk's own migrator prefers too, and from the description when there is no file.
+  Handlers, body size, the nginx cache, the rules switched off in the web application firewall and any directive
+  without a counterpart are named (`web-config-not-imported`).
+- A DNS zone that is switched off, or a copy of another server's, is not served here (`zone-skipped`). Records keep
+  their own TTL, or the zone's.
+- A domain whose mail service is off arrives with remote mail routing. A domain alias with mail forwards every address to
+  the main domain. Limits on outgoing mail are named with the account's limits, spam settings with `spam-not-carried`.
+- A database user of "any database" gets each database of its server. A database on another server is named
+  (`database-skipped`).
+- FTP accounts have no quota here: a quota of the source is named (`limit-not-carried`).
+- Entries of the folder that belong to another user, and no site is served from, are named (`files-not-in-backup`).
+
+**aaPanel** (`cpanel_fetch/aapanel.py`, `cpanel_import/aapanel.rs`). Each website is one account. The script runs with
+the Python of the panel, reads the panel's own databases (sites, domains, databases, FTP, tasks, mail), then the site's
+configuration as the running web server includes it, and writes `aapanel.json`, the dumps, the certificate, the site's
+folder as `home/` and its mail as `mail/<domain>/` into one stream.
+
+- The site's folder and its running folder come from the web server's configuration. Data that a site keeps on another
+  disk behind a link travels with it.
+- A child site and a domain bound to a folder become domains of the account.
+- The panel stores a mailbox password in a form this server refuses and, beside it, a reversible one. The script checks
+  the word against the stored hash on the source and sends only a SHA-512-crypt hash of it; a word that does not fit
+  leaves the mailbox for a new password.
+- Forwards, catch-all, copies, automatic replies, filters and DKIM keys come from the mail plugin; the zones from the
+  files its DNS server answers from.
+- Tasks that name the site's folder arrive paused. A backup task, a script of several lines and a task that names no site
+  are named.
+- A database the panel gives to no site is named (`databases-unassigned`), as are databases of another kind, limits of
+  the web server, remote addresses of database users and applications (Node.js, Python, Go, Java) with their start
+  command.
+
+**A server without a panel** (`cpanel_import/generic.sh`, `cpanel_import/generic.rs`). One script asks the services what
+they run with, and the transfer, the list of accounts and the in-place read all take its answer. It writes nothing.
+
+- Sites come from `nginx -T` and from the files Apache names as the ones it reads (`-D DUMP_INCLUDES`), asked of the
+  running program with its own options; a file that is not included is no site. nginx in front of Apache on the same
+  server is one site. PHP versions and values come from the PHP-FPM pool behind the site's socket.
+- An account is a Linux user whose home, as `getent passwd` says it, holds sites. A folder in no user's home, such as one
+  of `www-data`, is an account of its own named after its domain; in a transfer it becomes `public_html`. A login with
+  `-`, `_` or more than 16 characters gets a name of this server's form (`user`), and `sourceAccount` keeps its own.
+- A database belongs to a site when the site's settings file (`wp-config.php`, `.env`, `configuration.php`) names it with
+  a user who is granted it and with that user's password. The script proves the password there and prints none: it
+  compares the hash the server stores, and where only the server can compare it (`caching_sha2_password`,
+  `sha256_password`, `ed25519`) it signs in with that user and password, over the socket and then on 127.0.0.1. A
+  password that was not proven gives nobody a database. One that no site proved to be its own goes to the login whose
+  name and `_` begin its name, the longest that fits. The users of a database travel with their stored hash and grants.
+  The rest are named (`databases-unassigned`), and so are databases on another server and PostgreSQL. When the database
+  server refuses its list, the review stops (`databaseList`): no database is taken for none.
+- The certificate, key and password files a site names are read as root, but never through a link that root did not make.
+- The user's crontab arrives paused. Lines of `/etc/cron.d` that run as the user, FTP logins into the folder and mail the
+  server delivers for its domains are named, with every line of the configuration that has no counterpart.
+- Names served by an application or from a folder that is not there are named beside the list (`source.unlisted`).
 
 ## 15. Converting a server that runs another panel (2026-12-21)
 
@@ -1413,7 +1582,8 @@ with prefixing off name them freely, so an import that moved every name into `<a
 
 ### 17.3 Open
 
-- The cPanel account sign-in and the source with no panel still offer only `<user>_` databases to choose from.
+- The cPanel account sign-in, and a folder that no web server of a source with no panel serves, still offer only
+  `<user>_` databases to choose from.
 - The readers' own tests for Plesk and CyberPanel still expect the old names.
 - Not run on the lab machines yet: a Plesk and a CyberPanel import whose sites answer with no edit.
 
@@ -1705,18 +1875,18 @@ database. The plan file and the new bytes of every rewritten file (below `edits/
 output names counts only, never a hash.
 
 - **Records.** cPanel's (`/var/cpanel/users`, `userdata`, `/etc/valiases`, `/var/named`, domain keys, cron, ProFTPD,
-  `SHOW GRANTS` and `mysql.user`), DirectAdmin's (`/usr/local/directadmin/data/users/<user>`, `/etc/virtual`) and
-  those of a server with no panel (nginx `server` blocks and Apache `VirtualHost` sections whose root is in the
-  user's home) are laid out as pkgacct or a DirectAdmin backup lays them out and read by that reader. HestiaCP,
+  `SHOW GRANTS` and `mysql.user`), DirectAdmin's (the folders `directadmin c` names: `usersdir`, `emailvirtual`, `nameddir`)
+  are laid out as pkgacct or a DirectAdmin backup lays them out and read by that reader. A server with no panel is asked
+  what its services run with, as a transfer asks it (14.11); a site outside its owner's home is that owner's, and one
+  that no user owns is named (`site-without-user`). HestiaCP,
   Plesk and CyberPanel run the stream script's settings part, which lists the databases instead of dumping them and
-  names the folders the stream would take. DirectAdmin's layout is the one of version 1.718 on a lab server; the
-  no-panel reader comes from the programs' documentation, no such server has been read.
+  names the folders the stream would take. DirectAdmin's layout is the one of version 1.718 on a lab server.
 - **Files.** The folders are walked with `openat` and `lstat`, never through a link and never into another
   filesystem; a name that is not UTF-8, a device, socket or FIFO, and a link out of the home stay where they are and
   are named. Each change the copy would make is an edit instead.
 - **Databases** come from the running server: character set, collation, tables, estimated rows, bytes, and the
-  views, routines, triggers and events with their definers (`databases[].live`). A server with no panel has no record
-  of whose a database is: the plan names them all (`databases-unassigned`).
+  views, routines, triggers and events with their definers (`databases[].live`). On a server with no panel the settings
+  of a site and the grants say whose a database is; the plan names the others (`databases-unassigned`).
 - **The account** carries its source `limits` and `features` (each with the panel's name and value and the xPanel
   name it maps to), its login `shell`, its reseller `owner`, `cronMailto`, and each certificate's `issuer` and `acme`.
 

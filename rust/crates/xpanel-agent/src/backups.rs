@@ -1035,14 +1035,25 @@ pub async fn create_account_backup(
         .await?;
 
     stop_point("stopped as asked before the database dumps; no archive was made")?;
-    let dumps = crate::backup_restore::stage_database_dumps(
-        executor,
-        account,
-        databases,
-        &content.zones,
-        content.local.map(|local| local.deadline),
-    )
-    .await?;
+    let dumps = {
+        let until = content
+            .local
+            .map_or_else(|| Instant::now() + executor.timeout, |l| l.deadline);
+        // A restore or an import that runs would put a half-loaded database into the archive.
+        let _slot = if databases.iter().any(|d| d.account_id == acc.id) {
+            Some(crate::website_backups::hold_when_free(&acc.username, until).await?)
+        } else {
+            None
+        };
+        crate::backup_restore::stage_database_dumps(
+            executor,
+            account,
+            databases,
+            &content.zones,
+            content.local.map(|local| local.deadline),
+        )
+        .await?
+    };
     let steps = archive_steps(
         &acc.home,
         &plain.to_string_lossy(),
@@ -1334,7 +1345,7 @@ pub fn list_panel_backups(root: &Path) -> Result<Vec<PanelBackupRow>> {
     Ok(rows)
 }
 
-pub fn handle_panel_backup_upload(
+pub async fn handle_panel_backup_upload(
     root: &Path,
     file: &str,
     offset: u64,
@@ -1410,7 +1421,7 @@ pub fn handle_panel_backup_upload(
             &[("stateChanged", serde_json::json!(false))],
         ));
     }
-    let actual_sha = sha256_file_hex(&part)?;
+    let actual_sha = file_sha256(&part).await?;
     if let Some(exp) = expected_sha256
         && actual_sha != exp
     {
@@ -3183,7 +3194,20 @@ pub(crate) fn publish_archive(made: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn sha256_file_hex(path: &Path) -> Result<String> {
+/// The SHA-256 of a file of any size, read off the agent's one async worker.
+pub(crate) async fn file_sha256(path: &Path) -> Result<String> {
+    let path = path.to_owned();
+    job_progress::blocking(move || sha256_file_hex(&path))
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the job stopped unexpectedly",
+            )
+        })?
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String> {
     let mut f = open_nofollow_readonly(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; STREAM_COPY_CHUNK_BYTES];

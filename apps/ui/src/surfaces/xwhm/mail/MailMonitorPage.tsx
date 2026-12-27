@@ -73,7 +73,7 @@ interface MailMonitorResponse {
 interface RelayerRow {
   user: string;
   domain: string;
-  account: string;
+  account: string | null;
   messages: number;
   recipients: number;
   sent: number;

@@ -26,6 +26,9 @@ pub const UID_ALLOCATOR_FILE: &str = "uid-allocator.json";
 /// bookkeeping like the UID allocator, emptied as those generations are removed.
 pub const REMOVED_ACCOUNTS_FILE: &str = "removed-accounts.json";
 
+/// Where the server's mail policy keeps which domains have their mail on another server.
+pub const MAIL_ROUTES_FILE: &str = "server/mailx/routing.json";
+
 /// The owner a file belongs to: its scope folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope<'a> {

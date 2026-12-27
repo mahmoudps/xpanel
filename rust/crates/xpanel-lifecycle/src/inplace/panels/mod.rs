@@ -221,6 +221,18 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         Panel::Cyberpanel => cyberpanel::accounts(host)?,
         Panel::Generic => generic::accounts(host)?,
     };
+    if panel == Panel::Generic {
+        for root in generic::left(host)? {
+            notices.push(notice(
+                "site-without-user",
+                format!(
+                    "the site in {} lies in no user's home and no user owns it: it is not taken over and its files stay there",
+                    root.display()
+                ),
+                None,
+            ));
+        }
+    }
     let passwd = passwd(host);
     let database = LiveDatabase::read(host, panel);
     let mounts = mounts(host);
@@ -1168,6 +1180,19 @@ fn refuse_system(host: &dyn Host, d: &Detection, f: &PanelFacts, out: &mut Vec<N
             "xPanel is already installed on this server",
             None,
         ));
+    }
+    if d.panel == Panel::Plesk {
+        let moved = plesk::moved_folders(host);
+        if !moved.is_empty() {
+            out.push(notice(
+                "panel-folders-moved",
+                format!(
+                    "Plesk keeps its data in other folders here than it is installed with ({}): move the accounts to an xPanel server from xWHM (Transfers, server to server)",
+                    moved.join(", ")
+                ),
+                Some("/etc/psa/psa.conf"),
+            ));
+        }
     }
     if d.panel == Panel::Generic {
         return;

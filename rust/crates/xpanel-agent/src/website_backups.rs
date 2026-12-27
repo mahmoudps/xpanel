@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,10 +77,10 @@ pub struct Job {
     pub domain_id: Option<String>,
 }
 
-/// Process-wide: at most one website job per account; a restart ends it with the process.
+/// Process-wide: at most one backup or restore per account; a restart ends it with the process.
 static RUNNING: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(Default::default);
 
-fn running(user: &str) -> Option<Job> {
+pub(crate) fn running(user: &str) -> Option<Job> {
     RUNNING.lock().ok()?.get(user).cloned()
 }
 
@@ -92,7 +92,7 @@ fn claim(user: &str, job: &Job) -> Result<()> {
     if jobs.contains_key(user) {
         return Err(xpanel_err_detail(
             ErrorCode::Conflict,
-            "a website backup or restore is already running for this account",
+            "a backup or restore is already running for this account",
             &[
                 ("stateChanged", json!(false)),
                 ("reason", json!("OPERATION_IN_PROGRESS")),
@@ -112,7 +112,7 @@ impl Drop for Slot {
     }
 }
 
-/// Keeps website jobs and recovery copies of the account still while its databases are restored.
+/// Keeps website jobs and recovery copies of the account still while work on its databases runs.
 pub(crate) fn hold(user: &str) -> Result<Slot> {
     let job = Job {
         id: uuid::Uuid::new_v4().to_string(),
@@ -120,6 +120,22 @@ pub(crate) fn hold(user: &str) -> Result<Slot> {
         domain_id: None,
     };
     claim(user, &job).map(|()| Slot(user.to_owned()))
+}
+
+/// [`hold`], once other work on the account's backups has ended; `until` bounds the wait.
+pub(crate) async fn hold_when_free(user: &str, until: Instant) -> Result<Slot> {
+    loop {
+        match hold(user) {
+            Err(e)
+                if e.code == ErrorCode::Conflict
+                    && Instant::now() < until
+                    && !job_progress::cancel_requested() =>
+            {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            held => return held,
+        }
+    }
 }
 
 fn release(user: &str) {
@@ -452,7 +468,11 @@ pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 /// A new backup must fit what the plan has left and leave the margin free on the store.
-fn check_room(estimate: Option<u64>, left: Option<i64>, free: Option<u64>) -> Result<()> {
+pub(crate) fn check_room(
+    estimate: Option<u64>,
+    left: Option<i64>,
+    free: Option<u64>,
+) -> Result<()> {
     let refuse = |code, message: &str, reason: &str| {
         xpanel_err_detail(
             code,
@@ -469,8 +489,8 @@ fn check_room(estimate: Option<u64>, left: Option<i64>, free: Option<u64>) -> Re
     let Some(need) = estimate else {
         return Err(refuse(
             ErrorCode::PreconditionFailed,
-            "the site size could not be measured, so no backup was started",
-            "site_unmeasured",
+            "the size could not be measured, so no backup was started",
+            "size_unmeasured",
         ));
     };
     if left.is_some_and(|l| i64::try_from(need).unwrap_or(i64::MAX) > l) {
@@ -1136,7 +1156,7 @@ async fn restore(
     let dumps: &[DumpRecord] = if with_databases { &m.databases } else { &[] };
     job_progress::phase("recovery");
     let archived_folders = recovery::check_whole(executor, &archive).await?;
-    recovery::check_dumps(&dir, dumps)?;
+    recovery::check_dumps(&dir, dumps).await?;
     let files = if clean {
         site.check_can_empty(executor).await?;
         let all = bytes_of(executor, site.home, site.user, site.folders).await;
@@ -1220,15 +1240,17 @@ async fn restore(
     for (done, d) in dumps.iter().enumerate() {
         job_progress::units(done as u64, Some(dumps.len() as u64), "databases");
         job_progress::item(Some(&d.name));
-        let from = |dir: &Path| {
-            let reader = cat_argv(&dump_file(dir, &d.name));
-            async move { load(executor, acc, owned, &d.name, &d.engine, &reader).await }
-        };
+        let new = cat_argv(&dump_file(&dir, &d.name));
+        let new = load(executor, acc, owned, &d.name, &d.engine, &new);
         let kept = copy
             .as_ref()
             .filter(|_| here.iter().any(|(name, _)| *name == d.name));
         let loaded = match kept {
-            Some((before, _)) => recovery::load_or_put_back(from(&dir), from(before)).await,
+            Some((before, _)) => {
+                let before = cat_argv(&dump_file(before, &d.name));
+                let old = recovery::replace(executor, acc, owned, &d.name, &d.engine, &before);
+                recovery::load_or_put_back(new, old).await
+            }
             None => Loaded::PutBack,
         };
         match loaded {
@@ -1995,7 +2017,7 @@ mod tests {
                 None,
                 Some(gib),
                 ErrorCode::PreconditionFailed,
-                "site_unmeasured",
+                "size_unmeasured",
             ),
         ] {
             let e = check_room(estimate, left, free).unwrap_err();
@@ -2056,6 +2078,23 @@ mod tests {
         ] {
             assert!(!notify_allowed(other, &acc, &users), "{other}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_that_waits_gets_the_slot_once_it_is_free_or_gives_up_in_time() {
+        let user = "waits-for-the-slot";
+        let soon = || Instant::now() + Duration::from_secs(3600);
+        let held = hold(user).unwrap();
+        assert!(hold(user).is_err());
+        let past = Instant::now();
+        assert!(hold_when_free(user, past).await.is_err());
+        let (waited, ()) = tokio::join!(hold_when_free(user, soon()), async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(held);
+        });
+        assert!(running(user).is_some());
+        drop(waited.unwrap());
+        assert!(running(user).is_none());
     }
 
     #[test]

@@ -31,19 +31,21 @@ const SITES_BUDGET: std::time::Duration = std::time::Duration::from_secs(600);
 /// How many sites are open at one time, each here and at the source together.
 const SITES_AT_ONCE: usize = 4;
 
-/// The address the source answers this account's sites at: the account's own when it is public,
-/// else the host the archive came from. An uploaded archive has none to ask.
-fn source_address(rec: &Value) -> Option<String> {
-    let host = rec["ssh"]["host"]
-        .as_str()
-        .or(rec["account"]["host"].as_str())?;
+/// The addresses the source answers this account's sites at: the account's own when it is public,
+/// then the host the archive came from. An uploaded archive has none to ask.
+fn source_addresses(rec: &Value) -> Vec<String> {
+    let host = rec["ssh"]["host"].as_str();
+    let Some(host) = host.or(rec["account"]["host"].as_str()) else {
+        return Vec::new();
+    };
     let own = rec["plan"]["account"]["sourceIps"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|ip| ip.as_str()?.parse::<std::net::Ipv4Addr>().ok())
         .find(|ip| !ip.is_private() && !ip.is_loopback() && !ip.is_link_local());
-    Some(own.map_or_else(|| host.to_owned(), |ip| ip.to_string()))
+    let own = own.map(|ip| ip.to_string()).filter(|ip| ip != host);
+    own.into_iter().chain([host.to_owned()]).collect()
 }
 
 /// Opens each site of the account here and at the source, and compares the two pages.
@@ -51,7 +53,7 @@ pub(super) async fn sites(state: &AppState, caller: &CallerContext, rec: &Value)
     if rec["plan"]["account"]["suspended"] == true {
         return Vec::new();
     }
-    let source = source_address(rec);
+    let source = source_addresses(rec);
     let probe = |domain: &str, via: &str| {
         state.forward_agent_json(
             Some(caller),
@@ -70,7 +72,7 @@ pub(super) async fn sites(state: &AppState, caller: &CallerContext, rec: &Value)
         .filter(|name| !name.starts_with('*'))
         .map(str::to_owned)
         .collect();
-    let (probe, source) = (&probe, source.as_deref());
+    let (probe, source) = (&probe, source.as_slice());
     stream::iter(names)
         .map(|domain| async move {
             let (state, detail) = if started.elapsed() > SITES_BUDGET {
@@ -80,10 +82,13 @@ pub(super) async fn sites(state: &AppState, caller: &CallerContext, rec: &Value)
                 )
             } else {
                 let there = async {
-                    match source {
-                        Some(host) => probe(&domain, host).await.unwrap_or(Value::Null),
-                        None => Value::Null,
+                    for host in source {
+                        let page = probe(&domain, host).await.unwrap_or(Value::Null);
+                        if !page["status"].is_null() {
+                            return page;
+                        }
                     }
+                    Value::Null
                 };
                 let (there, here) = tokio::join!(there, probe(&domain, "here"));
                 match here {
@@ -205,6 +210,7 @@ pub(crate) fn report(store: &StateStore, params: &Value) -> xpanel_core::Result<
                 "updatedAt": r["updatedAt"],
                 "checks": checks(r),
                 "notices": notices(r),
+                "services": r["plan"]["services"],
             })
         })
         .collect();
@@ -225,20 +231,26 @@ mod tests {
     fn a_site_is_compared_at_its_own_address_and_an_upload_has_none() {
         let rec = |ips: Value, ssh: Value| json!({ "ssh": ssh, "plan": { "account": { "sourceIps": ips } } });
         let ssh = json!({ "host": "old.example.com" });
+        let own = ["203.0.113.9", "old.example.com"];
         assert_eq!(
-            source_address(&rec(json!(["203.0.113.9"]), ssh.clone())).unwrap(),
-            "203.0.113.9"
+            source_addresses(&rec(json!(["203.0.113.9"]), ssh.clone())),
+            own
         );
         // Behind an address mapping the first address is the private one.
         assert_eq!(
-            source_address(&rec(json!(["10.0.0.5", "203.0.113.9"]), ssh.clone())).unwrap(),
-            "203.0.113.9"
+            source_addresses(&rec(json!(["10.0.0.5", "203.0.113.9"]), ssh.clone())),
+            own
         );
         assert_eq!(
-            source_address(&rec(json!(["10.0.0.5"]), ssh)).unwrap(),
-            "old.example.com"
+            source_addresses(&rec(json!(["10.0.0.5"]), ssh)),
+            ["old.example.com"]
         );
-        assert!(source_address(&rec(json!(["203.0.113.9"]), Value::Null)).is_none());
+        let ssh = json!({ "host": "203.0.113.9" });
+        assert_eq!(
+            source_addresses(&rec(json!(["203.0.113.9"]), ssh)),
+            ["203.0.113.9"]
+        );
+        assert!(source_addresses(&rec(json!(["203.0.113.9"]), Value::Null)).is_empty());
     }
 
     #[test]

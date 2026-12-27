@@ -28,6 +28,13 @@ describe('SSH source selection', () => {
     expect(transferRequest(endpoint, [row], '', {}).sites).toEqual({ constructor: { domain: '', databases: [] } })
   })
 
+  it('asks no domain for a site whose web server names it', () => {
+    const shop = { user: 'shop', sourceAccount: 'shop.example.test', domain: 'shop.example.test', diskBytes: 123 }
+    expect(transferRequest(endpoint, [shop], '', {})).toEqual({ ...endpoint, cpanelUser: 'shop' })
+    const sites = { bob: { domain: 'bob.example.test', databases: [] } }
+    expect(transferRequest(endpoint, [shop, accounts[0]!], '', sites)).toEqual({ ...endpoint, cpanelUsers: ['shop', 'bob'], sites })
+  })
+
   it('sends only explicitly selected sites and databases, without methods or paths', () => {
     const sites = {
       bob: { domain: ' bob.example.test ', databases: ['bob_wp'] },

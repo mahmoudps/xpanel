@@ -47,6 +47,9 @@ pub(super) enum Origin {
     Hestia,
     Plesk,
     CyberPanel,
+    AaPanel,
+    /// A server with no panel.
+    Generic,
 }
 
 /// The most XML documents a Plesk backup may hold; each is one level of the backed-up tree.
@@ -115,6 +118,9 @@ fn panel_of(path: &str) -> Option<Origin> {
             Some(_) => Some(Origin::DirectAdmin),
             None => None,
         },
+        "addresses" if seg.len() == 1 => None,
+        "aapanel.json" => Some(Origin::AaPanel),
+        "generic.json" => Some(Origin::Generic),
         "hestia" | "vesta" | "pam" | "web" | "dns" | "mail" | "db" | "cron" | "user_dir"
         | ".zstd" => Some(Origin::Hestia),
         "meta.xml" | "public_html" | "vmail" | "vhost.conf" | "apache.conf" => {
@@ -145,11 +151,12 @@ pub(super) fn survey_tar(
     src: impl Read,
     limits: Limits,
 ) -> Result<(Origin, BTreeMap<String, String>)> {
+    let mut src = src;
     let mut w = Walk::new(limits, None);
     let mut panel = None;
     let mut docs = BTreeMap::new();
     let mut done = false;
-    w.tar(src, &mut |w, e, body| {
+    w.tar(&mut src, &mut |w, e, body| {
         if done {
             return Ok(());
         }
@@ -159,11 +166,14 @@ pub(super) fn survey_tar(
         match panel {
             None => {}
             Some(Origin::CyberPanel) => {
-                if e.path == "meta.xml" && e.kind == Kind::File {
-                    if let Some(t) = w.text(body, super::META_CAP, &e.path)? {
-                        docs.insert(e.path.clone(), t);
-                    }
-                    done = true;
+                // Each site's `vhost.conf` lies beside the description, in any order.
+                let wanted = e.path == "meta.xml"
+                    || (e.path.ends_with("vhost.conf") && !e.path.contains('/'));
+                if wanted
+                    && e.kind == Kind::File
+                    && let Some(t) = w.text(body, super::META_CAP, &e.path)?
+                {
+                    docs.insert(e.path.clone(), t);
                 }
             }
             Some(Origin::Plesk) => {
@@ -182,12 +192,27 @@ pub(super) fn survey_tar(
                     }
                 }
             }
-            // The account's name comes after its sites in these archives.
-            Some(Origin::Hestia | Origin::DirectAdmin) => {
-                if matches!(e.path.as_str(), "pam/passwd" | "backup/user.conf")
-                    && e.kind == Kind::File
+            // The account's name comes after its sites in these archives, and what is said of a
+            // site can come after its files. A stream sends the home last.
+            Some(Origin::Hestia) => {
+                let site = matches!(
+                    e.path.split('/').collect::<Vec<_>>().as_slice(),
+                    ["web", _, "hestia" | "vesta", "web.conf"] | ["web", _, "conf", _]
+                );
+                if under(&e.path, "home").is_some() {
+                    done = true;
+                } else if e.kind == Kind::File
+                    && (site || matches!(e.path.as_str(), "pam/passwd" | "addresses"))
+                    && let Some(t) = w.text(body, super::META_CAP, &e.path)?
                 {
-                    if let Some(t) = w.text(body, super::META_CAP, &e.path)? {
+                    docs.insert(e.path.clone(), t);
+                }
+            }
+            Some(Origin::DirectAdmin) => directadmin_doc(&mut docs, w, e, body)?,
+            Some(Origin::AaPanel | Origin::Generic) => {
+                let description = matches!(e.path.as_str(), "aapanel.json" | "generic.json");
+                if description && e.kind == Kind::File {
+                    if let Some(t) = w.text(body, super::GRANTS_CAP, &e.path)? {
                         docs.insert(e.path.clone(), t);
                     }
                     done = true;
@@ -197,10 +222,33 @@ pub(super) fn survey_tar(
         }
         Ok(())
     })?;
+    if panel == Some(Origin::DirectAdmin) {
+        // The export script adds the server's records as a tar of their own behind DirectAdmin's.
+        // Whatever else follows an end marker is no part of the backup.
+        let _ = w.tar_after(src, &mut |w, e, body| {
+            directadmin_doc(&mut docs, w, e, body)
+        });
+    }
     let panel = panel.ok_or_else(|| {
         invalid("the archive is not an account backup of cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel")
     })?;
     Ok((panel, docs))
+}
+
+/// Keeps `e` when it says where DirectAdmin's sites lie, which holds before their files are read.
+fn directadmin_doc(
+    docs: &mut BTreeMap<String, String>,
+    w: &mut Walk<'_>,
+    e: &Entry,
+    body: &mut dyn Read,
+) -> Result<()> {
+    if e.kind == Kind::File
+        && super::directadmin::read_first(&e.path)
+        && let Some(t) = w.text(body, super::GRANTS_CAP, &e.path)?
+    {
+        docs.insert(e.path.clone(), t);
+    }
+    Ok(())
 }
 
 /// Tells the job that reads an archive how much of its file is read.
@@ -269,6 +317,8 @@ pub(super) fn read_walk(
         Origin::Hestia => super::hestia::read(src, w, docs, target, now_iso),
         Origin::Plesk => super::plesk::read(src, w, docs, target, now_iso),
         Origin::CyberPanel => super::cyberpanel::read(src, w, docs, target, now_iso),
+        Origin::AaPanel => super::aapanel::read(src, w, docs, target, now_iso),
+        Origin::Generic => super::generic::read(src, w, docs, target, now_iso),
         Origin::Cpanel => Err(invalid("a cPanel account is not read through a walk")),
     }
 }
@@ -296,6 +346,18 @@ pub(super) struct Entry {
     pub(super) link: Option<String>,
 }
 
+/// A file a reader writes into the new home.
+fn made_file(path: String, text: &str, mode: u32) -> Entry {
+    Entry {
+        path,
+        kind: Kind::File,
+        mode,
+        mtime: 0,
+        size: text.len() as u64,
+        link: None,
+    }
+}
+
 /// The reason a DKIM record of the old panel's key is of no use: the key does not move.
 pub(super) const OLD_DKIM: &str =
     "the old panel's DKIM key does not move; mail here is signed with a new key";
@@ -308,6 +370,20 @@ pub(super) const WEBMAIL: &str =
 /// here; the item is listed for removal in the review.
 pub(super) type Leftover = fn(&str, &Entry) -> Option<(String, &'static str)>;
 
+/// The most of an `.htaccess` that is read to add this server's own blocks to it.
+pub(super) const HTACCESS_MAX: u64 = 64 * 1024;
+
+/// The `.htaccess` of a folder the reader may add blocks to, kept back until the walk has ended.
+#[derive(Default)]
+enum Held {
+    /// The source has shown none.
+    #[default]
+    Absent,
+    Text(Entry, String),
+    /// A link, or no text of a size to edit: it passed as it is.
+    Closed,
+}
+
 /// The read of one archive and the tars nested in it: the state the plan is built from, where
 /// a restore writes, the limits, and what was written into the new home.
 pub(super) struct Walk<'k> {
@@ -319,6 +395,8 @@ pub(super) struct Walk<'k> {
     bytes: u64,
     stored: HashSet<String>,
     links: HashSet<String>,
+    /// By its path in the new home.
+    held: BTreeMap<String, Held>,
 }
 
 pub(super) type OnEntry<'f, 'k> =
@@ -335,6 +413,7 @@ impl<'k> Walk<'k> {
             bytes: 0,
             stored: HashSet::new(),
             links: HashSet::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -366,8 +445,67 @@ impl<'k> Walk<'k> {
     }
 
     /// The plan, with the old panel's leftovers this walk listed.
-    pub(super) fn finish(self, planned: Planned, now_iso: &str) -> Result<ReadResult> {
+    pub(super) fn finish(mut self, mut planned: Planned, now_iso: &str) -> Result<ReadResult> {
+        self.source_addresses(&mut planned);
+        let empty: Vec<&str> = planned
+            .domains
+            .iter()
+            .filter(|d| d.kind != "alias" && d.redirect.is_none() && !self.holds_any(&d.doc_root))
+            // The files of an application lie in its own folder, not in its domain's.
+            .filter(|_| self.s.old_home_place != "application")
+            .map(|d| d.name.as_str())
+            .collect();
+        if !empty.is_empty() {
+            let names = clip(&empty.join(", "), 400);
+            self.s.warn(
+                "files-not-in-backup",
+                format!("the source sent no folder for these sites, so they open empty; check their folders on the old server: {names}"),
+                None,
+            );
+        }
         assemble(self.s, planned, now_iso)
+    }
+
+    /// The zones name the source by the address its visitors use. Where the panel's records give
+    /// none but a private one, or none at all, that is the address its main domain answers at.
+    fn source_addresses(&mut self, planned: &mut Planned) {
+        let public = |ip: &str| {
+            ip.parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| !ip.is_private() && !ip.is_loopback() && !ip.is_link_local())
+        };
+        let known = planned.account["sourceIps"].as_array();
+        if known.is_some_and(|ips| ips.iter().filter_map(Value::as_str).any(public)) {
+            return;
+        }
+        let primary = planned.account["primaryDomain"]
+            .as_str()
+            .unwrap_or_default();
+        let found: Vec<Value> = planned
+            .zones
+            .iter()
+            .filter(|z| z["zone"] == primary)
+            .flat_map(|z| z["records"].as_array().into_iter().flatten())
+            .filter(|r| r["type"] == "A")
+            .filter(|r| {
+                let name = r["name"].as_str().unwrap_or_default();
+                name == "@" || name.trim_end_matches('.') == primary
+            })
+            .map(|r| r["content"].clone())
+            .filter(|ip| ip.as_str().is_some_and(public))
+            .collect();
+        if found.is_empty() {
+            if !planned.zones.is_empty() {
+                self.s.warn(
+                    "source-address-unknown",
+                    "the old panel's records do not tell its server's public address, so the DNS records keep the addresses they had; check them before the domains point here",
+                    None,
+                );
+            }
+            return;
+        }
+        if let Some(ips) = planned.account["sourceIps"].as_array_mut() {
+            ips.extend(found);
+        }
     }
 
     fn limited(&self) -> xpanel_core::XpanelError {
@@ -383,7 +521,21 @@ impl<'k> Walk<'k> {
     /// Calls `f` for every entry of the tar `src` that this import can represent. The walk ends
     /// at the tar's end marker, as the panels' own restore does: Plesk signs a backup after it.
     pub(super) fn tar(&mut self, src: impl Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
+        self.entries_of(tar::Archive::new(super::tar_links::LinkSizes::new(src)), f)
+    }
+
+    /// [`Walk::tar`] of the tar that follows the end marker and the padding of the one read before.
+    fn tar_after(&mut self, src: impl Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
         let mut archive = tar::Archive::new(super::tar_links::LinkSizes::new(src));
+        archive.set_ignore_zeros(true);
+        self.entries_of(archive, f)
+    }
+
+    fn entries_of(
+        &mut self,
+        mut archive: tar::Archive<impl Read>,
+        f: &mut OnEntry<'_, 'k>,
+    ) -> Result<()> {
         for entry in archive.entries().map_err(unreadable)? {
             let mut entry = entry.map_err(unreadable)?;
             self.entries += 1;
@@ -505,7 +657,7 @@ impl<'k> Walk<'k> {
             Some(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
             None => {
                 self.s.warn(
-                    "file-too-large",
+                    "ssl-file-too-large",
                     format!("{path} is too large for a PEM file"),
                     Some(path),
                 );
@@ -558,6 +710,121 @@ impl<'k> Walk<'k> {
         self.s.warn(code, reason, Some(path));
     }
 
+    /// Whether the walk met `rel` of the new home. A sync meets only what changed.
+    pub(super) fn holds(&self, rel: &str) -> bool {
+        self.stored.contains(rel) || self.sink.as_ref().is_some_and(|s| s.cleanup.delta)
+    }
+
+    /// Whether the walk met `folder` of the new home or anything in it.
+    pub(super) fn holds_any(&self, folder: &str) -> bool {
+        let below = format!("{folder}/");
+        self.holds(folder) || self.stored.iter().any(|p| p.starts_with(&below))
+    }
+
+    /// Keeps the `.htaccess` of `folder` back, for [`Walk::edit_htaccess`].
+    pub(super) fn hold_htaccess(&mut self, folder: &str) {
+        self.held.entry(join(folder, ".htaccess")).or_default();
+    }
+
+    /// Rewrites the `.htaccess` of `folder`, which the reader held, or makes it where the source
+    /// has none. False when what lies there cannot be edited, or lies behind a link.
+    pub(super) fn edit_htaccess(
+        &mut self,
+        folder: &str,
+        edit: impl FnOnce(&str) -> String,
+    ) -> bool {
+        let path = join(folder, ".htaccess");
+        let linked = path
+            .match_indices('/')
+            .any(|(at, _)| self.links.contains(&path[..at]));
+        if linked || self.stored.contains(&path) {
+            return false;
+        }
+        let delta = self.sink.as_ref().is_some_and(|s| s.cleanup.delta);
+        match self.held.entry(path.clone()).or_default() {
+            Held::Closed => false,
+            // A sync holds only what changed: the import made the edit of a file that is not in
+            // it, and a new file would replace that one.
+            Held::Absent if delta => true,
+            held @ Held::Absent => {
+                *held = Held::Text(made_file(path, "", 0o644), edit(""));
+                true
+            }
+            Held::Text(_, text) => {
+                *text = edit(text);
+                true
+            }
+        }
+    }
+
+    /// Writes each `.htaccess` that was kept back.
+    pub(super) fn release_htaccess(&mut self) -> Result<()> {
+        for (path, held) in std::mem::take(&mut self.held) {
+            if let Held::Text(e, text) = held {
+                let e = Entry {
+                    size: text.len() as u64,
+                    ..e
+                };
+                self.home(&path, &e, &mut text.as_bytes(), &|_| None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Protects `folder` of the new home with Directory Privacy, as the source protected it:
+    /// for `users`, each with the password hash `hash` finds. A folder that cannot be protected
+    /// here is named in the review with its `site`, and so are users whose password does not move.
+    pub(super) fn protect(
+        &mut self,
+        site: &str,
+        folder: &str,
+        title: &str,
+        users: &[String],
+        hash: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
+        use crate::directory_privacy as privacy;
+        let title: String = title
+            .chars()
+            .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+            .take(128)
+            .collect();
+        let title = match title.trim() {
+            "" => "Protected",
+            t => t,
+        };
+        let block = privacy::render_block(&self.s.new_home(), folder, true, title);
+        let done = privacy::assert_folder(folder).is_ok()
+            && self.edit_htaccess(folder, |text| {
+                crate::htaccess_blocks::Htaccess::parse(text).with_block(privacy::BLOCK, &block)
+            });
+        if !done {
+            let what = if folder.is_empty() {
+                "the home"
+            } else {
+                folder
+            };
+            let notice = super::web_config::open_notice(what, site);
+            self.s.warn("protected-directory-open", notice, None);
+            return Ok(());
+        }
+        let kept: Vec<(String, String)> = users
+            .iter()
+            .filter(|user| privacy::is_htpasswd_username(user))
+            .filter_map(|user| Some((user.clone(), hash(user)?)))
+            .filter(|(_, hash)| privacy::is_htpasswd_hash(hash))
+            .collect();
+        if kept.len() < users.len() {
+            self.s.warn(
+                "protected-directory-users",
+                format!("{folder} of {site} is protected here; {} of its {} users need a new password in Directory Privacy", users.len() - kept.len(), users.len()),
+                None,
+            );
+        }
+        let text = privacy::render_passwd(&kept);
+        let e = made_file(privacy::passwd_path(folder), &text, 0o640);
+        self.home(&e.path, &e, &mut text.as_bytes(), &|_| None)
+    }
+
     /// Puts `e` at `rel` in the new home. `hardlink` maps a hardlink's target (a path in the
     /// same tar) to its place in the new home.
     pub(super) fn home(
@@ -589,7 +856,7 @@ impl<'k> Walk<'k> {
             }
             prefix.push_str(seg);
         }
-        if self.stored.contains(rel) {
+        if self.stored.contains(rel) || matches!(self.held.get(rel), Some(Held::Text(..))) {
             if e.kind != Kind::Dir {
                 self.s.warn(
                     "duplicate-entry",
@@ -599,11 +866,33 @@ impl<'k> Walk<'k> {
             }
             return Ok(());
         }
+        if matches!(self.held.get(rel), Some(Held::Absent)) {
+            self.held.insert(rel.to_owned(), Held::Closed);
+            if e.kind == Kind::File {
+                let mut head = Vec::new();
+                (&mut *body)
+                    .take(HTACCESS_MAX + 1)
+                    .read_to_end(&mut head)
+                    .map_err(unreadable)?;
+                match String::from_utf8(head) {
+                    Ok(text) if text.len() as u64 <= HTACCESS_MAX => {
+                        self.held
+                            .insert(rel.to_owned(), Held::Text(e.clone(), text));
+                        return Ok(());
+                    }
+                    other => {
+                        let head = other.map_or_else(|e| e.into_bytes(), String::into_bytes);
+                        let mut body = std::io::Cursor::new(head).chain(body);
+                        return self.home(rel, e, &mut body, hardlink);
+                    }
+                }
+            }
+        }
         let link = match e.kind {
             Kind::Symlink => {
                 let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
                 let raw = e.link.clone().unwrap_or_default();
-                let target = super::link_into_home(&raw, &self.s.old_homes, dir).unwrap_or(raw);
+                let target = super::link_into_home(&raw, &self.s, dir).unwrap_or(raw);
                 let inside = !target.is_empty()
                     && !target.starts_with('/')
                     && !has_control(&target)
@@ -677,7 +966,8 @@ pub(super) fn is_db_name(db: &str) -> bool {
         && db.len() <= 64
         && db
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !db.starts_with(['-', '.'])
 }
 
 /// `rel` below `prefix/`, or `rel` itself for an empty prefix.
@@ -757,7 +1047,8 @@ pub(super) fn target_name(s: &mut ReadState, source: &str, target: Option<&str>)
     Err(refused)
 }
 
-/// Names the account before its home is walked; `old_home` is its home folder at the source.
+/// Names the account before its home is walked; `old_home` is its home folder at the source, as
+/// its records tell it. The in-place read has already found it on the server itself.
 pub(super) fn name_account(
     s: &mut ReadState,
     format: &'static str,
@@ -768,7 +1059,9 @@ pub(super) fn name_account(
     s.format = format;
     s.source_user = source.to_owned();
     s.target = target_name(s, source, target)?;
-    s.old_homes = vec![old_home.to_owned()];
+    if s.old_homes.is_empty() {
+        s.old_homes = vec![old_home.to_owned()];
+    }
     Ok(())
 }
 
@@ -808,7 +1101,8 @@ pub(super) fn rehome(text: &str, old_homes: &[String], new_home: &str) -> Option
 pub(super) struct AccountFacts {
     pub(super) contact: Option<String>,
     pub(super) plan: Option<String>,
-    pub(super) ip: Option<String>,
+    /// The source server's addresses, as its panel records them.
+    pub(super) ips: Vec<String>,
     pub(super) disk_quota_mb: Option<Value>,
     pub(super) bandwidth_mb: Option<Value>,
     pub(super) caps: serde_json::Map<String, Value>,
@@ -826,7 +1120,12 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         .contact
         .map(|c| c.trim().to_ascii_lowercase())
         .filter(|c| super::is_address(c));
-    let ip = f.ip.filter(|ip| v::canonical_ipv4(ip, "IP").is_ok());
+    let mut ips: Vec<String> = Vec::new();
+    for ip in f.ips.iter().map(|ip| ip.trim()) {
+        if v::canonical_ipv4(ip, "IP").is_ok() && !ips.iter().any(|x| x == ip) {
+            ips.push(ip.to_owned());
+        }
+    }
     // The reader left the account's stored password hash here when the source kept one.
     let kept = s.account_shadow.as_deref().and_then(crypt_hash);
     let unlimited_zero = |q: Value| if q == json!(0) { json!("unlimited") } else { q };
@@ -835,7 +1134,7 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         "primaryDomain": primary,
         "contactEmail": contact,
         "sourcePlan": f.plan.filter(|p| super::is_plan_name(p)),
-        "sourceIps": ip.into_iter().collect::<Vec<_>>(),
+        "sourceIps": ips,
         "diskQuotaMb": f.disk_quota_mb.map(unlimited_zero),
         "bandwidthMbMonth": f.bandwidth_mb.map(unlimited_zero),
         "caps": f.caps,
@@ -1268,9 +1567,14 @@ pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<
                 "FTP accounts whose password hash ({scheme}) is not one this server checks need new passwords"
             ),
         };
+        let code = match login {
+            Login::Account => "password-not-kept",
+            Login::Mailbox => "mailbox-password-not-kept",
+            Login::Ftp => "ftp-password-not-kept",
+        };
         s.warn_once(
             &format!("scheme:{}:{scheme}", login as u8),
-            "password-not-kept",
+            code,
             message,
             None,
         );
@@ -1279,16 +1583,33 @@ pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<
 }
 
 /// The notices for every database user, mailbox and FTP login that needs a new password.
-pub(super) fn password_notices(s: &mut ReadState, db_users: &[Value], logins: &[&Value]) {
-    if db_users.iter().any(|u| u["passwordResetRequired"] == true) {
+pub(super) fn password_notices(
+    s: &mut ReadState,
+    db_users: &[Value],
+    mailboxes: &[Value],
+    ftp_accounts: &[Value],
+) {
+    let new = |logins: &[Value]| logins.iter().any(|l| l["passwordResetRequired"] == true);
+    if new(db_users) {
         s.warn(
-            "password-not-kept",
+            "database-password-not-kept",
             "database users without a stored mysql_native_password hash need new passwords",
             None,
         );
     }
-    if logins.iter().any(|m| m["passwordResetRequired"] == true) {
-        s.warn("password-not-kept", super::PASSWORDS_NOT_KEPT, None);
+    if new(mailboxes) {
+        s.warn(
+            "mailbox-password-not-kept",
+            "mailboxes without a password this server can keep need new passwords",
+            None,
+        );
+    }
+    if new(ftp_accounts) {
+        s.warn(
+            "ftp-password-not-kept",
+            "FTP accounts without a password this server can keep need new passwords",
+            None,
+        );
     }
 }
 
@@ -1416,6 +1737,18 @@ pub(super) fn forwarders_json(
     json!({ "domain": domain, "forwarders": forwarders, "defaultAddress": default })
 }
 
+/// No mailbox is suspended on its own here: without its password nobody signs in.
+pub(super) fn mailbox_suspended(s: &mut ReadState, address: &str) {
+    s.warn(
+        "mailbox-suspended",
+        format!(
+            "the mailbox {} is suspended at the source; it arrives without its password, so nobody signs in until one is set, and it receives mail",
+            clip(address, 100)
+        ),
+        None,
+    );
+}
+
 /// A mailbox address of this account's domains, or a notice and None.
 pub(super) fn mailbox_address(
     s: &mut ReadState,
@@ -1475,7 +1808,8 @@ pub(super) fn key_values(text: &str) -> BTreeMap<String, String> {
 /// A PHP version from a source label (`PHP-8_3`, `PHP 8.2`, `plesk-php82-fpm`).
 pub(super) fn php_of(raw: &str) -> Option<String> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let c = super::re(&RE, r"(?i)php[ _-]?(\d)[._]?(\d)(?:$|[^0-9])").captures(raw.trim())?;
+    let c =
+        super::re(&RE, r"(?i)php(?:-cgi)?[ _-]?(\d)[._]?(\d)(?:$|[^0-9])").captures(raw.trim())?;
     Some(format!("{}.{}", &c[1], &c[2]))
 }
 
@@ -2233,10 +2567,15 @@ pub(super) mod tests {
         assert_eq!(kept_hash(&mut s, Login::Ftp, " "), None);
         let notes = messages(&s);
         assert_eq!(notes.len(), 3, "{notes:?}");
-        assert!(
-            notes
-                .iter()
-                .all(|(code, m)| code == "password-not-kept" && m.contains("yescrypt"))
+        assert!(notes.iter().all(|(_, m)| m.contains("yescrypt")));
+        let codes: Vec<&str> = notes.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(
+            codes,
+            [
+                "ftp-password-not-kept",
+                "mailbox-password-not-kept",
+                "password-not-kept"
+            ]
         );
     }
 }

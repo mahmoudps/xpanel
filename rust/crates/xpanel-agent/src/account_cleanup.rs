@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -192,6 +193,12 @@ async fn remove_old_homes(state: &AgentAppState, base: &Path) -> Result<()> {
 /// the same name is created only on a host without the old one. Every step is idempotent, so a
 /// failed cleanup is reported and can be run again.
 async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String> {
+    // A database being loaded would be made again after it is dropped here.
+    let until = Instant::now() + Duration::from_secs(60);
+    let _slot = match crate::website_backups::hold_when_free(&account.username, until).await {
+        Ok(slot) => slot,
+        Err(e) => return vec![format!("databases: {}", e.message)],
+    };
     let _applies = state.reconciler.hold_applies().await;
     let RemovedAccount { username, home, .. } = account;
     if let Err(e) = assert_not_saved(state, username) {

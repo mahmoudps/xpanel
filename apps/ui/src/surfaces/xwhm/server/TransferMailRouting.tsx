@@ -5,6 +5,8 @@ import './messages.ts'
 export interface DomainMail {
   readonly domain: string
   readonly forwarders: readonly { readonly local: string; readonly to: readonly string[] }[]
+  /** The domain that takes all mail no mailbox or forwarder of this one takes. */
+  readonly forwardDomain?: string
   readonly defaultAddress: { readonly kind: 'reject' | 'discard' | 'forward'; readonly to?: readonly string[] }
 }
 
@@ -33,7 +35,9 @@ export function TransferMailRouting({ rows, selection, disabled, onChange }: Pro
         <div className="grid grid-cols-subgrid col-span-2 items-start">
           <dt className="min-w-0"><Bdi className="font-mono wrap-anywhere">*@{row.domain}</Bdi></dt>
           <dd className="min-w-0">
-            {row.defaultAddress.kind === 'forward'
+            {row.forwardDomain
+              ? <Bdi className="font-mono wrap-anywhere">*@{row.forwardDomain}</Bdi>
+              : row.defaultAddress.kind === 'forward'
               ? <Bdi className="font-mono wrap-anywhere">{row.defaultAddress.to?.[0]}</Bdi>
               : row.defaultAddress.kind === 'discard'
                 ? translate(locale, 'xwhmServer.transferMailRouting.discardWithoutReply')

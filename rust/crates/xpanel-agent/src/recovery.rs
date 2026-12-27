@@ -4,6 +4,7 @@
 //! does when the agent is killed, and `recover` puts it back later.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use crate::backup_restore::{mariadb_dump_argv, postgres_dump_argv};
-use crate::backups::sha256_file_hex;
+use crate::backups::file_sha256;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::ports::{AccountRecord, DatabaseRecord, now_iso_utc};
@@ -25,6 +26,7 @@ const DIR: &str = "recovery";
 const FILES: &str = "files.tar.gz";
 const MANIFEST: &str = "manifest.json";
 const TIMEOUT: Duration = Duration::from_secs(12 * 3600);
+const ROOM_CHECK: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,9 +259,10 @@ pub async fn check_whole(executor: &LinuxHostExecutor, archive: &Path) -> Result
 }
 
 /// Refuses dumps that are not the ones the backup made.
-pub fn check_dumps(dir: &Path, dumps: &[DumpRecord]) -> Result<()> {
+pub async fn check_dumps(dir: &Path, dumps: &[DumpRecord]) -> Result<()> {
     for d in dumps {
-        if sha256_file_hex(&dump_file(dir, &d.name)).ok().as_ref() != Some(&d.sha256) {
+        let sha256 = file_sha256(&dump_file(dir, &d.name)).await;
+        if sha256.ok().as_ref() != Some(&d.sha256) {
             return Err(unchanged(
                 ErrorCode::PreconditionFailed,
                 format!(
@@ -276,6 +279,26 @@ pub fn dump_file(dir: &Path, database: &str) -> PathBuf {
     dir.join(format!("{database}.sql"))
 }
 
+/// Runs `work`, which writes `file` into the store, and stops it when no more than the margin is
+/// left there: a dump can be larger than its database, whose size is all that is known before.
+async fn within_room<T>(
+    free: impl Fn() -> Option<u64>,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        if let Ok(done) = tokio::time::timeout(ROOM_CHECK, &mut work).await {
+            return done;
+        }
+        if free().is_some_and(|free| free < STORE_MARGIN_BYTES) {
+            return Err(unchanged(
+                ErrorCode::LimitExceeded,
+                "the backup store does not have enough free disk space",
+            ));
+        }
+    }
+}
+
 pub async fn dump(
     executor: &LinuxHostExecutor,
     name: &str,
@@ -283,14 +306,14 @@ pub async fn dump(
     file: &Path,
 ) -> Result<String> {
     let file_s = file.to_string_lossy().into_owned();
+    let free = || free_bytes(file);
     if engine == "mariadb" {
         let base = crate::mariadb_ops::admin_args(crate::mariadb_ops::client_bin(&[
             "/usr/bin/mariadb-dump",
             "/usr/bin/mysqldump",
         ])?);
-        let r = executor
-            .run_command(&mariadb_dump_argv(base, name, &file_s))
-            .await?;
+        let argv = mariadb_dump_argv(base, name, &file_s);
+        let r = within_room(free, executor.run_command(&argv)).await?;
         if !r.ok {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -299,11 +322,16 @@ pub async fn dump(
         }
     } else {
         let (reader, writer) = postgres_dump_argv(name, &file_s);
-        executor
-            .run_pipeline(&reader, None, &writer, None, TIMEOUT)
-            .await?;
+        let dumped = executor.run_pipeline(&reader, None, &writer, None, TIMEOUT);
+        within_room(free, dumped).await?;
     }
-    sha256_file_hex(file)
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).map_err(|_| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("database {name} could not be dumped"),
+        )
+    })?;
+    file_sha256(file).await
 }
 
 /// Loads what `reader` prints into a database of the account.
@@ -324,8 +352,24 @@ pub async fn load(
     }
 }
 
+/// Makes a database of the account what `reader` prints and nothing else. A PostgreSQL load empties
+/// the database itself; MariaDB would keep the tables the dump does not name.
+pub async fn replace(
+    executor: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[DatabaseRecord],
+    name: &str,
+    engine: &str,
+    reader: &[String],
+) -> Result<()> {
+    if engine == "mariadb" {
+        crate::mariadb_ops::empty(executor, acc, databases, name).await?;
+    }
+    load(executor, acc, databases, name, engine, reader).await
+}
+
 /// The bytes a database holds, or `None` when its server does not say.
-async fn database_bytes(executor: &LinuxHostExecutor, name: &str, engine: &str) -> Option<u64> {
+pub async fn database_bytes(executor: &LinuxHostExecutor, name: &str, engine: &str) -> Option<u64> {
     let name = crate::postgres::lit(name);
     let said = if engine == "postgresql" {
         let sql = format!("SELECT pg_catalog.pg_database_size({name});");
@@ -451,7 +495,7 @@ pub fn keep_only(dir: &Path, mut copy: RecoveryCopy, files: bool, databases: &[S
 pub fn discard(dir: &Path) {
     let _ = fs::remove_file(dir.join(MANIFEST));
     if let Err(e) = fs::remove_dir_all(dir) {
-        tracing::warn!(copy = %dir.display(), error = %e, "a recovery copy was not removed");
+        tracing::warn!(copy = %dir.display(), error = %e, "a copy in the backup store was not removed");
     }
 }
 
@@ -500,18 +544,23 @@ pub fn view(root: &Path, acc: &AccountRecord) -> Vec<Value> {
         .collect()
 }
 
+/// Removes the copies in `dir` that a stopped agent had not finished: they have no manifest.
+pub fn discard_unfinished(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let named = entry.file_name().to_str().is_some_and(is_stamp);
+        if named && !entry.path().join(MANIFEST).exists() {
+            discard(&entry.path());
+        }
+    }
+}
+
 /// The copies a stopped agent left, of every account. What it had not finished copying had not
 /// been replaced yet, and is removed. Called before any restore runs.
 pub fn left_behind(root: &Path) -> Vec<RecoveryCopy> {
     let mut left = Vec::new();
     for user in fs::read_dir(root).into_iter().flatten().flatten() {
         let dir = user.path().join(DIR);
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let named = entry.file_name().to_str().is_some_and(is_stamp);
-            if named && !entry.path().join(MANIFEST).exists() {
-                discard(&entry.path());
-            }
-        }
+        discard_unfinished(&dir);
         left.extend(copies_in(&dir).into_iter().map(|(_, copy)| copy));
     }
     left
@@ -589,7 +638,7 @@ pub async fn recover(
         folders: &copy.folders,
         spared: &copy.spared,
     };
-    check_dumps(dir, &copy.databases)?;
+    check_dumps(dir, &copy.databases).await?;
     if !copy.folders.is_empty() {
         check_whole(executor, &archive).await?;
         site.check_can_empty(executor).await?;
@@ -612,7 +661,7 @@ pub async fn recover(
     for d in &copy.databases {
         crate::job_progress::item(Some(&d.name));
         let reader = cat_argv(&dump_file(dir, &d.name));
-        if load(executor, acc, databases, &d.name, &d.engine, &reader)
+        if replace(executor, acc, databases, &d.name, &d.engine, &reader)
             .await
             .is_err()
         {
@@ -635,6 +684,25 @@ pub async fn recover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dump_stops_when_only_the_reserve_is_left() {
+        let hour = async || {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Ok(())
+        };
+        let gib = 1 << 30;
+        assert!(within_room(|| Some(gib), hour()).await.is_ok());
+        assert!(within_room(|| None, hour()).await.is_ok());
+        let left = std::cell::Cell::new(gib);
+        let shrinking = || {
+            left.set(left.get() - (100 << 20));
+            Some(left.get())
+        };
+        let e = within_room(shrinking, hour()).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::LimitExceeded);
+        assert!(left.get() > 100 << 20);
+    }
 
     #[tokio::test]
     async fn a_database_that_did_not_come_back_is_never_a_success() {

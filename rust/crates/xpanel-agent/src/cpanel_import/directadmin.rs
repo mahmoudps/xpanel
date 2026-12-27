@@ -3,6 +3,11 @@
 //! `domains/` is `~/domains`, `imap/<domain>/<user>/Maildir` the mail (DirectAdmin 1.51 and
 //! later; older backups keep it in `backup/<domain>/email/data/imap`), and
 //! `backup/home.tar.gz` the rest of the home, with the account's own inbox in `Maildir`.
+//! `backup/server/` is no part of DirectAdmin's backup: the export script and the in-place read
+//! put there what the server knows and the backup leaves out: the account's `passwd` line, the
+//! configuration its web servers run, the PHP versions of `options.conf` and the DKIM selector.
+
+mod sites;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -11,14 +16,17 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Responder, Source, Walk, account_json, add_domain, add_responder, caps_of,
-    crypt_hash, db_hosts, home_rel, join, key_values, name_account, note_features, note_limits,
-    password_notices, php_of, remote_notice, under,
+    AccountFacts, Entry, Responder, Source, Walk, account_json, add_domain, add_responder,
+    add_wildcard, caps_of, crypt_hash, db_hosts, home_rel, join, key_values, name_account,
+    note_features, note_limits, password_notices, php_of, remote_notice, set_redirect, under,
+    unpacked,
 };
+use super::web_config::{self, Site};
 use super::{
-    Kind, Planned, ReadResult, ReadState, build_databases, build_mail, build_mailboxes,
-    build_zones, clip, invalid, is_domain, is_local_part,
+    Held, Kind, Planned, ReadResult, ReadState, Services, build_databases, build_mail,
+    build_mailboxes, build_zones, clip, invalid, is_domain, is_local_part, mail_route,
 };
+pub(super) use sites::{GENERATED, read_first};
 
 type Record = BTreeMap<String, String>;
 
@@ -68,6 +76,31 @@ struct Da {
     cron: Option<String>,
     certs: BTreeMap<String, String>,
     chains: BTreeMap<String, String>,
+    /// Each domain, subdomain and pointer as the web server serves it.
+    sites: BTreeMap<String, Site>,
+    /// The document root of each domain and subdomain below the home, or its whole path outside.
+    roots: BTreeMap<String, String>,
+    /// Whether the configuration the web server runs came along.
+    server_known: bool,
+    /// The web server's password files below the home, and the text of each one met.
+    password_files: BTreeSet<String>,
+    passwords: BTreeMap<String, String>,
+    /// The domains whose HTTPS side showed a `private_html` folder of its own; without the web
+    /// server's configuration, those that have such a folder.
+    private: BTreeSet<String>,
+    /// `phpN_release` and `phpN_mode` of the server.
+    options: Record,
+    /// The PHP settings a domain has of its own.
+    php_ini: BTreeMap<String, Record>,
+    /// The mail filters of each domain, as `email.conf` lists them.
+    filters: BTreeMap<String, Record>,
+    dkim: BTreeMap<String, String>,
+    /// The public half of each domain's key, as the TXT record that publishes it holds it.
+    dkim_public: BTreeMap<String, String>,
+    /// The selector the server signs under.
+    selector: Option<String>,
+    /// The addresses the account's domains answer at.
+    addresses: Vec<String>,
 }
 
 /// `<user>/Maildir/<rest>` below a mail folder of `domain` as `mail/<domain>/<user>/<rest>`.
@@ -122,6 +155,11 @@ fn on_home(
 ) -> Result<()> {
     let inbox = h.inbox.clone();
     let folder = rel.rsplit('/').nth(1);
+    if let Some(mailbox) = inbox.as_deref().and_then(mailbox_of)
+        && is_sieve(&rel.split('/').collect::<Vec<_>>())
+    {
+        return w.sieve(mailbox, e, body);
+    }
     if e.kind == Kind::File
         && under(rel, "Maildir").is_some()
         && matches!(folder, Some("cur" | "new"))
@@ -132,10 +170,43 @@ fn on_home(
     w.home(&home_place(inbox.as_deref(), rel), e, body, &place)
 }
 
+/// The address of the mailbox whose folder is `mail/<domain>/<local>`.
+fn mailbox_of(folder: &str) -> Option<String> {
+    let (domain, local) = under(folder, "mail")?.split_once('/')?;
+    Some(format!("{local}@{domain}"))
+}
+
+/// Whether a path below a mailbox's own home is one of Dovecot's files about its Sieve scripts.
+fn is_sieve(rel: &[&str]) -> bool {
+    match rel {
+        [name] => name.starts_with(".dovecot."),
+        ["sieve", name] => [".sieve", ".svbin"].iter().any(|end| name.ends_with(end)),
+        _ => false,
+    }
+}
+
 fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
     let path = e.path.as_str();
-    if under(path, "domains").is_some() {
+    if let Some(rel) = under(path, "domains") {
         let same = |t: &str| under(t, "domains").map(|_| t.to_owned());
+        if let Some((d, rest)) = rel.split_once('/')
+            && e.kind == Kind::File
+            && !h.server_known
+            && under(rest, sites::PRIVATE).is_some()
+        {
+            h.private.insert(d.to_ascii_lowercase());
+        }
+        if e.kind == Kind::File && h.password_files.contains(path) {
+            let mut kept = Vec::new();
+            (&mut *body)
+                .take(super::formats::HTACCESS_MAX)
+                .read_to_end(&mut kept)
+                .map_err(super::unreadable)?;
+            let text = String::from_utf8_lossy(&kept).into_owned();
+            h.passwords.insert(path.to_owned(), text);
+            let mut whole = std::io::Cursor::new(kept).chain(&mut *body);
+            return w.home(path, e, &mut whole, &same);
+        }
         return w.home(path, e, body, &same);
     }
     // The rest of the home as the in-place read walks it where it lies: what
@@ -147,16 +218,17 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
     if let Some(rel) = mail_rel(path) {
         return w.home(&rel, e, body, &mail_rel);
     }
+    let seg: Vec<&str> = path.split('/').collect();
+    if let ["imap", d, local, rest @ ..] = seg.as_slice()
+        && is_sieve(rest)
+    {
+        let mailbox = format!("{local}@{d}").to_ascii_lowercase();
+        return w.sieve(mailbox, e, body);
+    }
     if e.kind != Kind::File {
         return Ok(());
     }
-    let seg: Vec<&str> = path.split('/').collect();
     match seg.as_slice() {
-        ["backup", "user.conf"] => {
-            if let Some(t) = w.text(body, super::META_CAP, path)? {
-                h.user = key_values(&t);
-            }
-        }
         // A suspended account's hash is locked with a leading `!`; here the account arrives
         // suspended and the hash is kept.
         ["backup", ".shadow"] => {
@@ -195,8 +267,14 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                 on_home(h, w, &e.path, e, body, &same)
             })?;
         }
+        // `read` took it from the survey.
+        ["backup", "user.conf"] => {}
         ["backup", name] if IGNORED.contains(name) => {}
         ["backup", name] => {
+            let packed = [".gz", ".zst"].iter().find_map(|x| name.strip_suffix(x));
+            if let Some(db) = packed.and_then(|n| n.strip_suffix(".sql")) {
+                return w.dump(db, path, &mut unpacked(body)?, true);
+            }
             if let Some(db) = name.strip_suffix(".sql") {
                 return w.dump(db, path, body, false);
             }
@@ -214,38 +292,6 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
             let file = rest.join("/");
             let text = |w: &mut Walk<'_>, body: &mut dyn Read| w.text(body, super::META_CAP, path);
             match file.as_str() {
-                "domain.conf" => {
-                    if let Some(t) = text(w, body)? {
-                        h.domains.insert(d, key_values(&t));
-                    }
-                }
-                "subdomain.list" => {
-                    if let Some(t) = text(w, body)? {
-                        let labels = t
-                            .lines()
-                            .map(|l| l.trim().to_ascii_lowercase())
-                            .filter(|l| !l.is_empty());
-                        h.subdomains.insert(d, labels.collect());
-                    }
-                }
-                "domain.subdomains.docroot.override" => {
-                    if let Some(t) = text(w, body)? {
-                        let list = key_values(&t).into_iter().map(|(label, settings)| {
-                            (label.to_ascii_lowercase(), form_values(&settings))
-                        });
-                        h.sub_settings.insert(d, list.collect());
-                    }
-                }
-                "domain.pointers" => {
-                    if let Some(t) = text(w, body)? {
-                        let list = t.lines().filter_map(|l| {
-                            let (name, rest) = l.trim().split_once('=')?;
-                            let kind = rest.strip_prefix("type=").unwrap_or("alias");
-                            Some((name.to_ascii_lowercase(), kind.to_owned()))
-                        });
-                        h.pointers.insert(d, list.collect());
-                    }
-                }
                 "email/passwd" => {
                     if let Some(t) = text(w, body)? {
                         h.passwd.insert(d, t);
@@ -262,11 +308,31 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                     }
                 }
                 "email/email.conf" => {
-                    if let Some(to) = text(w, body)?.and_then(|t| key_values(&t).remove("catchall"))
-                        && !to.is_empty()
-                    {
-                        h.catch_all.insert(d, to);
+                    let mut set = key_values(&text(w, body)?.unwrap_or_default());
+                    if let Some(to) = set.remove("catchall").filter(|to| !to.is_empty()) {
+                        h.catch_all.insert(d.clone(), to);
                     }
+                    h.filters.insert(d, set);
+                }
+                "email/dkim.private.key" => {
+                    if let Some(p) = w
+                        .pem(body, path)?
+                        .filter(|p| p.contains("PRIVATE KEY-----"))
+                    {
+                        h.dkim.insert(d, p);
+                    }
+                }
+                "email/dkim.public.key" => {
+                    let pem = text(w, body)?.unwrap_or_default();
+                    let key: String = pem.lines().filter(|l| !l.starts_with("---")).collect();
+                    let key: String = key.split_whitespace().collect();
+                    if !key.is_empty() {
+                        h.dkim_public.insert(d, key);
+                    }
+                }
+                "domain.ip_list" => {
+                    let list = text(w, body)?.unwrap_or_default();
+                    h.addresses.extend(list.lines().map(str::to_owned));
                 }
                 "email/autoresponder.conf" => {
                     if let Some(t) = text(w, body)? {
@@ -345,27 +411,25 @@ pub(super) fn read(
     now_iso: &str,
 ) -> Result<ReadResult> {
     w.leftover = leftover;
-    let mut user = docs
+    let source = docs
         .get("backup/user.conf")
-        .map(|t| key_values(t))
-        .unwrap_or_default();
-    let source = user
-        .remove("username")
+        .and_then(|t| key_values(t).remove("username"))
         .ok_or_else(|| invalid("the archive has no account name"))?;
-    name_account(
-        &mut w.s,
-        "directadmin",
-        &source,
-        target,
-        &format!("/home/{source}"),
-    )?;
-    let primary = user.remove("domain").map(|d| d.to_ascii_lowercase());
-    let mut h = Da {
-        inbox: primary
-            .filter(|d| is_domain(d) && is_local_part(&source))
-            .map(|d| format!("mail/{d}/{source}")),
-        ..Da::default()
-    };
+    let home = sites::home_of(docs, &source);
+    name_account(&mut w.s, "directadmin", &source, target, &home)?;
+    let mut h = sites::read_docs(docs, &source, &home);
+    h.inbox = h
+        .user
+        .get("domain")
+        .map(|d| d.to_ascii_lowercase())
+        .filter(|d| is_domain(d) && is_local_part(&source))
+        .map(|d| format!("mail/{d}/{source}"));
+    if let Some((_, shell)) = sites::login(docs) {
+        w.s.shell = Some(clip(shell.trim(), 200));
+    }
+    for root in h.roots.values() {
+        w.hold_htaccess(root);
+    }
     w.walk(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
     finish(h, w, now_iso)
 }
@@ -641,7 +705,114 @@ fn db_conf(s: &mut super::ReadState, text: &str) -> (Vec<String>, Vec<ConfUser>)
     (hosts, users)
 }
 
-fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
+/// A quota of Dovecot's in bytes: a number alone, or one with its unit (`50M`).
+fn quota_bytes(text: &str) -> Option<u64> {
+    let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match text[number.len()..].to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "T" => 1 << 40,
+        _ => return None,
+    };
+    number.parse::<u64>().ok()?.checked_mul(unit)
+}
+
+/// The most conditions one filter of this server has.
+const MAX_CONDITIONS: usize = 50;
+
+/// The mail filters of each domain: DirectAdmin's Exim throws away a message one of them matches.
+/// Each mailbox of the domain gets them as a filter of its own.
+fn add_filters(s: &mut ReadState, h: &Da, mailboxes: &[Value]) {
+    for (d, set) in &h.filters {
+        let get = |key: &str| set.get(key).map_or("", String::as_str);
+        if get("high_score_block") == "yes" {
+            s.spam.left.push(format!(
+                "{d}: high_score_block=yes high_score={}",
+                get("high_score")
+            ));
+        }
+        if !matches!(get("where"), "" | "inbox") {
+            s.spam.left.push(format!("{d}: where={}", get("where")));
+        }
+        let mut conditions = Vec::new();
+        for (_, filter) in set
+            .iter()
+            .filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            let filter = form_values(filter);
+            let value = filter.get("value").map_or("", |v| v.trim());
+            let holds = |field: &str, value: &str| json!({ "field": field, "comparator": "contains", "value": value });
+            match filter.get("type").map_or("", String::as_str) {
+                _ if value.is_empty() => {}
+                "domain" => conditions.push(holds("from", &format!("@{value}"))),
+                "email" => conditions.push(holds("from", value)),
+                "word" => conditions.extend([holds("subject", value), holds("body", value)]),
+                "size" if value.parse::<u32>().is_ok() => {
+                    let bytes = value.parse::<u64>().unwrap_or_default() * 1024;
+                    conditions.push(json!({ "field": "size", "comparator": "over", "value": bytes.to_string() }));
+                }
+                other => s.warn(
+                    "filters-not-imported",
+                    format!(
+                        "a mail filter of {d} of type {} is not imported; set it again as a filter",
+                        clip(other, 40)
+                    ),
+                    None,
+                ),
+            }
+        }
+        if conditions.is_empty() {
+            continue;
+        }
+        let end = format!("@{d}");
+        let boxes: Vec<&str> = mailboxes
+            .iter()
+            .filter_map(|m| m["address"].as_str())
+            .filter(|a| a.ends_with(&end))
+            .collect();
+        if boxes.is_empty() {
+            s.warn(
+                "filters-not-imported",
+                format!("the mail filters of {d} have no mailbox here to act on; set them again when the domain gets one"),
+                None,
+            );
+        }
+        for mailbox in boxes {
+            for (i, part) in conditions.chunks(MAX_CONDITIONS).enumerate() {
+                let name = match i {
+                    0 => "DirectAdmin filters".to_owned(),
+                    i => format!("DirectAdmin filters {}", i + 1),
+                };
+                let rule = json!({
+                    "name": name, "enabled": true, "matchAll": false,
+                    "conditions": part, "actions": [{ "type": "discard" }],
+                });
+                s.mail_filters.push(
+                    json!({ "mailbox": mailbox, "format": "sieve", "name": name, "rule": rule }),
+                );
+            }
+        }
+    }
+}
+
+/// The selector under which `zone` publishes the key whose public half is `public`.
+fn published_selector(zones: &[Value], zone: &str, public: &str) -> Option<String> {
+    let found = zones.iter().find(|z| z["zone"] == zone)?;
+    found["records"]
+        .as_array()?
+        .iter()
+        .filter(|r| r["type"] == "TXT")
+        .find_map(|r| {
+            // A long value is written as several quoted strings.
+            let content = r["content"].as_str()?.replace(['"', ' '], "");
+            let (selector, _) = r["name"].as_str()?.split_once("._domainkey")?;
+            content.contains(public).then(|| selector.to_owned())
+        })
+}
+
+fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
     let source = s.source_user.clone();
     let primary = h
@@ -664,35 +835,43 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     }
     names.sort_by_key(|d| (*d != primary, d.clone()));
     // DirectAdmin writes the folder of the account's first PHP version into the crontab's
-    // PATH; the second version is named only in the server's own settings.
+    // PATH: all a backup from elsewhere says of the versions behind its `php1_select`.
     let first_php = h
         .cron
         .as_deref()
         .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("PATH=")))
         .and_then(|p| p.split(':').find(|dir| dir.starts_with("/usr/local/php")))
         .and_then(php_of);
-    let version_of = |s: &mut ReadState, site: &str, settings: Option<&Record>| match settings
-        .and_then(|c| c.get("php1_select"))
-        .map(String::as_str)
-    {
-        None | Some("1") => first_php.clone(),
-        Some(_) => {
-            s.warn(
-                    "php-version-unknown",
-                    format!(
-                        "{site} ran on the second PHP version of the source, which the backup does not name; it runs on the default version here"
-                    ),
-                    None,
-                );
-            None
+    let options = &h.options;
+    let version_of = |s: &mut ReadState, site: &str, settings: Option<&Record>| {
+        let slot = settings
+            .and_then(|c| c.get("php1_select"))
+            .map_or("1", String::as_str);
+        if !options.is_empty() {
+            return sites::release(options, slot);
         }
+        if slot == "1" {
+            return first_php.clone();
+        }
+        s.warn(
+            "php-version-unknown",
+            format!(
+                "{site} ran on the PHP version number {} of the source's own list, which the backup does not name; it runs on the default version here",
+                clip(slot, 10)
+            ),
+            None,
+        );
+        None
     };
     let mut php = BTreeMap::new();
     for d in &names {
         php.insert(d.clone(), version_of(s, d, h.domains.get(d)));
     }
     s.suspended = h.user.get("suspended").is_some_and(|v| v == "yes");
-    let old_home = format!("/home/{source}");
+    let old_home = s.old_homes.first().cloned().unwrap_or_default();
+    let root_of = |name: &str| h.roots.get(name).cloned();
+    let site_root = |d: &str| root_of(d).unwrap_or_else(|| format!("domains/{d}/public_html"));
+    let sent = |name: &str| h.sites.get(name).is_some_and(|site| site.force_https);
     for d in &names {
         let kind = if *d == primary { "primary" } else { "addon" };
         add_domain(
@@ -701,13 +880,13 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             d,
             kind,
             None,
-            &format!("domains/{d}/public_html"),
+            &site_root(d),
             php[d].clone(),
         );
         let conf = h.domains.get(d);
         if let Some(planned) = domains.iter_mut().find(|p| p.name == *d) {
             let on = |key: &str| conf.and_then(|c| c.get(key)).is_some_and(|v| v == "yes");
-            planned.force_https = on("force_ssl");
+            planned.force_https = on("force_ssl") || sent(d);
             // Suspending an account switches each of its sites off as well: here the account's
             // own suspension holds them.
             planned.suspended = on("suspended") && !s.suspended;
@@ -717,44 +896,52 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         for label in h.subdomains.get(d).into_iter().flatten() {
             let site = format!("{label}.{d}");
             let settings = h.sub_settings.get(d).and_then(|all| all.get(label));
-            // Its own folder is written from the home: `/domains/<name>/public_html`.
-            let root = settings
-                .and_then(|c| c.get("public_html"))
-                .and_then(|p| {
-                    home_rel(
-                        &format!("{old_home}/{}", p.trim_start_matches('/')),
-                        &old_home,
-                    )
-                })
-                .filter(|rel| !rel.is_empty())
-                .unwrap_or_else(|| format!("domains/{d}/public_html/{label}"));
+            let root = root_of(&site).unwrap_or_else(|| format!("domains/{d}/public_html/{label}"));
             let version = match settings {
                 Some(own) if own.contains_key("php1_select") => version_of(s, &site, settings),
                 _ => php[d].clone(),
             };
             add_domain(s, &mut domains, &site, "subdomain", Some(d), &root, version);
+            if let Some(planned) = domains.iter_mut().find(|p| p.name == site) {
+                planned.force_https = sent(&site);
+            }
         }
         for (pointer, kind) in h.pointers.get(d).into_iter().flatten() {
-            if kind == "alias" {
-                let root = format!("domains/{d}/public_html");
-                add_domain(
-                    s,
-                    &mut domains,
-                    pointer,
-                    "alias",
-                    Some(d),
-                    &root,
-                    php[d].clone(),
-                );
-            } else {
-                s.warn(
-                    "pointer-not-imported",
-                    format!(
-                        "{} redirects to {d} at the source; add it as a redirect here",
-                        clip(pointer, 100)
-                    ),
-                    None,
-                );
+            let version = php[d].clone();
+            add_domain(
+                s,
+                &mut domains,
+                pointer,
+                "alias",
+                Some(d),
+                &site_root(d),
+                version,
+            );
+            if kind != "alias" && domains.iter().any(|p| p.name == *pointer) {
+                // The server's configuration names the address, else DirectAdmin's usual one.
+                let line = h.sites.get(pointer).and_then(|site| {
+                    let to = |l: &String| {
+                        let to = l.strip_prefix("RewriteRule ^/?(.*)$ ")?;
+                        to.strip_suffix("/$1 [R=301,L]").map(str::to_owned)
+                    };
+                    site.rewrites().iter().find_map(to)
+                });
+                let to = line.unwrap_or_else(|| format!("http://www.{d}"));
+                let to = to.trim_end_matches('/');
+                set_redirect(s, &mut domains, pointer, to, "301", true);
+            }
+        }
+    }
+    // The names an administrator added to a site beside the ones DirectAdmin gives it.
+    for d in &names {
+        let added = h.sites.get(d).map_or(&[][..], |site| &site.names);
+        for name in added.iter().map(|n| n.to_ascii_lowercase()) {
+            let plain = name.strip_prefix("www.").unwrap_or(&name);
+            if let Some(base) = name.strip_prefix("*.") {
+                add_wildcard(s, &mut domains, base, None, None);
+            } else if is_domain(plain) && !domains.iter().any(|p| p.name == plain) {
+                let (root, version) = (site_root(d), php[d].clone());
+                add_domain(s, &mut domains, plain, "alias", Some(d), &root, version);
             }
         }
     }
@@ -801,15 +988,12 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         ],
         |v| v.eq_ignore_ascii_case("ON"),
     );
-    // `ssh=ON` is a login shell and OFF is `/bin/false`; the backup names no shell.
-    s.shell = u.get("ssh").map(|v| {
-        if v.eq_ignore_ascii_case("ON") {
-            "/bin/bash"
-        } else {
-            "/bin/false"
-        }
-        .to_owned()
-    });
+    // `ssh=ON` is a login shell and OFF is `/bin/false`; DirectAdmin's own backup names no shell.
+    let allowed = || {
+        let on = u.get("ssh")?.eq_ignore_ascii_case("ON");
+        Some(if on { "/bin/bash" } else { "/bin/false" }.to_owned())
+    };
+    s.shell = s.shell.take().or_else(allowed);
     s.source_owner = u.get("creator").map(|c| clip(c.trim(), 64));
     let account = account_json(
         s,
@@ -817,7 +1001,12 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         AccountFacts {
             contact: u.get("email").cloned(),
             plan: u.get("package").cloned(),
-            ip: u.get("ip").cloned(),
+            ips: u
+                .get("ip")
+                .into_iter()
+                .chain(&h.addresses)
+                .cloned()
+                .collect(),
             disk_quota_mb: super::limit_of(u.get("quota").map(String::as_str)),
             bandwidth_mb: super::limit_of(u.get("bandwidth").map(String::as_str)),
             caps: caps_of(u, CAPS),
@@ -908,7 +1097,8 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                     .or_default()
                     .insert(local.clone(), hash);
             }
-            if let Some(bytes) = f.find_map(|x| x.strip_prefix("bytes=")?.parse::<u64>().ok()) {
+            let limit = |x: &str| quota_bytes(x.strip_prefix("bytes=")?.split(' ').next()?);
+            if let Some(bytes) = f.find_map(limit) {
                 quota.entry(local).or_insert(bytes);
             }
         }
@@ -944,8 +1134,7 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             );
         }
     }
-    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
-    password_notices(s, &db_users, &logins);
+    password_notices(s, &db_users, &mailboxes, &ftp_accounts);
 
     // DirectAdmin's aliases are cPanel's valiases without the domain on the left. Each domain has
     // `<account>: <account>`, which delivers to the account's own inbox. A backup names the
@@ -971,11 +1160,45 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
         s.valiases.insert(d.clone(), lines.join("\n"));
     }
+    // DirectAdmin takes the mail of every name that points to a domain for that domain's own
+    // mailboxes, whether its site is the domain's or a redirect to it.
+    let local = |d: &String| h.domains.get(d).and_then(|c| c.get("local_domain"));
+    let mut routes = serde_json::Map::new();
+    for d in &names {
+        let pointers = h.pointers.get(d).into_iter().flatten().map(|(p, _)| p);
+        let elsewhere = local(d).is_some_and(|v| v == "0");
+        if local(d).is_some() {
+            let route = json!(if elsewhere { "remote" } else { "local" });
+            let names = std::iter::once(d).chain(pointers.clone());
+            routes.extend(names.map(|n| (n.clone(), route.clone())));
+        }
+        if elsewhere {
+            continue;
+        }
+        if s.mail_passwd.contains_key(d) || s.valiases.get(d).is_some_and(|t| t.contains('@')) {
+            for p in pointers.filter(|p| own.contains(*p)) {
+                s.domain_forwards.insert(p.clone(), d.clone());
+            }
+        }
+    }
     let mail = build_mail(s, &own);
     add_replies(s, &own, &h);
     add_lists(s, &own, &h);
+    add_filters(s, &h, &mailboxes);
 
-    for (d, cert) in h.certs {
+    // DirectAdmin signs the mail of a pointer with the domain's own key.
+    let panels_selector = h.selector.clone().unwrap_or_else(|| "x".to_owned());
+    for (d, pem) in &h.dkim {
+        let published = |zone: &str| published_selector(&zones, zone, h.dkim_public.get(d)?);
+        for (p, _) in h.pointers.get(d).into_iter().flatten() {
+            if let Some(selector) = published(p) {
+                s.dkim.insert(p.clone(), (selector, pem.clone()));
+            }
+        }
+        let selector = published(d).unwrap_or_else(|| panels_selector.clone());
+        s.dkim.insert(d.clone(), (selector, pem.clone()));
+    }
+    for (d, cert) in std::mem::take(&mut h.certs) {
         let pem = match h.chains.get(&d) {
             Some(ca) => format!("{}\n{ca}", cert.trim_end()),
             None => cert,
@@ -1001,16 +1224,85 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             s.cron = Some(lines.join("\n"));
         }
     }
+    for d in domains.iter().filter(|d| h.private.contains(&d.name)) {
+        w.s.warn(
+            "web-config-not-imported",
+            format!(
+                "{} showed the files of private_html over HTTPS at the source; here HTTP and HTTPS both show {}, so move there what the site needs of that folder",
+                d.name, d.doc_root
+            ),
+            None,
+        );
+    }
+    let defaults = |c: &&Record| c.get("defaultdomain").is_some_and(|v| v == "yes");
+    let default_domain = h
+        .domains
+        .iter()
+        .find(|(_, c)| defaults(c))
+        .map_or(&primary, |(d, _)| d);
+    // PHP-FPM runs an account's sites in one pool, whose settings are the default domain's.
+    let pooled = h.options.get("php1_mode").is_none_or(|m| m == "php-fpm");
+    let mut php_ini = BTreeMap::new();
+    let places = web_config::places(&domains);
+    for d in domains.iter().filter(|d| d.kind != "alias") {
+        let named = d.parent.as_ref().filter(|_| d.kind == "subdomain");
+        let own = h.php_ini.get(named.unwrap_or(&d.name));
+        let pool = h.php_ini.get(default_domain).filter(|_| pooled);
+        if let Some(values) = own.or(pool).filter(|v| !v.is_empty()) {
+            php_ini.insert(d.name.clone(), values.clone());
+        }
+        if d.redirect.is_some() {
+            continue;
+        }
+        if let Some(mut site) = h.sites.remove(&d.name) {
+            let set = php_ini.get(&d.name);
+            site.php_values
+                .retain(|(name, _)| set.is_none_or(|s| !s.contains_key(name)));
+            web_config::carry(&mut w, &d.name, &d.doc_root, &site, &places, &|file| {
+                h.passwords.get(&home_rel(file, &old_home)?).cloned()
+            })?;
+        }
+    }
+    w.release_htaccess()?;
+    let open: Vec<&str> = h
+        .domains
+        .iter()
+        .filter(|(_, c)| {
+            c.get("open_basedir")
+                .is_some_and(|v| v.eq_ignore_ascii_case("OFF"))
+        })
+        .map(|(d, _)| d.as_str())
+        .collect();
+    if !open.is_empty() {
+        w.s.warn(
+            "php-settings-not-carried",
+            format!(
+                "PHP of {} could read files outside the account at the source (open_basedir was off); here it stays in the account's own folders",
+                clip(&open.join(", "), 400)
+            ),
+            None,
+        );
+    }
     w.dns_leftovers(
         &zones,
-        &[
-            (
-                "localhost",
-                &["A", "AAAA"],
-                "DirectAdmin adds localhost to every zone; it points at the visitor's own computer",
-            ),
-            ("x._domainkey", &["TXT"], super::formats::OLD_DKIM),
-        ],
+        &[(
+            "localhost",
+            &["A", "AAAA"],
+            "DirectAdmin adds localhost to every zone; it points at the visitor's own computer",
+        )],
+    );
+    // A domain whose key came along keeps signing under the selector its zone publishes.
+    let unsigned: Vec<&Value> = zones
+        .iter()
+        .filter(|z| {
+            let zone = z["zone"].as_str().unwrap_or_default();
+            !w.s.dkim.contains_key(zone)
+        })
+        .collect();
+    let record = format!("{panels_selector}._domainkey");
+    w.dns_leftovers(
+        unsigned,
+        &[(record.as_str(), &["TXT"], super::formats::OLD_DKIM)],
     );
     let planned = Planned {
         account,
@@ -1022,8 +1314,27 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         mailboxes,
         ftp_accounts,
         mail,
+        services: Services {
+            web: Held::Read,
+            php: Held::Read,
+            databases: Held::Read,
+            mail: Held::Read,
+            dns: Held::Read,
+            ftp: Held::Read,
+            cron: Held::Read,
+            certificates: Held::Read,
+            limits: Held::Read,
+        },
     };
-    w.finish(planned, now_iso)
+    let mut read = w.finish(planned, now_iso)?;
+    for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
+        if let Some(values) = d["name"].as_str().and_then(|n| php_ini.get(n)) {
+            d["phpIni"] = json!(values);
+        }
+    }
+    read.plan["mailChoices"] = Value::Object(routes);
+    mail_route::settle(&mut read, &Value::Null);
+    Ok(read)
 }
 
 /// DirectAdmin's own items in the home.
@@ -1048,7 +1359,9 @@ fn leftover(rel: &str, e: &Entry) -> Option<(String, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::formats::tests::{Item, codes, gz, plan_of, tar_of};
+    use serde_json::json;
+
+    use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of, zst};
 
     #[test]
     fn reads_a_directadmin_backup_into_a_plan() {
@@ -1150,6 +1463,12 @@ mod tests {
             d.iter()
                 .any(|x| x["name"] == "fred.net" && x["kind"] == "alias")
         );
+        let moved = d.iter().find(|x| x["name"] == "fred.org").unwrap();
+        assert_eq!(moved["kind"], "alias");
+        assert_eq!(
+            moved["redirect"]["to"], "http://www.fred.example",
+            "{moved}"
+        );
         assert!(
             d.iter()
                 .any(|x| x["name"] == "shop.example" && x["kind"] == "addon")
@@ -1215,6 +1534,10 @@ mod tests {
                 { "domain": "fred.example",
                   "defaultAddress": { "kind": "forward", "to": ["info@fred.example"] },
                   "forwarders": [{ "local": "sales", "to": ["info@fred.example", "boss@other.example"] }] },
+                { "domain": "fred.net", "defaultAddress": { "kind": "reject" }, "forwarders": [],
+                  "forwardDomain": "fred.example" },
+                { "domain": "fred.org", "defaultAddress": { "kind": "reject" }, "forwarders": [],
+                  "forwardDomain": "fred.example" },
                 { "domain": "shop.example", "defaultAddress": { "kind": "reject" },
                   "forwarders": [{ "local": "fred", "to": ["fred@fred.example"] }] },
             ])
@@ -1271,14 +1594,13 @@ mod tests {
         assert_eq!(plan["home"]["files"], 8);
         let c = codes(plan);
         for code in [
-            "pointer-not-imported",
             "ftp-account-skipped",
             "forwarder-unsafe",
             "grant-dropped",
             "remote-mysql-hosts",
             "cron-variable-skipped",
             "php-version-unknown",
-            "password-not-kept",
+            "mailbox-password-not-kept",
             "autoresponder-subject-changed",
             "autoresponder-copy-not-kept",
             "mailing-list-changed",
@@ -1338,6 +1660,314 @@ mod tests {
         ] {
             assert!(!c.contains(&code.to_owned()), "{code} in {c:?}");
         }
+    }
+
+    /// The configuration DirectAdmin writes for the web server, in the shape of its templates.
+    fn vhost(names: &str, root: &str, https: bool, own: &str) -> String {
+        let (port, tls) = match https {
+            true => (
+                443,
+                "SSLEngine on\nSSLCertificateFile /x.cert\nSSLCertificateKeyFile /x.key\n",
+            ),
+            false => (80, ""),
+        };
+        format!(
+            "<VirtualHost 192.0.2.20:{port} >\n{own}{tls}ServerName www.{0}\nServerAlias www.{0} {0}\nDocumentRoot \"{root}\"\nScriptAlias /cgi-bin/ {root}/cgi-bin/\nSuexecUserGroup fred fred\n<Directory \"{root}\">\n<FilesMatch \"\\.(php|inc|phtml)$\">\n<If \"-f %{{REQUEST_FILENAME}}\">\nAddHandler \"proxy:unix:/usr/local/php83/sockets/fred.sock|fcgi://localhost\" .inc .php .phtml\n</If>\n</FilesMatch>\n</Directory>\nProxyPassMatch \"^/\\.well-known/autoconfig/mail/config-v1\\.1\\.xml$\" \"unix:/usr/local/directadmin/shared/internal.sock|http://localhost\"\n</VirtualHost>\n",
+            names
+        )
+    }
+
+    /// The records behind a backup say what the server really does: they win over the usual places.
+    #[test]
+    fn the_servers_own_records_behind_a_backup_say_where_everything_is() {
+        let home = "/home2/fred";
+        let app = format!("{home}/domains/fred.example/app/public");
+        let own =
+            "Header set X-Shop \"yes\"\nRewriteEngine On\nRewriteRule ^/old$ /new [R=302,L]\n";
+        let mut httpd = String::new();
+        for https in [false, true] {
+            httpd += &vhost("fred.example", &app, https, own);
+            let root = match https {
+                true => format!("{home}/domains/shop.example/private_html"),
+                false => format!("{home}/domains/shop.example/public_html"),
+            };
+            httpd += &vhost("shop.example", &root, https, "");
+        }
+        httpd += "<VirtualHost 192.0.2.20:80 >\nServerName fred.org\nServerAlias www.fred.org\nRedirect 301 / http://www.fred.example/new/\n</VirtualHost>\n";
+        let filters = b"catchall=:fail:\n1=type=domain&value=spam.example\n2=type=word&value=casino\n3=type=size&value=2048\n4=type=email&value=bad%40other.example\nhigh_score=15\nhigh_score_block=yes\nwhere=userspamfolder\n";
+        let key = b"-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+        let zone = |name: &str| {
+            format!(
+                "$TTL 300\n@ IN SOA ns1.{name}. root.{name}. 1 7200 3600 1209600 3600\n@ IN NS ns1.{name}.\n@ IN A 192.0.2.20\nmine._domainkey IN TXT \"v=DKIM1; k=rsa; p=MIIBAAAA\" \"BBBBCCCC\"\ngoogle._domainkey IN TXT \"v=DKIM1; k=rsa; p=OTHER\"\n"
+            )
+        };
+        let (zone_one, zone_two) = (zone("fred.example"), zone("fred.net"));
+        let script = b"require \"fileinto\";\nif header :contains \"subject\" \"news\" { fileinto \"News\"; }\n";
+        let dump = gz(b"CREATE TABLE t (id int);\n");
+        let backup = tar_of(&[
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nip=192.0.2.20\nssh=OFF\n"),
+            Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\nopen_basedir=OFF\nphp1_select=2\nlocal_domain=1\n"),
+            Item::File("backup/fred.example/domain.php.ini", b"memory_limit=\"512M\"\nupload_max_filesize=64M\n"),
+            Item::File("backup/fred.example/domain.pointers", b"fred.net=type=alias\nfred.org=type=pointer\n"),
+            Item::File("backup/fred.example/domain.ip_list", b"192.0.2.20\n192.0.2.21\n"),
+            Item::File("backup/fred.example/email/passwd", b"info:$1$a$b:500:12::/home2/fred/imap/fred.example/info:/bin/false:userdb_quota_rule=*:bytes=50M\n"),
+            Item::File("backup/fred.example/email/email.conf", filters),
+            Item::File("backup/fred.example/email/dkim.private.key", key),
+            Item::File("backup/fred.example/email/dkim.public.key", b"-----BEGIN PUBLIC KEY-----\nMIIBAAAA\nBBBBCCCC\n-----END PUBLIC KEY-----\n"),
+            Item::File("backup/fred.example/fred.example.db", zone_one.as_bytes()),
+            Item::File("backup/fred.example/fred.net.db", zone_two.as_bytes()),
+            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=9\nlocal_domain=0\n"),
+            Item::File("backup/shop.example/domain.pointers", b"shop.net=type=alias\n"),
+            Item::File("backup/shop.example/email/aliases", b"sales: boss@other.example\n"),
+            Item::File("backup/fred_wp.sql.gz", &dump),
+            Item::File("backup/crontab.conf", b"1=5 * * * * /usr/bin/php /home2/fred/run.php\n"),
+            Item::File("domains/fred.example/app/public/index.php", b"<?php"),
+            Item::File("domains/fred.example/app/public/.htaccess", b"Options -Indexes\n"),
+            Item::File("domains/shop.example/public_html/index.php", b"<?php"),
+            Item::File("domains/shop.example/private_html/index.php", b"<?php"),
+            Item::File("imap/fred.example/info/sieve/rules.sieve", script),
+            Item::Symlink("imap/fred.example/info/.dovecot.sieve", "sieve/rules.sieve"),
+        ]);
+        let server = tar_of(&[
+            Item::File(
+                "backup/server/passwd",
+                b"fred:x:1001:1001::/home2/fred:/bin/false\n",
+            ),
+            Item::File("backup/server/httpd.conf", httpd.as_bytes()),
+            Item::File(
+                "backup/server/options.conf",
+                b"php1_release=8.3\nphp1_mode=php-fpm\nphp2_release=8.1\nphp3_release=no\n",
+            ),
+            Item::File("backup/server/dkim_selector", b"x\n"),
+        ]);
+        for packed in [
+            [backup.clone(), server.clone()].concat(),
+            [gz(&backup), gz(&server)].concat(),
+            [zst(&backup), zst(&server)].concat(),
+        ] {
+            let (read, files) = staged(&packed);
+            let plan = &read.plan;
+            let site = |name: &str| {
+                let all = plan["domains"].as_array().unwrap();
+                all.iter().find(|d| d["name"] == name).unwrap().clone()
+            };
+            let main = site("fred.example");
+            let root = "domains/fred.example/app/public";
+            assert_eq!(main["docRoot"], root);
+            assert_eq!(main["phpVersion"], "8.1");
+            assert_eq!(
+                main["phpIni"],
+                json!({ "memory_limit": "512M", "upload_max_filesize": "64M" })
+            );
+            let shop = site("shop.example");
+            assert_eq!(shop["docRoot"], "domains/shop.example/public_html");
+            assert_eq!(
+                shop["phpVersion"], "8.3",
+                "a place that is off runs the first"
+            );
+            assert_eq!(shop["phpIni"], main["phpIni"], "one pool serves both sites");
+            assert_eq!(site("fred.net")["redirect"], json!(null));
+            let moved = &site("fred.org")["redirect"];
+            assert_eq!(moved["to"], "http://www.fred.example/new", "{moved}");
+            assert_eq!(
+                plan["account"]["sourceIps"],
+                json!(["192.0.2.20", "192.0.2.21"])
+            );
+            assert_eq!(plan["mailboxes"][0]["quotaMb"], 50);
+            assert_eq!(
+                plan["mailRoutes"],
+                json!([
+                    { "domain": "shop.example", "mode": "remote" },
+                    { "domain": "shop.net", "mode": "remote" },
+                ])
+            );
+            let forwarded = |name: &str| {
+                let all = plan["mail"].as_array().unwrap();
+                let row = all.iter().find(|m| m["domain"] == name);
+                row.map(|m| m["forwardDomain"].clone())
+            };
+            assert_eq!(forwarded("fred.net"), Some(json!("fred.example")));
+            assert_eq!(forwarded("fred.org"), Some(json!("fred.example")));
+            assert_eq!(forwarded("shop.net"), None);
+            assert_eq!(plan["databases"][0]["sourceName"], "fred_wp");
+            let cron = plan["cronJobs"][0].to_string();
+            assert!(!cron.contains("/home2/"), "{cron}");
+
+            // The key signs under the selector whose record holds it, never under a name alone.
+            let selectors: Vec<(&str, &str)> = read
+                .dkim
+                .iter()
+                .map(|(zone, (selector, _))| (zone.as_str(), selector.as_str()))
+                .collect();
+            assert_eq!(selectors, [("fred.example", "mine"), ("fred.net", "mine")]);
+            assert!(!plan["cleanup"].to_string().contains("_domainkey"));
+
+            let filters = plan["mailFilters"].as_array().unwrap();
+            let named: Vec<&str> = filters.iter().filter_map(|f| f["name"].as_str()).collect();
+            assert!(named.contains(&"DirectAdmin filters"), "{filters:?}");
+            assert!(filters.len() > 1, "the Sieve script came too: {filters:?}");
+            let own = filters
+                .iter()
+                .find(|f| f["name"] == "DirectAdmin filters")
+                .unwrap();
+            assert_eq!(own["mailbox"], "info@fred.example");
+            assert_eq!(own["rule"]["matchAll"], false);
+            assert_eq!(own["rule"]["actions"], json!([{ "type": "discard" }]));
+            assert_eq!(
+                own["rule"]["conditions"],
+                json!([
+                    { "field": "from", "comparator": "contains", "value": "@spam.example" },
+                    { "field": "subject", "comparator": "contains", "value": "casino" },
+                    { "field": "body", "comparator": "contains", "value": "casino" },
+                    { "field": "size", "comparator": "over", "value": "2097152" },
+                    { "field": "from", "comparator": "contains", "value": "bad@other.example" },
+                ])
+            );
+
+            let text = String::from_utf8(files[&format!("{root}/.htaccess")].clone()).unwrap();
+            assert!(text.contains("Header set X-Shop"), "{text}");
+            assert!(text.ends_with("Options -Indexes\n"), "{text}");
+            let said = |code: &str, part: &str| {
+                let all = plan["warnings"].as_array().unwrap();
+                all.iter()
+                    .any(|w| w["code"] == code && w["message"].as_str().unwrap().contains(part))
+            };
+            for (code, part) in [
+                (
+                    "web-config-not-imported",
+                    "shop.example showed the files of private_html",
+                ),
+                ("php-settings-not-carried", "PHP of fred.example could read"),
+                ("spam-not-carried", "high_score_block=yes high_score=15"),
+            ] {
+                assert!(said(code, part), "{code} {part}: {}", plan["warnings"]);
+            }
+            assert!(
+                !said("web-config-not-imported", "fred.example had rules"),
+                "{}",
+                plan["warnings"]
+            );
+        }
+    }
+
+    /// An archive without those records still has the text an administrator added to a domain.
+    #[test]
+    fn a_domains_own_text_moves_its_document_root_and_what_it_cannot_say_is_named() {
+        let custom = b"|?DOCROOT=`HOME`/domains/`DOMAIN`/web|\n|*if SUB=\"\"|\nDirectoryIndex start.php\n|*endif|\nHeader set X-Site \"|DOMAIN|\"\nInclude /x/|UNKNOWN|.conf\n";
+        let archive = tar_of(&[
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\n"),
+            Item::File(
+                "backup/fred.example/domain.conf",
+                b"domain=fred.example\nlocal_domain=1\n",
+            ),
+            Item::File("backup/fred.example/subdomain.list", b"blog\n"),
+            Item::File("backup/fred.example/domain.cust_httpd", custom),
+            Item::File(
+                "backup/fred.example/domain.cust_openlitespeed.CUSTOM.5.pre",
+                b"RewriteRule ^/was$ /is [R=302,L]\n",
+            ),
+            Item::File(
+                "backup/fred.example/ftp.passwd",
+                b"fred=passwd=x&path=/srv/fred&type=system\n",
+            ),
+            Item::File("domains/fred.example/web/index.php", b"<?php"),
+            Item::File("domains/fred.example/private_html/index.php", b"<?php"),
+        ]);
+        let (read, files) = staged(&archive);
+        let d = read.plan["domains"].as_array().unwrap();
+        assert_eq!(d[0]["docRoot"], "domains/fred.example/web");
+        assert_eq!(d[1]["name"], "blog.fred.example");
+        assert_eq!(d[1]["docRoot"], "domains/fred.example/web");
+        let text = String::from_utf8(files["domains/fred.example/web/.htaccess"].clone()).unwrap();
+        assert!(text.contains("Header set X-Site fred.example"), "{text}");
+        assert!(!text.contains("start.php"), "{text}");
+        assert!(text.contains("/is [R=302,L]"), "{text}");
+        let left = read.plan["warnings"].to_string();
+        for part in ["|*if SUB=", "|UNKNOWN|", "private_html"] {
+            assert!(left.contains(part), "{part} in {left}");
+        }
+    }
+
+    /// nginx alone: the protected folder keeps its users, whose file lies in the home.
+    #[test]
+    fn a_folder_nginx_protects_keeps_its_password_from_the_file_in_the_home() {
+        let nginx = b"server { listen 192.0.2.20:80; server_name fred.example www.fred.example;\nroot /home/fred/domains/fred.example/public_html;\nindex index.php index.html;\nlocation / { access_log off;\n}\nlocation ~ \\.php$ { fastcgi_pass unix:/usr/local/php83/sockets/fred.sock; }\nlocation \"/staff/\" { auth_basic \"Staff\"; auth_basic_user_file \"/home/fred/domains/fred.example/.htpasswd/public_html/staff/.htpasswd\"; }\ninclude /etc/nginx/webapps.conf;\nlocation /nginx_static_files/ { alias /home/fred/domains/fred.example/public_html/; internal; }\n}\n";
+        let hash = "abJnggxhB/yWI";
+        let users = format!("ann:{hash}\n");
+        let archive = tar_of(&[
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\n"),
+            Item::File("backup/server/nginx.conf", nginx),
+            Item::File(
+                "backup/fred.example/domain.conf",
+                b"domain=fred.example\nlocal_domain=1\n",
+            ),
+            Item::File("domains/fred.example/public_html/staff/index.php", b"<?php"),
+            Item::File(
+                "domains/fred.example/.htpasswd/public_html/staff/.htpasswd",
+                users.as_bytes(),
+            ),
+        ]);
+        let (read, files) = staged(&archive);
+        let staff = "domains/fred.example/public_html/staff";
+        let text = String::from_utf8(files[&format!("{staff}/.htaccess")].clone()).unwrap();
+        assert!(text.contains("AuthName \"Staff\""), "{text}");
+        assert_eq!(
+            files[&format!(".htpasswds/{staff}/passwd")],
+            users.as_bytes()
+        );
+        let c = codes(&read.plan);
+        assert!(
+            !c.contains(&"web-config-not-imported".to_owned()),
+            "{}",
+            read.plan["warnings"]
+        );
+    }
+
+    /// OpenLiteSpeed: a block for each host and port, its rules on lines of their own, and a
+    /// folder that asks for a password.
+    #[test]
+    fn each_openlitespeed_host_gives_its_own_site() {
+        let host = |name: &str, port: u16, root: &str, own: &str, more: &str| {
+            format!(
+                "virtualHost {name}-{port} {{\n  vhRoot  /home/fred\n  docRoot  /home/fred/domains/{name}/{root}\n  vhDomain  {name}\n  vhAliases  www.{name}\n  extProcessor php-fpm80-fred {{\n    type fcgi\n    address uds://usr/local/php83/sockets/fred.sock\n  }}\n  rewrite  {{\n    enable  1\n    autoLoadHtaccess  1\n{own}    # Mail auto configuration (Thunderbird)\n    RewriteCond %{{HTTPS}} on\n    RewriteRule ^/\\.well-known/autoconfig/mail/config-v1\\.1\\.xml$ http://dainternal/$0 [P,L]\n  }}\n{more}  module cache {{\n    storagePath $VH_ROOT/lscache\n  }}\n  include /etc/openlitespeed/httpd-alias.conf\n}}\n"
+            )
+        };
+        let rule = "    RewriteCond %{REQUEST_URI} ^/old\n    RewriteRule ^/old$ /new [R=302,L]\n";
+        let staff = "  context /staff/ {\n    authName Staff\n    realm /staff/\n  }\n  realm /staff/ {\n    userDB {\n      location /home/fred/domains/fred.example/.htpasswd/app/staff/.htpasswd\n    }\n  }\n";
+        let text = [
+            host("fred.example", 80, "app", rule, staff),
+            host("fred.example", 443, "app", rule, staff),
+            host("shop.example", 80, "public_html", "", ""),
+        ]
+        .concat();
+        let users = b"ann:abJnggxhB/yWI\n";
+        let archive = tar_of(&[
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\n"),
+            Item::File("backup/server/openlitespeed.conf", text.as_bytes()),
+            Item::File("backup/fred.example/domain.conf", b"local_domain=1\n"),
+            Item::File("backup/shop.example/domain.conf", b"local_domain=1\n"),
+            Item::File("domains/fred.example/app/staff/index.php", b"<?php"),
+            Item::File("domains/fred.example/.htpasswd/app/staff/.htpasswd", users),
+            Item::File("domains/shop.example/public_html/index.php", b"<?php"),
+        ]);
+        let (read, files) = staged(&archive);
+        let d = read.plan["domains"].as_array().unwrap();
+        assert_eq!(d[0]["docRoot"], "domains/fred.example/app");
+        assert_eq!(d[1]["docRoot"], "domains/shop.example/public_html");
+        let text = String::from_utf8(files["domains/fred.example/app/.htaccess"].clone()).unwrap();
+        assert_eq!(text.matches("/new [R=302,L]").count(), 1, "{text}");
+        assert!(text.contains("RewriteCond %{REQUEST_URI} ^/old"), "{text}");
+        assert!(!text.contains("dainternal"), "{text}");
+        assert_eq!(
+            files[".htpasswds/domains/fred.example/app/staff/passwd"],
+            users
+        );
+        assert!(!files.contains_key("domains/shop.example/public_html/.htaccess"));
+        assert!(
+            !codes(&read.plan).contains(&"web-config-not-imported".to_owned()),
+            "{}",
+            read.plan["warnings"]
+        );
     }
 
     #[test]

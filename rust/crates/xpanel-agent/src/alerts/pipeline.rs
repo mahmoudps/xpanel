@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
-use xpanel_core::Result;
+use xpanel_core::{AccountStatus, Result};
 use xpanel_state::monitoring_alerts::{
     AlertRule, CONDITION_EVERY_MINUTES, RuleSettings, default_rules, read_saved_rules,
 };
@@ -99,6 +99,52 @@ async fn account_readings(
         book.threshold("account-certificate"),
         now,
     ));
+    out
+}
+
+/// How often systemd had started each unit again at the pass before.
+static RESTARTS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The applications and containers of every account, their states read in one call. A suspended
+/// account runs none.
+async fn app_readings(
+    st: &AgentAppState,
+    snapshot: &StateSnapshot,
+    now: OffsetDateTime,
+) -> Vec<Reading> {
+    use crate::account_runtime::{expected_units, read_registry, read_unit_states};
+    let mut expected = Vec::new();
+    for acc in &snapshot.accounts {
+        let a = &acc.account;
+        let units = match a.status {
+            AccountStatus::Active => match read_registry(st.store.root_dir(), &a.username) {
+                Ok(reg) => expected_units(&a.username, &reg),
+                Err(_) => continue,
+            },
+            _ => vec![],
+        };
+        expected.push((sources::account_of(acc), units));
+    }
+    let all: Vec<String> = expected
+        .iter()
+        .flat_map(|(_, units)| units.iter().map(|(_, unit)| unit.clone()))
+        .collect();
+    let mut states = read_unit_states(st, &all).await;
+    {
+        let mut seen = RESTARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *seen = sources::restarts_since(&mut states, &seen);
+    }
+    let mut out = Vec::new();
+    for (account, units) in &expected {
+        let units: Vec<_> = units
+            .iter()
+            .map(|(name, unit)| (name.clone(), states.get(unit)))
+            .collect();
+        out.extend(sources::app_readings(account, &units, now));
+    }
     out
 }
 
@@ -256,6 +302,9 @@ async fn read_sources(
         readings.extend(sources::update_readings(updater.ok().flatten().as_ref()));
         if let Some(snapshot) = snapshot {
             readings.extend(account_readings(st, snapshot, book, now).await);
+            if book.enabled("account-app") {
+                readings.extend(app_readings(st, snapshot, now).await);
+            }
             if book.enabled("backup-failed") {
                 readings.extend(archive_readings(st, snapshot, now));
             }

@@ -1039,6 +1039,63 @@ fn a_server_with_no_panel_hosts_the_users_its_web_server_serves() {
 }
 
 #[test]
+fn a_server_with_no_panel_is_read_by_what_its_web_servers_run_with() {
+    let mut fx = Fixture::new();
+    fx.file("/etc/nginx/conf.d/off.conf.bak", "server { root /home/gone/www; }\n")
+        .file("/etc/httpd/conf.d/old.conf", "DocumentRoot /home/gone/old\n")
+        .file("/etc/httpd/vhosts/blog.conf", "DocumentRoot \"/home/blog/www\"\n")
+        .file(
+            "/etc/passwd",
+            "blog:x:64000:64000::/home/blog:/bin/bash\ndeep:x:64001:64001::/srv/deep:/bin/bash\ngone:x:64002:64002::/home/gone:/bin/bash\n",
+        );
+    fx.answer(
+        &["nginx", "-T"],
+        "# configuration file /etc/nginx/vhosts/deep/site.conf:\nserver { server_name deep.example; root /srv/deep/a/www; }\nserver { root /var/www/nobody; }\nserver {\n  # root /home/gone/www;\n  location / { root /usr/share/nginx/html; }\n}\n",
+    )
+    .answer(
+        &["httpd", "-t", "-D", "DUMP_INCLUDES"],
+        "Included configuration files:\n  (*) /etc/httpd/conf/httpd.conf\n    (61) /etc/httpd/vhosts/blog.conf\n",
+    );
+    assert_eq!(generic::accounts(&fx).expect("accounts"), ["blog", "deep"]);
+    // Only a folder that is there is a site nobody gets.
+    assert_eq!(generic::left(&fx).expect("left"), Vec::<PathBuf>::new());
+    fx.file("/var/www/nobody/index.html", "x");
+    assert_eq!(
+        generic::left(&fx).expect("left"),
+        [PathBuf::from("/var/www/nobody")]
+    );
+    assert_reads(&fx.calls());
+}
+
+#[test]
+fn a_web_server_whose_test_fails_is_read_from_its_folders() {
+    let mut fx = Fixture::new();
+    fx.file(
+        "/etc/nginx/conf.d/shop.conf",
+        "server { root /home/shop/www; }\n",
+    )
+    .file(
+        "/etc/httpd/conf.d/old.conf",
+        "DocumentRoot /home/gone/old\n",
+    )
+    .file(
+        "/etc/httpd/vhosts/blog.conf",
+        "DocumentRoot /home/blog/www\n",
+    );
+    fx.answer(
+        &["httpd", "-t", "-D", "DUMP_INCLUDES"],
+        "    (61) /etc/httpd/vhosts/blog.conf\n",
+    );
+    assert_eq!(
+        generic::document_roots(&fx).expect("roots"),
+        [
+            PathBuf::from("/home/shop/www"),
+            PathBuf::from("/home/blog/www")
+        ]
+    );
+}
+
+#[test]
 fn every_panel_has_its_facts_and_only_directadmin_is_documented_only() {
     for panel in Panel::ALL {
         let f = facts(panel);
@@ -1911,6 +1968,17 @@ fn a_line_of_roots_schedule_is_the_panels_when_it_calls_the_panel() {
     ));
     assert!(marks(Panel::Plesk).panel_cron("10 * * * * /usr/bin/imunify360-agent update"));
     assert!(!marks(Panel::Generic).panel_cron("* * * * * /usr/local/cpanel/x"));
+}
+
+#[test]
+fn the_folders_plesk_was_moved_to_are_named() {
+    let fx = Fixture::new();
+    fx.file(
+        "/etc/psa/psa.conf",
+        "# Plesk\nHTTPD_VHOSTS_D /var/www/vhosts\nPLESK_MAILNAMES_D /data/mail/\n",
+    );
+    assert_eq!(super::plesk::moved_folders(&fx), ["/data/mail/"]);
+    assert!(super::plesk::moved_folders(&Fixture::new()).is_empty());
 }
 
 /// Plesk installs PHP below `/opt/plesk/php/<version>/`, with no `php` on the path and packages

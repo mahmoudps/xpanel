@@ -11,6 +11,7 @@ use xpanel_state::monitoring_alerts::{Severity, alert_bound};
 
 use super::engine::{Finding, Reading, RuleBook};
 use super::model::AlertAccount;
+use crate::account_runtime::UnitState;
 use crate::ports::{AccountRecord, DurableJobRecord, StateSnapshot};
 use crate::server_health::{HealthCheck, HealthReport, HealthState};
 
@@ -398,8 +399,9 @@ pub fn job_readings(
             out.push(Reading::Event(Finding {
                 matches: vec![job.id.clone()],
                 evidence: evidence(&format!(
-                    "{} failed at {finished}: {}",
+                    "{} ({}) failed at {finished}: {}",
                     job.kind,
+                    job.summary.as_deref().unwrap_or("no summary"),
                     job.error.as_deref().unwrap_or("no error recorded")
                 )),
                 ..Finding::new("job-failed", Severity::Warning, job.kind.clone())
@@ -515,6 +517,72 @@ pub fn bandwidth_reading(acc: &AccountRecord) -> Reading {
     }
 }
 
+/// Starts between two passes after which an application that stops again and again counts as
+/// stopped.
+/// shortcut: Evaluate now cuts a pass short, so an application that starts slowly can look well for
+/// that one pass; count per minute when that closes an alert too early.
+const APP_RESTARTS: u64 = 3;
+
+/// Makes the count of each unit the one since the pass before, `seen`, and gives the new counts.
+/// systemd counts from the last start by hand, which can lie months back; a unit that was not
+/// seen before has no count yet.
+pub fn restarts_since(
+    states: &mut BTreeMap<String, UnitState>,
+    seen: &BTreeMap<String, u64>,
+) -> BTreeMap<String, u64> {
+    let mut now = BTreeMap::new();
+    for (unit, state) in states {
+        let Some(total) = state.restarts else {
+            continue;
+        };
+        now.insert(unit.clone(), total);
+        // A start by hand begins at 0 again.
+        state.restarts = seen
+            .get(unit)
+            .map(|before| total.checked_sub(*before).unwrap_or(total));
+    }
+    now
+}
+
+/// One alert for each application and container of the account that is switched on and does not
+/// run; `units` pairs what the panel calls each with its state. A state that could not be read
+/// leaves the account's open alerts as they are.
+pub fn app_readings(
+    account: &AlertAccount,
+    units: &[(String, Option<&UnitState>)],
+    now: OffsetDateTime,
+) -> Vec<Reading> {
+    let mut out: Vec<Reading> = units
+        .iter()
+        .filter_map(|(name, unit)| {
+            let unit = unit.filter(|u| u.load == "loaded")?;
+            let restarts = unit.restarts.unwrap_or(0);
+            let young = unit.since.is_none_or(|s| now.unix_timestamp() - s < 60);
+            let evidence = match unit.active.as_str() {
+                "failed" => "it stopped with an error and is not started again".to_owned(),
+                // A container that did its work ends by itself.
+                "inactive" if name.starts_with("app:") => "it ended by itself".to_owned(),
+                "activating" | "active" if restarts >= APP_RESTARTS && young => {
+                    format!("it stops soon after each start; started again {restarts} times since the last check")
+                }
+                _ => return None,
+            };
+            Some(Reading::Firing(Finding {
+                account: Some(account.clone()),
+                evidence,
+                ..Finding::new("account-app", Severity::Warning, name.clone())
+            }))
+        })
+        .collect();
+    if units.iter().all(|(_, unit)| unit.is_some()) {
+        out.push(Reading::Clear {
+            rule: "account-app",
+            account: Some(account.id.clone()),
+        });
+    }
+    out
+}
+
 /// Certificates of each account that expire within the threshold; an unreadable date leaves
 /// that account unread.
 pub fn certificate_readings(
@@ -610,6 +678,67 @@ mod tests {
                 Reading::Clear { .. } => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_starts_of_an_application_count_from_the_pass_before() {
+        let mut states: BTreeMap<String, UnitState> = [("old", 40), ("new", 9), ("reset", 2)]
+            .map(|(unit, n)| {
+                let state = UnitState {
+                    restarts: Some(n),
+                    ..UnitState::default()
+                };
+                (unit.to_owned(), state)
+            })
+            .into();
+        let seen = [("old".to_owned(), 39), ("reset".to_owned(), 7)].into();
+        let now = restarts_since(&mut states, &seen);
+        assert_eq!(states["old"].restarts, Some(1));
+        assert_eq!(states["new"].restarts, None);
+        assert_eq!(states["reset"].restarts, Some(2));
+        assert_eq!(now["old"], 40);
+    }
+
+    #[test]
+    fn an_application_that_is_on_and_does_not_run_fires_under_its_own_name() {
+        let now = OffsetDateTime::from_unix_timestamp(1_765_000_000).unwrap();
+        let unit = |active: &str, restarts: u64, ago: Option<i64>| UnitState {
+            load: "loaded".into(),
+            active: active.into(),
+            memory_bytes: None,
+            restarts: Some(restarts),
+            since: ago.map(|s| now.unix_timestamp() - s),
+        };
+        let states = [
+            ("app:broken", unit("failed", 5, Some(900))),
+            ("app:ended", unit("inactive", 0, Some(900))),
+            ("app:loops", unit("activating", 40, Some(3))),
+            ("app:steady", unit("active", 7, Some(86_400))),
+            ("app:first", unit("activating", 0, None)),
+            ("container:done", unit("inactive", 0, Some(60))),
+            ("container:broken", unit("failed", 4, None)),
+        ];
+        let mut units: Vec<(String, Option<&UnitState>)> = states
+            .iter()
+            .map(|(name, u)| ((*name).to_owned(), Some(u)))
+            .collect();
+        let readings = app_readings(&account(), &units, now);
+        let named: Vec<&str> = firing(&readings)
+            .iter()
+            .map(|f| f.subject.as_str())
+            .collect();
+        assert_eq!(
+            named,
+            ["app:broken", "app:ended", "app:loops", "container:broken"]
+        );
+        let clear = Reading::Clear {
+            rule: "account-app",
+            account: Some("acc-1".into()),
+        };
+        assert!(readings.contains(&clear));
+        units.push(("app:unread".to_owned(), None));
+        assert!(!app_readings(&account(), &units, now).contains(&clear));
+        assert_eq!(app_readings(&account(), &[], now), [clear]);
     }
 
     #[test]

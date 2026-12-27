@@ -582,7 +582,7 @@ pub(crate) fn account_create(
     let user = body["cpanelUser"]
         .as_str()
         .filter(|u| xpanel_core::validation::is_cpanel_user(u))
-        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
+        .ok_or_else(|| invalid(SOURCE_ACCOUNT_INVALID))?;
     let pin = body["tlsFingerprint"]
         .as_str()
         .filter(|p| p.len() == 95 && p.bytes().all(|b| b == b':' || b.is_ascii_hexdigit()))
@@ -684,6 +684,10 @@ fn record_archive(rec: &mut Value, got: &Value) {
     // The Apache files of the source's administrator, which the review names.
     if let Some(files) = got.get("sourceWebFiles").filter(|v| v.is_array()) {
         rec["sourceWebFiles"] = files.clone();
+    }
+    // What the source server says of the account that none of its records holds.
+    if let Some(facts) = got.get("sourceFacts").filter(|v| v.is_object()) {
+        rec["sourceFacts"] = facts.clone();
     }
 }
 
@@ -977,8 +981,8 @@ pub(crate) fn conflicts(
     let username = plan["account"]["username"].as_str().unwrap_or_default();
     if store.get_account(username)?.is_some() {
         out.push(json!({ "kind": "username", "value": username }));
-    } else if let Some((kind, name)) = store.mariadb_name_under(username)? {
-        out.push(json!({ "kind": kind, "value": name }));
+    } else if let Some((_, name)) = store.mariadb_name_under(username)? {
+        out.push(json!({ "kind": "username", "value": username, "heldBy": name }));
     }
     let existing = store.list_domains(None)?;
     for name in list_ref(&plan["domains"]).filter_map(|d| d["name"].as_str()) {
@@ -1027,6 +1031,9 @@ pub(crate) async fn start_inspect(
     }
     if rec["sourceWebFiles"].is_array() {
         request["sourceWebFiles"] = rec["sourceWebFiles"].clone();
+    }
+    if rec["sourceFacts"].is_object() {
+        request["sourceFacts"] = rec["sourceFacts"].clone();
     }
     start_or_fail(state, caller, id, "inspect", request).await
 }
@@ -1271,6 +1278,9 @@ fn unknown_native_hash() -> xpanel_core::Result<String> {
     xpanel_os::db::mysql_native_password_hash(&crate::auth::random_token_b64url(32))
 }
 
+pub(crate) const SOURCE_ACCOUNT_INVALID: &str =
+    "the source account name is invalid; give the user name its account list shows";
+
 /// `transfers.cpanel_imports.import`: saves the reviewed account. Nothing is kept when a step
 /// fails; the host applies the account after this returns, then the agent restores the archive.
 /// An account an in-place migration adopted ([`inplace`]) keeps the uid and home base its record
@@ -1330,14 +1340,20 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let plan = rec["plan"].clone();
     let adopted = inplace::adopted(rec)?;
     if let Some(c) = conflicts(store, &id, &plan)?.first() {
-        return Err(unchanged(
-            ErrorCode::PreconditionFailed,
+        let kind = c["kind"].as_str().unwrap_or_default();
+        let value = c["value"].as_str().unwrap_or_default();
+        let message = if let Some(name) = c["heldBy"].as_str() {
             format!(
-                "{} {} already exists here",
-                c["kind"].as_str().unwrap_or_default(),
-                c["value"].as_str().unwrap_or_default()
-            ),
-        ));
+                "{name}, a MariaDB name another account holds, starts with \"{value}\"; choose another username"
+            )
+        } else if c["pending"] == true {
+            format!(
+                "{kind} {value} is in another reviewed backup too; import or remove that one first"
+            )
+        } else {
+            format!("{kind} {value} already exists here")
+        };
+        return Err(unchanged(ErrorCode::PreconditionFailed, message));
     }
     let acc = &plan["account"];
     let username = acc["username"].as_str().unwrap_or_default().to_owned();
@@ -2307,6 +2323,10 @@ fn build(
     for row in list(&plan["mail"]) {
         let domain = row["domain"].as_str().unwrap_or_default();
         let default = &row["defaultAddress"];
+        let whole = row["forwardDomain"].as_str().map(|to| {
+            let name = mail::route_name(None, &json!("domain"), domain);
+            (name, json!([format!("*@{to}")]))
+        });
         let routes = list(&row["forwarders"])
             .into_iter()
             .map(|f| {
@@ -2316,7 +2336,8 @@ fn build(
             .chain(default["kind"].is_string().then(|| {
                 let name = mail::route_name(None, &default["kind"], domain);
                 (name, default["to"].clone())
-            }));
+            }))
+            .chain(whole);
         for (address, to) in routes {
             let to = to
                 .as_array()
@@ -2343,6 +2364,21 @@ fn build(
                 );
             }
         }
+    }
+    let elsewhere = list(&plan["mailRoutes"]);
+    crate::account_mailx::route_elsewhere(store, &elsewhere, &opts)?;
+    for row in &elsewhere {
+        let (domain, mode) = (
+            row["domain"].as_str().unwrap_or_default(),
+            row["mode"].as_str().unwrap_or_default(),
+        );
+        report.converted(
+            "mail-routing",
+            domain,
+            Some(mode),
+            mode,
+            "mail-elsewhere: another server keeps the mail of this domain, as on the old server; change it in Mail Routing when it moves here",
+        );
     }
     let planned_responders = list(&plan["autoresponders"]);
     let (autoresponders, autoresponders_refused) =
@@ -2373,7 +2409,6 @@ fn build(
     let filters_kept = carry::mail_filters(store, &aid, plan, &mut report)?;
     carry::mailing_lists(store, &aid, plan, &mut report, &opts)?;
     carry::git_repositories(store, &aid, plan, &mut report, &opts);
-    let web_config = carry::web_config(plan, &mut report);
     carry::not_carried(plan, &mut report);
     let mut names: Vec<&String> = domains.keys().collect();
     names.sort();
@@ -2395,7 +2430,6 @@ fn build(
         "certificates": 0,
         "home": null,
         "passwordResetRequired": kept_password(&plan["account"]).is_none(),
-        "webConfigNotImported": web_config,
         "mailFiltersNotImported": filters_kept,
     });
     report.append_to(&mut result);
@@ -3334,8 +3368,8 @@ mod tests {
         assert_eq!(
             conflicts(&store, "c", &plan("third", "Shop")).unwrap(),
             [
-                json!({ "kind": "database", "value": "Shop" }),
-                json!({ "kind": "database-user", "value": "shopuser" }),
+                json!({ "kind": "database", "value": "Shop", "pending": true }),
+                json!({ "kind": "database-user", "value": "shopuser", "pending": true }),
             ]
         );
         assert!(
@@ -3345,7 +3379,7 @@ mod tests {
         );
         assert_eq!(
             conflicts(&store, "c", &plan("third", "blog")).unwrap(),
-            [json!({ "kind": "database-user", "value": "shopuser" })]
+            [json!({ "kind": "database-user", "value": "shopuser", "pending": true })]
         );
     }
 
@@ -3368,7 +3402,7 @@ mod tests {
     #[test]
     fn a_panel_account_syncs_where_the_panel_can_be_streamed() {
         let from = |ssh: Value| json!({ "ssh": ssh });
-        for panel in ["hestia", "plesk", "cyberpanel"] {
+        for panel in ["hestia", "plesk", "cyberpanel", "aapanel", "linux"] {
             for method in ["panel", "panelStream"] {
                 assert!(syncs(&from(json!({"method": method, "panel": panel}))));
             }

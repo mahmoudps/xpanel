@@ -39,6 +39,7 @@ pub mod ctr_compose;
 pub mod ctr_policy;
 pub mod ctr_workspace;
 mod database_logs;
+pub mod database_snapshots;
 pub mod db_adapter;
 pub mod db_admin;
 pub mod db_mongodb;
@@ -383,6 +384,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     ));
     // Backup and restore jobs left running by a stopped agent have an unknown outcome.
     let kept = crate::recovery::left_behind(&backup_root);
+    crate::database_snapshots::discard_unfinished(&backup_root);
     backups.tracked().settle_interrupted(&kept).await;
     if let Err(e) = backups.settle_cut_run() {
         tracing::warn!(error = %e.message, "the backup run a restart cut could not be recorded");
@@ -599,7 +601,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }
     });
 
-    // Bandwidth collection and plan enforcement, site expiry and database size limits.
+    // Bandwidth collection and plan enforcement, site expiry, database size limits and snapshots.
     let scheduler_tasks = [
         spawn_scheduler(
             "bandwidth",
@@ -654,6 +656,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             state.clone(),
             shutdown_rx.clone(),
             |st| async move { db_quota::enforce(&st, "system:database-quota").await },
+        ),
+        spawn_scheduler(
+            "database-snapshots",
+            database_snapshots::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            database_snapshots::tick,
         ),
         spawn_scheduler(
             "host-watch",

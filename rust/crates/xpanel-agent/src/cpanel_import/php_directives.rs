@@ -6,7 +6,6 @@
 //! put behind `<IfModule mod_php.c>`, every other byte of the file stays, and the settings go
 //! to the `.user.ini` beside the file, which PHP-FPM reads for that folder and the ones below.
 
-use serde_json::json;
 use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES;
 use xpanel_os::validate::parse_ini_size;
@@ -364,20 +363,16 @@ pub(super) fn note_large_uploads(read: &mut ReadResult, limit_mb: u64) {
     if files.is_empty() {
         return;
     }
-    let message = format!(
-        "{} ask for larger uploads than this server's limit of {limit_mb} MiB; nginx refuses what is above it",
-        clip(&files.join(", "), 400)
-    );
-    let code = "php-uploads-limited";
-    read.unmapped
-        .push(json!({ "tag": "partial", "code": code, "message": message }));
-    if let Some(warnings) = read.plan["warnings"].as_array_mut() {
-        warnings.push(json!({ "code": code, "message": message }));
-    }
+    let names = clip(&files.join(", "), 400);
+    read.note("partial", "php-uploads-limited", format!(
+        "{names} ask for larger uploads than this server's limit of {limit_mb} MiB; nginx refuses what is above it"
+    ));
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn guarded(text: &str) -> Guarded {

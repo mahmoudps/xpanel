@@ -58,8 +58,25 @@ import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type Sig
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import { downloadTextFile } from '../../../lib/download.ts'
-import { transferReport, type AccountReport } from './transfer-report.ts'
+import { transferReport, type AccountReport, type SourceService } from './transfer-report.ts'
+import { TransferServices } from './TransferServices.tsx'
 import './messages.ts'
+
+interface ImportConflict {
+  readonly kind: 'username' | 'domain' | 'database' | 'database-user'
+  readonly value: string
+  /** The name waits in another reviewed backup; nothing on this server has it yet. */
+  readonly pending?: boolean
+  /** The database name of another account that starts with this username. */
+  readonly heldBy?: string
+}
+
+const CONFLICT_KIND = {
+  username: 'xwhmServer.backupDestinations.username',
+  domain: 'xwhmServer.inplaceMigrations.kinds.domain',
+  database: 'xwhmServer.inplaceMigrations.kinds.database',
+  'database-user': 'xwhmServer.inplaceMigrations.kinds.databaseUser',
+} as const
 
 interface CpanelImportRecord {
   readonly id: string
@@ -85,11 +102,12 @@ interface CpanelImportRecord {
   readonly syncReviewRequired?: boolean
   readonly bytes: number | null
   readonly sha256: string | null
-  readonly conflicts: readonly { readonly kind: 'username' | 'domain' | 'database' | 'database-user'; readonly value: string }[]
+  readonly conflicts: readonly ImportConflict[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
   readonly plan?: {
     readonly format?: string
+    readonly services?: readonly SourceService[]
     readonly cleanup?: readonly CleanupRow[]
     readonly mail?: readonly DomainMail[]
     readonly mailboxes?: readonly {
@@ -176,6 +194,7 @@ const SOURCE_PANELS: Readonly<Record<string, string>> = {
   hestia: 'HestiaCP',
   plesk: 'Plesk',
   cyberpanel: 'CyberPanel',
+  aapanel: 'aaPanel',
 }
 
 const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PANELS[item.plan?.format ?? '']
@@ -1210,8 +1229,10 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 <div className="space-y-1">
                   <p className="text-[13px] font-semibold text-bad">{translate(locale, 'xwhmServer.transferTool.conflictsDetected')}</p>
                   {activeImport.conflicts.map((c, idx) => (
-                    <p key={idx} className="text-[12px] text-bad font-mono">
-                      <Bdi>{c.kind}: {c.value}</Bdi>
+                    <p key={idx} className="wrap-anywhere text-[13px] text-bad">
+                      {translate(locale, CONFLICT_KIND[c.kind])}: <Bdi className="font-mono">{c.value}</Bdi>
+                      {c.pending && <> ({translate(locale, 'xwhmServer.transferTool.conflictPending')})</>}
+                      {c.heldBy && <> ({translate(locale, 'xwhmServer.transferTool.conflictHeldBy', { name: c.heldBy })})</>}
                     </p>
                   ))}
                 </div>
@@ -1263,6 +1284,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               )}
               {activeImport.result?.cleanupTrashId && (
                 <p className="text-sm">{translate(locale, 'xwhmServer.transferTool.originalsAccountsTrash')}</p>
+              )}
+              {Boolean(activeImport.plan?.services?.length) && (
+                <TransferServices services={activeImport.plan?.services ?? []} notices={activeImport.unmapped} />
               )}
               {activeImport.unmapped.length > 0 && (
                 <div className="space-y-1">

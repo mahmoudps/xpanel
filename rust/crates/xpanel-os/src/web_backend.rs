@@ -2627,6 +2627,30 @@ mod ols_tests {
         );
     }
 
+    #[test]
+    fn nginx_answers_no_hidden_file_of_a_site_but_the_well_known_ones() {
+        let conf = crate::web::render_nginx_site(
+            &AccountRenderExt {
+                account: alice(),
+                bandwidth_limited_month: None,
+                extra_ips: Vec::new(),
+            },
+            &wildcard_domains(),
+            &settings(Engine::Apache),
+            &[],
+            &crate::web::NginxSiteOptions::default(),
+        )
+        .unwrap();
+        let refusal = "location ~ /\\.(?!well-known(?:/|$)) { return 404; }";
+        // Once in each server block that hands a site's files out.
+        assert!(conf.contains(refusal), "{conf}");
+        assert_eq!(
+            conf.matches(refusal).count(),
+            conf.matches("location / {").count(),
+            "{conf}"
+        );
+    }
+
     /// Certificates, logs, traffic, suspension and limits stay the parent's: nginx knows no folder.
     #[test]
     fn nginx_answers_a_wildcard_as_its_site_whatever_folder_it_has() {

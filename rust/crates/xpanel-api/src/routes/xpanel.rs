@@ -281,6 +281,10 @@ pub fn router() -> Router<AppState> {
             post(file_restoration_action),
         )
         .route(
+            "/api/account/database-snapshots",
+            get(database_snapshots_list).post(database_snapshots_run),
+        )
+        .route(
             "/api/account/website-backups",
             get(website_backups_list).post(website_backups_run),
         )
@@ -788,7 +792,9 @@ async fn account_alerting(
         account_id: Some(account.id.clone()),
         reseller_id: account.owner_id.clone(),
     });
-    crate::alerting::forward(&state, &caller, method, &rest, &body, scope).await
+    let mut reply = crate::alerting::forward(&state, &caller, method, &rest, &body, scope).await?;
+    super::translate_texts(&mut reply, &["evidence"], super::reader_locale(&headers));
+    Ok(json_response(reply))
 }
 
 async fn assert_domain_access(
@@ -5507,6 +5513,103 @@ async fn website_backups_run(
     agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
+/// The signed-in owner and its account, once `id` is a database of it; the engine of the database
+/// says which feature of the plan its snapshots belong to.
+async fn assert_snapshot_database(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: &Method,
+    id: Option<&str>,
+) -> Result<(CallerContext, Account), ApiError> {
+    let (caller, account) = assert_active_owner(
+        state,
+        headers,
+        meta,
+        method,
+        "/api/account/database-snapshots",
+        if method == Method::GET {
+            "database.snapshots.read"
+        } else {
+            "database.snapshots.run"
+        },
+    )
+    .await?;
+    let not_found = || ApiError::unchanged(ErrorCode::NotFound, "database not found");
+    let id = id.ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "choose a database"))?;
+    if !is_canonical_uuid(id) {
+        return Err(not_found());
+    }
+    let own = |db: xpanel_state::Database| db.account_id == account.id;
+    let feature = if state.store.get_database(id)?.is_some_and(own) {
+        "mysql-databases"
+    } else if state.store.get_postgresql_database(id)?.is_some_and(own) {
+        "postgresql-databases"
+    } else {
+        return Err(not_found());
+    };
+    state
+        .assert_account_features(&caller, &account, &[feature])
+        .await?;
+    Ok((caller, account))
+}
+
+async fn database_snapshots_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["databaseId"],
+        "unsupported database snapshot selectors",
+    )?;
+    let id = query.get("databaseId").map(String::as_str);
+    let (caller, account) =
+        assert_snapshot_database(&state, &headers, meta.as_deref(), &Method::GET, id).await?;
+    let mut res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!(
+                "/accounts/{}/database-snapshots?databaseId={}",
+                account.username,
+                id.unwrap_or_default()
+            ),
+            None,
+        )
+        .await?;
+    super::translate_texts(&mut res, &["message"], super::reader_locale(&headers));
+    Ok(json_response(res))
+}
+
+async fn database_snapshots_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let parsed = parse_json_object(&body)?;
+    let id = parsed.get("databaseId").and_then(Value::as_str);
+    let (caller, account) =
+        assert_snapshot_database(&state, &headers, meta.as_deref(), &Method::POST, id).await?;
+    reject_unknown_keys(
+        &parsed,
+        &["op", "databaseId", "label", "id", "ids", "every", "keep"],
+        "database snapshot",
+    )?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/accounts/{}/database-snapshots", account.username),
+            Some(Value::Object(parsed)),
+        )
+        .await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+}
+
 async fn databases_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5797,17 +5900,26 @@ async fn databases_import(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    reject_unknown_keys(&parsed, &["path"], "database import")?;
-    let name = database_name(&state, &acc, "databases", &id).await?;
+    reject_unknown_keys(&parsed, &["path", "snapshot"], "database import")?;
+    let snapshot = match parsed.get("snapshot") {
+        None => true,
+        Some(Value::Bool(snapshot)) => *snapshot,
+        Some(_) => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "snapshot must be true or false",
+            ));
+        }
+    };
     let res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
             &format!("/accounts/{}/databases/import", acc.username),
-            Some(json!({ "database": name, "path": parsed.get("path") })),
+            Some(json!({ "databaseId": id, "path": parsed.get("path"), "snapshot": snapshot })),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn databases_rename(

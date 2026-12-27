@@ -192,18 +192,12 @@ pub async fn trace(
     steps.push(passed("address"));
     let domain = address.rsplit_once('@').map_or("", |(_, d)| d).to_owned();
     let policy = read_saved(state_root, snapshot)?;
-    let remote_mode = policy.sections.get("routing").is_some_and(|r| {
-        r["domains"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|row| row["domain"] == domain.as_str() && row["mode"] == "remote")
-    });
+    let elsewhere = policy.elsewhere().contains(domain.as_str());
     let hosted = snapshot
         .domains
         .iter()
         .any(|d| d.name.eq_ignore_ascii_case(&domain));
-    if hosted && !remote_mode {
+    if hosted && !elsewhere {
         let mailbox = snapshot
             .service_users
             .iter()

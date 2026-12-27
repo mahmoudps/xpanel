@@ -406,7 +406,7 @@ pub async fn package(
     let archive = dir.join(ARCHIVE);
     std::fs::rename(made_dir.join(&made.file), &archive).map_err(io_err)?;
     let _ = std::fs::remove_dir(&made_dir);
-    let sha256 = crate::backups::sha256_file_hex(&archive)?;
+    let sha256 = crate::backups::file_sha256(&archive).await?;
     let mut names: Vec<&str> = databases
         .iter()
         .filter(|d| d.account_id == account.account.id && d.trashed_at.is_none())
@@ -1578,6 +1578,7 @@ mod tests {
             name: name.to_owned(),
             engine: engine.to_owned(),
             trashed_at: trashed.then(|| "2026-01-01T00:00:00Z".to_owned()),
+            snapshot_schedule: None,
         };
         let saved = [
             db("acc-1", "alice_shop", "mariadb", false),

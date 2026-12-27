@@ -6,6 +6,7 @@ import { I18nProvider } from '../lib/i18n.tsx'
 import { AlertingWorkspace } from '../surfaces/alerting/AlertingWorkspace.tsx'
 import { ChannelsTab } from '../surfaces/alerting/ChannelsTab.tsx'
 import { DeliveriesTab } from '../surfaces/alerting/DeliveriesTab.tsx'
+import { InboxTab } from '../surfaces/alerting/InboxTab.tsx'
 import { deliveryError, lines, ruleTitle } from '../surfaces/alerting/labels.ts'
 import type { AlertChannel, AlertsView, ChannelsView, RulesView } from '../surfaces/alerting/types.ts'
 import en from '../lib/locales/en.json' with { type: 'json' }
@@ -71,6 +72,17 @@ describe('alerting', () => {
     const owner = wrap(<AlertingWorkspace scope="account" title="Alerts" breadcrumbs={[{ label: 'Alerts' }]} />)
     expect(owner).not.toContain('Evaluate now')
     expect(owner).toContain('Last check')
+  })
+
+  it('offers the owner of a stopped application to start it again, and nobody else', () => {
+    const stopped: AlertsView = {
+      ...alerts,
+      alerts: [{ ...alerts.alerts[0]!, rule: 'account-app', subject: 'app:shop', account: { id: 'a1', username: 'alice' } }],
+    }
+    const page = (scope: 'account' | 'server') => wrap(<InboxTab base="/api/alerting" scope={scope} view={stopped} onChanged={() => {}} />)
+    expect(page('account')).toContain('Application or container stopped')
+    expect(page('account')).toContain('Start again')
+    expect(page('server')).not.toContain('Start again')
   })
 
   it('reports a timed-out send as an unknown outcome, never as sent', () => {

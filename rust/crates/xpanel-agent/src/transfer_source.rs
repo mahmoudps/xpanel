@@ -379,7 +379,8 @@ pub async fn call(body: &Value) -> Result<Value> {
     Ok(json!({ "status": status, "contentType": content_type, "body": reply }))
 }
 
-/// What a site answers at `http://<domain>/`, redirects followed, for the check of a moved account. `via` is `here` (the name
+/// What a site answers at `http://<domain>/`, its own redirects followed, for the check of a moved
+/// account. `via` is `here` (the name
 /// resolved to this server) or the source server's host name or address, which is asked
 /// directly, so the comparison holds wherever the name points now. Certificates are not checked:
 /// the probe compares content, and a moved site may not hold its certificate here yet.
@@ -412,6 +413,10 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
     } else {
         address
     };
+    let twin = domain
+        .strip_prefix("www.")
+        .map_or_else(|| format!("www.{domain}"), str::to_owned);
+    let own = [domain.as_str(), twin.as_str()];
     let mut argv: Vec<String> = [
         CURL,
         "-q",
@@ -431,19 +436,28 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
     ]
     .map(str::to_owned)
     .to_vec();
-    for port in [80, 443] {
-        argv.extend(["--resolve".to_owned(), format!("{domain}:{port}:{pinned}")]);
+    // Both forms of the name are asked at that server, wherever they point now.
+    for (name, port) in own.iter().flat_map(|name| [(name, 80), (name, 443)]) {
+        argv.push("--connect-to".to_owned());
+        argv.push(format!("{name}:{port}:{pinned}:{port}"));
     }
+    // A redirect to another site is the answer; that site is not opened.
+    argv.extend(["--connect-to".to_owned(), "::127.0.0.1:1".to_owned()]);
     // Plain HTTP first, following the site's own redirects: a server without the site's
     // certificate answers HTTPS with its default page, which two servers would share.
     argv.push(format!("http://{domain}/"));
     let executor = LinuxHostExecutor::with_limits(20_000, 300_000);
-    let out = executor.run_command(&argv).await;
-    let (page, tail) = match &out {
+    Ok(match executor.run_command(&argv).await {
         // 63: the page is larger than the limit; its status and address are read all the same.
-        Ok(o) if o.ok || o.code == 63 => o.stdout.rsplit_once('\n').unwrap_or(("", &o.stdout)),
-        _ => return Ok(no_answer()),
-    };
+        Ok(o) => page_answer(&o.stdout, o.ok || o.code == 63, &own),
+        Err(_) => no_answer(),
+    })
+}
+
+/// The answer in curl's output. A request that did not finish counts only when the site, whose
+/// names are `own`, had sent it on to another one.
+fn page_answer(stdout: &str, finished: bool, own: &[&str]) -> Value {
+    let (page, tail) = stdout.rsplit_once('\n').unwrap_or(("", stdout));
     let mut parts = tail.trim().splitn(3, ' ');
     let status = parts
         .next()
@@ -451,9 +465,15 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
         .filter(|s| *s > 0);
     let bytes = parts.next().and_then(|s| s.parse::<u64>().ok());
     let final_url = parts.next().map(str::to_owned);
-    Ok(
-        json!({ "status": status, "title": page_title(page), "bytes": bytes, "finalUrl": final_url }),
-    )
+    let sent_on = || {
+        let host = final_url.as_deref()?.split_once("://")?.1;
+        let host = host.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+        Some(!own.contains(&host.as_str()))
+    };
+    if !finished && sent_on() != Some(true) {
+        return no_answer();
+    }
+    json!({ "status": status, "title": page_title(page), "bytes": bytes, "finalUrl": final_url })
 }
 
 fn no_answer() -> Value {
@@ -734,6 +754,24 @@ mod tests {
         assert_eq!(page_title("<title></title>").as_deref(), Some(""));
         assert_eq!(page_title("<h1>no title</h1>"), None);
         assert_eq!(page_title("<title>open"), None);
+    }
+
+    #[test]
+    fn a_redirect_to_another_site_is_an_answer_and_a_request_that_broke_off_is_none() {
+        let own = ["a.example", "www.a.example"];
+        let done = page_answer("<title>A</title>\n200 16 http://a.example/", true, &own);
+        assert_eq!(done["status"], 200);
+        assert_eq!(done["title"], "A");
+        let sent_on = page_answer("\n301 0 https://B.example/new?x=1", false, &own);
+        assert_eq!(sent_on["status"], 301);
+        assert_eq!(sent_on["finalUrl"], "https://B.example/new?x=1");
+        for broken in [
+            "\n301 0 https://WWW.a.example/",
+            "\n000 0 http://a.example/",
+            "",
+        ] {
+            assert_eq!(page_answer(broken, false, &own), no_answer(), "{broken}");
+        }
     }
 
     const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

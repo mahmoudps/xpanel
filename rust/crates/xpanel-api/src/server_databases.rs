@@ -360,15 +360,18 @@ pub(crate) fn plan_name_conflicts(
         ("databases", "database", saved_databases.collect::<Vec<_>>()),
         ("dbUsers", "database-user", saved_users.collect()),
     ] {
-        let held: BTreeSet<String> = earlier
+        let here: BTreeSet<String> = saved.iter().map(|n| n.to_ascii_lowercase()).collect();
+        let waiting: BTreeSet<String> = earlier
             .iter()
             .flat_map(|p| names(p, key))
-            .chain(saved)
             .map(|n| n.to_ascii_lowercase())
             .collect();
         for name in names(plan, key) {
-            if held.contains(&name.to_ascii_lowercase()) {
+            let low = name.to_ascii_lowercase();
+            if here.contains(&low) {
                 out.push(json!({ "kind": kind, "value": name }));
+            } else if waiting.contains(&low) {
+                out.push(json!({ "kind": kind, "value": name, "pending": true }));
             }
         }
     }

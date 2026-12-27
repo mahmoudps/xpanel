@@ -564,11 +564,10 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean.starts_with("/accounts/") && clean.ends_with("/git") {
         return Some(Duration::from_secs(300));
     }
-    // Database renames, imports and repairs, and announcement mail, may run up to the agent's
-    // 280-290 s budgets.
+    // Database renames and repairs, and announcement mail, may run up to the agent's 280-290 s
+    // budgets.
     if clean == "/host/announcements/email"
         || clean.ends_with("/databases/rename")
-        || clean.ends_with("/databases/import")
         || clean.ends_with("/databases/maintenance")
     {
         return Some(Duration::from_secs(295));

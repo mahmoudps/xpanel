@@ -156,6 +156,25 @@ pub(super) fn version(host: &dyn Host) -> Option<String> {
     super::cpanel::first_word(&read_text(host, "/usr/local/psa/version")?)
 }
 
+/// The folders `psa.conf` names in other places than the ones [`FACTS`] retires and keeps.
+pub(super) fn moved_folders(host: &dyn Host) -> Vec<String> {
+    let conf = read_text(host, "/etc/psa/psa.conf").unwrap_or_default();
+    [
+        ("HTTPD_VHOSTS_D", "/var/www/vhosts"),
+        ("PLESK_MAILNAMES_D", "/var/qmail/mailnames"),
+        ("DUMP_D", "/var/lib/psa/dumps"),
+    ]
+    .into_iter()
+    .filter_map(|(key, usual)| {
+        let folder = conf.lines().find_map(|l| {
+            let mut words = l.split_whitespace();
+            (words.next() == Some(key)).then(|| words.next()).flatten()
+        })?;
+        (folder.trim_end_matches('/') != usual).then(|| folder.to_owned())
+    })
+    .collect()
+}
+
 /// Rows of a statement Plesk's own database answers.
 fn plesk_db(host: &dyn Host, statement: &str) -> Result<Vec<Vec<String>>> {
     let o = run(

@@ -19,7 +19,7 @@ const UNKNOWN_BYTES: u64 = 50 << 30;
 /// Whether the agent can send an account of `panel` as it lies on the source disk, with no
 /// backup packed there first: such an account needs no room on the source and can be synced.
 pub(super) fn streams(panel: &Value) -> bool {
-    ["plesk", "hestia", "cyberpanel"]
+    ["plesk", "hestia", "cyberpanel", "aapanel", "linux"]
         .iter()
         .any(|p| *panel == *p)
 }
@@ -70,14 +70,14 @@ impl Selection {
                 u.as_str()
                     .filter(|s| is_cpanel_user(s))
                     .map(str::to_owned)
-                    .ok_or_else(|| invalid("the cPanel username is invalid"))
+                    .ok_or_else(|| invalid(super::SOURCE_ACCOUNT_INVALID))
             })
             .collect::<Result<Vec<_>>>()?;
         let sites = body.get("sites").cloned();
         if let Some(sites) = &sites
             && !sites
                 .as_object()
-                .is_some_and(|s| s.len() == users.len() && users.iter().all(|u| s.contains_key(u)))
+                .is_some_and(|s| !s.is_empty() && s.keys().all(|u| users.contains(u)))
         {
             return Err(invalid("choose one domain for each selected site"));
         }
@@ -88,6 +88,13 @@ impl Selection {
             sites,
         })
     }
+}
+
+/// The databases that come with an account of a server without a panel, and their size.
+fn own_databases(row: &Value) -> (Vec<&Value>, Option<u64>) {
+    let all = row["databases"].as_array().map_or(&[][..], Vec::as_slice);
+    let size = all.iter().map(|db| db["bytes"].as_u64()).sum();
+    (all.iter().map(|db| &db["name"]).collect(), size)
 }
 
 /// A plain site contributes only explicitly selected schemas from the live inventory.
@@ -160,7 +167,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     let tools = source["tools"].as_array().ok_or_else(bad)?;
     let has = |tool: &str| tools.iter().any(|name| name == tool);
     let plain = source["panel"] == "linux";
-    let own_backup = ["directadmin", "plesk", "hestia", "cyberpanel"]
+    let own_backup = ["directadmin", "plesk", "hestia", "cyberpanel", "aapanel"]
         .iter()
         .any(|p| source["panel"] == *p);
     if !plain && !own_backup && source["panel"] != "cpanel" {
@@ -168,9 +175,6 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             ErrorCode::PreconditionFailed,
             "use an account archive or a linked server for this panel",
         ));
-    }
-    if plain != selection.sites.is_some() {
-        return Err(invalid("choose one domain for each selected site"));
     }
     // The code of each blocking check with the accounts it is about.
     let mut blocking: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -189,7 +193,8 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     }
     let mut needed_tools = vec!["tar", "gzip", "sha256sum", "nice", "ionice"];
     needed_tools.extend(match (plain, own_backup) {
-        (true, _) => &["runuser"][..],
+        (true, _) if selection.sites.is_some() => &["runuser"][..],
+        (true, _) => &[],
         (_, true) => &["account-backup"],
         _ => &["pkgacct", "whmapi1"],
     });
@@ -221,8 +226,14 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         let mut bytes = row["diskBytes"].as_u64().filter(|n| plain || *n > 0);
         let mut domain = row["domain"].clone();
         let mut export_bytes = 0;
-        let method = if let Some(choices) = &selection.sites {
-            let (site, db_bytes) = site_selection(row, user, &choices[user.as_str()])?;
+        let mut databases = Value::Null;
+        let choice = selection.sites.as_ref().and_then(|s| s.get(user.as_str()));
+        // A folder no web server is seen to serve has no domain there: the operator gives it.
+        if choice.is_some() != (plain && row["sourceAccount"].is_null()) {
+            return Err(invalid("choose one domain for each selected site"));
+        }
+        let method = if let Some(choice) = choice {
+            let (site, db_bytes) = site_selection(row, user, choice)?;
             if !domains.insert(site["domain"].to_string()) {
                 return Err(invalid("choose a different domain for each site"));
             }
@@ -245,8 +256,24 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             }
             bytes = bytes.zip(db_bytes).map(|(a, b)| a.saturating_add(b));
             domain = site["domain"].clone();
+            databases = site["databases"].clone();
             job["site"] = site;
             "site"
+        } else if plain {
+            job["panel"] = source["panel"].clone();
+            job["sourceAccount"] = row["sourceAccount"].clone();
+            let (names, db_bytes) = own_databases(row);
+            if !names.is_empty() && !has("mariadb-dump") && !has("mysqldump") {
+                blocking.entry("dump").or_default();
+            }
+            if source["databasesRead"] != true {
+                blocking.entry("databaseList").or_default();
+            }
+            // Only the packed dumps are staged on the source.
+            export_bytes = db_bytes.unwrap_or_default();
+            bytes = bytes.zip(db_bytes).map(|(a, b)| a.saturating_add(b));
+            databases = json!(names);
+            "panelStream"
         } else if own_backup {
             job["panel"] = source["panel"].clone();
             job["sourceAccount"] = row["sourceAccount"].clone();
@@ -254,8 +281,9 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             let packed = bytes.unwrap_or_default().saturating_mul(2);
             // CyberPanel's own backup has no place for a site's forwarders, FTP accounts, cron
             // jobs and suspension, for the mail of its child domains or for what its database
-            // users are granted: the server sends the site as it lies there.
-            let partial = source["panel"] == "cyberpanel";
+            // users are granted, and aaPanel has no backup of a whole site: the server sends the
+            // site as it lies there.
+            let partial = source["panel"] == "cyberpanel" || source["panel"] == "aapanel";
             if streams(&source["panel"])
                 && (partial || row["exportable"] != true || packed > free.saturating_sub(RESERVE))
             {
@@ -291,7 +319,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         largest = largest.max(bytes.unwrap_or_default());
         largest_export = largest_export.max(export_bytes);
         job["method"] = json!(method);
-        let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"], "sourceAccount": row["sourceAccount"]});
+        let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases": databases, "suspended": row["suspended"], "sourceAccount": row["sourceAccount"]});
         entries.push((entry, job));
     }
     if largest_export > free.saturating_sub(RESERVE) {
@@ -344,6 +372,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
                 }
                 "panelBackup" => format!("the source panel can make no backup of {about}: raise its backup limit there or lift its suspension, or upload a backup made elsewhere"),
                 "tools" => format!("the source lacks {about}: install what is missing there"),
+                "databaseList" => "the database server of the source refused the list of its databases: let root sign in to it there without a password".to_owned(),
                 "dump" => "the source has no tool that dumps databases: install mariadb-dump there or leave the databases out".to_owned(),
                 _ => format!("the size of a selected database of {about} is not known: check it on the source or leave that database out"),
             }
@@ -656,10 +685,12 @@ mod tests {
         inventory["source"]["panel"] = json!("directadmin");
         assert_eq!(method(&inventory), (json!("panel"), json!(["sourceSpace"])));
         // A CyberPanel site is streamed with all the room a backup could ask for: its own
-        // backup leaves much of a site behind.
-        inventory["source"]["panel"] = json!("cyberpanel");
-        inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
-        assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
+        // backup leaves much of a site behind, and aaPanel has none of a whole site.
+        for panel in ["cyberpanel", "aapanel"] {
+            inventory["source"]["panel"] = json!(panel);
+            inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
+            assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
+        }
     }
 
     #[test]
@@ -703,6 +734,43 @@ mod tests {
         let mut bad = request();
         bad["method"] = json!("tar");
         assert!(Selection::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn a_site_the_source_serves_comes_with_its_own_databases_and_no_domain_is_asked() {
+        let mut request = request();
+        let mut inventory = inventory();
+        inventory["source"]["panel"] = json!("linux");
+        inventory["source"]["databasesRead"] = json!(true);
+        inventory["source"]["tools"] =
+            json!(["tar", "gzip", "nice", "ionice", "sha256sum", "mysqldump"]);
+        inventory["accounts"] = json!([
+            {"user":"shop","sourceAccount":"shop.example.test","domain":"shop.example.test","diskBytes":1000,
+             "databases":[{"name":"shop_live","bytes":500}],"suspended":false,"exportable":true},
+            {"user":"bob","uid":1002,"diskBytes":10,"databases":[]}]);
+        request["cpanelUsers"] = json!(["shop"]);
+        let plan = |body: &Value, i: &Value| review(Selection::parse(body).unwrap(), i);
+        let shop = plan(&request, &inventory).unwrap();
+        assert_eq!(shop.view["blocking"], json!([]));
+        assert_eq!(shop.view["accounts"][0]["diskBytes"], 1500);
+        assert_eq!(shop.view["accounts"][0]["databases"], json!(["shop_live"]));
+        let job = &shop.queue["sources"][0];
+        assert_eq!(job["method"], "panelStream");
+        assert_eq!(job["panel"], "linux");
+        assert_eq!(job["sourceAccount"], "shop.example.test");
+        inventory["source"]["databasesRead"] = json!(false);
+        assert_eq!(
+            plan(&request, &inventory).unwrap().view["blocking"],
+            json!(["databaseList"])
+        );
+        // Beside it a folder no web server is seen to serve, which needs its domain.
+        request["cpanelUsers"] = json!(["shop", "bob"]);
+        assert!(plan(&request, &inventory).is_err());
+        let site = json!({"domain":"bob.example.test","databases":[]});
+        request["sites"] = json!({"bob": site});
+        assert!(plan(&request, &inventory).is_ok());
+        request["sites"] = json!({"bob": site, "shop": site});
+        assert!(plan(&request, &inventory).is_err());
     }
 
     #[test]

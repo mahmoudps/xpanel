@@ -62,6 +62,14 @@ interface TrafficMonitorView {
     readonly ip: string
     readonly agent: string
   }[]
+  /** The pages the site itself takes longest to answer; `*` stands for a number or an identifier. */
+  readonly slowPages: readonly {
+    readonly method: string
+    readonly path: string
+    readonly requests: number
+    readonly typicalMs: number
+    readonly slowMs: number
+  }[]
   readonly topUserAgents: readonly { readonly agent: string; readonly requests: number; readonly bytes: number }[]
   readonly topClientIps: readonly {
     readonly ip: string
@@ -272,6 +280,43 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
   ], [locale])
 
+  const slowColumns = useMemo<DataTableColumn<TrafficMonitorView['slowPages'][number]>[]>(() => {
+    const seconds = (ms: number) => formatNumber(ms / 1000, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    return [
+      {
+        id: 'page',
+        header: translate(locale, 'xpanelOps.metrics.page'),
+        cell: row => <TechnicalCode className="wrap-anywhere">{`${row.method} ${row.path}`}</TechnicalCode>,
+        sortValue: row => row.path,
+        mobileRole: 'primary',
+      },
+      {
+        id: 'requests',
+        header: translate(locale, 'xpanelOps.metrics.requests'),
+        cell: row => formatNumber(row.requests, locale),
+        sortValue: row => row.requests,
+        numeric: true,
+        mobileRole: 'metric',
+      },
+      {
+        id: 'typical',
+        header: translate(locale, 'xpanelOps.metrics.typicalTime'),
+        cell: row => seconds(row.typicalMs),
+        sortValue: row => row.typicalMs,
+        numeric: true,
+        mobileRole: 'metric',
+      },
+      {
+        id: 'slow',
+        header: translate(locale, 'xpanelOps.metrics.slowTime'),
+        cell: row => seconds(row.slowMs),
+        sortValue: row => row.slowMs,
+        numeric: true,
+        mobileRole: 'metric',
+      },
+    ]
+  }, [locale])
+
   const dailyColumns = useMemo<DataTableColumn<TrafficMonitorView['dailyVisitors'][number]>[]>(() => [
     {
       id: 'date',
@@ -370,6 +415,22 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
                     searchMatcher={(r, q) => r.path.toLowerCase().includes(q) || r.ip.toLowerCase().includes(q) || r.method.toLowerCase().includes(q)}
                     toolbarExtra={domainToolbar}
                     searchable
+                  />
+                ),
+              },
+              {
+                value: 'slow',
+                label: translate(locale, 'xpanelOps.metrics.slowPages'),
+                content: (
+                  <DataTable
+                    rows={data.slowPages}
+                    columns={slowColumns}
+                    getRowId={r => `${r.method} ${r.path}`}
+                    getRowLabel={r => `${r.method} ${r.path}`}
+                    toolbarExtra={domainToolbar}
+                    searchable
+                    emptyTitle={translate(locale, 'xpanelOps.metrics.noSlowPages')}
+                    emptyDescription={translate(locale, 'xpanelOps.metrics.noSlowPagesHint')}
                   />
                 ),
               },

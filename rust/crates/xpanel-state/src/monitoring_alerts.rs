@@ -147,7 +147,7 @@ pub const HEALTH_RULE_IDS: [&str; 10] = [
     "bandwidth",
 ];
 
-pub const RULES: [RuleSpec; 25] = [
+pub const RULES: [RuleSpec; 26] = [
     rule(
         "load",
         Monitoring,
@@ -340,6 +340,15 @@ pub const RULES: [RuleSpec; 25] = [
         Condition,
         Some(Warning),
         Some(bound("days", false, 1.0, 30.0, 14.0)),
+        0,
+        true,
+    ),
+    rule(
+        "account-app",
+        Monitoring,
+        Condition,
+        Some(Warning),
+        None,
         0,
         true,
     ),

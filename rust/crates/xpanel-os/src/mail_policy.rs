@@ -825,6 +825,20 @@ pub struct MailPolicy {
     pub country: Option<CountryTable>,
 }
 
+impl MailPolicy {
+    /// The domains whose mail another server keeps: their saved mode is `remote` or `backup`.
+    pub fn elsewhere(&self) -> BTreeSet<&str> {
+        self.sections
+            .get("routing")
+            .and_then(|r| r["domains"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|row| row["mode"] != "local")
+            .filter_map(|row| row["domain"].as_str())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CountryTable {
     /// The database release the networks come from (`YYYY-MM`).
@@ -1601,6 +1615,20 @@ mod tests {
 
     fn sample_os() -> XpanelOsProfile {
         os(SupportedOsId::Ubuntu, "24.04", 24, "noble")
+    }
+
+    #[test]
+    fn mail_is_elsewhere_for_every_mode_but_local() {
+        let row =
+            |domain: &str, mode: &str| json!({ "domain": domain, "mode": mode, "auto": true });
+        let rows = [
+            row("a.test", "local"),
+            row("b.test", "backup"),
+            row("c.test", "remote"),
+        ];
+        let saved = policy(&[("routing", json!({ "domains": rows }))]);
+        assert_eq!(saved.elsewhere(), BTreeSet::from(["b.test", "c.test"]));
+        assert!(MailPolicy::default().elsewhere().is_empty());
     }
 
     #[test]

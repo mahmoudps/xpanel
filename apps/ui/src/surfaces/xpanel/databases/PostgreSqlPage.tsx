@@ -1,4 +1,4 @@
-import { Database, KeyRound, Plus, RefreshCw, RotateCcw, Trash2, UserPlus } from 'lucide-react'
+import { Camera, Database, KeyRound, Plus, RefreshCw, RotateCcw, Trash2, UserPlus } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -34,6 +34,7 @@ import {
   trashPostgresDatabase,
   validateOwnedSuffix,
 } from './api.ts'
+import { DatabaseSnapshots } from './DatabaseSnapshots.tsx'
 import type {
   PostgresLiveDatabase,
   PostgresSavedDatabase,
@@ -115,6 +116,8 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
   const [nextPassword, setNextPassword] = useState('')
   const [passwordError, setPasswordError] = useState<string | null>(null)
   const [passwordSaving, setPasswordSaving] = useState(false)
+
+  const [snapshotsOf, setSnapshotsOf] = useState<PostgresSavedDatabase | null>(null)
 
   // Confirm Dialogs
   const [trashTarget, setTrashTarget] = useState<PostgresSavedDatabase | null>(null)
@@ -203,7 +206,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         key: saved.id,
         saved,
         name: saved.name,
-        login: live ? live.login : null,
+        login: live ? live.canLogin : null,
         ownedCount,
         serverOnly: false,
       }
@@ -214,7 +217,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           key: `live:${live.name}`,
           saved: null,
           name: live.name,
-          login: live.login,
+          login: live.canLogin,
           ownedCount: liveDatabases.filter(d => d.owner === live.name).length,
           serverOnly: true,
         })
@@ -384,8 +387,9 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
   const dbActions = useMemo<readonly RowAction<PostgresDbTableRow>[]>(() => [
     {
-      id: 'restore',
-      action: ({ saved }) => saved?.trashedAt && (
+      // A database in the trash comes back first; an active one offers its snapshots in the same place.
+      id: 'restore-or-snapshots',
+      action: ({ saved }) => saved && (saved.trashedAt ? (
         <Button
           variant="secondary"
           size="sm"
@@ -396,7 +400,16 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         >
           {t('xpanelDatabases.mariadb.restore')}
         </Button>
-      ),
+      ) : (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Camera className="size-3.5" />}
+          onClick={() => setSnapshotsOf(saved)}
+        >
+          {t('xpanelDatabases.snapshots.title')}
+        </Button>
+      )),
     },
     {
       id: 'remove',
@@ -682,6 +695,8 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       ) : (
         <Tabs items={tabItems} value={activeTab} onValueChange={v => setActiveTab(v as typeof activeTab)} />
       )}
+
+      <DatabaseSnapshots database={snapshotsOf} onClose={() => setSnapshotsOf(null)} />
 
       {/* Create PostgreSQL Database */}
       <Dialog

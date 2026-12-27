@@ -217,11 +217,8 @@ pub(super) fn settle(read: &mut ReadResult, server: &ServerNames) -> Result<()> 
         }
     }
     for note in notes {
-        read.unmapped
-            .push(json!({ "tag": "skipped", "code": note["code"], "message": note["message"] }));
-        if let Some(warnings) = read.plan["warnings"].as_array_mut() {
-            warnings.push(note);
-        }
+        let [code, message] = ["code", "message"].map(|k| note[k].as_str().unwrap_or_default());
+        read.note("skipped", code, message);
     }
     scheduler_notice(read, server);
     Ok(())
@@ -240,16 +237,10 @@ fn scheduler_notice(read: &mut ReadResult, server: &ServerNames) {
     if server.events_run || scheduled.is_empty() {
         return;
     }
-    let message = format!(
-        "{}: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add event_scheduler = ON under [mysqld] on the Configuration file tab of Database servers and save the file",
-        clip(&scheduled.join(", "), 400)
-    );
-    let code = "database-events-off";
-    read.unmapped
-        .push(json!({ "tag": "partial", "code": code, "message": message }));
-    if let Some(warnings) = read.plan["warnings"].as_array_mut() {
-        warnings.push(json!({ "code": code, "message": message }));
-    }
+    let names = clip(&scheduled.join(", "), 400);
+    read.note("partial", "database-events-off", format!(
+        "{names}: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add event_scheduler = ON under [mysqld] on the Configuration file tab of Database servers and save the file"
+    ));
 }
 
 #[cfg(test)]

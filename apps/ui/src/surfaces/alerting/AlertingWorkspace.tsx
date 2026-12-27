@@ -126,7 +126,7 @@ export function AlertingWorkspace({ scope, title, breadcrumbs }: {
           {
             value: 'inbox',
             label: t('alerting.tabs.inboxCount', { count: formatNumber(data.alerts.counts.firing + data.alerts.counts.acknowledged, locale) }),
-            content: <InboxTab base={base} view={data.alerts} onChanged={changed} />,
+            content: <InboxTab base={base} scope={scope} view={data.alerts} onChanged={changed} />,
           },
           { value: 'rules', label: t('alerting.tabs.rules'), content: <RulesTab base={base} view={data.rules} onChanged={changed} /> },
           {

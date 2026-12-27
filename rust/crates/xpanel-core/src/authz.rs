@@ -633,6 +633,7 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/perl-modules"
         | "/api/account/images"
         | "/api/account/website-backups"
+        | "/api/account/database-snapshots"
         | "/api/account/virus-scan"
         | "/api/account/proxy-projects" => method == "GET" || method == "POST",
         "/api/account/ssh/keys" | "/api/account/terminal" | "/api/account/pgp" => {
@@ -1958,6 +1959,20 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             Some(ResellerAcl::EditAccount),
             false,
             &["manage-team"],
+        ));
+    }
+    if pathname == "/api/account/database-snapshots" {
+        // The engine of the database decides which feature it needs; the route checks that.
+        return Ok(p(
+            "databases",
+            None,
+            Some(if read {
+                ResellerAcl::ListAccounts
+            } else {
+                ResellerAcl::EditAccount
+            }),
+            false,
+            &[],
         ));
     }
     if pathname == "/api/account/database-insights" {

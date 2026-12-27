@@ -1,31 +1,62 @@
 //! A read-only inventory over the same pinned SSH connection as the fetch. Never source
-//! os-release or execute a command supplied by the source. Only plain Linux sites under
-//! /home/<user>/public_html are eligible when no control panel is detected.
+//! os-release or execute a command supplied by the source. On a server without a control panel the
+//! accounts are the ones the settings of its services make; a folder /home/<user>/public_html that
+//! no web server there is seen to serve is offered beside them, for a domain the operator gives.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 
 use super::export::{is_panel, is_panel_account, named_by_domain};
 use super::*;
+use crate::cpanel_import::generic;
 use crate::website_backups::free_bytes;
 
 const PROBE: &str = r#"
 set -euo pipefail
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 panel=linux
+# HestiaCP's folder, as its profile names it.
+hestia=$(sed -n "s/^export HESTIA=['\"]\{0,1\}\([^'\"]*\).*/\1/p" /etc/profile.d/hestia.sh 2>/dev/null | head -n 1 || :)
+hestia=${hestia:-/usr/local/hestia}
 if [ -d /usr/local/cpanel ]; then panel=cpanel
 elif [ -d /opt/xpanel ]; then panel=xpanel
 elif [ -d /usr/local/directadmin ]; then panel=directadmin
 elif [ -d /usr/local/psa ] || [ -d /opt/psa ]; then panel=plesk
-elif [ -d /usr/local/hestia ]; then panel=hestia
+elif [ -d "$hestia" ]; then panel=hestia
 elif [ -d /usr/local/CyberCP ]; then panel=cyberpanel
+elif [ -f /www/server/panel/data/default.db ]; then panel=aapanel
 fi
 printf 'panel\t%s\n' "$panel"
+# Panels this import does not read: their sites are seen as those of a server without a panel.
+if [ "$panel" = linux ]; then
+    while read -r place name; do
+        if [ -e "$place" ]; then printf 'other\t%s\n' "$name"; break; fi
+    done <<'OTHER'
+/usr/local/vesta VestaCP
+/usr/local/ispconfig ISPConfig
+/usr/bin/clpctl CloudPanel
+/etc/webmin/virtual-server Virtualmin
+/usr/local/cwpsrv CWP
+/usr/local/fastpanel2 FASTPANEL
+/usr/local/mgr5 ISPmanager
+/usr/local/webuzo Webuzo
+/usr/local/interworx InterWorx
+/home/keyhelp KeyHelp
+/var/www/froxlor Froxlor
+/opt/1panel 1Panel
+/var/local/enhance Enhance
+OTHER
+fi
 awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print "os\t"$2;exit}' /etc/os-release || :
 exports=/root
 if [ "$panel" = directadmin ]; then exports=/home; fi
-# HestiaCP makes its backup in /backup, and it moves to /root from there: the smaller room counts.
-if [ "$panel" = hestia ] && [ -d /backup ]; then exports="/root /backup"; fi
+# HestiaCP makes its backup in the folder its settings name, and it moves to /root from there: the
+# smaller room counts.
+if [ "$panel" = hestia ]; then
+    backups=$(sed -n "s/^BACKUP='\([^']*\)'.*/\1/p" "$hestia/conf/hestia.conf" 2>/dev/null | head -n 1 || :)
+    backups=${backups:-/backup}
+    if [ -d "$backups" ]; then exports="/root $backups"; fi
+fi
 df -PB1 $exports | awk 'NR>1 && (free=="" || $4+0<free+0) {free=$4} END {print "free\t"free}'
 printf 'cpu\t%s\n' "$(nproc)"
 awk '/^MemTotal:/ {print "memory\t"$2}' /proc/meminfo
@@ -33,12 +64,14 @@ for tool in /usr/local/cpanel/scripts/pkgacct /usr/local/cpanel/bin/whmapi1 /usr
     if [ -x "$tool" ]; then printf 'tool\t%s\n' "${tool##*/}"; fi
 done
 if [ "$panel" = linux ]; then
-    getent passwd | awk -F: '$3>=1000 && $3<65534 && $6=="/home/"$1 && $1~/^[a-z][a-z0-9]*$/ && length($1)<=16 {print $1, $3}' |
-    while read -r user uid; do
-        home="/home/$user"
+    getent passwd | awk -F: '$3>=1000 && $3<65534 {print $1, $3, $6}' | while read -r user uid home; do
         site="$home/public_html"
-        [ -d "$site" ] && [ ! -L "$home" ] && [ ! -L "$site" ] || continue
-        [ "$(stat -c %u -- "$home")" = "$uid" ] && [ "$(stat -c %u -- "$site")" = "$uid" ] || continue
+        [ -d "$site" ] || continue
+        if [ "$home" != "/home/$user" ] || [[ ! $user =~ ^[a-z][a-z0-9]{0,15}$ ]] || [ -L "$home" ] || [ -L "$site" ] ||
+            [ "$(stat -c %u -- "$home")" != "$uid" ] || [ "$(stat -c %u -- "$site")" != "$uid" ]; then
+            printf 'unlisted\t%s\n' "$user"
+            continue
+        fi
         size=$(runuser -u "$user" -- du -sxB1 --apparent-size -- "$site" </dev/null 2>/dev/null) || size=unknown
         printf 'site\t%s\t%s\t%s\n' "$user" "$uid" "${size%%[[:space:]]*}"
     done
@@ -64,9 +97,10 @@ measure() {
         timeout 10 du -scxB1 --apparent-size -- "$@" 2>/dev/null | awk 'END {if (NR) print $1}' || :
     fi
 }
+home() { getent passwd "$1" | awk -F: -v u="$1" '$1 == u { home = $6 } END { print (home == "" ? "/home/" u : home) }' || :; }
 # The disk an account takes by the panel's own count in megabytes, which its nightly job makes: 0
 # until that has run, and for less than one.
-disk() { case "${1%%.*}" in ''|*[!0-9]*|0) measure "/home/$2" ;; *) echo "$((${1%%.*} * 1048576))" ;; esac; }
+disk() { case "${1%%.*}" in ''|*[!0-9]*|0) measure "$(home "$2")" ;; *) echo "$((${1%%.*} * 1048576))" ;; esac; }
 value() { sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\).*/\1/p" "$2" 2>/dev/null | head -n 1 || :; }
 account() { printf 'account\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; }
 case "$panel" in
@@ -82,24 +116,27 @@ directadmin)
 plesk)
     if [ -x /usr/sbin/plesk ]; then
         printf 'tool\taccount-backup\n'
+        psa() { awk -v k="$1" '$1 == k { print $2; exit }' /etc/psa/psa.conf 2>/dev/null || :; }
+        vhosts=$(psa HTTPD_VHOSTS_D) boxes=$(psa PLESK_MAILNAMES_D)
+        vhosts=${vhosts:-/var/www/vhosts} boxes=${boxes:-/var/qmail/mailnames}
         plesk bin subscription --list </dev/null 2>/dev/null | while read -r domain; do
-            set -- "/var/www/vhosts/$domain"
-            if [ -d "/var/qmail/mailnames/$domain" ]; then set -- "$@" "/var/qmail/mailnames/$domain"; fi
+            # The folder may lie on another disk behind a link.
+            set -- "$vhosts/$domain/"
+            if [ -d "$boxes/$domain" ]; then set -- "$@" "$boxes/$domain"; fi
             account "$domain" "$domain" '' "$(measure "$@")" '' yes
         done
     fi
     ;;
 hestia)
-    root=/usr/local/hestia
-    if [ -x "$root/bin/v-backup-user" ]; then printf 'tool\taccount-backup\n'; fi
-    system=$(value BACKUP_SYSTEM "$root/conf/hestia.conf")
-    for dir in "$root"/data/users/*/; do
+    if [ -x "$hestia/bin/v-backup-user" ]; then printf 'tool\taccount-backup\n'; fi
+    system=$(value BACKUP_SYSTEM "$hestia/conf/hestia.conf")
+    for dir in "$hestia"/data/users/*/; do
         conf="$dir/user.conf"
         [ -f "$conf" ] || continue
         user=$(basename "$dir")
         limit=$(value BACKUPS "$conf")
         records=$(grep -c "^BACKUP='" "$dir/backup.conf" 2>/dev/null || :)
-        files=$(find /backup -maxdepth 1 -type f -name "$user.[0-9]*.tar" 2>/dev/null | wc -l || :)
+        files=$(find "$backups" -maxdepth 1 -type f -name "$user.[0-9]*.tar" 2>/dev/null | wc -l || :)
         ready=no
         case "$limit" in ''|*[!0-9]*) ;; *)
             if [ "$system" = local ] && [ "$(value SUSPENDED "$conf")" = no ] &&
@@ -116,6 +153,14 @@ cyberpanel)
             home=${dir%/public_html}
             [ -d "$dir" ] && printf 'size\t%s\t%s\n' "${home##*/}" "$(measure "$home")"
         done
+    fi
+    ;;
+aapanel)
+    if [ -x /www/server/panel/pyenv/bin/python3 ]; then
+        printf 'tool\taccount-backup\n'
+        /www/server/panel/pyenv/bin/python3 - <<'PY'
+@AAPANEL@
+PY
     fi
     ;;
 esac
@@ -163,6 +208,13 @@ fn file_accounts(text: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// The most names of what is not offered that the review shows. It counts the others.
+const MAX_UNLISTED: usize = 200;
+
+fn clean_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(120).collect()
+}
+
 fn malformed() -> xpanel_core::XpanelError {
     xpanel_err(
         ErrorCode::PreconditionFailed,
@@ -179,11 +231,10 @@ fn capacity(cpus: u64, memory: u64) -> u64 {
 }
 
 /// A name this server can give an account its own panel calls `account`: the letters and digits
-/// of a login, or of the first label where the panel names accounts by domain, made unique
-/// among `taken`.
-fn local_name(panel: &str, account: &str, taken: &BTreeMap<String, Value>) -> String {
+/// of a login, or of the first label of a `domain`, made unique among `taken`.
+fn local_name(domain: bool, account: &str, taken: &BTreeMap<String, Value>) -> String {
     let first = match account.split_once('.') {
-        Some((label, _)) if named_by_domain(panel) => label,
+        Some((label, _)) if domain => label,
         _ => account,
     };
     let plain: String = first
@@ -203,8 +254,9 @@ fn local_name(panel: &str, account: &str, taken: &BTreeMap<String, Value>) -> St
         .unwrap_or_default()
 }
 
-/// The accounts another panel lists, each under the name it would get here.
-fn panel_accounts(panel: &str, text: &str) -> Result<Vec<Value>> {
+/// The accounts another panel lists, each under the name it would get here. One whose own name
+/// cannot be passed on safely goes to `unlisted`.
+fn panel_accounts(panel: &str, text: &str, unlisted: &mut Vec<String>) -> Result<Vec<Value>> {
     let known = |s: &str| (!s.is_empty()).then(|| s.chars().take(120).collect::<String>());
     let sizes: BTreeMap<&str, u64> = text
         .lines()
@@ -227,6 +279,7 @@ fn panel_accounts(panel: &str, text: &str) -> Result<Vec<Value>> {
                     }),
                 ));
             }
+            ["account", name, ..] if !name.is_empty() => unlisted.push((*name).to_owned()),
             ["websites", list] => {
                 let list: Vec<Value> = serde_json::from_str(list).map_err(|_| malformed())?;
                 for site in &list {
@@ -240,6 +293,8 @@ fn panel_accounts(panel: &str, text: &str) -> Result<Vec<Value>> {
                                 "exportable": true
                             }),
                         ));
+                    } else if !name.is_empty() {
+                        unlisted.push(name.to_owned());
                     }
                 }
             }
@@ -253,7 +308,7 @@ fn panel_accounts(panel: &str, text: &str) -> Result<Vec<Value>> {
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let mut rows = BTreeMap::new();
     for (name, mut row) in found {
-        let user = local_name(panel, &name, &rows);
+        let user = local_name(named_by_domain(panel), &name, &rows);
         row["user"] = json!(user);
         row["sourceAccount"] = json!(name);
         rows.insert(user, row);
@@ -266,6 +321,7 @@ fn parse_probe(text: &str) -> Result<Value> {
     let mut sites = BTreeMap::new();
     let mut databases: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let mut tools = Vec::new();
+    let mut unlisted: Vec<String> = Vec::new();
     for line in text.lines() {
         let row: Vec<_> = line.split('\t').collect();
         match row.as_slice() {
@@ -315,10 +371,11 @@ fn parse_probe(text: &str) -> Result<Value> {
                         .push(json!({"name": name, "bytes": size.parse::<u64>().ok()}));
                 }
             }
+            ["unlisted", name] => unlisted.push((*name).to_owned()),
             [key, val]
                 if matches!(
                     *key,
-                    "os" | "cpu" | "memory" | "free" | "panel" | "databases" | "end"
+                    "other" | "os" | "cpu" | "memory" | "free" | "panel" | "databases" | "end"
                 ) && fields.insert(*key, *val).is_some() =>
             {
                 return Err(malformed());
@@ -330,7 +387,16 @@ fn parse_probe(text: &str) -> Result<Value> {
     if field("end") != Some("ok")
         || !matches!(
             field("panel"),
-            Some("linux" | "cpanel" | "xpanel" | "directadmin" | "plesk" | "hestia" | "cyberpanel")
+            Some(
+                "linux"
+                    | "cpanel"
+                    | "xpanel"
+                    | "directadmin"
+                    | "plesk"
+                    | "hestia"
+                    | "cyberpanel"
+                    | "aapanel"
+            )
         )
     {
         return Err(malformed());
@@ -347,18 +413,119 @@ fn parse_probe(text: &str) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    if is_panel(panel) {
-        rows = panel_accounts(panel, text)?;
+    if panel != "linux" && is_panel(panel) {
+        rows = panel_accounts(panel, text, &mut unlisted)?;
     }
+    let unlisted_more = unlisted.len().saturating_sub(MAX_UNLISTED);
+    let unlisted: Vec<String> = unlisted
+        .iter()
+        .take(MAX_UNLISTED)
+        .map(|name| clean_name(name))
+        .collect();
     Ok(json!({
         "accounts": rows,
         "source": {
-            "panel": field("panel"),
+            "panel": field("panel"), "otherPanel": field("other"), "unlisted": unlisted, "unlistedMore": unlisted_more,
             "os": field("os").filter(|v| v.len() <= 120 && !v.chars().any(char::is_control)),
             "freeBytes": number("free"), "tools": tools, "databasesRead": known,
             "workers": capacity(number("cpu").unwrap_or(0), number("memory").unwrap_or(0).saturating_mul(1024))
         }
     }))
+}
+
+/// What the services of a server without a panel are set to; `part` as [`generic::FACTS`] takes it.
+pub(super) async fn plain_server(
+    source: &Source,
+    known_hosts: &Path,
+    part: &str,
+) -> Result<generic::Server> {
+    let out = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 64 * 1024 * 1024)
+        .run_command_input(
+            &ssh_argv(source, known_hosts, &["/bin/bash", "-s", "--", part]),
+            None,
+            Some(generic::FACTS.as_bytes()),
+        )
+        .await?;
+    if !out.ok {
+        return Err(unreached(&out.stderr).unwrap_or_else(malformed));
+    }
+    generic::Server::parse(&out.stdout)
+}
+
+/// Adds to the `inventory` of a server without a panel the accounts its services are set to, each
+/// under the name it would get here. What the probe found of the same user is a part of them.
+fn add_plain(inventory: &mut Value, server: &generic::Server, sizes: &[Option<u64>]) -> Result<()> {
+    let (accounts, mut unlisted) = server.accounts(false);
+    let known = |name: &Value| accounts.iter().any(|a| *name == a.name.as_str());
+    let probed = |list: &mut Value| list.as_array_mut().map(std::mem::take).unwrap_or_default();
+    let mut rows = BTreeMap::new();
+    for row in probed(&mut inventory["accounts"]) {
+        if !known(&row["user"]) {
+            rows.insert(row["user"].as_str().unwrap_or_default().to_owned(), row);
+        }
+    }
+    for (at, account) in accounts.iter().enumerate() {
+        if !is_panel_account("linux", &account.name) {
+            unlisted.push(account.name.clone());
+            continue;
+        }
+        let user = local_name(!account.is_user(), &account.name, &rows);
+        let databases: Vec<Value> = account
+            .databases
+            .iter()
+            .map(|db| json!({ "name": db, "bytes": server.schemas.get(db).copied().flatten() }))
+            .collect();
+        let row = json!({
+            "user": user, "sourceAccount": account.name, "domain": account.domain,
+            "diskBytes": sizes.get(at).copied().flatten(), "databases": databases,
+            "suspended": false, "exportable": true
+        });
+        rows.insert(user, row);
+    }
+    if rows.len() > MAX_LISTED_ACCOUNTS {
+        return Err(malformed());
+    }
+    let source = &mut inventory["source"];
+    let seen = probed(&mut source["unlisted"]);
+    let mut left: Vec<Value> = seen.into_iter().filter(|name| !known(name)).collect();
+    left.extend(unlisted.iter().map(|n| json!(clean_name(n))));
+    let more = left.len().saturating_sub(MAX_UNLISTED) as u64;
+    left.truncate(MAX_UNLISTED);
+    source["unlisted"] = json!(left);
+    source["unlistedMore"] = json!(more + source["unlistedMore"].as_u64().unwrap_or(0));
+    source["databasesRead"] = json!(server.databases_read());
+    inventory["accounts"] = rows.into_values().collect();
+    Ok(())
+}
+
+/// The bytes in the folder of each account, in their order; none for one that takes too long.
+async fn sizes(remote: &Remote, accounts: &[generic::Account]) -> Result<Vec<Option<u64>>> {
+    let mut script = String::from(
+        "export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin\n\
+         size() { if [ \"$SECONDS\" -lt 60 ]; then timeout 10 du -sxB1 --apparent-size -- \"$1\" 2>/dev/null | cut -f1; fi; echo; }\n",
+    );
+    for account in accounts {
+        script.push_str(&format!("size {}\n", shell_word(&account.real)));
+    }
+    let out = remote
+        .executor
+        .run_command_input(
+            &ssh_argv(&remote.source, &remote.known_hosts, &["/bin/bash", "-s"]),
+            None,
+            Some(script.as_bytes()),
+        )
+        .await?;
+    // One answer is a number and an empty line, or the empty line alone.
+    let mut found = Vec::new();
+    let mut size = None;
+    for line in out.stdout.lines() {
+        if line.is_empty() {
+            found.push(size.take());
+        } else {
+            size = line.parse().ok();
+        }
+    }
+    Ok(found)
 }
 
 pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
@@ -368,7 +535,7 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         .run_command_input(
             &ssh_argv(&remote.source, &remote.known_hosts, &["/bin/bash", "-s"]),
             None,
-            Some(PROBE.as_bytes()),
+            Some(PROBE.replace("@AAPANEL@", &export::aapanel()).as_bytes()),
         )
         .await?;
     if !out.ok || out.stdout.len() > 4 * 1024 * 1024 {
@@ -405,6 +572,11 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
                 json!(file_accounts(&out.stdout)?)
             }
         };
+    }
+    if inventory["source"]["panel"] == "linux" {
+        let server = plain_server(&remote.source, &remote.known_hosts, "list").await?;
+        let sizes = sizes(&remote, &server.accounts(false).0).await?;
+        add_plain(&mut inventory, &server, &sizes)?;
     }
     let memory = std::fs::read_to_string("/proc/meminfo")
         .ok()
@@ -457,6 +629,22 @@ mod tests {
         .unwrap();
         let rows = v["accounts"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
+        // One that cannot be passed on as a name is told, not dropped in silence.
+        assert_eq!(v["source"]["unlisted"], json!(["--all"]));
+        // The names past the limit are counted.
+        let many: String = (0..203).map(|n| format!("unlisted\ta_{n}\n")).collect();
+        let v = parse_probe(&format!("panel\tlinux\n{many}end\tok\n")).unwrap();
+        assert_eq!(v["source"]["unlisted"].as_array().unwrap().len(), 200);
+        assert_eq!(v["source"]["unlistedMore"], 3);
+        let v = parse_probe("panel\tlinux\nother\tISPConfig\nend\tok\n").unwrap();
+        assert_eq!(v["source"]["otherPanel"], "ISPConfig");
+        let v = parse_probe(
+            "panel\thestia\naccount\tbob.smith\tbob.example.test\tdefault\t1048576\tno\tyes\n\
+             account\t9bob-smith\t\tdefault\t\tyes\tno\nend\tok\n",
+        )
+        .unwrap();
+        let rows = v["accounts"].as_array().unwrap();
+        assert_eq!(v["source"]["unlisted"], json!([]));
         assert_eq!(rows[0]["user"], "bobsmith");
         assert_eq!(rows[0]["sourceAccount"], "9bob-smith");
         assert_eq!(rows[0]["diskBytes"], Value::Null);
@@ -465,13 +653,46 @@ mod tests {
         assert_eq!(rows[1]["domain"], "bob.example.test");
 
         let v = parse_probe(
-            "panel\tcyberpanel\nwebsites\t[{\"domain\":\"a-very-long-shop-name.example.test\",\"package\":\"Default\",\"state\":\"Suspended\"}]\n\
+            "panel\tcyberpanel\nwebsites\t[{\"domain\":\"../shop\"},{\"domain\":\"a-very-long-shop-name.example.test\",\"package\":\"Default\",\"state\":\"Suspended\"}]\n\
              size\ta-very-long-shop-name.example.test\t42\nend\tok\n",
         )
         .unwrap();
+        assert_eq!(v["source"]["unlisted"], json!(["../shop"]));
         assert_eq!(v["accounts"][0]["user"], "averylongshopnam");
         assert_eq!(v["accounts"][0]["diskBytes"], 42);
         assert_eq!(v["accounts"][0]["suspended"], true);
+    }
+
+    #[test]
+    fn a_server_without_a_panel_offers_its_served_sites_beside_the_folders_nobody_serves() {
+        use generic::tests::{ANSWERS, facts, plain_server};
+        let dir = plain_server();
+        let server = generic::Server::parse(&facts(&dir, "list", &ANSWERS)).unwrap();
+        // `ann-b` is no name this server gives an account; her sites come by their own way.
+        let mut found = parse_probe(
+            "panel\tlinux\nsite\tbob\t1002\t10\nunlisted\tann-b\nunlisted\tc_d\nend\tok\n",
+        )
+        .unwrap();
+        add_plain(&mut found, &server, &[Some(5), None]).unwrap();
+        let rows = found["accounts"].as_array().unwrap();
+        let row = |at: usize, key: &str| rows[at][key].clone();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(row(0, "user"), "annb");
+        assert_eq!(row(0, "sourceAccount"), "ann-b");
+        assert_eq!(row(0, "diskBytes"), 5);
+        assert_eq!(row(1, "user"), "bob");
+        assert_eq!(row(1, "sourceAccount"), Value::Null);
+        assert_eq!(row(2, "user"), "shop");
+        assert_eq!(row(2, "sourceAccount"), "shop.example");
+        assert_eq!(row(2, "diskBytes"), Value::Null);
+        assert_eq!(
+            row(2, "databases"),
+            json!([{ "name": "shop_live", "bytes": 500 }])
+        );
+        let unlisted = found["source"]["unlisted"].to_string();
+        assert!(unlisted.contains("c_d") && unlisted.contains("api.example"));
+        assert!(!unlisted.contains("ann-b"), "{unlisted}");
+        assert_eq!(found["source"]["databasesRead"], true);
     }
 
     /// The probe itself, on a DirectAdmin whose nightly count has not run for `bob`, has found
@@ -583,6 +804,36 @@ mod tests {
             json!([
                 {"name":"bob_shop","bytes":null}, {"name":"bob_empty","bytes":0}
             ])
+        );
+    }
+
+    #[test]
+    fn a_plesk_subscription_is_measured_where_its_settings_put_it() {
+        let step = PROBE.split("\nplesk)\n").nth(1).expect("plesk");
+        let step = step.split("\n    ;;\n").next().expect("end of plesk");
+        let dir = crate::test_dir::TestDir::new("xpanel-inventory-plesk");
+        std::fs::create_dir_all(dir.join("mail/shop.example")).unwrap();
+        let conf = dir.join("psa.conf");
+        let base = dir.display();
+        std::fs::write(
+            &conf,
+            format!("HTTPD_VHOSTS_D {base}/sites\nPLESK_MAILNAMES_D {base}/mail\n"),
+        )
+        .unwrap();
+        let step = step
+            .replace("[ -x /usr/sbin/plesk ]", "true")
+            .replace("/etc/psa/psa.conf", conf.to_str().unwrap());
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "set -eu\nplesk() {{ echo shop.example; }}\nmeasure() {{ echo \"$*\"; }}\naccount() {{ echo \"$4\"; }}\n{step}"
+            ))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            format!("tool\taccount-backup\n{base}/sites/shop.example/ {base}/mail/shop.example\n"),
+            "{ran:?}"
         );
     }
 

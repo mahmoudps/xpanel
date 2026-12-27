@@ -12967,7 +12967,9 @@ async fn alerting(
         account_id: None,
         reseller_id: Some(caller.principal_id().to_owned()),
     });
-    crate::alerting::forward(&state, &caller, method, &rest, &body, scope).await
+    let mut reply = crate::alerting::forward(&state, &caller, method, &rest, &body, scope).await?;
+    translate_texts(&mut reply, &["evidence"], reader_locale(&headers));
+    Ok(json_response(reply))
 }
 
 async fn server_nodes_get(

@@ -4867,7 +4867,7 @@
                     "roles": {
                       "items": {
                         "properties": {
-                          "login": {
+                          "canLogin": {
                             "type": "boolean"
                           },
                           "name": {
@@ -4875,7 +4875,7 @@
                           }
                         },
                         "required": [
-                          "login",
+                          "canLogin",
                           "name"
                         ],
                         "type": "object"
@@ -6124,6 +6124,553 @@
         "x-xpanel-function": {
           "fn": "create",
           "module": "database-remote-access"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "databases:write"
+      }
+    },
+    "/api/account/database-snapshots": {
+      "get": {
+        "operationId": "database_snapshots_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "busy": {
+                      "type": "boolean"
+                    },
+                    "databaseId": {
+                      "type": "string"
+                    },
+                    "lastFailure": {
+                      "properties": {
+                        "at": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "message"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "maxManual": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "schedule": {
+                      "properties": {
+                        "every": {
+                          "examples": [
+                            "daily",
+                            "weekly"
+                          ],
+                          "type": "string"
+                        },
+                        "keep": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "every",
+                        "keep"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "snapshots": {
+                      "items": {
+                        "properties": {
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "reason": {
+                            "examples": [
+                              "import",
+                              "manual",
+                              "schedule"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "bytes",
+                          "createdAt",
+                          "id",
+                          "label",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "busy",
+                    "databaseId",
+                    "lastFailure",
+                    "maxManual",
+                    "name",
+                    "schedule",
+                    "snapshots"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "databases:read"
+            ]
+          }
+        ],
+        "summary": "Database snapshots: list",
+        "tags": [
+          "database_snapshots"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "list",
+          "module": "database_snapshots"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "databases:read"
+      },
+      "post": {
+        "operationId": "database_snapshots_run",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "databaseId": {
+                    "type": "string"
+                  },
+                  "every": {
+                    "examples": [
+                      "daily",
+                      "off",
+                      "weekly"
+                    ],
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "keep": {
+                    "type": "number"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "databaseId",
+                  "op"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "deleted": {
+                      "type": "number"
+                    },
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message",
+                            "status"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "state"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "steps",
+                            "updatedAt"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "exitCode",
+                              "id",
+                              "state",
+                              "title"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "detail",
+                            "ok"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "actor",
+                        "cancelRequested",
+                        "cancellable",
+                        "createdAt",
+                        "error",
+                        "failure",
+                        "failureClass",
+                        "finishedAt",
+                        "id",
+                        "kind",
+                        "logBytes",
+                        "meter",
+                        "progress",
+                        "referenceCode",
+                        "result",
+                        "startedAt",
+                        "status",
+                        "steps",
+                        "summary",
+                        "summaryValues",
+                        "updatedAt",
+                        "verification"
+                      ],
+                      "type": "object"
+                    },
+                    "schedule": {
+                      "properties": {
+                        "every": {
+                          "examples": [
+                            "daily",
+                            "weekly"
+                          ],
+                          "type": "string"
+                        },
+                        "keep": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "every",
+                        "keep"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "databases:write"
+            ]
+          }
+        ],
+        "summary": "Database snapshots: run",
+        "tags": [
+          "database_snapshots"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "run",
+          "module": "database_snapshots"
         },
         "x-xpanel-idempotent": false,
         "x-xpanel-reseller-acl": "edit-account",
@@ -25448,6 +25995,36 @@
                       },
                       "type": "array"
                     },
+                    "slowPages": {
+                      "items": {
+                        "properties": {
+                          "method": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "requests": {
+                            "type": "number"
+                          },
+                          "slowMs": {
+                            "type": "number"
+                          },
+                          "typicalMs": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "path",
+                          "requests",
+                          "slowMs",
+                          "typicalMs"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "state": {
                       "examples": [
                         "no_domains",
@@ -25555,6 +26132,7 @@
                     "ipBlocker",
                     "observedAt",
                     "recentRequests",
+                    "slowPages",
                     "state",
                     "summary",
                     "topClientIps",
@@ -30513,7 +31091,7 @@
             ]
           }
         ],
-        "summary": "Create a database, named <account>_<name>; give account=",
+        "summary": "Create a database; its name starts with <account>_; give account=",
         "tags": [
           "databases"
         ],
@@ -30883,7 +31461,7 @@
             ]
           }
         ],
-        "summary": "Create a database user, named <account>_<name>; give account=, password=@-, and database= for full rights on it",
+        "summary": "Create a database user; its name starts with <account>_; give account=, password=@-, and database= for full rights on it",
         "tags": [
           "databases"
         ],
@@ -31540,11 +32118,15 @@
                 "properties": {
                   "path": {
                     "type": "string"
+                  },
+                  "snapshot": {
+                    "type": "boolean"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "path"
+                  "path",
+                  "snapshot"
                 ]
               }
             }
@@ -31555,7 +32137,302 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message",
+                            "status"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "state"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "steps",
+                            "updatedAt"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "exitCode",
+                              "id",
+                              "state",
+                              "title"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "detail",
+                            "ok"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "actor",
+                        "cancelRequested",
+                        "cancellable",
+                        "createdAt",
+                        "error",
+                        "failure",
+                        "failureClass",
+                        "finishedAt",
+                        "id",
+                        "kind",
+                        "logBytes",
+                        "meter",
+                        "progress",
+                        "referenceCode",
+                        "result",
+                        "startedAt",
+                        "status",
+                        "steps",
+                        "summary",
+                        "summaryValues",
+                        "updatedAt",
+                        "verification"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."

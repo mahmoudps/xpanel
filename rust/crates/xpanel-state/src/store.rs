@@ -28,7 +28,7 @@ use crate::generation::{
     save_generation_manifest, save_generation_snapshot,
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
-use crate::paths::{self, AccountSetting, Scope};
+use crate::paths::{self, AccountSetting, MAIL_ROUTES_FILE, Scope};
 use crate::server_settings::ServerSettingsStore;
 use crate::types::{
     AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, BrandingAsset,
@@ -43,10 +43,10 @@ use crate::types::{
     ResellerAclList, ResellerPatch, ResellerUsage, SecCompilerAccessPolicy, SecFloodPolicy,
     SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
     ServerWebSettings, ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord,
-    SignInPolicyView, StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser,
-    StoredFirewallState, StoredPostgresqlUser, StoredReseller, StoredResellerOversell,
-    StoredServerSettings, StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState,
-    WebExtrasConfig,
+    SignInPolicyView, SnapshotSchedule, StateSnapshot, StoredAccount, StoredCertificate,
+    StoredDatabaseUser, StoredFirewallState, StoredPostgresqlUser, StoredReseller,
+    StoredResellerOversell, StoredServerSettings, StoredServiceUser, TeamFile, UidAllocation,
+    UidAllocatorState, WebExtrasConfig,
 };
 use crate::validate::{
     MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_cap_available,
@@ -1717,7 +1717,16 @@ impl StateStore {
             owner_id: Some(Some(valid_id.clone())),
             ..Default::default()
         }))?;
-        match Holders::of(&accounts) {
+        let reseller = self
+            .list_stored_resellers()?
+            .into_iter()
+            .find(|r| r.id == valid_id)
+            .ok_or_else(|| not_found("reseller not found"))?;
+        // Its own account stays and goes to root; no other one may be left without an owner.
+        let (own, others): (Vec<_>, Vec<_>) = accounts
+            .into_iter()
+            .partition(|a| a.username == reseller.username);
+        match Holders::of(&others) {
             None => {}
             Some(Holders::Live(names)) => {
                 return Err(conflict(format!(
@@ -1747,19 +1756,25 @@ impl StateStore {
                 "a hosting plan uses one of the reseller's feature lists",
             ));
         }
-        let reseller = self
-            .list_stored_resellers()?
-            .into_iter()
-            .find(|r| r.id == valid_id)
-            .ok_or_else(|| not_found("reseller not found"))?;
         // The reseller's folder goes whole: its record, feature lists and preferences.
         let dir = self.path_for(&paths::reseller_dir(&reseller.username))?;
         let mut backup = Vec::new();
         collect_rel_files_in_dir(&self.config.root, &dir, &mut backup)?;
+        let own = own.into_iter().next().map(|mut account| {
+            account.owner_id = None;
+            (paths::account_file(&account.username), account)
+        });
+        backup.extend(own.iter().map(|(rel, _)| rel.clone()));
         self.run_locked_mutation_value("delete-reseller", opts, |lease| {
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("delete-reseller", Vec::new(), &backup_refs)?;
-            if let Err(err) = lease.remove_state_path(&dir) {
+            let done = own
+                .iter()
+                .try_for_each(|(rel, account)| {
+                    lease.write_state_json(&self.path_for(rel)?, account, 0o600)
+                })
+                .and_then(|()| lease.remove_state_path(&dir));
+            if let Err(err) = done {
                 let _ = lease.rollback_intent();
                 return Err(err);
             }
@@ -2230,6 +2245,10 @@ impl StateStore {
             } else {
                 created.push(crate::paths::UID_ALLOCATOR_FILE.to_owned());
             }
+            let routes = self.mail_routes_after(&[(&domain.name, &domain.name)])?;
+            if routes.is_some() {
+                backup.push(MAIL_ROUTES_FILE.to_owned());
+            }
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("create-account", created, &backup_refs)?;
 
@@ -2240,6 +2259,7 @@ impl StateStore {
                 .write_state_json(&uid_path, &next_uid_state, 0o600)
                 .and_then(|()| lease.write_state_json(&dom_path, &domain, 0o600))
                 .and_then(|()| lease.write_state_json(&acc_path, &account, 0o600))
+                .and_then(|()| self.write_mail_routes(lease, routes.as_ref()))
             {
                 let _ = lease.rollback_intent();
                 return Err(err);
@@ -2529,6 +2549,30 @@ impl StateStore {
         Ok(valid)
     }
 
+    /// The saved mail routes with the rows of renamed sites under their new names, or `None` when
+    /// nothing changes. A name's old row goes first: a site that comes to a name starts with its
+    /// mail here, whatever an earlier site of that name had. `moves` are (from, to); a new site is
+    /// (name, name).
+    fn mail_routes_after(&self, moves: &[(&str, &str)]) -> Result<Option<serde_json::Value>> {
+        let Some(mut saved) = self.read_json_value(MAIL_ROUTES_FILE)? else {
+            return Ok(None);
+        };
+        let Some(rows) = saved
+            .pointer_mut("/policy/domains")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return Ok(None);
+        };
+        let before = rows.clone();
+        rows.retain(|row| !moves.iter().any(|(_, to)| row["domain"] == **to));
+        for row in rows.iter_mut() {
+            if let Some((_, to)) = moves.iter().find(|(from, _)| row["domain"] == **from) {
+                row["domain"] = serde_json::Value::from(*to);
+            }
+        }
+        Ok((*rows != before).then_some(saved))
+    }
+
     pub fn delete_account(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         self.remove_account("delete-account", id, opts)
     }
@@ -2794,14 +2838,18 @@ impl StateStore {
         assert_domain_change(None, &valid, &eff, &self.reserved_loopback_ports()?)?;
         let rel = crate::paths::account_domain(&acc.username, &valid.name);
         self.run_locked_mutation_value("create-domain", opts, |lease| {
-            Self::write_entity_locked(
-                lease,
-                &self.config.root,
-                "create-domain",
-                &rel,
-                &valid,
-                0o600,
-            )
+            let routes = self.mail_routes_after(&[(&valid.name, &valid.name)])?;
+            let backup = routes.as_ref().map(|_| MAIL_ROUTES_FILE);
+            lease.record_intent("create-domain", vec![rel.clone()], backup.as_slice())?;
+            let written = self
+                .path_for(&rel)
+                .and_then(|path| lease.write_state_json(&path, &valid, 0o600))
+                .and_then(|()| self.write_mail_routes(lease, routes.as_ref()));
+            if let Err(err) = written {
+                let _ = lease.rollback_intent();
+                return Err(err);
+            }
+            Ok(())
         })?;
         Ok(valid)
     }
@@ -3140,7 +3188,12 @@ impl StateStore {
                 created.push(rel.clone());
             }
         }
+        let renamed: Vec<(&str, &str)> = (plan.moves.iter())
+            .map(|m| (m.from.as_str(), m.to.as_str()))
+            .collect();
         self.run_locked_mutation_value("rename-primary-domain", opts, |lease| {
+            let routes = self.mail_routes_after(&renamed)?;
+            backups.extend(routes.as_ref().map(|_| MAIL_ROUTES_FILE));
             lease.record_intent("rename-primary-domain", created, &backups)?;
             let result = writes
                 .iter()
@@ -3154,7 +3207,8 @@ impl StateStore {
                             .and_then(|p| lease.remove_state_path(&p))
                             .map(|_| ())
                     })
-                });
+                })
+                .and_then(|()| self.write_mail_routes(lease, routes.as_ref()));
             if let Err(err) = result {
                 let _ = lease.rollback_intent();
                 return Err(err);
@@ -3162,6 +3216,15 @@ impl StateStore {
             Ok(())
         })?;
         Ok(())
+    }
+
+    fn write_mail_routes(
+        &self,
+        lease: &mut FileWriterLease,
+        routes: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        let Some(routes) = routes else { return Ok(()) };
+        lease.write_state_json(&self.path_for(MAIL_ROUTES_FILE)?, routes, 0o640)
     }
 
     pub fn list_domain_custom_configs(
@@ -3618,6 +3681,7 @@ impl StateStore {
                 name: db_name,
                 owner: None,
                 trashed_at: None,
+                snapshot_schedule: None,
             },
             &acc,
         )?;
@@ -3667,6 +3731,55 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "set-database-trashed",
+                &rel,
+                &db,
+                0o600,
+            )
+        })?;
+        Ok(db)
+    }
+
+    /// Saves when the server takes snapshots of a database of either engine; `None` ends them.
+    pub fn set_snapshot_schedule(
+        &self,
+        id: &str,
+        schedule: Option<SnapshotSchedule>,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        let valid_id = assert_id(id, "id")?;
+        let mut db = match self.get_database(&valid_id)? {
+            Some(db) => db,
+            None => self
+                .get_postgresql_database(&valid_id)?
+                .ok_or_else(|| not_found("database not found"))?,
+        };
+        let acc = self
+            .get_account_by_id(&db.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        db.snapshot_schedule = schedule;
+        let (db, engine) = match db.engine {
+            DatabaseEngine::Mariadb => (
+                validate_database_file(&db, &acc)?,
+                crate::paths::DatabaseEngine::Mariadb,
+            ),
+            DatabaseEngine::Postgresql => {
+                let owners: BTreeSet<String> = self
+                    .list_stored_postgresql_users(Some(&acc.id))?
+                    .into_iter()
+                    .map(|u| u.name)
+                    .collect();
+                (
+                    validate_postgresql_database_file(&db, &acc, &owners)?,
+                    crate::paths::DatabaseEngine::Postgresql,
+                )
+            }
+        };
+        let rel = crate::paths::account_database(&acc.username, engine, &db.name);
+        self.run_locked_mutation_value("set-snapshot-schedule", opts, |lease| {
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "set-snapshot-schedule",
                 &rel,
                 &db,
                 0o600,
@@ -3779,10 +3892,17 @@ impl StateStore {
         Ok(())
     }
 
+    /// The databases and their users are read one after the other. A change saved between the two
+    /// reads looks like a grant on a foreign database, so they are read once more.
     pub fn list_stored_database_users(
         &self,
         account_id: Option<&str>,
     ) -> Result<Vec<StoredDatabaseUser>> {
+        self.read_database_users(account_id)
+            .or_else(|_| self.read_database_users(account_id))
+    }
+
+    fn read_database_users(&self, account_id: Option<&str>) -> Result<Vec<StoredDatabaseUser>> {
         let accounts = self.list_stored_accounts(None)?;
         let all_dbs = self.list_databases(account_id)?;
         let mut out = Vec::new();
@@ -4248,6 +4368,7 @@ impl StateStore {
                 name: db_name,
                 owner: Some(chosen_owner),
                 trashed_at: None,
+                snapshot_schedule: None,
             },
             &acc,
             &owners,

@@ -2305,6 +2305,8 @@ fn site_body(
         ssl_name: None,
     };
     body.extend(app_paths);
+    // A folder's hidden files (`.env`, `.git/`) are the site's own and no page of it.
+    body.push("location ~ /\\.(?!well-known(?:/|$)) { return 404; }".to_string());
     body.extend(proxy_location(&backend_target, cache, "/")?);
     Ok(body)
 }

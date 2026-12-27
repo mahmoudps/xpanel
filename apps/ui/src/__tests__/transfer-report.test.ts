@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from 'vitest'
 import { loadNamespace } from '../lib/i18n.tsx'
-import { manualWork, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
+import { manualWork, serviceStates, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
+
+const readers: Record<string, string> = import.meta.glob(
+  ['../../../../rust/crates/xpanel-agent/src/cpanel_import.rs', '../../../../rust/crates/xpanel-agent/src/cpanel_import/**/*.rs'],
+  { query: '?raw', import: 'default', eager: true },
+)
 
 const account = (over: Partial<AccountReport> = {}): AccountReport => ({
   id: '1', filename: 'cpmove-bob.tar.gz', username: 'bob', state: 'imported', error: null, updatedAt: '2026-01-02T03:04:05Z',
@@ -69,6 +74,51 @@ describe('the report of a transfer', () => {
     expect(page('en', [site('unverified')]).querySelector('tbody')?.textContent).toContain('Arrived, with points to check')
     expect(page('en', [site('differs')]).querySelector('tbody')?.textContent).toContain('Arrived, with points to check')
     expect(page('en', [site('failed')]).querySelector('tbody')?.textContent).toContain('Check now')
+  })
+
+  it('answers for every service: what comes, what is left to do, and what the source does not say', () => {
+    const services = [
+      { service: 'web', held: 'read', found: 2 }, { service: 'databases', held: 'read', found: 0 }, { service: 'mail', held: 'read', found: 3 },
+      { service: 'ftp', held: 'unsaid', found: 0 }, { service: 'limits', held: 'never', found: 0 },
+    ] as const
+    const notices = [
+      { code: 'database-skipped', message: 'bob_old: no dump' }, { code: 'mailbox-suspended', message: 'gone@bob.example' },
+      { code: 'account-renamed', message: 'bob' },
+    ]
+    expect(serviceStates(services, notices).map(s => `${s.service} ${s.state}`))
+      .toEqual(['web included', 'databases notIncluded', 'mail includedWithWork', 'ftp unknown', 'limits none'])
+    const ftp = [{ service: 'ftp', held: 'read', found: 2 }] as const
+    expect(serviceStates(ftp, [{ code: 'ftp-not-imported', message: 'login taken' }])[0]?.state).toBe('includedWithWork')
+    const facts = (over: Partial<AccountReport>) => [...page('en', [account({ notices, services, ...over })]).querySelectorAll('section dl > div')].map(d => d.textContent)
+    expect(facts({})[2]).toBe('Mailboxes and forwardersIncluded, work left · 3')
+    expect(facts({ services: null })).toEqual([])
+  })
+
+  it('knows the service of every notice the readers of an archive write', () => {
+    const calls = [
+      /\b(?:warn|skip)\(\s*"([a-z0-9]+-[a-z0-9-]+)"/g, /\bskip\([^;"]*?,\s*"([a-z0-9]+-[a-z0-9-]+)"/g, /\bwarn_once\(\s*(?:&format!\([^)]*\)|[^,]+),\s*"([a-z0-9]+-[a-z0-9-]+)"/g,
+      /\bnote\(\s*"[a-z]+",\s*"([a-z0-9]+-[a-z0-9-]+)"/g, /\bRefused\(\s*"([a-z0-9]+-[a-z0-9-]+)"/g, /\(\s*"([a-z]+(?:-[a-z0-9]+)+)",\s*(?:format!|"[^"]* [^"]*")/g,
+      /=> "([a-z-]+-(?:not-kept|too-large))"/g, /"([a-z-]*file-too-large)"/g,
+    ]
+    const sources = Object.values(readers).map(text => text.split(/#\[cfg\(test\)\]\n(?:pub\(\w+\) )?mod tests/)[0]!)
+    const codes = new Set(sources.flatMap(text => calls.flatMap(call => [...text.matchAll(call)].map(m => m[1]!))))
+    expect(codes.size).toBeGreaterThan(100)
+    const services = ['web', 'php', 'databases', 'mail', 'dns', 'ftp', 'cron', 'certificates', 'limits', 'programs'].map(service => ({ service, held: 'read', found: 1 } as const))
+    const unfiled = [...codes].filter(code => {
+      const notices = [{ code, message: 'x' }]
+      return serviceStates(services, notices).every(s => s.state === 'included') && manualWork(account({ notices })).length > 0
+    })
+    expect(unfiled).toEqual([])
+  })
+
+  it('files a password that was not kept under the service whose login it is', () => {
+    const services = ['databases', 'mail', 'ftp', 'limits', 'web'].map(service => ({ service, held: 'read', found: 1 } as const))
+    const left = (code: string) => serviceStates(services, [{ code, message: 'x' }]).filter(s => s.state !== 'included').map(s => s.service)
+    expect(['password-not-kept', 'database-password-not-kept', 'mailbox-password-not-kept', 'ftp-password-not-kept', 'protected-directory-users'].map(left))
+      .toEqual([['limits'], ['databases'], ['mail'], ['ftp'], ['web']])
+    // Notices past the limit can be of any service.
+    expect(left('warnings-truncated')).toHaveLength(services.length)
+    expect(manualWork(account({ notices: [{ code: 'mailbox-password-not-kept', message: 'x' }] }))[0]?.id).toBe('passwords')
   })
 
   it('leaves no notice out: an unknown code is listed under its own words', () => {

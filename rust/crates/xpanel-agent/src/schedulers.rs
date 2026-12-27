@@ -28,6 +28,10 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("web-stats", crate::web_stats::TICK_SECS),
     ("site-expiry", crate::site_expiry::SITE_EXPIRY_INTERVAL_SECS),
     ("db-quota", crate::db_quota::DB_QUOTA_INTERVAL_SECS),
+    (
+        "database-snapshots",
+        crate::database_snapshots::INTERVAL_SECS,
+    ),
     ("host-watch", crate::host_watch::HOST_WATCH_INTERVAL_SECS),
     ("updater", crate::updater::UPDATER_INTERVAL_SECS),
     ("alerts", crate::alerts::ALERTS_INTERVAL_SECS),

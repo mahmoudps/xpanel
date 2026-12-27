@@ -35,47 +35,84 @@ export interface AccountReport {
   readonly updatedAt: string
   readonly checks: readonly ArrivalCheck[]
   readonly notices: readonly ReportNotice[]
+  /** Absent in an import that was read before its services were listed. */
+  readonly services?: readonly SourceService[] | null
+}
+
+/** What the source says of one service of the account: read, not a service it has, or not told by this archive. */
+export interface SourceService {
+  readonly service: string
+  readonly held: 'read' | 'never' | 'unsaid'
+  readonly found: number
 }
 
 /**
  * The work each notice leaves, the most important first, and the page where it is done. A code that
  * is in no list is shown under `other` with its own words: nothing is left out for being unknown.
  */
-const WORK: readonly { readonly id: string; readonly page?: string; readonly codes: readonly string[] }[] = [
-  { id: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-characters', 'database-events-off'] },
-  { id: 'databaseUsers', page: 'mariadb', codes: ['grant-dropped', 'grant-unparsed', 'grant-not-carried', 'grants-not-in-backup'] },
-  { id: 'files', page: 'file-manager', codes: ['duplicate-entry', 'symlink-escape', 'special-file', 'link-ignored', 'files-not-in-backup'] },
-  { id: 'mailboxes', page: 'email-accounts', codes: ['maildir-orphan', 'mail-quota-unknown', 'mailbox-suspended'] },
-  { id: 'domains', page: 'domains', codes: ['domain-overlap', 'domain-skipped', 'domain-without-site', 'pointer-not-imported', 'docroot-outside-home', 'wildcard-docroot', 'wildcard-php-version', 'userdata-missing', 'userdata-unreadable', 'subscription-skipped', 'primary-domain-chosen', 'web-config-not-carried', 'application-not-carried'] },
-  { id: 'passwords', codes: ['password-not-kept', 'protected-directory-users'] },
-  { id: 'cron', page: 'cron', codes: ['cron-paused', 'cron-off-at-source', 'cron-source-program', 'cron-line-skipped', 'cron-variable-skipped', 'cron-mailto-not-carried', 'cron-notify-not-imported', 'scheduled-task-not-imported'] },
-  { id: 'php', page: 'php', codes: ['php-version-unknown', 'php-version-installable', 'php-version-not-built', 'php-versions-unread', 'php-selector-unsure', 'php-selector-options', 'php-settings-not-carried', 'php-settings-above-site', 'php-setting-not-carried', 'php-setting-limited', 'php-uploads-limited', 'htaccess-php-unread', 'php-short-tags', 'php-encoded'] },
-  { id: 'remoteDatabase', page: 'remote-database-access', codes: ['remote-mysql-hosts', 'remote-mysql-any-host', 'remote-mysql-host-unusable', 'remote-mysql-own-address', 'remote-mysql-too-many'] },
-  { id: 'defaultAddress', page: 'forwarders', codes: ['default-address-skipped'] },
-  { id: 'forwarders', page: 'forwarders', codes: ['forwarder-skipped', 'forwarder-unsafe', 'forwarder-truncated', 'forwarder-keeps-copy', 'mail-routing-not-imported'] },
-  { id: 'filters', page: 'email-filters', codes: ['filters-not-imported', 'filter-not-imported', 'spam-not-carried'] },
-  { id: 'lists', page: 'mailing-lists', codes: ['mailing-list-not-imported', 'mailing-list-skipped'] },
-  { id: 'autoresponders', page: 'email-accounts', codes: ['autoresponder-not-imported', 'autoresponder-end-not-kept', 'autoresponder-copy-not-kept'] },
-  { id: 'webmail', codes: ['webmail-contacts-not-imported', 'webmail-identity-not-imported', 'webmail-identity-other-address', 'webmail-settings-not-carried'] },
-  { id: 'ftp', page: 'ftp', codes: ['ftp-account-skipped'] },
-  { id: 'certificates', page: 'ssl', codes: ['ssl-cert-expired', 'ssl-cert-foreign', 'ssl-cert-unbound', 'ssl-cert-unreadable', 'ssl-cert-unusable', 'ssl-key-missing', 'ssl-key-unreadable', 'certificate-key-missing', 'certificate-not-installed'] },
-  { id: 'dns', page: 'zone-editor', codes: ['dkim-keys-not-imported', 'dnssec-keys-not-imported', 'dns-record-skipped', 'zone-skipped', 'zone-unreadable'] },
-  { id: 'redirects', page: 'redirects', codes: ['redirect-not-imported', 'redirect-path-not-kept'] },
-  { id: 'protection', page: 'directory-privacy', codes: ['protected-directory-open', 'leech-protection-unreadable'] },
-  { id: 'webServer', page: 'error-pages', codes: ['web-config-not-imported', 'error-page-not-set'] },
-  { id: 'account', codes: ['account-suspended', 'site-suspended', 'shell-not-in-plan', 'shell-unknown', 'plan-name-unusable', 'customer-not-carried', 'reseller-created', 'reseller-not-created', 'reseller-name-unusable'] },
-  { id: 'apps', codes: ['app-not-carried', 'git-not-listed'] },
+const WORK: readonly { readonly id: string; readonly service: string; readonly page?: string; readonly codes: readonly string[] }[] = [
+  { id: 'databases', service: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-characters', 'database-events-off', 'databases-unassigned', 'database-shared', 'database-file-too-large'] },
+  { id: 'databaseUsers', service: 'databases', page: 'mariadb', codes: ['grant-dropped', 'grant-unparsed', 'grant-not-carried', 'grants-not-in-backup'] },
+  { id: 'files', service: 'web', page: 'file-manager', codes: ['duplicate-entry', 'symlink-escape', 'special-file', 'link-ignored', 'files-not-in-backup', 'files-on-other-disk', 'other-filesystem', 'too-deep', 'unsupported-item'] },
+  { id: 'mailboxes', service: 'mail', page: 'email-accounts', codes: ['maildir-orphan', 'mail-quota-unknown', 'mailbox-suspended', 'mail-not-carried', 'mail-file-too-large'] },
+  { id: 'domains', service: 'web', page: 'domains', codes: ['domain-overlap', 'domain-skipped', 'domain-without-site', 'docroot-outside-home', 'wildcard-docroot', 'wildcard-php-version', 'userdata-missing', 'userdata-unreadable', 'subscription-skipped', 'primary-domain-chosen', 'web-config-not-carried', 'application-not-carried'] },
+  { id: 'passwords', service: 'limits', codes: ['password-not-kept', 'database-password-not-kept', 'mailbox-password-not-kept', 'ftp-password-not-kept'] },
+  { id: 'cron', service: 'cron', page: 'cron', codes: ['cron-paused', 'cron-off-at-source', 'cron-source-program', 'cron-line-skipped', 'cron-variable-skipped', 'cron-mailto-not-carried', 'cron-notify-not-imported', 'cron-not-imported', 'scheduled-task-not-imported', 'system-cron-not-carried', 'cron-file-too-large'] },
+  { id: 'php', service: 'php', page: 'php', codes: ['php-version-unknown', 'php-version-differs', 'php-version-installable', 'php-version-not-built', 'php-versions-unread', 'php-selector-unsure', 'php-selector-options', 'php-settings-not-carried', 'php-settings-above-site', 'php-setting-not-carried', 'php-setting-limited', 'php-uploads-limited', 'htaccess-php-unread', 'php-short-tags', 'php-encoded'] },
+  { id: 'remoteDatabase', service: 'databases', page: 'remote-database-access', codes: ['remote-mysql-hosts', 'remote-mysql-any-host', 'remote-mysql-host-unusable', 'remote-mysql-own-address', 'remote-mysql-too-many', 'remote-mysql-not-imported'] },
+  { id: 'defaultAddress', service: 'mail', page: 'forwarders', codes: ['default-address-skipped', 'default-address-truncated'] },
+  { id: 'forwarders', service: 'mail', page: 'forwarders', codes: ['forwarder-skipped', 'forwarder-unsafe', 'forwarder-truncated', 'forwarder-keeps-copy', 'mail-route-not-imported', 'mail-routing-not-imported', 'mail-routing-unsure'] },
+  { id: 'filters', service: 'mail', page: 'email-filters', codes: ['filters-not-imported', 'filter-not-imported', 'spam-not-carried'] },
+  { id: 'lists', service: 'mail', page: 'mailing-lists', codes: ['mailing-list-not-imported', 'mailing-list-skipped', 'plesk-items-not-imported'] },
+  { id: 'autoresponders', service: 'mail', page: 'email-accounts', codes: ['autoresponder-not-imported', 'autoresponder-end-not-kept', 'autoresponder-copy-not-kept'] },
+  { id: 'webmail', service: 'mail', codes: ['webmail-contacts-not-imported', 'webmail-identity-not-imported', 'webmail-identity-other-address', 'webmail-settings-not-carried'] },
+  { id: 'ftp', service: 'ftp', page: 'ftp', codes: ['ftp-account-skipped', 'ftp-accounts-not-imported', 'ftp-not-imported', 'ftp-file-too-large'] },
+  { id: 'certificates', service: 'certificates', page: 'ssl', codes: ['ssl-cert-expired', 'ssl-cert-foreign', 'ssl-cert-unbound', 'ssl-cert-unreadable', 'ssl-cert-unusable', 'ssl-key-missing', 'ssl-key-unreadable', 'certificate-key-missing', 'certificate-not-installed', 'ssl-file-too-large'] },
+  { id: 'dns', service: 'dns', page: 'zone-editor', codes: ['source-address-unknown', 'dkim-keys-not-imported', 'dnssec-keys-not-imported', 'dns-record-skipped', 'zone-skipped', 'zone-unreadable', 'dns-file-too-large'] },
+  { id: 'redirects', service: 'web', page: 'redirects', codes: ['redirect-not-imported', 'redirect-path-not-kept'] },
+  { id: 'protection', service: 'web', page: 'directory-privacy', codes: ['protected-directory-open', 'protected-directory-users', 'leech-protection-unreadable'] },
+  { id: 'webServer', service: 'web', page: 'error-pages', codes: ['web-config-not-imported', 'error-page-not-set', 'web-file-too-large'] },
+  { id: 'account', service: 'limits', codes: ['account-suspended', 'site-suspended', 'shell-not-in-plan', 'shell-unknown', 'disk-limit-not-enforced', 'cp-file-missing', 'cp-file-ignored', 'cp-user-mismatch', 'file-too-large', 'plan-name-unusable', 'customer-not-carried', 'reseller-created', 'reseller-not-created', 'reseller-name-unusable'] },
+  { id: 'apps', service: 'programs', codes: ['app-not-carried', 'programs-not-carried', 'git-not-listed'] },
+  { id: 'postgresql', service: 'databases', codes: ['postgresql-unsupported'] },
+  { id: 'logins', service: 'limits', codes: ['logins-not-imported'] },
 ]
 
 /** Carried in this server's form, or of use on the old server only: listed, with nothing to do. */
 const SETTLED: ReadonlySet<string> = new Set([
   'account-password-kept', 'account-renamed', 'autoresponder-subject-changed', 'autoresponder-tags-kept', 'access-logs-skipped',
-  'bandwidth-not-seeded', 'cagefs-internal', 'certificate-renews', 'cpanel-internal', 'credentials-file-skipped', 'cron-mailto',
+  'cagefs-internal', 'certificate-renews', 'cleanup-limit', 'cpanel-internal', 'credentials-file-skipped', 'cron-mailto',
   'database-collations', 'database-definers', 'database-renamed', 'database-user-renamed', 'feature-not-carried', 'feature-plan',
   'filter-translated', 'ftp-account-renamed', 'grant-converted', 'htaccess-home-path', 'htaccess-php-settings', 'limit-converted',
-  'limit-not-carried', 'mail-auth-file', 'mailing-list-changed', 'main-inbox', 'php-setting-converted', 'quota-converted', 'shell-converted', 'shell-jailed',
+  'limit-not-carried', 'mail-auth-file', 'mail-elsewhere', 'mailing-list-changed', 'main-inbox', 'php-setting-converted', 'quota-converted', 'shell-converted', 'shell-jailed',
   'shell-none', 'error-pages-set', 'spam-carried', 'special-mode-bits', 'ssl-key-unused', 'webmail-contacts',
 ])
+
+/** The service of data that did not arrive, and of a login whose new password is set with the account's. */
+const SERVICE: Readonly<Record<string, string>> = {
+  'database-skipped': 'databases', 'mailbox-skipped': 'mail', 'home-missing': 'web', 'not-in-backup': 'web',
+  'hardlink-skipped': 'web', 'unsupported-type': 'web', 'control-chars': 'web',
+  'database-password-not-kept': 'databases', 'mailbox-password-not-kept': 'mail', 'ftp-password-not-kept': 'ftp',
+}
+
+export type ServiceState = 'included' | 'includedWithWork' | 'notIncluded' | 'none' | 'unknown'
+export const SERVICE_TONE = { included: 'ok', includedWithWork: 'warn', notIncluded: 'bad', none: 'neutral', unknown: 'warn' } as const
+
+/** The review names 1000 notices and counts the others under this code: they can be of any service. */
+const CUT = 'warnings-truncated'
+
+/** Each service of an account and whether it comes with the transfer, before it starts and after it. */
+export function serviceStates(services: readonly SourceService[], notices: readonly ReportNotice[]) {
+  const left = new Set(notices.filter(n => !SETTLED.has(n.code)).map(n => SERVICE[n.code] ?? WORK.find(w => w.codes.includes(n.code))?.service))
+  const cut = notices.some(n => n.code === CUT)
+  return services.map(({ service, held, found }): { readonly service: string; readonly found: number; readonly state: ServiceState } => ({
+    service,
+    found,
+    state: found ? (cut || left.has(service) ? 'includedWithWork' : 'included')
+      : left.has(service) ? 'notIncluded'
+        : held === 'unsaid' ? 'unknown' : 'none',
+  }))
+}
 
 const OTHER = 'other'
 const workOf = (code: string) => WORK.find(w => w.codes.includes(code))?.id ?? OTHER
@@ -183,6 +220,18 @@ export function transferReport(locale: LocaleCode, reports: readonly AccountRepo
   )
   for (const report of reports) {
     const section = el('section', '', el('h2', '', name(report), ' ', verdict(report)))
+    if (report.services?.length && report.state !== 'failed') {
+      const service = (key: string) => translate(locale, `xwhmServer.transferServices.${key}`)
+      const states = serviceStates(report.services, report.notices)
+      section.append(
+        el('h3', '', service('title')),
+        el('dl', '', ...states.map(s => el('div', '',
+          el('dt', '', service(`services.${s.service}`)),
+          el('dd', SERVICE_TONE[s.state], service(`states.${s.state}`), ...(s.found ? [' · ', technical(formatCount(s.found, locale))] : [])),
+        ))),
+        ...(states.some(s => s.state === 'unknown') ? [el('p', '', service('unknownHint'))] : []),
+      )
+    }
     if (report.error) section.append(el('p', 'bad', text('stopped'), ' ', words(report.error)))
     const lost = missing(report)
     if (lost.length) section.append(el('h3', 'bad', text('missing')), el('ul', '', ...lost.map(d => el('li', '', words(d)))))
@@ -227,6 +276,7 @@ section{border-top:1px solid ${either('line')};margin-top:32px;padding-top:24px}
 th,td{border-bottom:1px solid ${either('line')};padding:8px;text-align:start;vertical-align:top}
 h2 span{font-size:14px}.ok{color:${either('ok')}}.warn{color:${either('warn')}}.bad{color:${either('bad')}}
 ol>li{margin-block-end:12px}.details{font-size:13px;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:16px;margin:8px 0}dd{margin:0}
 .box{display:inline-block;inline-size:12px;block-size:12px;border:1px solid;margin-inline-end:8px}
 @media print{:root{color-scheme:light}body{background:none}section{break-inside:avoid-page}}
 `

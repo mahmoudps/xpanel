@@ -7,13 +7,12 @@
 
 use axum::body::Bytes;
 use axum::http::Method;
-use axum::response::Response;
 use serde_json::{Map, Value, json};
 use xpanel_core::{AuditOutcome, ErrorCode};
 use xpanel_db::NewAuditEntry;
 
 use crate::AppState;
-use crate::routes::{ApiError, AuditScope, CallerContext, json_response, parse_json_object};
+use crate::routes::{ApiError, AuditScope, CallerContext, parse_json_object};
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
 
@@ -142,7 +141,7 @@ pub async fn forward(
     rest: &str,
     body: &Bytes,
     scope: Option<AuditScope>,
-) -> Result<Response, ApiError> {
+) -> Result<Value, ApiError> {
     let route = route_of(&method, rest)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "alerting route not found"))?;
     if body.len() > MAX_BODY_BYTES {
@@ -202,7 +201,7 @@ pub async fn forward(
             )
             .await?;
     }
-    Ok(json_response(reply?))
+    reply
 }
 
 #[cfg(test)]

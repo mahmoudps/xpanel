@@ -25,9 +25,10 @@ use super::formats::{
     forwarders_json, home_rel, join, mailbox_address, name_account, note_limits, parent_of,
     password_notices, php_of, rehome, remote_notice, under, zone_from_records,
 };
+use super::web_config::{Site, carry, litespeed_site, places};
 use super::{
-    Kind, Planned, ReadResult, ReadState, build_databases, build_db_users, build_mailboxes, clip,
-    invalid, is_address, is_local_part,
+    Held, Kind, Planned, ReadResult, ReadState, Services, build_databases, build_db_users,
+    build_mailboxes, clip, invalid, is_address, is_local_part,
 };
 
 fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
@@ -171,6 +172,10 @@ fn parse_meta(xml: &str) -> Result<Meta> {
 #[serde(default)]
 struct Stream {
     suspended: bool,
+    /// The addresses of the server, as the panel writes them into its zones.
+    addresses: Vec<String>,
+    /// The web server's password files its sites name, by path.
+    passwords: BTreeMap<String, String>,
     /// The site's package: its name and limits, by CyberPanel's names.
     package: BTreeMap<String, String>,
     /// The crontab of the site's system user.
@@ -180,6 +185,13 @@ struct Stream {
     forwardings: Vec<(String, String)>,
     pipes: Vec<String>,
     patterns: Vec<String>,
+    /// The mailboxes whose folder is no Maildir beside the others of its domain.
+    mail_elsewhere: Vec<String>,
+    /// The site's applications that run in containers.
+    containers: Vec<String>,
+    /// Type, name, content, priority and time of each DNS record below the site's names, and
+    /// whether it is switched off. `meta.xml` holds the ones of one zone, without the last two.
+    records: Vec<(String, String, String, Option<u16>, u32, bool)>,
     /// The mailboxes of the child domains.
     emails: Vec<Email>,
     /// `SHOW GRANTS` of every account `meta.xml` names.
@@ -276,7 +288,7 @@ fn on_entry(
             _ if e.kind == Kind::Dir => {}
             _ => w.s.warn_once(
                 "vmail",
-                "unsupported-item",
+                "mail-not-carried",
                 format!("{} is not imported", clip(path, 80)),
                 Some(path),
             ),
@@ -358,9 +370,48 @@ pub(super) fn read(
         target,
         &format!("/home/{}", m.master),
     )?;
+    let sites = configured(docs, &m);
+    for (name, site) in &sites {
+        w.hold_htaccess(&site_root(&m, name, site));
+    }
     let mut seen = Seen::default();
     w.walk(src, &mut |w, e, body| on_entry(&m, &mut seen, w, e, body))?;
-    finish(m, seen, w, now_iso)
+    finish(m, sites, seen, w, now_iso)
+}
+
+/// What OpenLiteSpeed's own file says of the main domain and of each child domain, by name.
+fn configured(docs: &BTreeMap<String, String>, m: &Meta) -> BTreeMap<String, Site> {
+    let home = format!("/home/{}", m.master);
+    let children = m.children.iter().map(|c| c.domain.as_str());
+    std::iter::once(m.master.as_str())
+        .chain(children)
+        .map(|name| {
+            let file = match name == m.master {
+                true => "vhost.conf".to_owned(),
+                false => format!("{name}.vhost.conf"),
+            };
+            let site = docs
+                .get(&file)
+                .map_or_else(Site::default, |t| litespeed_site(t, &home, name));
+            (name.to_owned(), site)
+        })
+        .collect()
+}
+
+/// The folder of `name` below the home: the one its web server serves, or the one the panel's
+/// record names. A path outside the old home stays as it is, so the review names it.
+fn site_root(m: &Meta, name: &str, site: &Site) -> String {
+    let home = format!("/home/{}", m.master);
+    let child = m.children.iter().find(|c| c.domain == name);
+    let served = site.root.as_deref().and_then(|p| home_rel(p, &home));
+    let recorded = || {
+        let path = child?.path.as_deref()?;
+        Some(home_rel(path, &home).unwrap_or_else(|| path.to_owned()))
+    };
+    served.or_else(recorded).unwrap_or_else(|| match child {
+        Some(c) => c.domain.clone(),
+        None => "public_html".to_owned(),
+    })
 }
 
 /// The database users of a backup: every account it names, with all privileges on its databases.
@@ -436,19 +487,19 @@ struct Routing {
     catch_all: Vec<String>,
 }
 
-/// The stream's forwardings as each mail domain's forwarders and default address. A row from an
-/// address back to itself keeps a copy in that mailbox, as a forwarder of a mailbox always does
-/// here.
-fn mail_routing(
+/// Rows of an address and one place its mail goes to, as each mail domain's forwarders and default
+/// address. A row from an address back to itself keeps a copy in that mailbox, as a forwarder of a
+/// mailbox always does here.
+pub(super) fn mail_routing(
     s: &mut ReadState,
     own: &BTreeSet<String>,
     mailboxes: &[Value],
-    x: &Stream,
+    forwardings: &[(String, String)],
 ) -> Vec<Value> {
     let mut domains: BTreeMap<String, Routing> = BTreeMap::new();
     let mut copied = BTreeSet::new();
     let mut forwarded = BTreeSet::new();
-    for (source, to) in &x.forwardings {
+    for (source, to) in forwardings {
         let (source, to) = (
             source.trim().to_ascii_lowercase(),
             to.trim().to_ascii_lowercase(),
@@ -486,6 +537,56 @@ fn mail_routing(
             None,
         );
     }
+    domains
+        .into_iter()
+        .map(|(domain, routing)| {
+            let places = routing.catch_all.len();
+            if places > 1 {
+                s.warn(
+                    "default-address-truncated",
+                    format!("mail for unknown addresses of {domain} went to {places} places; here it goes to the first"),
+                    None,
+                );
+            }
+            let default = match routing.catch_all.first() {
+                Some(c) if is_address(c) => json!({ "kind": "forward", "to": [c] }),
+                Some(c) => {
+                    s.warn("default-address-skipped", format!("default address for {domain} ({}) is not imported; unknown recipients are rejected", clip(c, 100)), None);
+                    json!({ "kind": "reject" })
+                }
+                None => json!({ "kind": "reject" }),
+            };
+            forwarders_json(s, &domain, routing.forwarders, default)
+        })
+        .collect()
+}
+
+/// What the stream names and an import does not make here.
+fn name_the_rest(s: &mut ReadState, x: &Stream) {
+    if !x.mail_elsewhere.is_empty() {
+        s.warn(
+            "mail-not-carried",
+            format!(
+                "the mail server keeps the mail of these mailboxes in folders of their own, which are not moved; copy their mail over IMAP: {}",
+                clip(&x.mail_elsewhere.join(", "), 1000)
+            ),
+            None,
+        );
+    }
+    for name in &x.containers {
+        s.warn(
+            "app-not-carried",
+            format!(
+                "{} runs in containers at the source, with a database of its own, and is not moved; move it by itself",
+                clip(name, 100)
+            ),
+            None,
+        );
+    }
+}
+
+/// What the stream says of forwarding that is no address to another.
+fn name_other_forwards(s: &mut ReadState, x: &Stream) {
     for source in &x.pipes {
         s.warn(
             "forwarder-unsafe",
@@ -507,20 +608,6 @@ fn mail_routing(
             None,
         );
     }
-    domains
-        .into_iter()
-        .map(|(domain, routing)| {
-            let default = match routing.catch_all.first() {
-                Some(c) if is_address(c) => json!({ "kind": "forward", "to": [c] }),
-                Some(c) => {
-                    s.warn("default-address-skipped", format!("default address for {domain} ({}) is not imported; unknown recipients are rejected", clip(c, 100)), None);
-                    json!({ "kind": "reject" })
-                }
-                None => json!({ "kind": "reject" }),
-            };
-            forwarders_json(s, &domain, routing.forwarders, default)
-        })
-        .collect()
 }
 
 /// The stream's FTP accounts. The panel names one `<owner>_<name>` and keeps its folder as a
@@ -577,20 +664,34 @@ fn ftp_accounts(
     out
 }
 
-fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
+fn finish(
+    m: Meta,
+    sites: BTreeMap<String, Site>,
+    seen: Seen,
+    mut w: Walk<'_>,
+    now_iso: &str,
+) -> Result<ReadResult> {
     let s = &mut w.s;
     let Seen { stream } = seen;
-    let old_home = format!("/home/{}", m.master);
+    // The web server's file names the PHP a site runs; the record is what the panel last set.
+    let served = |s: &mut ReadState, name: &str, php: Option<&str>| {
+        let site = &sites[name];
+        let root = site_root(&m, name, site);
+        let recorded = php.and_then(php_of);
+        if let (Some(runs), Some(set)) = (&site.php, &recorded)
+            && runs != set
+        {
+            s.warn(
+                "php-version-differs",
+                format!("{name} runs PHP {runs} at the source and CyberPanel's record says {set}; here it runs {runs}"),
+                None,
+            );
+        }
+        (root, site.php.clone().or(recorded))
+    };
     let mut domains = Vec::new();
-    add_domain(
-        s,
-        &mut domains,
-        &m.master,
-        "primary",
-        None,
-        "public_html",
-        m.php.as_deref().and_then(php_of),
-    );
+    let (root, php) = served(s, &m.master, m.php.as_deref());
+    add_domain(s, &mut domains, &m.master, "primary", None, &root, php);
     let primary_root = domains
         .first()
         .map(|d| d.doc_root.clone())
@@ -598,30 +699,15 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
     let mut children: Vec<&Child> = m.children.iter().collect();
     children.sort_by_key(|c| (c.domain.matches('.').count(), &c.domain));
     for Child {
-        domain: name,
-        php,
-        path,
-        ..
+        domain: name, php, ..
     } in children
     {
-        // A path outside the old home stays as it is, so the review names it.
-        let root = path
-            .as_deref()
-            .map(|p| home_rel(p, &old_home).unwrap_or_else(|| p.to_owned()))
-            .unwrap_or_else(|| name.clone());
+        let (root, php) = served(s, name, php.as_deref());
         let (kind, parent) = match parent_of(&domains, name) {
             Some(p) => ("subdomain", Some(p)),
             None => ("addon", None),
         };
-        add_domain(
-            s,
-            &mut domains,
-            name,
-            kind,
-            parent.as_deref(),
-            &root,
-            php.as_deref().and_then(php_of),
-        );
+        add_domain(s, &mut domains, name, kind, parent.as_deref(), &root, php);
     }
     for alias in &m.aliases {
         add_domain(
@@ -643,6 +729,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
     for d in domains.iter_mut().filter(|d| d.kind != "alias") {
         let child_off = |c: &Child| c.suspended && c.domain == d.name;
         d.suspended = site_off || m.children.iter().any(child_off);
+        d.force_https = sites.get(&d.name).is_some_and(|site| site.force_https);
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     // CyberPanel's own administrator owns every site no reseller made.
@@ -699,7 +786,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         AccountFacts {
             contact: m.contact.clone(),
             plan: package.get("packageName").cloned(),
-            ip: None,
+            ips: stream.as_ref().map_or(Vec::new(), |x| x.addresses.clone()),
             disk_quota_mb: disk,
             bandwidth_mb: limit("bandwidth"),
             caps,
@@ -730,7 +817,27 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
 
     // Each record belongs to the zone of the longest domain it falls under.
     let mut zones: BTreeMap<String, Vec<xpanel_os::types::RecordInput>> = BTreeMap::new();
-    for (kind, name, content, priority) in &m.records {
+    let mut records = stream.as_ref().map_or_else(Vec::new, |x| x.records.clone());
+    if records.is_empty() {
+        let described = m.records.iter().cloned();
+        records.extend(
+            described.map(|(kind, name, content, prio)| (kind, name, content, prio, 0, false)),
+        );
+    }
+    for (kind, name, content, priority, _, off) in &records {
+        let name = name.trim();
+        if *off {
+            s.warn(
+                "dns-record-skipped",
+                format!(
+                    "{} {} is switched off at the source and is not imported",
+                    clip(name, 100),
+                    clip(kind, 10)
+                ),
+                None,
+            );
+            continue;
+        }
         let fqdn = name.trim_end_matches('.').to_ascii_lowercase();
         let zone = own
             .iter()
@@ -751,8 +858,14 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
                 zone: zone.clone(),
                 name: format!("{fqdn}."),
                 record_type: kind.to_ascii_uppercase(),
-                ttl: 3600,
-                content: content.clone(),
+                // The records of one name and type share one time here.
+                ttl: records
+                    .iter()
+                    .filter(|r| (&r.0, r.1.trim()) == (kind, name) && r.4 > 0 && !r.5)
+                    .map(|r| r.4)
+                    .min()
+                    .unwrap_or(3600),
+                content: content.trim().to_owned(),
                 priority: *priority,
             });
     }
@@ -786,6 +899,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
     }
     let mut mailboxes = build_mailboxes(s, &own);
     super::filters::add(s, &own);
+    let streamed = stream.is_some();
     let (ftp_accounts, mail) = match &stream {
         Some(x) => {
             // A job names its files below the old home, which is not the new user's name.
@@ -793,7 +907,9 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
             let cron = rehome(&x.cron, &s.old_homes, &new_home);
             s.cron = Some(cron.unwrap_or_else(|| x.cron.clone()));
             let ftp = ftp_accounts(s, &m, &own, &mut mailboxes, x);
-            let mail = mail_routing(s, &own, &mailboxes, x);
+            let mail = mail_routing(s, &own, &mailboxes, &x.forwardings);
+            name_other_forwards(s, x);
+            name_the_rest(s, x);
             (ftp, mail)
         }
         None => {
@@ -818,8 +934,18 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
             (Vec::new(), Vec::new())
         }
     };
-    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
-    password_notices(s, &db_users, &logins);
+    password_notices(s, &db_users, &mailboxes, &ftp_accounts);
+    let none = BTreeMap::new();
+    let passwords = stream.as_ref().map_or(&none, |x| &x.passwords);
+    let places = places(&domains);
+    for d in domains.iter().filter(|d| d.kind != "alias") {
+        if let Some(site) = sites.get(&d.name) {
+            carry(&mut w, &d.name, &d.doc_root, site, &places, &|file| {
+                passwords.get(file).cloned()
+            })?;
+        }
+    }
+    w.release_htaccess()?;
     w.dns_leftovers(
         &zones,
         &[("default._domainkey", &["TXT"], super::formats::OLD_DKIM)],
@@ -834,6 +960,17 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         mailboxes,
         ftp_accounts,
         mail,
+        services: Services {
+            web: Held::Read,
+            php: Held::Read,
+            databases: Held::Read,
+            mail: Held::when(streamed),
+            dns: Held::Read,
+            ftp: Held::when(streamed),
+            cron: Held::when(streamed),
+            certificates: Held::Read,
+            limits: Held::Read,
+        },
     };
     w.finish(planned, now_iso)
 }
@@ -979,7 +1116,7 @@ pub(super) mod tests {
         for code in [
             "docroot-outside-home",
             "zone-skipped",
-            "unsupported-item",
+            "mail-not-carried",
             "password-not-kept",
             "mail-quota-unknown",
             "not-in-backup",
@@ -1089,6 +1226,42 @@ pub(super) mod tests {
         assert_eq!(acc["diskQuotaMb"], "unlimited");
         assert_eq!(acc["caps"]["addonDomains"], 0);
         assert!(notices.contains(&"disk-limit-not-enforced".to_owned()));
+    }
+
+    #[test]
+    fn a_cyberpanel_site_is_what_its_web_server_serves() {
+        let main = b"docRoot $VH_ROOT/public_html/web\n\
+            extprocessor shope1234 {\n  type lsapi\n  path /usr/local/lsws/lsphp83/bin/lsphp\n}\n\
+            phpIniOverride {\nphp_value memory_limit \"300M\"\n}\n\
+            rewrite {\n  enable 1\n  rules <<<END_rules\nRewriteRule ^/go$ /there [R=302,L]\n  END_rules\n}\n";
+        let blog = b"docRoot /home/shop.example/blog\nrealm Staff {\n  userDB {\n    location /usr/local/lsws/conf/staff\n  }\n}\n\
+            context / {\n  realm Staff\n  authName Staff only\n}\n\
+            extprocessor app {\n  type proxy\n  address 127.0.0.1:3000\n}\n";
+        let records = json!({
+            "addresses": ["192.0.2.9"],
+            "passwords": { "/usr/local/lsws/conf/staff": "ann:abJnggxhB/yWI\n" },
+        });
+        let (read, files) = staged(&gz(&tar_of(&[
+            Item::File("./stream.json", records.to_string().as_bytes()),
+            Item::File("./vhost.conf", main),
+            Item::File("./blog.shop.example.vhost.conf", blog),
+            Item::File("./meta.xml", META.as_bytes()),
+            Item::File("public_html/public_html/web/index.php", b"<?php"),
+            Item::File("public_html/blog/index.html", b"blog"),
+        ])));
+        let plan = &read.plan;
+        let domains = plan["domains"].as_array().unwrap();
+        let named = |name: &str| domains.iter().find(|d| d["name"] == name).unwrap();
+        assert_eq!(named("shop.example")["docRoot"], "public_html/web");
+        assert_eq!(named("shop.example")["phpVersion"], "8.3");
+        assert_eq!(named("blog.shop.example")["phpVersion"], "8.1");
+        assert_eq!(plan["account"]["sourceIps"], json!(["192.0.2.9"]));
+        let text = |path: &str| String::from_utf8(files[path].clone()).unwrap();
+        assert!(text("public_html/web/.htaccess").contains("RewriteRule ^/?go$ /there [R=302,L]"));
+        assert!(text("blog/.htaccess").contains("AuthName \"Staff only\""));
+        assert_eq!(text(".htpasswds/blog/passwd"), "ann:abJnggxhB/yWI\n");
+        let left = message(plan, "web-config-not-imported");
+        assert!(left.contains("blog.shop.example") && left.contains("127.0.0.1:3000"));
     }
 
     #[test]
@@ -1368,7 +1541,7 @@ pub(super) mod tests {
             "site-suspended",
             "cron-paused",
             "forwarder-skipped",
-            "unsupported-item",
+            "mail-not-carried",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
@@ -1385,6 +1558,53 @@ pub(super) mod tests {
                 .to_string()
                 .contains("the account password is not imported")
         );
+    }
+
+    #[test]
+    fn a_stream_keeps_record_times_and_names_what_stays_at_the_source() {
+        let records = json!({
+            "records": [
+                ["A", "shop.example", "192.0.2.10", 0, 300, false],
+                ["A", "shop.example", "192.0.2.12", 0, 600, false],
+                ["MX", "shop.example", "mail.shop.example", 10, 0, false],
+                ["TXT", "off.shop.example", "gone", 0, 60, true],
+                ["TXT", "_check.other.example", "\"kept\"", 0, 120, false],
+            ],
+            "forwardings": [["@shop.example", "a@elsewhere.test"], ["@shop.example", "b@elsewhere.test"]],
+            "mail_elsewhere": ["old@shop.example"],
+            "containers": ["shop-app"],
+        });
+        let plan = plan_of(&gz(&tar_of(&[
+            Item::File("./stream.json", records.to_string().as_bytes()),
+            Item::File(
+                "./vhost.conf",
+                b"docRoot $VH_ROOT/public_html\nextprocessor x {\n  type lsapi\n  path /usr/local/lsws/lsphp83/bin/lsphp\n}\n",
+            ),
+            Item::File("./meta.xml", META.as_bytes()),
+        ])))
+        .unwrap()
+        .plan;
+        let zones = plan["dnsZones"].as_array().unwrap();
+        let zone = zones.iter().find(|z| z["zone"] == "shop.example").unwrap();
+        // The zone of a child domain, which the site's description does not hold.
+        let child = zones.iter().find(|z| z["zone"] == "other.example");
+        assert_eq!(child.unwrap()["records"][0]["ttl"], 120);
+        let ttl = |kind: &str| {
+            let mut all = zone["records"].as_array().unwrap().iter();
+            all.find(|r| r["type"] == kind).unwrap()["ttl"].clone()
+        };
+        assert_eq!((ttl("A"), ttl("MX")), (json!(300), json!(3600)));
+        assert!(!zone.to_string().contains("off.shop.example"));
+        assert!(message(&plan, "dns-record-skipped").contains("off.shop.example TXT"));
+        assert!(message(&plan, "default-address-truncated").contains("went to 2 places"));
+        assert!(message(&plan, "mail-not-carried").contains("old@shop.example"));
+        assert!(message(&plan, "app-not-carried").contains("shop-app"));
+        let php = message(&plan, "php-version-differs");
+        assert!(
+            php.contains("runs PHP 8.3") && php.contains("says 8.2"),
+            "{php}"
+        );
+        assert_eq!(plan["domains"][0]["phpVersion"], "8.3");
     }
 
     #[test]

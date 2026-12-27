@@ -2713,7 +2713,7 @@ mod tests {
         };
         assert_eq!(
             conflicts("pwp1"),
-            [json!({ "kind": "database", "value": "pwp1_wp" })]
+            [json!({ "kind": "username", "value": "pwp1", "heldBy": "pwp1_wp" })]
         );
         assert!(conflicts("pwp2").is_empty());
     }

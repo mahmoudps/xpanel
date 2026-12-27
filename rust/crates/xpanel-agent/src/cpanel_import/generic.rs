@@ -1,320 +1,2094 @@
-//! A server with no control panel, read in place: the account is a Linux user whose home the web
-//! server's sites serve. Its sites come from nginx's `server` blocks and Apache's `VirtualHost`
-//! sections (names, document root, PHP-FPM socket, certificate), laid out as pkgacct lays an
-//! account out so the cPanel reader reads them. Databases have no owner on such a server: the
-//! plan names the server's databases and the operator assigns them. This reader is built from
-//! the nginx and Apache documentation; no such server was read.
+//! A server with no control panel. [`FACTS`] asks its web servers, PHP, databases, cron and mail for
+//! the settings each runs with, and [`Server`] makes accounts of the answer: a Linux user whose home
+//! holds sites, or the folder of a site that lies in no user's home and belongs to the web server's
+//! own user. An account travels as `generic.json` with its dumps (`databases/<name>.sql.gz`), the
+//! certificates and password files its sites name (`files/<number>`) and its folder (`home/`); in
+//! place the same description is read beside the files where they lie. Read against Rocky Linux with
+//! nginx, Apache, PHP-FPM and MySQL, and the script against Debian's nginx and Apache.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
-use std::sync::OnceLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use xpanel_core::Result;
 use xpanel_lifecycle::inplace::model::{Host, Panel};
 
-use super::live::{Layout, Root, Settings, client, login, names, record_text, shadow_hash, sql};
-use super::{clip, invalid, is_domain, re};
+use super::formats::{
+    AccountFacts, Entry, Origin, Source, Walk, account_json, add_domain, add_wildcard, crypt_hash,
+    home_rel, is_db_name, join, name_account, parent_of, password_notices, rehome, set_redirect,
+    under, unpacked,
+};
+use super::live::{Layout, Root, Settings, client, login, starts};
+use super::web_config::{self, Above, Directive, Guarded, Site, carry, places};
+use super::{
+    Held, Kind, Planned, ReadResult, Services, build_databases, build_db_users, clip, invalid,
+    is_domain,
+};
 
-/// A site of the web server.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct Site {
-    pub(super) names: Vec<String>,
-    pub(super) root: Option<String>,
-    pub(super) php: Option<String>,
-    pub(super) cert: Option<String>,
-    pub(super) key: Option<String>,
+/// Prints what [`Server::parse`] reads.
+pub(crate) const FACTS: &str = include_str!("generic.sh");
+
+/// A password that opens the server's databases is no site's own.
+const SERVER_LOGINS: [&str; 7] = [
+    "root",
+    "mysql",
+    "mariadb.sys",
+    "mysql.sys",
+    "mysql.session",
+    "mysql.infoschema",
+    "debian-sys-maint",
+];
+
+/// What one run of a web server is set to.
+#[derive(Default)]
+struct Web {
+    apache: bool,
+    /// Each file it reads, by its path, the main one first.
+    files: Vec<(String, String)>,
+    /// The words given at its start: `ServerRoot: "/etc/httpd"`, `Define: NAME=value`.
+    run: Vec<String>,
+    /// The PHP version that runs inside it.
+    module: Option<String>,
 }
 
-/// The `server` blocks of an nginx configuration file.
-pub(super) fn nginx_sites(text: &str) -> Vec<Site> {
-    let mut tokens = Vec::new();
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("");
-        let spaced = line
-            .replace('{', " { ")
-            .replace('}', " } ")
-            .replace(';', " ; ");
-        tokens.extend(
-            spaced
-                .split_whitespace()
-                .map(|t| t.trim_matches(['"', '\'']).to_owned()),
-        );
-    }
-    let mut sites = Vec::new();
-    // The open blocks, and for each whether it is a `server` block.
-    let mut open: Vec<bool> = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    for t in tokens {
-        match t.as_str() {
-            "{" => {
-                let server = words.first().is_some_and(|w| w == "server");
-                if server {
-                    sites.push(Site::default());
-                }
-                open.push(server);
-                words.clear();
-            }
-            "}" => {
-                open.pop();
-                words.clear();
-            }
-            ";" => {
-                let in_server = open.iter().any(|s| *s);
-                let at_server = open.last() == Some(&true);
-                if let (true, Some(site), Some((name, args))) =
-                    (in_server, sites.last_mut(), words.split_first())
-                {
-                    match name.as_str() {
-                        "server_name" if at_server => site.names.extend(args.iter().cloned()),
-                        "root" if at_server => site.root = args.first().cloned(),
-                        "ssl_certificate" if at_server => site.cert = args.first().cloned(),
-                        "ssl_certificate_key" if at_server => site.key = args.first().cloned(),
-                        "fastcgi_pass" => site.php = site.php.take().or_else(|| php_of(args)),
-                        _ => {}
+struct Pool {
+    version: String,
+    listen: String,
+    values: Vec<(String, String)>,
+}
+
+struct User {
+    name: String,
+    uid: u32,
+    home: String,
+    real: String,
+    shell: String,
+}
+
+/// The database the settings file of an application names.
+struct Use {
+    file: String,
+    db: String,
+    user: String,
+    host: String,
+    /// `yes` when the database server knows this user by the password the file holds, `no`, or
+    /// `postgresql`.
+    proof: String,
+}
+
+/// The answer of [`FACTS`].
+#[derive(Default)]
+pub(crate) struct Server {
+    webs: Vec<Web>,
+    pools: Vec<Pool>,
+    users: Vec<User>,
+    shadow: BTreeMap<String, String>,
+    cron: BTreeMap<String, String>,
+    /// Each folder a site is served from, as the configuration writes it, and where it lies.
+    roots: BTreeMap<String, String>,
+    /// The owner of each of those folders and of every folder above it.
+    places: BTreeMap<String, u32>,
+    uses: Vec<Use>,
+    /// The databases with their sizes.
+    pub(crate) schemas: BTreeMap<String, Option<u64>>,
+    /// User, host and database, whose name may end in `%`; `*` is every one.
+    grants: Vec<[String; 3]>,
+    auth: Vec<[String; 4]>,
+    show: Vec<(String, String)>,
+    /// `ok`, `none` where no database server runs, or `failed`.
+    databases: String,
+    postgresql: Vec<String>,
+    ftp: Vec<(String, String)>,
+    mail: BTreeSet<String>,
+    /// Services that may hold sites and are not read, and web servers whose settings are not whole.
+    others: Vec<String>,
+    name: String,
+    addresses: Vec<String>,
+}
+
+/// A name that sends every visitor to another address.
+#[derive(Serialize, Deserialize)]
+struct Redirect {
+    name: String,
+    to: String,
+    code: String,
+    keep_path: bool,
+}
+
+/// One site of an account, as [`Site`] holds it.
+#[derive(Default, Serialize, Deserialize)]
+struct Served {
+    name: String,
+    names: Vec<String>,
+    /// Its folder below the account's.
+    root: String,
+    php: Option<String>,
+    force_https: bool,
+    guarded: Vec<(Option<String>, String, String)>,
+    index: Vec<String>,
+    php_values: Vec<(String, String)>,
+    rewrites: Vec<String>,
+    lines: Vec<String>,
+    rest: Vec<String>,
+    #[serde(default)]
+    open: Vec<String>,
+}
+
+/// One account of the server, which is also the document it travels with.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Account {
+    /// The login, or the main domain of a folder that is no user's.
+    pub(crate) name: String,
+    pub(crate) domain: String,
+    /// The folder that comes along, as the server's records write it and where it lies.
+    home: String,
+    pub(crate) real: String,
+    /// The login's shell and stored password, for a user.
+    shell: Option<String>,
+    shadow: Option<String>,
+    sites: Vec<Served>,
+    redirects: Vec<Redirect>,
+    /// `cert`, `key` or `password`, and the path of each file the sites name.
+    files: Vec<(String, String)>,
+    pub(crate) databases: Vec<String>,
+    grants: String,
+    auth: Value,
+    /// Settings files that sign in to a database as the server's own administrator.
+    as_root: Vec<String>,
+    odd_databases: Vec<String>,
+    /// The ones the settings of another account's sites sign in to as well.
+    #[serde(default)]
+    shared_databases: Vec<String>,
+    loose_databases: Vec<String>,
+    remote_databases: Vec<String>,
+    postgresql: Vec<String>,
+    cron: String,
+    /// How many tasks of the same crontab name no folder of this account.
+    cron_left: usize,
+    ftp: Vec<String>,
+    mail: Vec<String>,
+    /// The folder above this one, which stays behind.
+    above: Option<String>,
+    hostname: String,
+    addresses: Vec<String>,
+}
+
+fn malformed() -> xpanel_core::XpanelError {
+    invalid("the source server did not answer what its services are set to")
+}
+
+impl Server {
+    pub(crate) fn parse(said: &str) -> Result<Self> {
+        if said.lines().next_back() != Some("end\tok") {
+            return Err(malformed());
+        }
+        let mut s = Self::default();
+        let mut pool = false;
+        for line in said.lines() {
+            let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
+            let words: Vec<&str> = rest.split('\t').collect();
+            let own = |at: usize| words.get(at).copied().unwrap_or_default().to_owned();
+            match (kind, words.as_slice()) {
+                ("server", [server]) => s.webs.push(Web {
+                    apache: *server == "apache",
+                    ..Web::default()
+                }),
+                ("line", _) => {
+                    let Some(web) = s.webs.last_mut() else {
+                        continue;
+                    };
+                    let file = rest
+                        .strip_prefix("# configuration file ")
+                        .and_then(|p| p.strip_suffix(':'))
+                        .filter(|p| p.starts_with('/'));
+                    if let Some(path) = file {
+                        web.files.push((path.to_owned(), String::new()));
+                    } else if let Some((_, text)) = web.files.last_mut() {
+                        text.push_str(rest);
+                        text.push('\n');
                     }
                 }
-                words.clear();
+                ("run", _) => {
+                    if let Some(web) = s.webs.last_mut() {
+                        web.run.push(rest.to_owned());
+                    }
+                }
+                ("module", [version]) if !version.is_empty() => {
+                    if let Some(web) = s.webs.last_mut() {
+                        web.module = Some((*version).to_owned());
+                    }
+                }
+                ("failed", [name]) => s.others.push(format!("{name} (configuration test failed)")),
+                ("other", [name]) => s.others.push((*name).to_owned()),
+                ("pool", [version, ..]) => {
+                    let text = rest[version.len()..].trim();
+                    if let Some(name) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+                        pool = name != "global";
+                        if pool {
+                            s.pools.push(Pool {
+                                version: (*version).to_owned(),
+                                listen: String::new(),
+                                values: Vec::new(),
+                            });
+                        }
+                        continue;
+                    }
+                    let (Some((name, value)), Some(last), true) =
+                        (text.split_once('='), s.pools.last_mut(), pool)
+                    else {
+                        continue;
+                    };
+                    let (name, value) = (name.trim(), value.trim());
+                    let setting = name.split_once('[').filter(|(n, _)| n.starts_with("php_"));
+                    if name == "listen" {
+                        last.listen = spot(value);
+                    } else if let Some((_, php)) = setting {
+                        let php = php.trim_end_matches(']').to_owned();
+                        last.values.push((php, value.to_owned()));
+                    }
+                }
+                ("user", [name, uid, home, real, _, shell]) => s.users.push(User {
+                    name: (*name).to_owned(),
+                    uid: uid.parse().map_err(|_| malformed())?,
+                    home: home.trim_end_matches('/').to_owned(),
+                    real: (*real).to_owned(),
+                    shell: (*shell).to_owned(),
+                }),
+                ("shadow", [name, hash]) => {
+                    s.shadow.insert((*name).to_owned(), (*hash).to_owned());
+                }
+                ("cron", [name, ..]) => {
+                    let text = s.cron.entry((*name).to_owned()).or_default();
+                    text.push_str(&words[1..].join("\t"));
+                    text.push('\n');
+                }
+                ("root", [written, real]) => {
+                    s.roots.insert((*written).to_owned(), (*real).to_owned());
+                }
+                ("place", [path, uid]) => {
+                    let uid = uid.parse().map_err(|_| malformed())?;
+                    s.places.insert((*path).to_owned(), uid);
+                }
+                ("schema", [name, size]) => {
+                    s.schemas.insert((*name).to_owned(), size.parse().ok());
+                }
+                ("grant", [_, _, _]) => s.grants.push([own(0), own(1), own(2)]),
+                ("auth", [_, _, _, _]) => s.auth.push([own(0), own(1), own(2), own(3)]),
+                ("show", [user, ..]) => s.show.push(((*user).to_owned(), words[1..].join("\t"))),
+                ("databases", [state]) => s.databases = (*state).to_owned(),
+                ("postgresql", [name]) => s.postgresql.push((*name).to_owned()),
+                ("uses", [_, _, _, _, _]) => s.uses.push(Use {
+                    file: own(0),
+                    db: own(1),
+                    user: own(2),
+                    host: own(3),
+                    proof: own(4),
+                }),
+                ("ftp", [login, folder]) => s.ftp.push(((*login).to_owned(), (*folder).to_owned())),
+                ("mail", [name]) => {
+                    s.mail.insert(name.to_ascii_lowercase());
+                }
+                ("name", [name]) => s.name = name.to_ascii_lowercase(),
+                ("address", [address]) => s.addresses.push((*address).to_owned()),
+                _ => {}
             }
-            _ => words.push(t),
         }
+        Ok(s)
     }
-    sites
-}
 
-/// The `VirtualHost` sections of an Apache configuration file.
-pub(super) fn apache_sites(text: &str) -> Vec<Site> {
-    let mut sites = Vec::new();
-    let mut site: Option<Site> = None;
-    for line in text.lines() {
-        let line = line.trim();
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("<virtualhost") {
-            site = Some(Site::default());
-            continue;
+    /// Whether the list of the databases is the server's own: not when it refused it.
+    pub(crate) fn databases_read(&self) -> bool {
+        self.databases != "failed"
+    }
+
+    /// The account `name` of [`Self::accounts`]. None is read while the server does not tell its
+    /// databases.
+    pub(crate) fn account(&self, name: &str) -> Result<Account> {
+        self.checked()?;
+        Self::chosen(self.accounts(false).0, name)
+    }
+
+    fn checked(&self) -> Result<()> {
+        if !self.databases_read() {
+            return Err(invalid(
+                "the source's database server refused the list of its databases; let root sign in to it there without a password",
+            ));
         }
-        if lower.starts_with("</virtualhost") {
-            sites.extend(site.take());
-            continue;
-        }
-        let Some(s) = site.as_mut() else {
-            continue;
-        };
-        let words: Vec<String> = line
-            .split_whitespace()
-            .map(|w| w.trim_matches(['"', '\'']).to_owned())
+        Ok(())
+    }
+
+    fn chosen(accounts: Vec<Account>, name: &str) -> Result<Account> {
+        accounts
+            .into_iter()
+            .find(|a| a.name == name)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "no site of the web server is served from the home of {}",
+                    clip(name, 64)
+                ))
+            })
+    }
+
+    /// The accounts, and the name of each site and service that becomes none. A site in no user's
+    /// home is an account of its own, or `in_place`, where its files stay, its owner's.
+    pub(crate) fn accounts(&self, in_place: bool) -> (Vec<Account>, Vec<String>) {
+        let mut left = self.others.clone();
+        let (found, redirects) = self.sites(&mut left);
+        let mut folders: BTreeMap<(String, String), Vec<(Site, String)>> = BTreeMap::new();
+        let roots: BTreeSet<&str> = found
+            .iter()
+            .filter_map(|x| self.real_root(x).map(String::as_str))
             .collect();
-        let Some((name, args)) = words.split_first() else {
-            continue;
+        for site in found {
+            let named = site.names.iter().find(|n| !n.starts_with("*."));
+            let first = named.or_else(|| site.names.first()).cloned();
+            let first = first.unwrap_or_default();
+            let shown = site.root.clone().unwrap_or_default();
+            let Some(real) = self.real_root(&site).filter(|r| !shared(r)).cloned() else {
+                left.push(format!("{first} ({shown})"));
+                continue;
+            };
+            let key = match self.user_of(&real, in_place) {
+                Some(user) => (user.real.clone(), user.name.clone()),
+                None => (self.top(&real, &roots), String::new()),
+            };
+            folders.entry(key).or_default().push((site, real));
+        }
+        let mut accounts = Vec::new();
+        for ((folder, user), sites) in folders {
+            match self.gathered(&folder, &user, sites) {
+                Ok(account) => accounts.push(account),
+                Err(names) => left.push(names),
+            }
+        }
+        for r in redirects {
+            let host = r.to.split("://").nth(1).unwrap_or_default();
+            let host = host.split(['/', ':']).next().unwrap_or_default();
+            let bare = host.strip_prefix("www.").unwrap_or(host);
+            let to = accounts.iter_mut().find(|a| {
+                let mut names = a.sites.iter().flat_map(|s| s.names.iter());
+                names.any(|n| n == host || n == bare)
+            });
+            match to {
+                Some(account) => account.redirects.push(r),
+                None => left.push(format!("{} ({})", r.name, r.to)),
+            }
+        }
+        self.add_databases(&mut accounts);
+        self.add_tasks_and_logins(&mut accounts);
+        left.sort();
+        left.dedup();
+        (accounts, left)
+    }
+
+    fn real_root(&self, site: &Site) -> Option<&String> {
+        self.roots.get(site.root.as_deref()?)
+    }
+
+    /// The user in whose home `folder` lies: its owner before another, and of several logins of
+    /// one user the one whose home holds the others'. `in_place` its owner will do.
+    fn user_of(&self, folder: &str, in_place: bool) -> Option<&User> {
+        let owner = self.places.get(folder);
+        let own = |u: &&User| Some(&u.uid) == owner;
+        let holds = |u: &&User| !shared(&u.real) && under(folder, &u.real).is_some();
+        self.users
+            .iter()
+            .filter(|u| u.uid >= 1000 && (holds(u) || (in_place && own(u))))
+            .min_by_key(|u| (!holds(u), !own(u), u.real.len()))
+    }
+
+    /// The highest folder above `root` that is still the site's own: it has the same owner or holds
+    /// the settings of its application, and is no collection of folders with a site in each.
+    fn top(&self, root: &str, roots: &BTreeSet<&str>) -> String {
+        let mut at = root;
+        while let Some(up) = parent(at).filter(|up| !shared(up)) {
+            let settings = self.uses.iter().any(|u| parent(&u.file) == Some(up));
+            let parts: BTreeSet<&str> = roots
+                .iter()
+                .filter_map(|r| r.strip_prefix(up)?.strip_prefix('/')?.split('/').next())
+                .collect();
+            if !settings && (self.places.get(up) != self.places.get(root) || parts.len() > 1) {
+                break;
+            }
+            at = up;
+        }
+        at.to_owned()
+    }
+
+    /// The account of the sites in `folder`, or their names when none of them can be its main one.
+    fn gathered(
+        &self,
+        folder: &str,
+        user: &str,
+        mut sites: Vec<(Site, String)>,
+    ) -> std::result::Result<Account, String> {
+        let user = self.users.iter().find(|u| u.name == user);
+        let main = |s: &Site| s.names.iter().find(|n| !n.starts_with("*.")).cloned();
+        // A name above another comes first, so the main domain is no subdomain of a second one; a
+        // site outside the home, whose files do not come along, is the main one last.
+        sites.sort_by_cached_key(|(s, real)| {
+            let name = main(s);
+            let outside = real != folder && under(real, folder).is_none();
+            let order = name.as_ref().map(|n| (n.matches('.').count(), n.clone()));
+            (name.is_none(), outside, order)
+        });
+        let Some(domain) = main(&sites[0].0) else {
+            let names: Vec<String> = sites.iter().flat_map(|(s, _)| s.names.clone()).collect();
+            return Err(names.join(", "));
         };
-        match name.to_ascii_lowercase().as_str() {
-            "servername" => s.names.insert(0, args.first().cloned().unwrap_or_default()),
-            "serveralias" => s.names.extend(args.iter().cloned()),
-            "documentroot" => s.root = args.first().cloned(),
-            "sslcertificatefile" => s.cert = args.first().cloned(),
-            "sslcertificatekeyfile" => s.key = args.first().cloned(),
-            "sethandler" | "proxypassmatch" => s.php = s.php.take().or_else(|| php_of(args)),
-            _ => {}
+        let mut account = Account {
+            name: user.map_or(&domain, |u| &u.name).clone(),
+            domain,
+            home: user.map_or(folder, |u| &u.home).to_owned(),
+            real: folder.to_owned(),
+            shell: user.map(|u| u.shell.clone()),
+            shadow: user.and_then(|u| self.shadow.get(&u.name)).cloned(),
+            hostname: self.name.clone(),
+            addresses: self.addresses.clone(),
+            ..Account::default()
+        };
+        for (site, real) in sites {
+            let named = [("cert", &site.cert), ("key", &site.key)]
+                .into_iter()
+                .filter_map(|(kind, path)| Some((kind, path.clone()?)))
+                .chain(site.guarded.iter().map(|g| ("password", g.file.clone())));
+            for (kind, path) in named {
+                let file = (kind.to_owned(), path);
+                if plain_path(&file.1) && !account.files.contains(&file) {
+                    account.files.push(file);
+                }
+            }
+            let rewrites = site.rewrites();
+            account.sites.push(Served {
+                name: main(&site)
+                    .or_else(|| site.names.first().cloned())
+                    .unwrap_or_default(),
+                names: site.names,
+                // One outside the home stays a path of the server, which the review names.
+                root: match real == folder {
+                    true => String::new(),
+                    false => home_rel(&real, folder).unwrap_or(real),
+                },
+                php: site.php,
+                force_https: site.force_https,
+                guarded: site
+                    .guarded
+                    .into_iter()
+                    .map(|g| (g.path, g.title, g.file))
+                    .collect(),
+                index: site.index,
+                php_values: site.php_values,
+                rewrites,
+                lines: site.lines,
+                rest: site.rest,
+                open: site.open,
+            });
+        }
+        let above = parent(folder).filter(|up| user.is_none() && !shared(up));
+        account.above = above
+            .filter(|up| self.places.get(*up) == self.places.get(folder))
+            .map(str::to_owned);
+        Ok(account)
+    }
+
+    /// Gives each account the databases that are its own: the ones the settings of its sites sign in
+    /// to, and, where no settings do, those its login's name heads. The rest are named in every review.
+    fn add_databases(&self, accounts: &mut [Account]) {
+        let local = |host: &str| {
+            let name = host.split(':').next().unwrap_or_default();
+            matches!(host, "" | "::1" | "[::1]")
+                || matches!(name, "localhost" | "127.0.0.1")
+                || name.eq_ignore_ascii_case(&self.name)
+                || self.addresses.iter().any(|a| a == name)
+        };
+        let may = |user: &str, db: &str| {
+            let mut all = self.grants.iter();
+            all.any(|[u, _, on]| u == user && covers(on, db))
+        };
+        let mut users: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); accounts.len()];
+        let holds = |a: &Account, u: &Use| {
+            let above = a.shell.is_none() && parent(&u.file) == parent(&a.real);
+            under(&u.file, &a.real).is_some() || above
+        };
+        for (at, account) in accounts.iter_mut().enumerate() {
+            let own: Vec<&Use> = self.uses.iter().filter(|u| holds(account, u)).collect();
+            for u in own {
+                if u.proof == "postgresql" {
+                    account.postgresql.push(u.db.clone());
+                } else if !local(&u.host) {
+                    let named = format!("{} on {}", u.db, u.host);
+                    account.remote_databases.push(named);
+                } else if self.schemas.contains_key(&u.db)
+                    && may(&u.user, &u.db)
+                    && u.proof == "yes"
+                {
+                    account.databases.push(u.db.clone());
+                    if SERVER_LOGINS.contains(&u.user.as_str()) {
+                        account.as_root.push(u.file.clone());
+                    } else {
+                        users[at].insert(&u.user);
+                    }
+                }
+            }
+        }
+        let proven: BTreeSet<String> = accounts.iter().flat_map(|a| a.databases.clone()).collect();
+        for db in self.schemas.keys().filter(|db| !proven.contains(*db)) {
+            let heads = |name: &&str| db.strip_prefix(*name).is_some_and(|d| d.starts_with('_'));
+            // `ann_b_shop` is a database of `ann_b`, not of `ann`.
+            let logins = self.users.iter().map(|u| u.name.as_str());
+            let login = logins.filter(heads).max_by_key(|name| name.len());
+            let mut all = accounts.iter_mut().filter(|a| a.shell.is_some());
+            if let Some(account) = all.find(|a| Some(a.name.as_str()) == login) {
+                account.databases.push(db.clone());
+            }
+        }
+        let mut signed: BTreeMap<String, usize> = BTreeMap::new();
+        for account in accounts.iter() {
+            let own: BTreeSet<&String> = account.databases.iter().collect();
+            for db in own {
+                *signed.entry(db.clone()).or_default() += 1;
+            }
+        }
+        let mut taken = BTreeSet::new();
+        for (account, users) in accounts.iter_mut().zip(&mut users) {
+            for all in [
+                &mut account.databases,
+                &mut account.postgresql,
+                &mut account.remote_databases,
+                &mut account.as_root,
+            ] {
+                all.sort();
+                all.dedup();
+            }
+            taken.extend(account.databases.iter().cloned());
+            taken.extend(account.postgresql.iter().cloned());
+            (account.databases, account.odd_databases) = std::mem::take(&mut account.databases)
+                .into_iter()
+                .partition(|db| is_db_name(db));
+            let shared = account.databases.iter().filter(|db| signed[*db] > 1);
+            account.shared_databases = shared.cloned().collect();
+            for [user, _, on] in &self.grants {
+                if on != "*"
+                    && !SERVER_LOGINS.contains(&user.as_str())
+                    && account.databases.iter().any(|db| covers(on, db))
+                {
+                    users.insert(user);
+                }
+            }
+            (account.grants, account.auth) = self.logins(users, &account.databases);
+        }
+        let loose: Vec<String> = self
+            .schemas
+            .keys()
+            .filter(|db| !taken.contains(*db))
+            .cloned()
+            .chain(
+                self.postgresql
+                    .iter()
+                    .filter(|db| !taken.contains(*db))
+                    .map(|db| format!("{db} (PostgreSQL)")),
+            )
+            .collect();
+        for account in accounts {
+            account.loose_databases.clone_from(&loose);
         }
     }
-    sites
+
+    /// The grants of `users` and their stored passwords. A grant on every database, or on all whose
+    /// names begin alike, is written for each of `databases`: it gives no more here.
+    fn logins(&self, users: &BTreeSet<&str>, databases: &[String]) -> (String, Value) {
+        let mut grants = BTreeSet::new();
+        for (user, line) in &self.show {
+            if !users.contains(user.as_str()) {
+                continue;
+            }
+            let on = line
+                .split_once(" ON ")
+                .and_then(|(what, rest)| Some((what, rest.split_once(" TO ")?)));
+            let Some((what, (on, to))) = on else {
+                continue;
+            };
+            let whole = on.strip_suffix(".*").map(|d| d.trim_matches('`'));
+            match whole.map(|d| d.replace('\\', "")) {
+                Some(d) if d == "*" && what == "GRANT USAGE" => {}
+                Some(d) if d == "*" || d.ends_with('%') => {
+                    let to = to.split(" WITH ").next().unwrap_or(to);
+                    let to = to.split(" IDENTIFIED ").next().unwrap_or(to);
+                    for db in databases.iter().filter(|db| covers(&d, db)) {
+                        grants.insert(format!("{what} ON `{db}`.* TO {to}"));
+                    }
+                }
+                _ => {
+                    grants.insert(line.clone());
+                }
+            }
+        }
+        let mut auth = json!({});
+        for [user, host, plugin, stored] in &self.auth {
+            if users.contains(user.as_str()) {
+                let plugin = match plugin.as_str() {
+                    "" => "mysql_native_password",
+                    p => p,
+                };
+                auth[user][host] = json!({ "auth_plugin": plugin, "pass_hash": stored });
+            }
+        }
+        let grants = grants.into_iter().map(|g| g + ";\n").collect();
+        (grants, auth)
+    }
+
+    fn add_tasks_and_logins(&self, accounts: &mut [Account]) {
+        let homes: Vec<String> = accounts.iter().map(|a| a.real.clone()).collect();
+        let names: BTreeSet<String> = accounts.iter().map(|a| a.name.clone()).collect();
+        let about = |line: &str, home: &str| rehome(line, &[home.to_owned()], "/").is_some();
+        for account in accounts {
+            let owner = self.places.get(&account.real);
+            let tab = match account.shell {
+                Some(_) => self.cron.get(&account.name),
+                None => {
+                    let owners = self.users.iter().filter(|u| Some(&u.uid) == owner);
+                    owners.filter_map(|u| self.cron.get(&u.name)).next()
+                }
+            };
+            for line in tab.into_iter().flat_map(|t| t.lines()) {
+                let task = line.trim_start();
+                let set = task.split(['=', ' ']).next().unwrap_or_default();
+                let sets = task[set.len()..].trim_start().starts_with('=');
+                let own = about(line, &account.real) || about(line, &account.home);
+                let others = homes.iter().any(|h| {
+                    *h != account.real && under(h, &account.real).is_none() && about(line, h)
+                });
+                let mine = own || (account.shell.is_some() && !others);
+                if task.is_empty() || task.starts_with('#') || sets || mine {
+                    account.cron.push_str(line);
+                    account.cron.push('\n');
+                } else if !others {
+                    account.cron_left += 1;
+                }
+            }
+            let system = self
+                .users
+                .iter()
+                .filter(|u| u.uid >= 1000 && !names.contains(&u.name))
+                .map(|u| (&u.name, &u.real));
+            let ftp = self.ftp.iter().map(|(login, folder)| (login, folder));
+            for (login, folder) in system.chain(ftp) {
+                if login == "*" {
+                    account.ftp.push("vsftpd".to_owned());
+                } else if under(folder, &account.real).is_some() {
+                    account.ftp.push(format!("{login} ({folder})"));
+                }
+            }
+            let own = account.sites.iter().flat_map(|s| s.names.iter());
+            account.mail = own.filter(|n| self.mail.contains(*n)).cloned().collect();
+            if account.mail.is_empty() && self.mail.contains("*") {
+                account.mail.push(account.domain.clone());
+            }
+        }
+    }
+
+    /// Each site of the web servers with every part of its configuration, and the names that only
+    /// send their visitors elsewhere. A name that is neither goes to `left`.
+    fn sites(&self, left: &mut Vec<String>) -> (Vec<Site>, Vec<Redirect>) {
+        let mut ports = BTreeSet::new();
+        let mut blocks = Vec::new();
+        for web in self.webs.iter().filter(|w| w.apache) {
+            blocks.extend(self.blocks(web, &mut ports, left));
+        }
+        for web in self.webs.iter().filter(|w| !w.apache) {
+            blocks.extend(self.blocks(web, &mut ports, left));
+        }
+        // What serves files comes before what only stands in front of it or sends visitors on, and
+        // the HTTPS side of a site before its HTTP side.
+        blocks.sort_by_key(|b| (b.site.root.is_none(), b.site.cert.is_none()));
+        let mut sites: Vec<Site> = Vec::new();
+        let mut redirects = Vec::new();
+        for Block { mut site, sent } in blocks {
+            if site.names.is_empty() {
+                // The page a web server shows before it has a site lies below /usr.
+                left.extend(site.root.filter(|r| !r.starts_with("/usr/")));
+                continue;
+            }
+            let known = sites
+                .iter_mut()
+                .find(|s| s.names.iter().any(|n| site.names.contains(n)));
+            match (known, sent) {
+                (Some(known), Some(Sent::Home)) => {
+                    known.force_https = true;
+                    known.add(Site {
+                        names: site.names,
+                        ..Site::default()
+                    });
+                }
+                (known, Some(Sent::Away(to, code, keep_path))) if site.root.is_none() => {
+                    let served = known.map(|s| s.names.clone()).unwrap_or_default();
+                    for name in site.names.into_iter().filter(|n| !served.contains(n)) {
+                        redirects.push(Redirect {
+                            name,
+                            to: to.clone(),
+                            code: code.clone(),
+                            keep_path,
+                        });
+                    }
+                }
+                (Some(known), _) => {
+                    if known.root != site.root
+                        && let Some(root) = site.root.take()
+                    {
+                        site.rest.push(format!("root {root}"));
+                    }
+                    known.add(site);
+                }
+                (None, _) if site.root.is_some() => sites.push(site),
+                (None, _) => {
+                    let what = site.rest.first().map(|r| format!(" ({r})"));
+                    left.push(site.names.join(", ") + &what.unwrap_or_default());
+                }
+            }
+        }
+        (sites, redirects)
+    }
+
+    /// The `server` blocks or `VirtualHost` sections of one web server. `ports` holds the ones
+    /// Apache answers on: a request nginx passes there stays with the site.
+    fn blocks(
+        &self,
+        web: &Web,
+        ports: &mut BTreeSet<String>,
+        left: &mut Vec<String>,
+    ) -> Vec<Block> {
+        let Some((main, text)) = web.files.first() else {
+            return Vec::new();
+        };
+        let said = |name: &'static str| web.run.iter().filter_map(move |l| l.strip_prefix(name));
+        let base = said("ServerRoot: ").next().map(|r| r.trim_matches('"'));
+        let base = base.or_else(|| parent(main)).unwrap_or("/etc");
+        let defined: Vec<&str> = said("Define: ").collect();
+        let set = |text: &str| {
+            let values = defined.iter().filter_map(|d| d.split_once('='));
+            values.fold(text.to_owned(), |t, (name, value)| {
+                t.replace(&format!("${{{name}}}"), value)
+            })
+        };
+        let include = |path: &str| {
+            let found = named(&web.files, &absolute(path, base), web.apache);
+            found.map(|texts| texts.into_iter().map(set).collect())
+        };
+        let nothing = |_: &Directive| false;
+        let source = web_config::Source {
+            include: &include,
+            own: &nothing,
+        };
+        let Some(all) = web_config::whole(&set(text), &source, web.apache) else {
+            left.push(format!("{main} (too large to read)"));
+            return Vec::new();
+        };
+        let mut found = Found::default();
+        found.walk(&all, &defined);
+        ports.extend(found.ports);
+        left.extend(found.macros);
+        // Requests go on to Apache by its port, or by the name of an `upstream` that leads there.
+        let own = |d: &Directive| {
+            let to = d.args.first().and_then(|a| a.split_once("://"));
+            let to = to.map_or("", |(_, to)| to.split('/').next().unwrap_or(to));
+            let to = found.upstreams.get(to).map_or(to, String::as_str);
+            let local = to
+                .rsplit_once(':')
+                .filter(|(host, _)| matches!(*host, "127.0.0.1" | "localhost" | "[::1]"));
+            d.name == "proxy_pass" && local.is_some_and(|(_, port)| ports.contains(port))
+        };
+        let source = web_config::Source {
+            include: &include,
+            own: &own,
+        };
+        let mut out = Vec::new();
+        for host in found.hosts {
+            let mut site = web_config::one_host(&found.above.with(host), &source);
+            let names = names(&site.names, &mut site.rest);
+            site.set_names(names);
+            let sent = sent(host.block(), &site);
+            let socket = socket(host.block()).or_else(|| found.handler.clone());
+            let socket = socket.map(|s| found.upstreams.get(&s).cloned().unwrap_or(s));
+            if let Some(pool) = socket.and_then(|s| self.pool(&s)) {
+                site.php = Some(pool.version.clone());
+                site.php_values.extend(pool.values.iter().cloned());
+            } else if web.apache && site.php.is_none() {
+                site.php.clone_from(&web.module);
+            }
+            for path in [&mut site.root, &mut site.cert, &mut site.key]
+                .into_iter()
+                .flatten()
+                .chain(site.guarded.iter_mut().map(|g| &mut g.file))
+            {
+                *path = absolute(path.trim_end_matches('/'), base);
+            }
+            out.push(Block { site, sent });
+        }
+        out
+    }
+
+    fn pool(&self, socket: &str) -> Option<&Pool> {
+        let port = |at: &str| at.rsplit(':').next().map(str::to_owned);
+        self.pools.iter().find(|p| {
+            p.listen == socket
+                || (!socket.starts_with('/')
+                    && !p.listen.starts_with('/')
+                    && port(&p.listen) == port(socket))
+        })
+    }
 }
 
-/// The PHP version a PHP-FPM socket or address names (`/run/php/php8.2-fpm.sock`).
-fn php_of(args: &[String]) -> Option<String> {
-    static PHP: OnceLock<Regex> = OnceLock::new();
-    args.iter().find_map(|a| {
-        re(&PHP, r"php-?(\d)\.?(\d)")
-            .captures(a)
-            .map(|c| format!("php{}.{}", &c[1], &c[2]))
+/// Where the visitors of a block go that only sends them on.
+enum Sent {
+    /// To the same name over HTTPS.
+    Home,
+    /// To another address, with a status, and with the path of the request where the last is true.
+    Away(String, String, bool),
+}
+
+struct Block {
+    site: Site,
+    sent: Option<Sent>,
+}
+
+/// What the configuration of one web server holds.
+#[derive(Default)]
+struct Found<'a> {
+    hosts: Vec<&'a Directive>,
+    /// The first server behind each `upstream` name.
+    upstreams: BTreeMap<String, String>,
+    /// Where Apache sends the PHP files of every site that says nothing else.
+    handler: Option<String>,
+    ports: BTreeSet<String>,
+    /// Sections made from a template, which is not read.
+    macros: Vec<String>,
+    /// What stands outside the sites and counts for each of them.
+    above: Above<'a>,
+}
+
+impl<'a> Found<'a> {
+    fn walk(&mut self, all: &'a [Directive], defined: &[&str]) {
+        let port = |at: &String| at.rsplit(':').next().unwrap_or(at).to_owned();
+        for d in all {
+            let first = d.args.first().map_or("", String::as_str);
+            self.above.keep(d);
+            match d.name.as_str() {
+                "server" if d.inner.is_some() => self.hosts.push(d),
+                "http" | "ifmodule" | "ifversion" | "iffile" => self.walk(d.block(), defined),
+                "ifdefine" => {
+                    let is = |name: &str| {
+                        let mut all = defined.iter().map(|d| d.split('=').next().unwrap_or(d));
+                        all.any(|d| d == name)
+                    };
+                    let on = first
+                        .strip_prefix('!')
+                        .map_or_else(|| is(first), |n| !is(n));
+                    if on {
+                        self.walk(d.block(), defined);
+                    }
+                }
+                "upstream" => {
+                    let server = d.block().iter().find(|x| x.name == "server");
+                    if let Some(at) = server.and_then(|x| x.args.first()) {
+                        self.upstreams.insert(first.to_owned(), spot(at));
+                    }
+                }
+                "virtualhost" => {
+                    self.hosts.push(d);
+                    self.ports.extend(d.args.iter().map(port));
+                }
+                "listen" => self.ports.extend(d.args.first().map(port)),
+                "use" => self
+                    .macros
+                    .push(format!("Use {}", clip(&d.args.join(" "), 100))),
+                "filesmatch" | "sethandler" if self.handler.is_none() => {
+                    self.handler = socket(std::slice::from_ref(d));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The socket or the address that runs the PHP files of a block.
+fn socket(block: &[Directive]) -> Option<String> {
+    block.iter().find_map(|d| {
+        let to = match d.name.as_str() {
+            "fastcgi_pass" => d.args.first(),
+            "sethandler" | "proxypassmatch" => d
+                .args
+                .iter()
+                .find(|a| a.contains("unix:") || a.contains("fcgi://")),
+            _ => None,
+        };
+        to.map(|t| spot(t)).or_else(|| socket(d.block()))
     })
 }
 
-/// The site configuration files nginx and Apache read on Debian, Ubuntu and EL systems.
-const SITE_FOLDERS: [&str; 5] = [
-    "/etc/nginx/sites-enabled",
-    "/etc/nginx/conf.d",
-    "/etc/apache2/sites-enabled",
-    "/etc/httpd/conf.d",
-    "/etc/httpd/sites-enabled",
-];
+/// A socket or an address in one form, however a web server or PHP-FPM writes it.
+fn spot(text: &str) -> String {
+    let text = text.trim_start_matches("proxy:");
+    if let Some((_, path)) = text.split_once("unix:") {
+        let path = path.split('|').next().unwrap_or(path);
+        return spot(path);
+    }
+    if text.starts_with('/') {
+        return text
+            .strip_prefix("/var")
+            .filter(|t| t.starts_with("/run/"))
+            .unwrap_or(text)
+            .to_owned();
+    }
+    let address = text.trim_start_matches("fcgi://");
+    address.split('/').next().unwrap_or(address).to_owned()
+}
 
-/// The account `user` of a server with no panel, in pkgacct's layout.
+/// Where a block sends all its visitors, when that is all it does with them. A condition on the
+/// name or the scheme they came by counts, as the tools that make certificates write it.
+fn sent(block: &[Directive], site: &Site) -> Option<Sent> {
+    const ALL: [&str; 13] = [
+        "/", "^", "^/", ".*", "(.*)", "^.*$", "^(.*)", "^(.*)$", "^/(.*)", "^/(.*)$", "^/?(.*)$",
+        "^(/.*)$", "/(.*)",
+    ];
+    fn aims<'a>(block: &'a [Directive], out: &mut Vec<(&'a str, &'a str)>) {
+        for d in block {
+            let args: Vec<&str> = d.args.iter().map(String::as_str).collect();
+            let all = |p: &str| ALL.contains(&p);
+            match (d.name.as_str(), args.as_slice()) {
+                ("return", [target]) if target.contains("://") => out.push(("302", target)),
+                ("return", [code, target]) => out.push((code, target)),
+                ("rewrite", [p, target, flag]) if all(p) => {
+                    out.push((if *flag == "permanent" { "301" } else { "302" }, target));
+                }
+                ("redirect" | "redirectmatch", [p, target]) if all(p) => out.push(("302", target)),
+                ("redirect" | "redirectmatch", [code, p, target]) if all(p) => {
+                    out.push((
+                        match code.to_ascii_lowercase().as_str() {
+                            "permanent" => "301",
+                            "temp" => "302",
+                            _ => code,
+                        },
+                        target,
+                    ));
+                }
+                ("redirectpermanent", [p, target]) if all(p) => out.push(("301", target)),
+                ("redirecttemp", [p, target]) if all(p) => out.push(("302", target)),
+                ("rewriterule", [p, target, flags]) if all(p) && flags.contains('R') => {
+                    let moved = ["301", "permanent"].iter().any(|w| flags.contains(w));
+                    out.push((if moved { "301" } else { "302" }, target));
+                }
+                ("if" | "ifmodule", _) | ("location", ["/"]) => aims(d.block(), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    aims(block, &mut out);
+    let (code, target) = out.iter().find(|(_, target)| target.contains("://"))?;
+    let (scheme, rest) = target.split_once("://")?;
+    let variable = rest.starts_with(['$', '%']);
+    let host = rest.split(['/', '$', '%', ':']).next().unwrap_or_default();
+    let host = host.to_ascii_lowercase();
+    if variable || site.names.contains(&host) {
+        // Over HTTPS already, the same address would only turn in a circle.
+        return (scheme == "https" && site.cert.is_none()).then_some(Sent::Home);
+    }
+    let ends = [
+        "$is_args$args",
+        "$request_uri",
+        "$uri",
+        "%{REQUEST_URI}",
+        "/$1",
+        "$1",
+    ];
+    let mut to = *target;
+    for end in ends {
+        to = to.strip_suffix(end).unwrap_or(to);
+    }
+    // Apache adds the rest of the path to the target of a `Redirect` by itself.
+    let adds = block.iter().any(|d| {
+        matches!(
+            d.name.as_str(),
+            "redirect" | "redirectpermanent" | "redirecttemp"
+        )
+    });
+    let keep = to != *target || adds;
+    let to = to.replacen("$scheme://", "https://", 1);
+    (!to.contains(['$', '%'])).then(|| Sent::Away(to, (*code).to_owned(), keep))
+}
+
+/// The names a block answers to, in the form a browser asks for. One that is an expression goes to
+/// `rest`; a word that stands for every name, an address and this server itself are none.
+fn names(all: &[String], rest: &mut Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in all {
+        let lower = name.trim().to_lowercase();
+        let lower = idna::domain_to_ascii(&lower).unwrap_or(lower);
+        let bare = lower.split(':').next().unwrap_or(&lower);
+        let of = match bare.strip_prefix('.') {
+            // nginx: `.shop.example` is the domain and every name below it.
+            Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
+            None => vec![bare.to_owned()],
+        };
+        if of
+            .iter()
+            .all(|n| is_domain(n.strip_prefix("*.").unwrap_or(n)))
+        {
+            out.extend(of);
+        } else if name.contains(['~', '*', '^']) {
+            rest.push(format!("server_name {}", clip(name, 160)));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    out.retain(|n| seen.insert(n.clone()));
+    out
+}
+
+/// The texts of the files of `files` that `path` names, which may hold `*`, `?` and `[...]`; for
+/// Apache it may be a folder with all below it. None when one named in full is not there.
+fn named<'a>(files: &'a [(String, String)], path: &str, apache: bool) -> Option<Vec<&'a str>> {
+    let mut pattern = regex::escape(path);
+    for (from, to) in [
+        (r"\[!", "[^"),
+        (r"\[\^", "[^"),
+        (r"\[", "["),
+        (r"\]", "]"),
+        (r"\-", "-"),
+        (r"\*", "[^/]*"),
+        (r"\?", "[^/]"),
+    ] {
+        pattern = pattern.replace(from, to);
+    }
+    let below = if apache { "(/.*)?" } else { "" };
+    let pattern = regex::Regex::new(&format!("^{pattern}{below}$")).ok()?;
+    let found: Vec<&str> = files
+        .iter()
+        .filter(|(at, _)| pattern.is_match(at))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    (!found.is_empty() || path.contains(['*', '?', '['])).then_some(found)
+}
+
+fn absolute(path: &str, base: &str) -> String {
+    if path.starts_with('/') || path.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{base}/{path}")
+    }
+}
+
+fn parent(path: &str) -> Option<&str> {
+    path.rsplit_once('/')
+        .map(|(up, _)| up)
+        .filter(|up| !up.is_empty())
+}
+
+/// Whether `path` is a folder of the server itself, which holds what belongs to many.
+fn shared(path: &str) -> bool {
+    const OF_THE_SERVER: [&str; 24] = [
+        "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt", "/opt",
+        "/proc", "/root", "/run", "/sbin", "/srv", "/srv/www", "/sys", "/tmp", "/usr", "/var",
+        "/var/lib", "/var/opt", "/var/www",
+    ];
+    OF_THE_SERVER.contains(&path) || path.starts_with("/usr/") || path.starts_with("/etc/")
+}
+
+/// Whether a grant on `on` holds for database `db`.
+fn covers(on: &str, db: &str) -> bool {
+    on == "*"
+        || on == db
+        || on
+            .strip_suffix('%')
+            .is_some_and(|head| db.starts_with(head))
+}
+
+/// Whether a script may be given `path` as one word of a line.
+fn plain_path(path: &str) -> bool {
+    path.starts_with('/') && !path.chars().any(char::is_control)
+}
+
+impl Served {
+    fn site(&self) -> Site {
+        let mut site = Site {
+            names: self.names.clone(),
+            php: self.php.clone(),
+            force_https: self.force_https,
+            guarded: self
+                .guarded
+                .iter()
+                .map(|(path, title, file)| Guarded {
+                    path: path.clone(),
+                    title: title.clone(),
+                    file: file.clone(),
+                })
+                .collect(),
+            index: self.index.clone(),
+            php_values: self.php_values.clone(),
+            lines: self.lines.clone(),
+            rest: self.rest.clone(),
+            open: self.open.clone(),
+            ..Site::default()
+        };
+        site.push_rules(self.rewrites.iter().cloned());
+        site
+    }
+}
+
+impl Account {
+    /// What the stream takes along, one fact a line as the source's script reads it.
+    pub(crate) fn takes(&self) -> Result<String> {
+        if !plain_path(&self.real) {
+            return Err(invalid("the folder of the source account cannot be named"));
+        }
+        let mut out = format!(
+            "doc\t{}\nhome\t{}\n",
+            serde_json::to_string(self).map_err(|_| malformed())?,
+            self.real
+        );
+        for (at, (kind, path)) in self.files.iter().enumerate() {
+            out.push_str(&format!("file\t{at}\t{kind}\t{path}\n"));
+        }
+        for db in &self.databases {
+            out.push_str(&format!("database\t{db}\n"));
+        }
+        Ok(out)
+    }
+
+    /// Whether it is a login's, and no folder named by its domain.
+    pub(crate) fn is_user(&self) -> bool {
+        self.shell.is_some()
+    }
+
+    /// The folder of the new home that the account's own becomes. A web root cannot be the home.
+    fn place(&self) -> &'static str {
+        if self.shell.is_none() || self.sites.iter().any(|s| s.root.is_empty()) {
+            "public_html"
+        } else {
+            ""
+        }
+    }
+}
+
+/// The account `user` of this server, read where it lies.
 pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
     let login = login(host, user)?
         .ok_or_else(|| invalid(format!("the system has no user {}", clip(user, 64))))?;
-    let home = login.home.clone();
-    let inside = |root: &str| {
-        let root = Path::new(root);
-        root == home || root.starts_with(&home)
-    };
-    let mut sites: BTreeMap<String, Site> = BTreeMap::new();
-    for folder in SITE_FOLDERS {
-        for name in names(host, folder) {
-            // Site files are often links into `sites-available`; this server's own folders.
-            let path = host.path(&Path::new(folder).join(&name));
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let found = if folder.contains("nginx") {
-                nginx_sites(&text)
-            } else {
-                apache_sites(&text)
-            };
-            for mut site in found {
-                site.names.retain(|n| {
-                    let n = n.to_ascii_lowercase();
-                    is_domain(&n) || n.strip_prefix("*.").is_some_and(is_domain)
-                });
-                let Some(first) = site.names.first().map(|n| n.to_ascii_lowercase()) else {
-                    continue;
-                };
-                if !site.root.as_deref().is_some_and(inside) || first.starts_with("*.") {
-                    continue;
-                }
-                let entry = sites.entry(first).or_default();
-                // nginx and Apache, or ports 80 and 443, describe one site twice.
-                entry.names.extend(site.names);
-                entry.root = entry.root.take().or(site.root);
-                entry.php = entry.php.take().or(site.php);
-                entry.cert = entry.cert.take().or(site.cert);
-                entry.key = entry.key.take().or(site.key);
+    if login.uid == 0 {
+        return Err(invalid(format!(
+            "the home of {} belongs to root and no login of that name lives in it",
+            clip(user, 80)
+        )));
+    }
+    let root = host.root().to_string_lossy();
+    let below = root.trim_end_matches('/');
+    let words = ["/bin/bash", "-s", "--", "whole", below];
+    let said = host
+        .run(&words, Some(FACTS.as_bytes()))
+        .map_err(|e| invalid(format!("the services of this server were not asked: {e}")))?;
+    let server = Server::parse(&String::from_utf8_lossy(&said.stdout))?;
+    server.checked()?;
+    let (all, left) = server.accounts(true);
+    // Two accounts cannot hold one database where it lies.
+    let others: BTreeSet<String> = all
+        .iter()
+        .filter(|a| a.name != user)
+        .flat_map(|a| a.databases.iter().cloned())
+        .collect();
+    let mut account = Server::chosen(all, user)?;
+    let (shared, own) = std::mem::take(&mut account.databases)
+        .into_iter()
+        .partition(|db| others.contains(db));
+    account.databases = own;
+    account.loose_databases.extend::<Vec<String>>(shared);
+    account.shared_databases.clear();
+    let mut t = Settings::new();
+    t.add(
+        "generic.json",
+        serde_json::to_string(&account)
+            .map_err(|_| malformed())?
+            .as_bytes(),
+    )?;
+    let mut certificates = Vec::new();
+    for (at, (kind, path)) in account.files.iter().enumerate() {
+        if kind != "password"
+            && let Ok(pem) = named_file(host, Path::new(path))
+        {
+            t.add(&format!("files/{at}"), &pem)?;
+            if kind == "cert" {
+                certificates.push(PathBuf::from(path));
             }
         }
     }
-    let Some(primary) = sites.keys().next().cloned() else {
-        return Err(invalid(format!(
-            "no site of the web server is served from the home of {}",
-            clip(user, 64)
-        )));
-    };
-    let top = format!("cpmove-{user}");
-    let mut t = Settings::new();
-    t.add(
-        &format!("{top}/cp/{user}"),
-        format!("USER={user}\nDNS={primary}\n").as_bytes(),
-    )?;
-    let addons: Vec<&String> = sites.keys().filter(|n| **n != primary).collect();
-    let mut main = format!("---\nmain_domain: {primary}\n");
-    if addons.is_empty() {
-        main.push_str("addon_domains: {}\n");
-    } else {
-        main.push_str("addon_domains:\n");
-        for name in addons {
-            main.push_str(&format!("  {name}: {name}\n"));
-        }
-    }
-    main.push_str("parked_domains: []\nsub_domains: []\n");
-    t.add(&format!("{top}/userdata/main"), main.as_bytes())?;
-    let mut certificates = Vec::new();
-    for (name, site) in &sites {
-        let mut aliases: Vec<String> = site
-            .names
-            .iter()
-            .skip(1)
-            .map(|n| n.to_ascii_lowercase())
-            .collect();
-        aliases.dedup();
-        let mut text = format!(
-            "---\ndocumentroot: {}\nhomedir: {}\nserveralias: {}\n",
-            site.root.as_deref().unwrap_or_default(),
-            home.display(),
-            aliases.join(" ")
-        );
-        if let Some(php) = &site.php {
-            text.push_str(&format!("phpversion: {php}\n"));
-        }
-        t.add(&format!("{top}/userdata/{name}"), text.as_bytes())?;
-        let live = format!("/etc/letsencrypt/live/{name}");
-        let cert = site
-            .cert
-            .clone()
-            .unwrap_or_else(|| format!("{live}/fullchain.pem"));
-        let key = site
-            .key
-            .clone()
-            .unwrap_or_else(|| format!("{live}/privkey.pem"));
-        // Certificates are root's files the web server names; links to them are followed.
-        if let (Ok(c), Ok(k)) = (
-            read_pem(&host.path(Path::new(&cert))),
-            read_pem(&host.path(Path::new(&key))),
-        ) {
-            t.add(&format!("{top}/sslcerts/{name}.crt"), &c)?;
-            t.add(&format!("{top}/sslkeys/{name}.key"), &k)?;
-            certificates.push(PathBuf::from(cert));
-        }
-    }
-    if let Some(hash) = shadow_hash(host, user)? {
-        t.add(&format!("{top}/shadow"), hash.as_bytes())?;
-    }
-    t.add(&format!("{top}/shell"), login.shell.as_bytes())?;
-    for cron in [
-        format!("/var/spool/cron/crontabs/{user}"),
-        format!("/var/spool/cron/{user}"),
-    ] {
-        if let Some(text) = record_text(host, &cron)? {
-            t.add(&format!("{top}/cron/{user}"), text.as_bytes())?;
-            break;
-        }
-    }
-    t.copy(host, &format!("{top}/meta/hostname"), "/etc/hostname")?;
-    let client = client(host, Panel::Generic);
-    // Nothing on such a server says which databases are the account's: the operator says.
-    let unassigned: Vec<String> = sql(
-        host,
-        &client,
-        "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')",
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|r| r.into_iter().next())
-    .collect();
-    let notices = if unassigned.is_empty() {
-        Vec::new()
-    } else {
-        vec![(
-            "databases-unassigned",
-            format!(
-                "no record says which databases are this account's; assign each of {} to its account",
-                clip(&unassigned.join(", "), 400)
-            ),
-        )]
-    };
-    let logs = sites
-        .keys()
-        .flat_map(|d| {
+    let logs = account
+        .sites
+        .iter()
+        .flat_map(|s| {
             ["/var/log/nginx", "/var/log/apache2", "/var/log/httpd"]
-                .map(|dir| (dir.to_owned(), super::live::starts(d.clone())))
+                .map(|dir| (dir.to_owned(), starts(s.name.clone())))
         })
         .collect();
     Ok(Layout {
-        reader: None,
+        reader: Some(Origin::Generic),
         settings: t.finish()?,
-        roots: vec![Root::new(format!("{top}/homedir"), &home)],
-        home,
-        databases: Vec::new(),
-        client,
+        roots: vec![Root::new("home", &account.real)],
+        home: PathBuf::from(&account.real),
+        databases: account.databases,
+        client: client(host, Panel::Generic),
         certificates,
         backups: Vec::new(),
         logs,
-        notices,
+        notices: match left.is_empty() {
+            true => Vec::new(),
+            false => vec![(
+                "web-config-not-imported",
+                format!(
+                    "the web server also serves what belongs to no account and is not taken over: {}",
+                    clip(&left.join("; "), 1000)
+                ),
+            )],
+        },
+        server: Value::Null,
     })
 }
 
-/// A regular file of at most [`super::PEM_CAP`] bytes; a pipe in its place is not waited for.
-fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+/// A file the web server's configuration names, of at most [`super::PEM_CAP`] bytes. A link on its
+/// way that root did not make could name any file of the server, so it is not followed.
+fn named_file(host: &dyn Host, path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let root = std::fs::symlink_metadata(host.root())?.uid();
+    let refused = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let parts = |p: &Path| -> Vec<std::ffi::OsString> {
+        let parts = p.iter().filter(|c| *c != "/" && *c != ".");
+        parts.map(|c| c.to_owned()).rev().collect()
+    };
+    let (mut at, mut left, mut links) = (PathBuf::from("/"), parts(path), 0);
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        let found = std::fs::symlink_metadata(host.path(&next))?;
+        if !found.is_symlink() {
+            at = next;
+            continue;
+        }
+        links += 1;
+        if found.uid() != root || links > 40 {
+            return Err(refused());
+        }
+        let to = std::fs::read_link(host.path(&next))?;
+        if to.is_absolute() {
+            at = PathBuf::from("/");
+        }
+        left.extend(parts(&to));
+    }
+    // A pipe in its place is not waited for.
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(host.path(&at))?;
+    // What was opened is the file that was looked at, whatever its folders became since.
+    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let mut bytes = Vec::new();
-    if file.metadata()?.is_file() {
+    if opened == host.path(&at) && file.metadata()?.is_file() {
         file.take(super::PEM_CAP + 1).read_to_end(&mut bytes)?;
     }
     if bytes.is_empty() || bytes.len() as u64 > super::PEM_CAP {
-        return Err(std::io::ErrorKind::InvalidData.into());
+        return Err(refused());
     }
     Ok(bytes)
+}
+
+pub(super) fn read(
+    src: Source<'_>,
+    mut w: Walk<'_>,
+    docs: &BTreeMap<String, String>,
+    target: Option<&str>,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    // The parser's own words can quote the file, which holds password hashes.
+    let d: Account = docs
+        .get("generic.json")
+        .and_then(|t| serde_json::from_str(t).ok())
+        .ok_or_else(|| invalid("the stream's generic.json is not readable"))?;
+    name_account(&mut w.s, "generic", &d.name, target, &d.home)?;
+    if d.real != d.home {
+        w.s.old_homes.push(d.real.clone());
+    }
+    // In place the files stay where they lie: what the web server adds is named, not written.
+    let live = w.s.recorder.is_some();
+    let place = if live { "" } else { d.place() };
+    w.s.old_home_place = place.to_owned();
+    if !live {
+        for site in &d.sites {
+            w.hold_htaccess(&join(place, &site.root));
+        }
+    }
+    let mut passwords = BTreeMap::new();
+    w.walk(src, &mut |w, e, body| {
+        on_entry(&d, place, &mut passwords, w, e, body)
+    })?;
+    finish(&d, place, &passwords, live, w, now_iso)
+}
+
+fn on_entry(
+    d: &Account,
+    place: &str,
+    passwords: &mut BTreeMap<String, String>,
+    w: &mut Walk<'_>,
+    e: &Entry,
+    body: &mut dyn Read,
+) -> Result<()> {
+    let path = e.path.as_str();
+    if let Some(rel) = under(path, "home") {
+        let map = |t: &str| under(t, "home").map(|t| join(place, t));
+        return w.home(&join(place, rel), e, body, &map);
+    }
+    if e.kind != Kind::File {
+        return Ok(());
+    }
+    if let Some(db) = under(path, "databases").and_then(|f| f.strip_suffix(".sql.gz")) {
+        return w.dump(db, path, &mut unpacked(body)?, true);
+    }
+    let file = under(path, "files").and_then(|n| d.files.get(n.parse::<usize>().ok()?));
+    let Some((kind, source)) = file else {
+        return Ok(());
+    };
+    if kind == "password" {
+        if let Some(text) = w.text(body, super::META_CAP, path)? {
+            passwords.insert(source.clone(), text);
+        }
+    } else if let Some(pem) = w.pem(body, source)? {
+        let store = match kind.as_str() {
+            "key" => &mut w.s.keys,
+            _ => &mut w.s.certs,
+        };
+        store.insert(source.clone(), pem);
+    }
+    Ok(())
+}
+
+fn finish(
+    d: &Account,
+    place: &str,
+    passwords: &BTreeMap<String, String>,
+    live: bool,
+    mut w: Walk<'_>,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    let s = &mut w.s;
+    let mut domains = Vec::new();
+    for site in d.sites.iter().filter(|x| !x.name.starts_with("*.")) {
+        let parent = parent_of(&domains, &site.name);
+        let kind = match (domains.is_empty(), &parent) {
+            (true, _) => "primary",
+            (_, Some(_)) => "subdomain",
+            _ => "addon",
+        };
+        let root = join(place, &site.root);
+        let php = site.php.clone();
+        add_domain(
+            s,
+            &mut domains,
+            &site.name,
+            kind,
+            parent.as_deref(),
+            &root,
+            php,
+        );
+        if domains.is_empty() {
+            return Err(invalid("the archive has no valid main domain"));
+        }
+        if let Some(own) = domains.iter_mut().find(|x| x.name == site.name) {
+            own.force_https = site.force_https;
+        }
+        let www = format!("www.{}", site.name);
+        for alias in site.names.iter().filter(|n| **n != site.name && **n != www) {
+            if !alias.starts_with("*.") {
+                add_domain(
+                    s,
+                    &mut domains,
+                    alias,
+                    "alias",
+                    Some(&site.name),
+                    &root,
+                    None,
+                );
+            }
+        }
+    }
+    if d.sites.iter().filter(|x| !x.name.starts_with("*.")).count() > 1 {
+        s.warn(
+            "primary-domain-chosen",
+            format!(
+                "{} is the main domain here; a server without a panel names none",
+                d.domain
+            ),
+            None,
+        );
+    }
+    for site in &d.sites {
+        // A block for the names below a domain alone may have a folder of its own.
+        let own = site.name.starts_with("*.").then(|| join(place, &site.root));
+        for below in site.names.iter().filter_map(|n| n.strip_prefix("*.")) {
+            let php = own.as_ref().and(site.php.clone());
+            add_wildcard(s, &mut domains, below, own.as_deref(), php);
+        }
+    }
+    for r in &d.redirects {
+        let bare = r.name.strip_prefix("www.").unwrap_or(&r.name);
+        // Its `www` answers with the domain itself here.
+        if !domains.iter().any(|x| x.name == r.name || x.name == bare) {
+            let parent = parent_of(&domains, &r.name);
+            let kind = if parent.is_some() {
+                "subdomain"
+            } else {
+                "addon"
+            };
+            add_domain(
+                s,
+                &mut domains,
+                &r.name,
+                kind,
+                parent.as_deref(),
+                &r.name,
+                None,
+            );
+        }
+        set_redirect(s, &mut domains, &r.name, &r.to, &r.code, r.keep_path);
+    }
+    s.source_hostname = Some(d.hostname.clone()).filter(|n| !n.is_empty());
+    s.shell.clone_from(&d.shell);
+    s.account_shadow = d.shadow.clone().filter(|h| crypt_hash(h).is_some());
+    if s.account_shadow.is_none() {
+        s.warn(
+            "password-not-kept",
+            "the source has no password for this account that this server can check; set one for the new account",
+            None,
+        );
+    }
+    let account = account_json(
+        s,
+        &d.domain,
+        AccountFacts {
+            contact: None,
+            plan: None,
+            ips: d.addresses.clone(),
+            disk_quota_mb: None,
+            bandwidth_mb: None,
+            caps: serde_json::Map::new(),
+        },
+    );
+    s.postgresql.extend(d.postgresql.iter().cloned());
+    s.grants = Some(d.grants.clone());
+    s.db_auth = Some(d.auth.to_string());
+    let (databases, db_map) = build_databases(s);
+    // A database user may have the name of the login here: it is no account's own as on cPanel.
+    let login = std::mem::take(&mut s.source_user);
+    let (db_users, remote) = build_db_users(s, &db_map);
+    s.source_user = login;
+    password_notices(s, &db_users, &[], &[]);
+    let new_home = join(&s.new_home(), place);
+    let cron = rehome(&d.cron, &s.old_homes, &new_home);
+    s.cron = Some(cron.unwrap_or_else(|| d.cron.clone()));
+    name_the_rest(s, d);
+    let mut written = BTreeSet::new();
+    let places = places(&domains);
+    for site in &d.sites {
+        let folder = join(place, &site.root);
+        if live || !written.insert(folder.clone()) {
+            for (code, message) in site.site().named(&site.name) {
+                w.s.warn(code, message, None);
+            }
+        } else {
+            let users = |file: &str| passwords.get(file).cloned();
+            carry(&mut w, &site.name, &folder, &site.site(), &places, &users)?;
+        }
+    }
+    w.release_htaccess()?;
+    let planned = Planned {
+        account,
+        domains,
+        databases,
+        db_users,
+        remote,
+        zones: Vec::new(),
+        mailboxes: Vec::new(),
+        ftp_accounts: Vec::new(),
+        mail: Vec::new(),
+        services: Services {
+            web: Held::Read,
+            php: Held::Read,
+            databases: Held::Read,
+            mail: Held::Read,
+            dns: Held::Unsaid,
+            ftp: Held::Read,
+            cron: Held::Read,
+            certificates: Held::Read,
+            limits: Held::Never,
+        },
+    };
+    w.finish(planned, now_iso)
+}
+
+/// What the account has at the source and an import does not make here.
+fn name_the_rest(s: &mut super::ReadState, d: &Account) {
+    let named = |all: &[String], cap: usize| (!all.is_empty()).then(|| clip(&all.join(", "), cap));
+    for (kind, path) in d.files.iter().filter(|(kind, _)| kind != "password") {
+        let read = if kind == "key" {
+            s.keys.contains_key(path)
+        } else {
+            s.certs.contains_key(path)
+        };
+        if !read {
+            s.warn(
+                "certificate-not-installed",
+                format!("the web server names {} for its certificate and it was not read; get a certificate here", clip(path, 300)),
+                None,
+            );
+        }
+    }
+    if let Some(names) = named(&d.loose_databases, 400) {
+        s.warn(
+            "databases-unassigned",
+            format!("no record says which databases are this account's; assign each of {names} to its account"),
+            None,
+        );
+    }
+    if let Some(names) = named(&d.shared_databases, 1000) {
+        s.warn(
+            "database-shared",
+            format!("sites of more than one account use these databases at the source; each account gets a copy of its own here, and what one writes the others do not see: {names}"),
+            None,
+        );
+    }
+    if let Some(names) = named(&d.odd_databases, 1000) {
+        s.warn(
+            "database-skipped",
+            format!("these databases have names that cannot be dumped; rename each one at the source and transfer the site again: {names}"),
+            None,
+        );
+    }
+    if let Some(names) = named(&d.remote_databases, 1000) {
+        s.warn(
+            "database-skipped",
+            format!("the sites sign in to databases on another server, which stay there; let this server's address in there: {names}"),
+            None,
+        );
+    }
+    if let Some(names) = named(&d.as_root, 1000) {
+        s.warn(
+            "grant-not-carried",
+            format!("these settings files sign in to the database as the server's administrator, which no account has here; make a database user and write it in each: {names}"),
+            None,
+        );
+    }
+    if d.cron_left > 0 {
+        s.warn(
+            "cron-line-skipped",
+            format!("{} tasks of the web server's own user name no site and are not imported; look through them at the source", d.cron_left),
+            None,
+        );
+    }
+    for login in &d.ftp {
+        s.warn(
+            "ftp-account-skipped",
+            format!("the login {} reaches this account's files at the source and is not imported; make an FTP account for it here", clip(login, 200)),
+            None,
+        );
+    }
+    if let Some(names) = named(&d.mail, 1000) {
+        s.warn(
+            "mail-not-carried",
+            format!("the old server also takes mail and its mailboxes are not moved; make the ones of these domains here and copy their mail: {names}"),
+            None,
+        );
+    }
+    if let Some(above) = &d.above {
+        s.warn(
+            "files-not-in-backup",
+            format!(
+                "only {} comes along; what else its site uses in {} stays at the source",
+                clip(&d.real, 300),
+                clip(above, 300)
+            ),
+            None,
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::super::formats::tests::{Item, codes, gz, staged, tar_of};
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    /// The programs [`FACTS`] asks, for the server whose files lie below `$ROOT`: nginx and Apache
+    /// read every `.conf` file of their folders, and `etc/owners` names the owner of a folder.
+    const PROGRAMS: &str = r##"
+files() { (cd "$ROOT" && find "etc/$1" -name '*.conf' ! -path "etc/$1/$1.conf" 2>/dev/null | sort) || :; }
+nginx() {
+    for f in etc/nginx/nginx.conf $(files nginx); do
+        echo "# configuration file /$f:"
+        cat "$ROOT/$f"
+    done
+}
+apache2ctl() {
+    case $* in *-M*) return ;; esac
+    printf '%s\n' 'ServerRoot: "/etc/apache2"' 'Define: SITES=/srv' '  (*) /etc/apache2/apache2.conf'
+    files apache2 | sed 's,^,    (1) /,'
+}
+apache2() { :; }
+# Apache is asked by the name its process has where one runs.
+[ ! -f "$ROOT/etc/running" ] || httpd() { apache2ctl "$@"; }
+php-fpm() { echo 'PHP 8.2.9 (fpm-fcgi)'; }
+ps() { case $* in *-U*) cat "$ROOT/etc/running" 2>/dev/null ;; *) printf '%s\n' '4194304 mysqld' ;; esac; }
+getent() {
+    if [ $# -lt 2 ]; then cat "$ROOT/etc/passwd"; return; fi
+    awk -F: -v k="$2" '$1 == k || $3 == k' "$ROOT/etc/$1" 2>/dev/null
+}
+crontab() { cat "$ROOT/var/spool/cron/$3" 2>/dev/null; }
+hostname() { case $1 in -I) echo 192.0.2.9 ;; *) echo old.example ;; esac; }
+stat() {
+    if [ ! -f "$ROOT/etc/owners" ]; then command stat "$@"; return; fi
+    local p=${*: -1}
+    awk -v p="${p#"$ROOT"}/" 'index(p, $1 "/") == 1 && length($1) >= n { n = length($1); o = $2 } END { print o + 0 }' "$ROOT/etc/owners"
+}
+mysql() { mariadb "$@"; }
+# `etc/signs` holds who gets in: the way, the user, the password and whom the server takes it for.
+signs() {
+    local word way= user=
+    [ "$1" = --no-defaults ] || return 1
+    for word; do
+        case $word in
+        *"$MYSQL_PWD"*) return 1 ;;
+        --protocol=*) way=${word#*=} ;;
+        --user=*) user=${word#*=} ;;
+        esac
+    done
+    awk -F'\t' -v way="$way" -v user="$user" '$1 == way && $2 == user && $3 == ENVIRON["MYSQL_PWD"] { print $4; ok = 1 }
+        END { exit !ok }' "$ROOT/etc/signs"
+}
+"##;
+
+    /// What [`FACTS`] says of the server below `root`, whose database client answers a statement
+    /// that holds the first of a pair with the second.
+    pub(crate) fn facts(root: &Path, part: &str, answers: &[(&str, &str)]) -> String {
+        use std::io::Write as _;
+        let mut script =
+            PROGRAMS.to_owned() + "mariadb() {\ncase $* in\n*CURRENT_USER*) signs \"$@\" ;;\n";
+        for (key, rows) in answers {
+            script.push_str(&format!(
+                "*{key:?}*) cat <<'ROWS'\n{}\nROWS\n;;\n",
+                rows.trim_end()
+            ));
+        }
+        script.push_str("esac\n}\n");
+        // The processes of the test are no processes of this machine.
+        let here = r#"[ "/proc/$1/root" -ef / ]"#;
+        assert_eq!(FACTS.matches(here).count(), 1);
+        script.push_str(&FACTS.replace(here, "true"));
+        let mut ran = std::process::Command::new("bash")
+            .args(["-s", "--", part])
+            .arg(root)
+            .env("ROOT", root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        ran.stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        String::from_utf8(ran.wait_with_output().unwrap().stdout).unwrap()
+    }
+
+    /// The hash of the password that the shop's settings hold.
+    const SHOP: &str = "*1EAED51A37F16DA5EB9B10D880CE2E8327A885E8";
+
+    /// A server with a user whose Apache site stands behind nginx, a shop of the web server's own
+    /// user, and names that lead elsewhere.
+    pub(crate) fn plain_server() -> TestDir {
+        let dir = TestDir::new("xpanel-plain-server");
+        let file = |path: &str, text: &str| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        file(
+            "etc/passwd",
+            "root:x:0:0::/root:/bin/bash\nwww-data:x:33:33::/var/www:/usr/sbin/nologin\nann-b:x:1001:1001::/home/ann-b:/bin/bash\nup:x:1002:1002::/home/ann-b/up:/sbin/nologin\n",
+        );
+        file("etc/shadow", "ann-b:$6$salt$hash:1::::::\n");
+        file("etc/owners", "/var/www/shop 33\n/home/ann-b 1001\n");
+        file(
+            "etc/running",
+            "4194304 1 nginx nginx: master process /usr/sbin/nginx -c /etc/nginx/nginx.conf\n4194305 1 apache2 /usr/sbin/apache2 -k start\n4194306 4194305 apache2 /usr/sbin/apache2 -k start\n4194307 1 php-fpm8.2 php-fpm: master process (/etc/pools)\n",
+        );
+        file(
+            "etc/pools",
+            "[global]\n\tpid = /run/php.pid\n[shop]\n\tlisten = /run/php/shop.sock\n\tphp_admin_value[memory_limit] = 300M\n",
+        );
+        file(
+            "etc/nginx/nginx.conf",
+            "http {\n  server { listen 80 default_server; server_name _; root /usr/share/nginx/html; }\n  include conf.d/*.conf;\n}\n",
+        );
+        file("etc/nginx/conf.d/all.conf", "include vhosts/*/site.conf;\n");
+        // Neither is included, so neither is served.
+        file(
+            "etc/nginx/conf.d/gone.conf.off",
+            "server { server_name gone.example; root /home/ann-b/gone; }\n",
+        );
+        file(
+            "etc/nginx/kept/old.conf",
+            "server { server_name kept.example; root /home/ann-b/gone; }\n",
+        );
+        file("home/ann-b/gone/index.html", "gone");
+        file(
+            "etc/nginx/vhosts/shop/site.conf",
+            r#"
+server { listen 80; server_name shop.example www.shop.example; return 301 https://$host$request_uri; }
+server {
+    listen 443 ssl;
+    server_name shop.example www.shop.example *.shop.example;
+    root /var/www/shop/public;
+    ssl_certificate /etc/ssl/shop.crt;
+    ssl_certificate_key /etc/ssl/shop.key;
+    location / { try_files $uri /index.php; }
+    location /staff { auth_basic "Staff"; auth_basic_user_file /etc/nginx/staff.pass; }
+    location ~ \.php$ { fastcgi_pass unix:/var/run/php/shop.sock; }
+}
+server { server_name api.example; location / { proxy_pass http://127.0.0.1:3000; } }
+server { server_name old-shop.example; return 301 https://shop.example$request_uri; }
+server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080; } }
+"#,
+        );
+        file(
+            "etc/apache2/apache2.conf",
+            "Listen 8080\nIncludeOptional sites-enabled/*.conf\n",
+        );
+        file(
+            "etc/apache2/sites-enabled/blog.conf",
+            "<VirtualHost *:8080>\n  ServerName blog.example\n  ServerAlias blog.example.net\n  DocumentRoot /home/ann-b/public_html\n</VirtualHost>\n",
+        );
+        file(
+            "home/ann-b/public_html/wp-config.php",
+            "<?php\ndefine( 'DB_NAME', 'blog' );\ndefine('DB_USER', 'blog_app');\ndefine('DB_PASSWORD', 'guessed');\ndefine('DB_HOST', 'localhost');\n",
+        );
+        file("var/www/shop/public/index.php", "<?php");
+        file(
+            "var/www/shop/.env",
+            "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_DATABASE=shop_live\nDB_USERNAME=shop_app\nDB_PASSWORD='pass \"word\" 1'\n",
+        );
+        file(
+            "var/spool/cron/www-data",
+            "MAILTO=ops@shop.example\n* * * * * php /var/www/shop/artisan schedule:run\n5 5 * * * /usr/local/bin/other\n",
+        );
+        file("var/spool/cron/ann-b", "0 1 * * * /home/ann-b/bin/night\n");
+        std::fs::create_dir_all(dir.join("home/ann-b/up")).unwrap();
+        dir
+    }
+
+    pub(crate) const ANSWERS: [(&str, &str); 6] = [
+        ("@@socket", "/run/db.sock\t3306"),
+        (
+            "SCHEMA_NAME NOT IN",
+            "schema\tblog\t10\nschema\tshop_live\t500\nschema\tstray\tNULL",
+        ),
+        (
+            "mysql.db",
+            "grant\tshop_app\tlocalhost\tshop_live\ngrant\tblog_app\tlocalhost\tblog\ngrant\troot\tlocalhost\t*",
+        ),
+        (
+            "Password, authentication_string",
+            "shop_app\tlocalhost\tmysql_native_password\t*1EAED51A37F16DA5EB9B10D880CE2E8327A885E8\nblog_app\tlocalhost\t\t*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19",
+        ),
+        (
+            "'shop_app'@'localhost'",
+            "GRANT USAGE ON *.* TO `shop_app`@`localhost`\nGRANT SELECT, INSERT ON `shop\\_live`.* TO `shop_app`@`localhost`",
+        ),
+        (
+            "'blog_app'@'localhost'",
+            "GRANT ALL PRIVILEGES ON `blog`.* TO `blog_app`@`localhost`",
+        ),
+    ];
+
+    #[test]
+    fn a_server_without_a_panel_offers_what_its_services_are_set_to() {
+        let dir = plain_server();
+        let server = Server::parse(&facts(&dir, "list", &ANSWERS)).unwrap();
+        let (accounts, left) = server.accounts(false);
+        let names: Vec<[&str; 3]> = accounts
+            .iter()
+            .map(|a| [a.name.as_str(), &a.domain, &a.real])
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ["ann-b", "blog.example", "/home/ann-b"],
+                ["shop.example", "shop.example", "/var/www/shop"],
+            ]
+        );
+        assert_eq!(
+            left,
+            ["api.example (location /: proxy_pass http://127.0.0.1:3000)"]
+        );
+        // A settings file whose password is not the one the server stores proves nothing.
+        assert_eq!(accounts[0].databases, [""; 0]);
+        assert_eq!(accounts[1].databases, ["shop_live"]);
+        assert_eq!(accounts[1].loose_databases, ["blog", "stray"]);
+        assert_eq!(server.schemas["shop_live"], Some(500));
+
+        // A server that does not tell its databases gives no account, and no short answer counts.
+        let refused = facts(&dir, "list", &ANSWERS).replace("databases\tok", "databases\tfailed");
+        let refused = Server::parse(&refused).unwrap();
+        assert!(!refused.databases_read());
+        let error = refused.account("ann-b").err().unwrap();
+        assert!(error.message.contains("refused the list of its databases"));
+        assert!(Server::parse("server\tnginx\nline\tx").is_err());
+    }
+
+    #[test]
+    fn a_password_only_the_database_server_can_compare_counts_when_it_signs_in() {
+        let dir = plain_server();
+        let given = |plugin: &str, signs: &str| {
+            std::fs::write(dir.join("etc/signs"), signs).unwrap();
+            let users = format!(
+                "shop_app\tlocalhost\t{plugin}\t$A$005$x\nblog_app\tlocalhost\t{plugin}\t$A$005$y"
+            );
+            let mut answers: [(&str, &str); 6] = ANSWERS;
+            for (key, rows) in &mut answers {
+                if key.starts_with("Password") {
+                    *rows = &users;
+                }
+            }
+            let said = facts(&dir, "list", &answers);
+            assert!(!said.contains("guessed") && !said.contains("word"));
+            let (accounts, _) = Server::parse(&said).unwrap().accounts(false);
+            assert_eq!(accounts[0].databases, [""; 0]);
+            assert!(accounts[0].loose_databases.contains(&"blog".to_owned()));
+            accounts[1].databases.clone()
+        };
+        let sha2 = "caching_sha2_password";
+        // The blog's user is let in as nobody in particular, which proves nothing.
+        let nobody = "socket\tblog_app\tguessed\t@localhost\n";
+        for way in ["socket", "tcp"] {
+            let right = format!("{nobody}{way}\tshop_app\tpass \"word\" 1\tshop_app@localhost\n");
+            assert_eq!(given(sha2, &right), ["shop_live"], "{way}");
+            assert_eq!(given("auth_socket", &right), [""; 0], "{way}");
+        }
+        let other = "socket\tshop_app\tanother\tshop_app@localhost\n";
+        assert_eq!(given(sha2, other), [""; 0]);
+    }
+
+    #[test]
+    fn a_name_gives_a_database_to_the_longest_login_that_heads_it() {
+        let dir = plain_server();
+        let passwd = dir.join("etc/passwd");
+        let two = "ann-b_two:x:1003:1003::/home/ann-b_two:/bin/bash\n";
+        let users = std::fs::read_to_string(&passwd).unwrap() + two;
+        std::fs::write(passwd, users).unwrap();
+        std::fs::create_dir_all(dir.join("home/ann-b_two")).unwrap();
+        let said = facts(&dir, "list", &ANSWERS).replace(
+            "schema\tstray\t",
+            "schema\tann-b_x\t1\nschema\tann-b_two_x\t",
+        );
+        let (accounts, _) = Server::parse(&said).unwrap().accounts(false);
+        assert_eq!(accounts[0].databases, ["ann-b_x"]);
+        assert_eq!(accounts[0].loose_databases, ["ann-b_two_x", "blog"]);
+    }
+
+    #[test]
+    fn a_database_the_sites_of_two_accounts_use_is_named_for_both() {
+        let dir = plain_server();
+        std::fs::write(
+            dir.join("home/ann-b/public_html/wp-config.php"),
+            "<?php\ndefine('DB_NAME', 'shop_live');\ndefine('DB_USER', 'shop_app');\ndefine('DB_PASSWORD', 'pass \"word\" 1');\ndefine('DB_HOST', 'localhost');\n",
+        )
+        .unwrap();
+        let server = Server::parse(&facts(&dir, "list", &ANSWERS)).unwrap();
+        let (accounts, _) = server.accounts(false);
+        for account in &accounts {
+            assert_eq!(account.databases, ["shop_live"], "{}", account.name);
+            assert_eq!(account.shared_databases, ["shop_live"], "{}", account.name);
+            let mut s = super::super::ReadState::default();
+            name_the_rest(&mut s, account);
+            let shared = s.warnings.iter().find(|w| w["code"] == "database-shared");
+            let message = shared.unwrap()["message"].as_str().unwrap();
+            assert!(message.ends_with(": shop_live"), "{message}");
+        }
+    }
+
+    #[test]
+    fn what_the_server_says_outside_its_sites_counts_for_each_of_them() {
+        let dir = plain_server();
+        let add = |path: &str, text: &str| {
+            let old = std::fs::read_to_string(dir.join(path)).unwrap();
+            std::fs::write(dir.join(path), format!("{old}{text}")).unwrap();
+        };
+        add(
+            "etc/apache2/apache2.conf",
+            "<Directory /home/ann-b>\nRequire ip 192.0.2.7\n</Directory>\n",
+        );
+        add(
+            "etc/nginx/conf.d/all.conf",
+            "auth_basic \"All\";\nauth_basic_user_file /etc/nginx/all.pass;\n",
+        );
+        let server = Server::parse(&facts(&dir, "list", &ANSWERS)).unwrap();
+        let ann = server.account("ann-b").unwrap();
+        let refused = ann.sites[0]
+            .rewrites
+            .iter()
+            .any(|l| l == "RewriteRule ^ - [F]");
+        assert!(refused, "{:?}", ann.sites[0].rewrites);
+        let shop = server.account("shop.example").unwrap();
+        let guarded: Vec<_> = shop.sites[0]
+            .guarded
+            .iter()
+            .map(|g| (g.0.as_deref(), g.2.as_str()))
+            .collect();
+        assert_eq!(
+            guarded,
+            [
+                (Some("/"), "/etc/nginx/all.pass"),
+                (Some("/staff"), "/etc/nginx/staff.pass"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_of_the_web_servers_own_user_moves_as_its_server_serves_it() {
+        let dir = plain_server();
+        let server = Server::parse(&facts(&dir, "whole", &ANSWERS)).unwrap();
+        let account = server.account("shop.example").unwrap();
+        let takes = account.takes().unwrap();
+        for line in [
+            "\nhome\t/var/www/shop\n",
+            "\tcert\t/etc/ssl/shop.crt\n",
+            "\tkey\t/etc/ssl/shop.key\n",
+            "\tpassword\t/etc/nginx/staff.pass\n",
+            "\ndatabase\tshop_live\n",
+        ] {
+            assert!(takes.contains(line), "{line:?}");
+        }
+        assert!(
+            !takes.contains("word\\\" 1") && !takes.contains("word\" 1"),
+            "no password of a settings file is passed on"
+        );
+        let doc = takes.lines().next().unwrap().strip_prefix("doc\t").unwrap();
+        let at = account
+            .files
+            .iter()
+            .position(|(kind, _)| kind == "password");
+        let password = format!("files/{}", at.unwrap());
+        let (read, files) = staged(&gz(&tar_of(&[
+            Item::File("./generic.json", doc.as_bytes()),
+            Item::File(&format!("./{password}"), b"ann:abJnggxhB/yWI\n"),
+            Item::File(
+                "./databases/shop_live.sql.gz",
+                &gz(b"CREATE TABLE t (id int);\n"),
+            ),
+            Item::Dir("home"),
+            Item::File("home/public/index.php", b"<?php"),
+            Item::File("home/.env", b"APP_ROOT=/var/www/shop\n"),
+        ])));
+        let plan = &read.plan;
+        assert_eq!(plan["format"], "generic");
+        let domains = plan["domains"].as_array().unwrap();
+        let shop = &domains[0];
+        assert_eq!(shop["name"], "shop.example");
+        assert_eq!(shop["docRoot"], "public_html/public");
+        assert_eq!(shop["phpVersion"], "8.2");
+        assert_eq!(shop["forceHttps"], true);
+        assert_eq!(shop["wildcard"], true);
+        assert!(domains.iter().any(|d| d["name"] == "old-shop.example"));
+        assert!(!domains.iter().any(|d| d["name"] == "api.example"));
+        assert_eq!(plan["databases"][0]["sourceName"], "shop_live");
+        let user = &plan["dbUsers"][0];
+        assert_eq!(user["sourceName"], "shop_app");
+        assert_eq!(user["authString"], SHOP);
+        assert_eq!(user["grants"][0]["privileges"], json!(["SELECT", "INSERT"]));
+        let command = plan["cronJobs"][0]["command"].as_str().unwrap();
+        assert!(
+            command.ends_with("/public_html/artisan schedule:run"),
+            "{command}"
+        );
+        assert_eq!(plan["cronJobs"].as_array().unwrap().len(), 1);
+        let htaccess = String::from_utf8(files["public_html/public/.htaccess"].clone()).unwrap();
+        assert!(
+            htaccess.contains("/index.php") && htaccess.contains("300M"),
+            "{htaccess}"
+        );
+        assert!(files.contains_key("public_html/.env"));
+        let c = codes(plan);
+        for code in [
+            "cron-line-skipped",
+            "databases-unassigned",
+            "certificate-not-installed",
+        ] {
+            assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
+        }
+
+        // A user's home comes whole, with the user's own login, shell and tasks.
+        let ann = server.account("ann-b").unwrap();
+        assert_eq!(ann.home, "/home/ann-b");
+        assert_eq!(ann.shadow.as_deref(), Some("$6$salt$hash"));
+        assert_eq!(ann.cron, "0 1 * * * /home/ann-b/bin/night\n");
+        assert_eq!(ann.ftp, ["up (/home/ann-b/up)"]);
+        assert_eq!(ann.sites[0].root, "public_html");
+        assert_eq!(ann.sites[0].names, ["blog.example", "blog.example.net"]);
+    }
+
+    #[test]
+    fn a_file_a_site_names_is_not_read_through_a_link_of_its_user() {
+        struct Here(TestDir);
+        impl Host for Here {
+            fn root(&self) -> &Path {
+                &self.0
+            }
+            fn run(
+                &self,
+                _: &[&str],
+                _: Option<&[u8]>,
+            ) -> std::io::Result<xpanel_lifecycle::inplace::model::Output> {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        }
+        let host = Here(TestDir::new("xpanel-plain-link"));
+        std::fs::create_dir_all(host.0.join("etc/ssl")).unwrap();
+        std::fs::write(host.0.join("etc/ssl/a.pem"), "pem").unwrap();
+        std::os::unix::fs::symlink("/etc/ssl", host.0.join("etc/live")).unwrap();
+        // The owner of the server's root stands for root: here every link is its own.
+        let read = |path: &str| named_file(&host, Path::new(path));
+        assert_eq!(read("/etc/live/a.pem").unwrap(), b"pem");
+        assert!(read("/etc/live/b.pem").is_err());
+        assert!(read("/etc/live").is_err());
+        if nix::unistd::geteuid().is_root() {
+            return xpanel_core::testing::skip("only root owns the root folder");
+        }
+        // Below the machine's own root the same link is a user's.
+        struct Machine;
+        impl Host for Machine {
+            fn root(&self) -> &Path {
+                Path::new("/")
+            }
+            fn run(
+                &self,
+                _: &[&str],
+                _: Option<&[u8]>,
+            ) -> std::io::Result<xpanel_lifecycle::inplace::model::Output> {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        }
+        let link = host.0.join("etc/link.pem");
+        std::os::unix::fs::symlink(host.0.join("etc/ssl/a.pem"), &link).unwrap();
+        let refused = named_file(&Machine, &link).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(named_file(&Machine, &host.0.join("etc/ssl/a.pem")).is_ok());
+    }
 }

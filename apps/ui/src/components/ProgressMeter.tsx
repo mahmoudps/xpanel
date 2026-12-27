@@ -167,14 +167,17 @@ export function ProgressMeter({ title, status, meter, error, unverified = false,
         )}
       </div>
       {facts.length > 0 && (
-        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          {facts.map(fact => (
-            <div key={fact.key} className={`grid min-w-0 content-start gap-2${fact.wide ? ' col-span-full' : ''}`}>
-              <dt className="text-[12px] leading-(--ds-lh-12) text-text-2">{fact.label}</dt>
-              <dd className="text-[13px] leading-(--ds-lh-13) font-medium tabular-nums text-text min-w-0">{fact.value}</dd>
-            </div>
-          ))}
-        </dl>
+        // As many facts beside each other as the place has room for: a drawer is narrow on a wide screen too.
+        <div className="@container">
+          <dl className="grid grid-cols-2 gap-4 @min-[32rem]:grid-cols-3 @min-[50rem]:grid-cols-6">
+            {facts.map(fact => (
+              <div key={fact.key} className={`grid min-w-0 content-start gap-2${fact.wide ? ' col-span-full' : ''}`}>
+                <dt className="text-[12px] leading-(--ds-lh-12) text-text-2">{fact.label}</dt>
+                <dd className="text-[13px] leading-(--ds-lh-13) font-medium tabular-nums text-text min-w-0">{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
       )}
       {steps.length > 1 && (
         <ol aria-label={t('progress.steps')} className="flex flex-wrap gap-x-4 gap-y-2">

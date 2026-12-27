@@ -338,7 +338,7 @@ interface AppProjectsAccountEntry {
 
 interface AppProjectsResponse {
   readonly available: boolean
-  readonly python: readonly { readonly version: string; readonly installed: boolean; readonly full?: string }[]
+  readonly python: readonly { readonly version: string; readonly installed: boolean; readonly full?: string | null }[]
   readonly accounts: readonly AppProjectsAccountEntry[]
 }
 

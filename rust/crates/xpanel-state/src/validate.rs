@@ -2244,6 +2244,18 @@ pub fn assert_service_user_in_plan(u: &StoredServiceUser, plan: &Plan) -> Result
     Ok(())
 }
 
+/// At most this many scheduled snapshots of one database are kept.
+pub const MAX_SCHEDULED_SNAPSHOTS: u8 = 10;
+
+fn assert_snapshot_schedule(
+    schedule: Option<SnapshotSchedule>,
+) -> Result<Option<SnapshotSchedule>> {
+    if schedule.is_some_and(|s| !(1..=MAX_SCHEDULED_SNAPSHOTS).contains(&s.keep)) {
+        return Err(validation("keep 1 to 10 scheduled snapshots").on_field("keep"));
+    }
+    Ok(schedule)
+}
+
 pub fn validate_database_file(d: &Database, account: &StoredAccount) -> Result<Database> {
     let account_id = assert_id(&d.account_id, "accountId")?;
     if account_id != account.id {
@@ -2262,6 +2274,7 @@ pub fn validate_database_file(d: &Database, account: &StoredAccount) -> Result<D
             Some(ts) => Some(parse_iso_utc(ts, "trashedAt")?),
             None => None,
         },
+        snapshot_schedule: assert_snapshot_schedule(d.snapshot_schedule)?,
     })
 }
 
@@ -2345,6 +2358,7 @@ pub fn validate_postgresql_database_file(
             Some(ts) => Some(parse_iso_utc(ts, "trashedAt")?),
             None => None,
         },
+        snapshot_schedule: assert_snapshot_schedule(d.snapshot_schedule)?,
     })
 }
 

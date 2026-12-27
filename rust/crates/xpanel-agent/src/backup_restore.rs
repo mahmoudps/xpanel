@@ -12,8 +12,8 @@ use xpanel_core::{ErrorCode, Limit, Result, XpanelError};
 
 use crate::backups::{
     ArchiveLink, MAX_BACKUP_BYTES, MAX_LOCAL_COPY_BYTES, archive_link,
-    assert_backup_account_target, bounded_writer, is_valid_account_backup_name, local_unavailable,
-    sha256_file_hex, tar_compression_flag,
+    assert_backup_account_target, bounded_writer, file_sha256, is_valid_account_backup_name,
+    local_unavailable, tar_compression_flag,
 };
 use crate::container_data;
 use crate::crypto_util::sha256_hex;
@@ -1223,8 +1223,8 @@ pub struct ComponentContext<'a> {
     pub disk_limit: Limit,
 }
 
-fn expect_archive(body: &Value, path: &Path) -> Result<()> {
-    if sha256_file_hex(path)? != body_str(body, "expectedArchiveSha256")? {
+async fn expect_archive(body: &Value, path: &Path) -> Result<()> {
+    if file_sha256(path).await? != body_str(body, "expectedArchiveSha256")? {
         return Err(xpanel_err(
             ErrorCode::Conflict,
             "the archive changed since it was inspected; inspect it again",
@@ -1270,7 +1270,7 @@ pub async fn components(
             Ok(json!({
                 "archive": {
                     "file": file,
-                    "sha256": sha256_file_hex(&path)?,
+                    "sha256": file_sha256(&path).await?,
                     "bytes": bytes,
                     "integrity": "unverified",
                 },
@@ -1283,7 +1283,7 @@ pub async fn components(
             }))
         }
         "parts" => {
-            expect_archive(body, &path)?;
+            expect_archive(body, &path).await?;
             // Zones are saved state: the API reads them with `zones` and saves their records.
             if !body_list(body, "zones")?.is_empty() {
                 return Err(xpanel_err(
@@ -1340,7 +1340,7 @@ pub async fn components(
                 ];
                 let before = crate::website_backups::cat_argv(&recovery::dump_file(&kept, name));
                 let new = recovery::load(executor, account, databases, name, engine, &reader);
-                let old = recovery::load(executor, account, databases, name, engine, &before);
+                let old = recovery::replace(executor, account, databases, name, engine, &before);
                 match recovery::load_or_put_back(new, old).await {
                     Loaded::New => restored.push(name.clone()),
                     Loaded::PutBack => failed.push(name.clone()),
@@ -1371,7 +1371,7 @@ pub async fn components(
             )
         }
         "zones" => {
-            expect_archive(body, &path)?;
+            expect_archive(body, &path).await?;
             let wanted = body_list(body, "zones")?;
             if wanted.is_empty() || wanted.len() > MAX_LISTED_MAILBOXES {
                 return Err(xpanel_err(
@@ -1851,7 +1851,7 @@ pub async fn files(
             .collect();
         let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
         return Ok(json!({
-            "archive": { "file": file, "integrity": "verified", "reason": null, "bytes": bytes, "sha256": sha256_file_hex(&path)? },
+            "archive": { "file": file, "integrity": "verified", "reason": null, "bytes": bytes, "sha256": file_sha256(&path).await? },
             "folder": copy_dir(file),
             "entries": entries,
         }));

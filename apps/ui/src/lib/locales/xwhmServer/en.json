@@ -627,7 +627,7 @@
     "valueSource": "Value on the source",
     "whyNotTaken": "Why it is not taken",
     "uploadFetchAccountBackup": "Upload or fetch an account backup",
-    "uploadAccountBackupCpanelDirectadmin": "Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel, or choose one already copied onto this server; the panel is read from the archive. A cPanel account can also be fetched by signing in to it, or over SSH. Plesk leaves files that the site’s own user cannot read out of its backups without saying so; a transfer over SSH brings them.",
+    "uploadAccountBackupCpanelDirectadmin": "Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel, or choose one already copied onto this server; the panel is read from the archive. A cPanel account can also be fetched by signing in to it. Over SSH, accounts of all these panels, of aaPanel and of a server without a panel are fetched. Plesk leaves files that the site’s own user cannot read out of its backups without saying so; a transfer over SSH brings them.",
     "archiveFileTarTarGz": "Archive file (.tar, .tar.gz, .tar.zst)",
     "destinationUsernameOptionalOverride": "Destination username (optional override)",
     "uploadInspectArchive": "Upload & inspect archive",
@@ -660,6 +660,8 @@
     "archivesConflictsWaitTheirOwn": "Archives with conflicts wait for their own review.",
     "chooseMailRoutingEveryArchive": "Choose the mail routing of every archive before importing the group.",
     "sourcePanelSourcepanel": "Source panel: {sourcePanel}",
+    "conflictHeldBy": "another account has the database name {name}, which starts with it",
+    "conflictPending": "in another reviewed backup too; import or remove that one first",
     "conflictsDetected": "Conflicts detected",
     "mainInbox": "Main inbox",
     "mailboxUsesPlansDefaultQuota": "This mailbox uses the plan’s default quota. Set a new mailbox password after import.",
@@ -2331,7 +2333,7 @@
     "suspended": "Suspended",
     "limitSelection": "Select up to 50 accounts at a time.",
     "empty": "No eligible accounts",
-    "emptySite": "Check that each site owner has a public_html folder in their home.",
+    "emptySite": "The web server there serves no site the import can read, and no user has a public_html folder in their home.",
     "emptyAccount": "Check that account listing is available on the source.",
     "linked": "Use Server migration to move accounts from this xPanel server.",
     "siteSettings": "Choose site data",
@@ -2348,7 +2350,7 @@
       "tar": "Settings and databases with pkgacct, home via tar",
       "site": "Site files from public_html",
       "panel": "The source panel's own account backup",
-      "panelStream": "Settings and databases from the source panel, files straight from its disk"
+      "panelStream": "Settings and databases as the source holds them, files straight from its disk"
     },
     "checks": {
       "sourceSpace": "Insufficient or unknown free space on the source. Check the export volume.",
@@ -2359,11 +2361,15 @@
       "tools": "Required export tools are missing on the source. Check the available tools above.",
       "dump": "Install a database dump tool on the source or deselect the databases.",
       "databases": "Could not list databases. Only site files will be copied.",
+      "databaseList": "The database server of the source refused the list of its databases. Let root sign in to it there without a password, then review again.",
       "size": "The space check uses the full import limit for each unknown account size. Accounts will transfer one at a time.",
       "databaseSize": "Could not estimate a selected database dump. Check database sizes on the source or deselect that database and review again.",
       "metadata": "The home streams separately. Check that the source has room for settings and database dumps.",
       "suspended": "The selection includes suspended accounts. Review them before importing."
-    }
+    },
+    "otherPanel": "This server runs {panel}, which the import does not read. Its sites move as those of a server without a panel: mail, DNS and the settings of {panel} stay behind.",
+    "unlisted": "Not in the list, and not moved with it: {names}. Rename an account whose name this server cannot take at the source and connect again. Move the others by hand.",
+    "unlistedMore": "{count, plural, one {# more name is} other {# more names are}} not shown."
   },
   "transferReport": {
     "title": "Manual work after the transfer",
@@ -2424,11 +2430,36 @@
       "dns": "Check these DNS records, and publish them where the domain's DNS is kept.",
       "redirects": "Add these redirects again.",
       "protection": "Protect these folders again.",
+      "postgresql": "Move these PostgreSQL databases by hand.",
+      "logins": "Give these people their sign-in again.",
       "webServer": "Set these web server options again.",
       "account": "Check this account's state, plan and owner.",
       "apps": "Set these applications up again.",
       "mailStores": "Delete these old mail stores after your last sync. Their mail is in the mailboxes already.",
       "other": "Read these and decide."
+    }
+  },
+  "transferServices": {
+    "title": "What comes with this account",
+    "unknownHint": "Not known: the source does not say in this archive. Look at the old server before you point the domain here.",
+    "services": {
+      "web": "Sites",
+      "php": "PHP versions",
+      "databases": "Databases",
+      "mail": "Mailboxes and forwarders",
+      "dns": "DNS zones",
+      "ftp": "FTP accounts",
+      "cron": "Scheduled tasks",
+      "certificates": "Certificates",
+      "limits": "Account and limits",
+      "programs": "Running programs"
+    },
+    "states": {
+      "included": "Included",
+      "includedWithWork": "Included, work left",
+      "notIncluded": "Not included",
+      "none": "None",
+      "unknown": "Not known"
     }
   }
 }

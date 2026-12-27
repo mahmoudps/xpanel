@@ -3193,13 +3193,28 @@ pub fn image_cleanup_argv(acc: &AccountRecord, image: Option<&str>) -> Result<Ve
         format!("--setenv=HOME={home}"),
         format!("--setenv=XDG_RUNTIME_DIR=/run/{runtime}"),
         "--".to_owned(),
-        PODMAN.to_owned(),
-        "--cgroup-manager=cgroupfs".to_owned(),
-        "image".to_owned(),
     ]);
+    let podman = [PODMAN, "--cgroup-manager=cgroupfs", "image"];
     match image {
-        Some(i) => argv.extend(["rm".to_owned(), "--ignore".to_owned(), i.to_owned()]),
-        None => argv.extend(["prune".to_owned(), "--all".to_owned(), "--force".to_owned()]),
+        // An image that is gone already is no failure; Podman 3 has no `image rm --ignore`.
+        Some(i) => argv.extend(
+            [
+                "/bin/sh",
+                "-c",
+                r#"i=$1; shift; "$@" exists "$i" || exit 0; exec "$@" rm "$i""#,
+                "sh",
+                i,
+            ]
+            .into_iter()
+            .chain(podman)
+            .map(str::to_owned),
+        ),
+        None => argv.extend(
+            podman
+                .into_iter()
+                .chain(["prune", "--all", "--force"])
+                .map(str::to_owned),
+        ),
     }
     Ok(argv)
 }
@@ -3827,6 +3842,23 @@ pub(crate) fn used_ports(
         );
     }
     Ok(ports)
+}
+
+/// What an account switched on and expects to run: the name its log is read by, and its unit. A web
+/// app waits for its first deployment.
+pub(crate) fn expected_units(user: &str, reg: &RuntimeRegistry) -> Vec<(String, String)> {
+    let apps = reg
+        .apps
+        .iter()
+        .filter(|a| a.enabled && a.webapp.as_ref().is_none_or(|w| w.deployed_at.is_some()))
+        .map(|a| (format!("app:{}", a.name), app_unit(user, &a.name)));
+    let containers = reg.containers.iter().filter(|c| c.enabled).map(|c| {
+        (
+            format!("container:{}", c.name),
+            container_unit(user, &c.name),
+        )
+    });
+    apps.chain(containers).collect()
 }
 
 /// Clears the failed state of `units` and with it the count of their starts: a unit that crashed
@@ -5467,12 +5499,14 @@ pub(crate) mod tests {
         assert_eq!(
             tail,
             [
+                "/bin/sh",
+                "-c",
+                r#"i=$1; shift; "$@" exists "$i" || exit 0; exec "$@" rm "$i""#,
+                "sh",
+                "docker.io/library/nginx:1.27-alpine",
                 "/usr/bin/podman",
                 "--cgroup-manager=cgroupfs",
-                "image",
-                "rm",
-                "--ignore",
-                "docker.io/library/nginx:1.27-alpine"
+                "image"
             ]
         );
         let prune = image_cleanup_argv(&account(), None).unwrap();

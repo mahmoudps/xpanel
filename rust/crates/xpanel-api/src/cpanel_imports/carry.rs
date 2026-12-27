@@ -707,29 +707,6 @@ pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, upload_mb: u64, rep
     }
 }
 
-/// Custom web server settings of each site (`domains[].nginxInclude`, `apacheInclude`): this
-/// server applies no site's own web server text, so each is named and kept in the result for
-/// review.
-pub(super) fn web_config(plan: &Value, report: &mut Report) -> Vec<Value> {
-    let mut out = Vec::new();
-    for d in plan["domains"].as_array().into_iter().flatten() {
-        let name = d["name"].as_str().unwrap_or_default();
-        for (key, server) in [("nginxInclude", "nginx"), ("apacheInclude", "apache")] {
-            let Some(text) = d[key].as_str().filter(|t| !t.trim().is_empty()) else {
-                continue;
-            };
-            report.not_carried(
-                "web-config",
-                &format!("{name} {server}"),
-                None,
-                "web-config-not-imported: a site's own web server settings are not applied here; the text is kept in the import for review",
-            );
-            out.push(json!({ "domain": name, "server": server, "text": text }));
-        }
-    }
-    out
-}
-
 // ---- mail settings ------------------------------------------------------------------------------
 
 /// The account's spam settings (`spam`, in the fields Spam Filters saves) as its spam policy.
@@ -1057,9 +1034,8 @@ pub(super) fn git_repositories(
     }
 }
 
-/// What the import names and does not carry: signed zones' keys, this month's bandwidth, the
-/// applications the source ran, and each certificate the reader left out (`certificatesLeft`:
-/// expired, foreign, unusable or unreadable), with its end date and the reader's reason.
+/// Each certificate the reader left out (`certificatesLeft`: expired, foreign, unusable or
+/// unreadable), with its end date and the reader's reason.
 pub(super) fn not_carried(plan: &Value, report: &mut Report) {
     for c in plan["certificatesLeft"].as_array().into_iter().flatten() {
         report.not_carried(
@@ -1067,32 +1043,6 @@ pub(super) fn not_carried(plan: &Value, report: &mut Report) {
             c["domain"].as_str().unwrap_or_default(),
             c["notAfter"].as_str(),
             c["reason"].as_str().unwrap_or_default(),
-        );
-    }
-    for z in plan["dnssec"].as_array().into_iter().flatten() {
-        if z["signed"] == true {
-            report.not_carried(
-                "zone",
-                z["zone"].as_str().unwrap_or_default(),
-                Some("signed"),
-                "dnssec-keys-not-imported: the zone is served unsigned here; remove its DS record at the registrar, or sign it here and publish the new DS",
-            );
-        }
-    }
-    if let Some(mb) = plan["account"]["bandwidthUsedMb"].as_u64() {
-        report.not_carried(
-            "bandwidth",
-            "this month",
-            Some(&mb.to_string()),
-            "bandwidth-not-seeded: this month's use is counted from the move",
-        );
-    }
-    for app in plan["applications"].as_array().into_iter().flatten() {
-        report.not_carried(
-            "app",
-            app["name"].as_str().unwrap_or_default(),
-            app["kind"].as_str(),
-            "app-not-carried: its files are in the home; set it up again in Application Manager",
         );
     }
 }

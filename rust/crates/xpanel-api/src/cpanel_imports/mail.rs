@@ -2,7 +2,9 @@
 //! can send future mail elsewhere, so root must explicitly choose whether to enable them.
 
 use super::{invalid, list_ref, taken, unchanged};
-use crate::mail_routing::{context, default_address_record, forwarder_record, records};
+use crate::mail_routing::{
+    context, default_address_record, domain_forwarder_record, forwarder_record, records,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use xpanel_core::{ErrorCode, Limit, Result};
@@ -81,6 +83,11 @@ fn append(
     let mut routes = Vec::new();
     for row in list_ref(mail) {
         let domain = row["domain"].as_str().unwrap_or_default();
+        if let Some(to) = row["forwardDomain"].as_str() {
+            let made = domain_forwarder_record(ctx, &scope, domain, to);
+            let name = route_name(None, &json!("domain"), domain);
+            routes.push((name, Kind::Domain, taken(made)?));
+        }
         let default = &row["defaultAddress"];
         let made = default_address_record(
             ctx,
@@ -91,7 +98,11 @@ fn append(
         );
         match taken(made)? {
             Ok(rec) if rec["kind"] == "reject" => {}
-            made => routes.push((route_name(None, &default["kind"], domain), false, made)),
+            made => routes.push((
+                route_name(None, &default["kind"], domain),
+                Kind::Default,
+                made,
+            )),
         }
         for f in list_ref(&row["forwarders"]) {
             let name = route_name(Some(&f["local"]), &Value::Null, domain);
@@ -100,13 +111,13 @@ fn append(
                 &scope,
                 &json!({ "sourceAddress": name, "destinations": f["to"] }),
             );
-            routes.push((name, true, taken(made)?));
+            routes.push((name, Kind::Forwarder, taken(made)?));
         }
     }
     let mut fresh = Vec::new();
-    for (name, forwarder, made) in routes {
-        match made.and_then(|rec| add(routing, account, limit, forwarder, &rec).map(|()| rec)) {
-            Ok(rec) => fresh.push((name, forwarder, rec)),
+    for (name, kind, made) in routes {
+        match made.and_then(|rec| add(routing, account, limit, kind, &rec).map(|()| rec)) {
+            Ok(rec) => fresh.push((name, kind, rec)),
             Err(why) => {
                 done.refused.insert(name, why);
             }
@@ -115,9 +126,9 @@ fn append(
     if check_change(ctx, &records(&before), &records(routing)).is_err() {
         // One route closes a loop or pushes another out: each is checked with those before it.
         *routing = before.clone();
-        for (name, forwarder, rec) in fresh {
+        for (name, kind, rec) in fresh {
             let kept = routing.clone();
-            let why = add(routing, account, limit, forwarder, &rec).and_then(|()| {
+            let why = add(routing, account, limit, kind, &rec).and_then(|()| {
                 check_change(ctx, &records(&kept), &records(routing)).map_err(|e| e.message)
             });
             if let Err(why) = why {
@@ -131,24 +142,32 @@ fn append(
     Ok(done)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Forwarder,
+    /// All mail of a domain that no mailbox or forwarder takes, to the same name of another one.
+    Domain,
+    Default,
+}
+
 /// Adds one route, or says why the account cannot have it.
 fn add(
     routing: &mut MailRoutingState,
     account: &str,
     limit: Limit,
-    forwarder: bool,
+    kind: Kind,
     rec: &Value,
 ) -> std::result::Result<(), String> {
-    let (rows, key) = if forwarder {
-        (&mut routing.forwarders, "sourceAddress")
-    } else {
-        (&mut routing.default_addresses, "domain")
+    let (rows, key) = match kind {
+        Kind::Forwarder => (&mut routing.forwarders, "sourceAddress"),
+        Kind::Domain => (&mut routing.domain_forwarders, "sourceDomain"),
+        Kind::Default => (&mut routing.default_addresses, "domain"),
     };
     if rows.iter().any(|r| r[key] == rec[key]) {
         return Err("a mail route for this address already exists".to_owned());
     }
     let used = rows.iter().filter(|r| r["accountId"] == account).count();
-    if forwarder && !limit.fits(used as u64, 1) {
+    if kind == Kind::Forwarder && !limit.fits(used as u64, 1) {
         return Err("The account forwarder limit has been reached".to_owned());
     }
     rows.push(rec.clone());

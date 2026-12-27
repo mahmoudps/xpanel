@@ -964,6 +964,18 @@ pub const XUAPI_FUNCTIONS: &[CliApiFunction] = &[
     f("databases", "trash", POST, "/api/databases/{id}/trash"),
     f("databases", "export", GET, "/api/databases/{id}/dump"),
     f("databases", "import", POST, "/api/databases/{id}/import"),
+    f(
+        "database_snapshots",
+        "list",
+        GET,
+        "/api/account/database-snapshots",
+    ),
+    f(
+        "database_snapshots",
+        "run",
+        POST,
+        "/api/account/database-snapshots",
+    ),
     f("databases", "rename", POST, "/api/databases/{id}/rename"),
     f(
         "databases",

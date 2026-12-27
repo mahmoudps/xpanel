@@ -3963,6 +3963,7 @@ mod tests {
                 name: "alice_app".to_string(),
                 engine: "mariadb".to_string(),
                 trashed_at: None,
+                snapshot_schedule: None,
             }],
             database_users: vec![DatabaseUserRecord {
                 id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
@@ -4359,7 +4360,7 @@ mod tests {
                 .unwrap();
             };
             let os_prof = xpanel_os::profiles::profile_for_supported_os(&test_os()).unwrap();
-            let policy_with = |root: &std::path::Path| {
+            let files_with = |root: &std::path::Path| {
                 let (mut files, mut pre, mut post, mut tests) =
                     (Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 crate::compiler::compile_mail_stack(
@@ -4378,10 +4379,20 @@ mod tests {
                 )
                 .unwrap();
                 files
-                    .into_iter()
-                    .find(|f| f.path == "/etc/dovecot/xpanel/sieve/alice.example.test/info.sieve")
+            };
+            let text = |files: &[crate::reconciler::RenderedConfigFile], path: &str| {
+                files
+                    .iter()
+                    .find(|f| f.path == path)
                     .unwrap()
                     .content
+                    .clone()
+            };
+            let policy_with = |root: &std::path::Path| {
+                text(
+                    &files_with(root),
+                    "/etc/dovecot/xpanel/sieve/alice.example.test/info.sieve",
+                )
             };
             save("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
             let plus = policy_with(&root);
@@ -4394,6 +4405,38 @@ mod tests {
             assert!(plus.find("bad@x.test").unwrap() < tag);
             save("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
             assert!(!policy_with(&root).contains("subaddress"));
+
+            // A domain whose mail another server keeps: this one delivers none of it, and its
+            // mailboxes sign in and send as before.
+            let routed = root
+                .join("server")
+                .join(xpanel_os::mail_policy::section_path("routing"));
+            std::fs::create_dir_all(routed.parent().unwrap()).unwrap();
+            for mode in ["remote", "backup"] {
+                std::fs::write(
+                    &routed,
+                    serde_json::json!({ "section": "routing", "policy": { "domains": [
+                        { "domain": "alice.example.test", "mode": mode }] } })
+                    .to_string(),
+                )
+                .unwrap();
+                let files = files_with(&root);
+                let map = |name: &str| text(&files, &format!("/etc/postfix/xpanel/{name}"));
+                assert!(
+                    !map("virtual_domains").contains("alice.example.test"),
+                    "{mode}"
+                );
+                assert!(!map("virtual_alias_domains").contains("alice.example.test"));
+                assert!(!map("virtual_aliases").contains("@alice.example.test\t"));
+                assert!(map("sender_logins").contains("info@alice.example.test"));
+                assert!(
+                    text(
+                        &files,
+                        "/etc/dovecot/xpanel/domains/alice.example.test.passwd"
+                    )
+                    .contains("info@alice.example.test:")
+                );
+            }
         }
 
         // With Sieve execute on the host, the moderated list reaches its hidden gate user, which
@@ -6157,6 +6200,7 @@ mod tests {
             name: "bob_wp".to_string(),
             engine: "mariadb".to_string(),
             trashed_at: None,
+            snapshot_schedule: None,
         }];
         snap.database_users = vec![DatabaseUserRecord {
             id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),

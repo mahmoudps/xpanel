@@ -234,10 +234,9 @@ export interface ConfigurationHealthView {
   readonly observedAt: string
   readonly revision: string | null
   readonly generation: { readonly id: number; readonly checksum: string } | null
-  readonly desired: { readonly revision: number; readonly checksum: string } | null
+  readonly desired: { readonly revision: number } | null
   readonly drift: 'clean' | 'drift' | 'unavailable'
   readonly manifest: 'linked' | 'missing' | 'unavailable'
-  readonly pending: boolean | null
   readonly managedFiles: number | null
   readonly targets: readonly {
     readonly token: string

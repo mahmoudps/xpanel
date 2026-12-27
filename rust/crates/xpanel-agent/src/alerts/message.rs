@@ -44,6 +44,7 @@ pub fn rule_title(id: &str) -> &'static str {
         "account-disk" => "Account disk space",
         "account-bandwidth" => "Account bandwidth limit reached",
         "account-certificate" => "Account certificates expiring",
+        "account-app" => "Application or container stopped",
         _ => "Alert",
     }
 }

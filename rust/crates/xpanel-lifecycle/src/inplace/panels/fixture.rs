@@ -129,6 +129,7 @@ pub(crate) fn assert_reads(calls: &[Vec<String>]) {
         let read = match args.as_slice() {
             ["ss", "-ltnp"] | ["php", "-v"] | ["hostname", "-I"] => true,
             ["systemctl", "is-active" | "is-enabled", ..] => true,
+            ["nginx", "-T"] | ["httpd" | "apache2ctl", "-t", "-D", "DUMP_INCLUDES"] => true,
             ["df", "-P", "-B1", ..] | ["du", "-s", "-b", "-c", "--", ..] => true,
             ["dpkg-query", "-W", _] | ["rpm", "-qa", "--qf", _] => true,
             ["xpanel-agent", "inplace-read", ..] => true,

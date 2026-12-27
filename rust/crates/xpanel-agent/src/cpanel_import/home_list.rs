@@ -954,12 +954,7 @@ mod tests {
             let wanted = home_here
                 .choose(None, &lines(&run(Part::List)))
                 .expect("names");
-            let from = if whole {
-                dir.join("source")
-            } else {
-                there.clone()
-            };
-            assert_eq!(files(&wanted, &from), [""; 0]);
+            assert_eq!(files(&wanted, &there), [""; 0]);
             let rows = home_here.check(&LinuxHostExecutor::default()).await;
             assert_eq!(
                 (rows.len(), &rows[0]["state"]),
@@ -985,9 +980,9 @@ mod tests {
             .to_vec();
             if whole {
                 expected.insert(0, "mail/bob.example.test/info/cur/4.M4.host:2,S".to_owned());
-                expected = expected.iter().map(|n| format!("bob/{n}")).collect();
+                expected = expected.iter().map(|n| format!("./{n}")).collect();
             }
-            assert_eq!(files(&wanted, &from), expected);
+            assert_eq!(files(&wanted, &there), expected);
 
             // The copy alone, before the restore: the names at both ends differ, and it says so.
             let mut early = home(&here, below, None).await;
@@ -1203,9 +1198,10 @@ mod tests {
             from("settings=(.)\n", "\n}\nmain ").replace("--directory=/", "\"--directory=$there\"");
         format!(
             "set -euo pipefail\nexport LC_ALL=C\npanel=$1 account=$2 dir=$3 part=$4 there=$5\nmkdir -p \"$dir\"\nexec 3>&1 4>/dev/null\n{}\
-             mkdir \"$s\"\ncp -r \"$6/.\" \"$s/\"\ncd \"$there\"\nid=1 owner=$(id -un) root=vhosts/$account boxes=mailnames\n\
-             sql() {{ echo \"$account\"; }}\n: > \"$dir/excluded\"\n: > \"$dir/childmail\"\n{members}{pack}\n",
-            from("fail() {", "mkdir \"$s\"\n")
+             mkdir \"$s\"\ncp -r \"$6/.\" \"$s/\"\ncd \"$there\"\nid=1 owner=$(id -un) home=home/$account vhosts=vhosts root={}/$account boxes=mailnames\n\
+             sql() {{ echo \"$account\"; }}\n: > \"$dir/excluded\"\nprintf '%s\\t/home/vmail/%s\\n' \"$account\" \"$account\" > \"$dir/childmail\"\n{members}{pack}\n",
+            from("fail() {", "mkdir \"$s\"\n"),
+            if panel == "hestia" { "home" } else { "vhosts" }
         )
     }
 

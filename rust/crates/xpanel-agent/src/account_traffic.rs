@@ -1,5 +1,5 @@
 //! The account's traffic monitor: the newest part of one site's access log, summed by day, by
-//! client address and by user agent. The log is the site's own, written by nginx in the account's
+//! client address and by user agent, with the pages the site takes longest to answer. The log is the site's own, written by nginx in the account's
 //! log folder, so no request of another account is ever read.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,6 +37,8 @@ struct Line<'a> {
     body_bytes: u64,
     #[serde(borrow, default)]
     agent: std::borrow::Cow<'a, str>,
+    #[serde(borrow, default)]
+    upstream_time: std::borrow::Cow<'a, str>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -70,6 +72,53 @@ fn top<K: Ord + Hash>(sums: HashMap<K, Sum>) -> Vec<(K, Sum)> {
     rows
 }
 
+/// How long the site itself worked on a request, in milliseconds; none for an answer from the
+/// cache. nginx lists one time for each server it asked: `0.120, 0.004 : 0.300`.
+fn answer_ms(upstream: &str) -> Option<u64> {
+    let times = upstream
+        .split([',', ':'])
+        .filter_map(|t| t.trim().parse().ok());
+    let sum = times.reduce(|a: f64, b: f64| a + b)?;
+    sum.is_finite().then_some((sum * 1000.0).round() as u64)
+}
+
+/// The page of a request: its path without the query, one row for all numbers and long
+/// identifiers in the same place.
+fn page(uri: &str) -> String {
+    let path = uri.split('?').next().unwrap_or_default();
+    let segment = |s: &str| {
+        let id = s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            && (s.bytes().all(|b| b.is_ascii_digit()) || s.len() >= 16);
+        if id && !s.is_empty() { "*" } else { s }.to_owned()
+    };
+    clip(
+        &path.split('/').map(segment).collect::<Vec<_>>().join("/"),
+        512,
+    )
+}
+
+/// The slowest pages first: half of the requests took up to `typicalMs`, 19 of 20 up to `slowMs`.
+fn slowest(times: HashMap<(String, String), Vec<u64>>) -> Vec<Value> {
+    let mut rows: Vec<_> = times
+        .into_iter()
+        .map(|((method, path), mut ms)| {
+            ms.sort_unstable();
+            let at = |part: usize| ms[(ms.len() * part).div_ceil(100).max(1) - 1];
+            (at(95), at(50), ms.len(), method, path)
+        })
+        .collect();
+    rows.sort_by(|a, b| (b.0, b.2, &a.3, &a.4).cmp(&(a.0, a.2, &b.3, &b.4)));
+    rows.truncate(TOP_ROWS);
+    rows.into_iter()
+        .map(|(slow, typical, requests, method, path)| {
+            json!({
+                "method": method, "path": path, "requests": requests,
+                "typicalMs": typical, "slowMs": slow,
+            })
+        })
+        .collect()
+}
+
 fn utc(time: &str) -> Option<String> {
     let at = OffsetDateTime::parse(time, &Rfc3339).ok()?;
     Some(crate::server_health::iso_millis(
@@ -82,6 +131,7 @@ fn summarize(tail: &LogTail) -> Value {
     let (mut total, mut error5xx, mut unparsed) = (Sum::default(), 0u64, 0u64);
     let mut by_ip: HashMap<String, Sum> = HashMap::new();
     let mut by_agent: HashMap<String, Sum> = HashMap::new();
+    let mut by_page: HashMap<(String, String), Vec<u64>> = HashMap::new();
     let mut by_day: BTreeMap<String, (Sum, HashSet<String>)> = BTreeMap::new();
     let mut recent = std::collections::VecDeque::with_capacity(RECENT_REQUESTS);
     for raw in tail.text.lines().filter(|l| !l.trim().is_empty()) {
@@ -106,6 +156,11 @@ fn summarize(tail: &LogTail) -> Value {
         day.1.insert(ip.clone());
         by_ip.entry(ip.clone()).or_default().add(&line);
         by_agent.entry(agent.clone()).or_default().add(&line);
+        // A WebSocket's time is how long it stayed open.
+        if let Some(ms) = answer_ms(&line.upstream_time).filter(|_| line.status != 101) {
+            let key = (clip(&line.method, 16), page(&line.uri));
+            by_page.entry(key).or_default().push(ms);
+        }
         if recent.len() == RECENT_REQUESTS {
             recent.pop_back();
         }
@@ -129,6 +184,7 @@ fn summarize(tail: &LogTail) -> Value {
             "requests": sum.requests, "bytes": sum.bytes,
         })).collect::<Vec<_>>(),
         "recentRequests": recent,
+        "slowPages": slowest(by_page),
         "topUserAgents": top(by_agent).into_iter().map(|(agent, s)| json!({
             "agent": agent, "requests": s.requests, "bytes": s.bytes,
         })).collect::<Vec<_>>(),
@@ -163,7 +219,7 @@ pub fn view(state: &AgentAppState, acc: &AccountRecord, domain: Option<&str>) ->
         }
         None => json!({
             "summary": null, "dailyVisitors": [], "recentRequests": [], "topUserAgents": [],
-            "topClientIps": [],
+            "topClientIps": [], "slowPages": [],
         }),
     };
     view["context"] = json!({
@@ -232,6 +288,41 @@ mod tests {
         assert_eq!(v["topUserAgents"][0]["requests"], 3);
         assert_eq!(v["recentRequests"][0]["path"], "/d");
         assert_eq!(v["recentRequests"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_slowest_pages_come_first_and_one_page_is_one_row() {
+        let timed = |uri: &str, upstream: &str| {
+            let mut row: Value =
+                serde_json::from_str(&line("2026-12-18T10:00:00Z", "203.0.113.7", uri, 200, 1))
+                    .unwrap();
+            row["upstream_time"] = json!(upstream);
+            row.to_string()
+        };
+        let mut lines: Vec<String> = (0..19)
+            .map(|i| timed(&format!("/order/{i}?token=secret{i}"), "0.100"))
+            .collect();
+        lines.push(timed("/order/77", "0.500, 0.250"));
+        lines.push(timed("/report", "2.0005"));
+        lines.push(timed("/file/3f2504e0-4f89-11d3-9a0c-0305e82c3301", "0.010"));
+        lines.push(timed("/deadbeef", "0.020"));
+        let mut socket: Value = serde_json::from_str(&timed("/chat", "900.0")).unwrap();
+        socket["status"] = json!(101);
+        lines.push(socket.to_string());
+        // An answer from the cache, and one nobody was asked for.
+        lines.push(timed("/cached", "-"));
+        lines.push(timed("/static.css", ""));
+        let v = summarize(&tail(&lines));
+        assert_eq!(
+            v["slowPages"],
+            json!([
+                { "method": "GET", "path": "/report", "requests": 1, "typicalMs": 2001, "slowMs": 2001 },
+                { "method": "GET", "path": "/order/*", "requests": 20, "typicalMs": 100, "slowMs": 100 },
+                { "method": "GET", "path": "/deadbeef", "requests": 1, "typicalMs": 20, "slowMs": 20 },
+                { "method": "GET", "path": "/file/*", "requests": 1, "typicalMs": 10, "slowMs": 10 },
+            ])
+        );
+        assert_eq!(answer_ms("0.120, 0.004 : 0.300"), Some(424));
     }
 
     #[test]

@@ -11413,6 +11413,44 @@
     },
     {
       "method": "GET",
+      "path": "/api/account/database-snapshots",
+      "sample": "/api/account/database-snapshots",
+      "surface": "api",
+      "resource": "databases",
+      "requiredScope": "databases:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [],
+      "ownershipSource": "caller.principal.accountId (session account; the database is one of its own, whose engine names the feature the route asserts)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:assert_snapshot_database + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/database-snapshots",
+      "sample": "/api/account/database-snapshots",
+      "surface": "api",
+      "resource": "databases",
+      "requiredScope": "databases:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [],
+      "ownershipSource": "caller.principal.accountId (session account; the database is one of its own, whose engine names the feature the route asserts)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:assert_snapshot_database + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "GET",
       "path": "/api/account/website-backups",
       "sample": "/api/account/website-backups",
       "surface": "api",

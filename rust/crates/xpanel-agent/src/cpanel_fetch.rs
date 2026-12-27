@@ -44,7 +44,9 @@ const CPANEL_CONFIG: &str = "/var/cpanel/cpanel.config";
 const WWWACCT_CONF: &str = "/etc/wwwacct.conf";
 /// Where a cPanel administrator adds Apache lines to one account's or one site's configuration:
 /// `<std|ssl>/<Apache version>/<account>/[<domain>/]<name>.conf`.
-const WEB_USERDATA_DIR: &str = "/etc/apache2/conf.d/userdata";
+pub(crate) const WEB_USERDATA_DIR: &str = "/etc/apache2/conf.d/userdata";
+/// The same for cPanel's nginx: `<account>/[<domain>/]<name>.conf`.
+pub(crate) const NGINX_USER_DIR: &str = "/etc/nginx/conf.d/users";
 /// Where EasyApache keeps its PHP versions.
 const EA_PHP_DIR: &str = "/opt/cpanel";
 const FEATURES_DIR: &str = "/var/cpanel/features";
@@ -417,12 +419,13 @@ fn disk_bytes(text: &str) -> Option<u64> {
 
 pub mod account;
 pub(crate) mod export;
+mod facts;
 pub mod inbox;
 mod inventory;
 use export::{Method, Part};
 
-/// The script that writes one account of a HestiaCP, Plesk or CyberPanel server to its output as
-/// a single gzip tar, as a transfer runs it on a source server. The in-place converter runs the
+/// The script that writes one account of a HestiaCP, Plesk, CyberPanel or aaPanel server to its
+/// output as a single gzip tar, as a transfer runs it on a source server. The in-place converter runs the
 /// same one on the server it converts (`xpanel-agent panel-stream-script`): with this on its
 /// input, `/bin/bash -s -- <panel> <account> <private folder> whole`.
 pub fn panel_stream_script() -> &'static str {
@@ -883,7 +886,9 @@ pub(crate) async fn fetch_for(
     let user = body["cpanelUser"]
         .as_str()
         .filter(|u| is_cpanel_user(u))
-        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
+        .ok_or_else(|| {
+            invalid("the source account name is invalid; give the user name its account list shows")
+        })?;
     let pinned = body["hostKeyFingerprint"]
         .as_str()
         .filter(|f| is_host_key_fingerprint(f))
@@ -893,6 +898,22 @@ pub(crate) async fn fetch_for(
     job_progress::item(Some(user));
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
+
+    // A server without a panel is asked at every run what its services are set to.
+    let (stream, lies_in) = match &method {
+        Method::PanelStream {
+            panel: "linux",
+            account,
+        } => {
+            let server = inventory::plain_server(&source, &known_hosts, "whole").await?;
+            let account = server.account(account)?;
+            (
+                export::generic_stream(&account.takes()?),
+                Some(account.real),
+            )
+        }
+        _ => (export::PANEL_STREAM.clone(), None),
+    };
 
     // A new scratch directory per attempt, which goes when this attempt ends, however it ends.
     let (place, mode) = method.export_place();
@@ -914,7 +935,7 @@ pub(crate) async fn fetch_for(
                 ],
             ))
             .await?;
-        // An administrator's own Apache lines for a site live outside the account, so its archive
+        // An administrator's own web server lines for a site live outside the account, so its archive
         // has none of them. A server without the folder answers with nothing.
         let web = executor
             .run_command(&ssh_argv(
@@ -923,6 +944,7 @@ pub(crate) async fn fetch_for(
                 &[
                     FIND,
                     WEB_USERDATA_DIR,
+                    NGINX_USER_DIR,
                     "-type",
                     "f",
                     "-path",
@@ -937,6 +959,24 @@ pub(crate) async fn fetch_for(
         )
     } else {
         (Value::Null, Value::Null)
+    };
+    // A sync brings files; what the review names was said when the account first came.
+    let facts = if home.is_none() {
+        let name = match &method {
+            Method::Panel { account, .. } | Method::PanelStream { account, .. } => account,
+            _ => user,
+        };
+        let words = ["/bin/bash", "-s", "--", facts::panel(&method), name];
+        let said = executor
+            .run_command_input(
+                &ssh_argv(&source, &known_hosts, &words),
+                None,
+                Some(facts::script(lies_in.as_deref()).as_bytes()),
+            )
+            .await?;
+        facts::parse(&said.stdout)
+    } else {
+        Value::Null
     };
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
@@ -954,13 +994,14 @@ pub(crate) async fn fetch_for(
             id,
             home,
             &method,
+            &stream,
             &exported,
         ),
     )
     .await;
     folder.remove().await;
     let ((bytes, sha256, started), home) = outcome?;
-    let fetched = json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php, "sourceWebFiles": web_files });
+    let fetched = json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php, "sourceWebFiles": web_files, "sourceFacts": facts });
     Ok((fetched, home))
 }
 
@@ -995,6 +1036,7 @@ async fn copy_archive(
     id: &str,
     here: Option<Home>,
     method: &Method<'_>,
+    script: &str,
     exported: &std::sync::atomic::AtomicBool,
 ) -> Result<((u64, String, u64), Option<Home>)> {
     let streams_only = || exported.store(true, std::sync::atomic::Ordering::Release);
@@ -1028,7 +1070,12 @@ async fn copy_archive(
             let _guard = Removed(part.clone());
             let store = async |dir: &str, what: &str| {
                 let words = export::stream_command(&panel, &account, dir, what);
-                store_script_output(executor, source, known_hosts, user, &words, dir, &part).await
+                let stored =
+                    store_script_output(executor, source, known_hosts, script, &words, dir, &part)
+                        .await;
+                // The last file is told before the job goes on with the whole archive.
+                job_progress::item(Some(user));
+                stored
             };
             let (what, here) = match here {
                 None => ("whole", None),
@@ -1234,6 +1281,11 @@ async fn copy_archive(
     Ok(((bytes, whole, started), here))
 }
 
+/// `text` as one word of a shell script.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// Runs `work` off the async workers, for the job at hand.
 async fn off_worker<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
@@ -1300,14 +1352,14 @@ fn only_went(said: &str) -> bool {
         && said.trim().lines().count() == 1
 }
 
-/// Runs [`export::PANEL_STREAM`] on the source with `words` and stores the one gzip tar it
-/// writes as `part`. Nothing but its exit tells that the tar is whole; the `log` in its folder
+/// Runs `script`, an [`export::PANEL_STREAM`], on the source with `words` and stores the one gzip
+/// tar it writes as `part`. Nothing but its exit tells that the tar is whole; the `log` in its folder
 /// `dir` on the source names the cause when it is not.
 async fn store_script_output(
     executor: &LinuxHostExecutor,
     source: &Source,
     known_hosts: &Path,
-    user: &str,
+    script: &str,
     words: &[&str],
     dir: &str,
     part: &Path,
@@ -1325,7 +1377,7 @@ async fn store_script_output(
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         if let Some(mut input) = child.stdin.take() {
             use tokio::io::AsyncWriteExt as _;
-            if let Err(e) = input.write_all(export::PANEL_STREAM.as_bytes()).await {
+            if let Err(e) = input.write_all(script.as_bytes()).await {
                 return (Err(io_err(e)), child.wait().await);
             }
         }
@@ -1339,9 +1391,7 @@ async fn store_script_output(
             "copying the account did not finish in time",
         )
     })?;
-    // The last file is told before the job goes on with the whole archive.
     let _ = said.await;
-    job_progress::item(Some(user));
     let bytes = streamed.0?;
     if !streamed.1.is_ok_and(|s| s.success()) || bytes == 0 {
         let said = executor
@@ -1359,15 +1409,20 @@ async fn store_script_output(
     Ok(())
 }
 
-/// The `<domain>/<name>.conf` files of [`WEB_USERDATA_DIR`] for `user`, each named once. WP Toolkit
+/// The `<domain>/<name>.conf` files of [`WEB_USERDATA_DIR`] and [`NGINX_USER_DIR`] for `user`, each
+/// named once. WP Toolkit
 /// writes the same protections for every site, which are not the administrator's.
-fn own_web_files(found: &str, user: &str) -> Vec<String> {
+pub(crate) fn own_web_files(found: &str, user: &str) -> Vec<String> {
     let mut names: Vec<String> = found
         .lines()
-        .filter_map(|l| l.strip_prefix(WEB_USERDATA_DIR))
-        .filter_map(|l| l.splitn(5, '/').collect::<Vec<_>>().try_into().ok())
-        .filter(|[_, _, _, account, _]: &[&str; 5]| *account == user)
-        .map(|[_, _, _, _, name]| name.to_owned())
+        .filter_map(|l| {
+            let of_the_account = match l.strip_prefix(WEB_USERDATA_DIR) {
+                Some(rest) => rest.splitn(4, '/').nth(3)?,
+                None => l.strip_prefix(NGINX_USER_DIR)?.strip_prefix('/')?,
+            };
+            let (account, name) = of_the_account.split_once('/')?;
+            (account == user).then(|| name.to_owned())
+        })
         .filter(|n| !n.ends_with("wp-toolkit.conf") && !n.chars().any(char::is_control))
         .collect();
     names.sort();
@@ -1479,7 +1534,8 @@ async fn last_words(from: impl tokio::io::AsyncRead + Unpin, names: Option<Strin
             if !name.ends_with('/') {
                 files += 1;
                 let path = crate::cpanel_import::tar_unquote(&name);
-                job_progress::file(files, None, &path.to_string_lossy());
+                let path = path.to_string_lossy();
+                job_progress::file(files, None, path.strip_prefix("./").unwrap_or(&path));
             }
         } else if names.as_ref().is_none_or(|n| !of_a_live_file(&line, n)) {
             kept.extend_from_slice(&line);
@@ -1854,10 +1910,16 @@ mod tests {
                      /etc/apache2/conf.d/userdata/ssl/2_4/bob/bob.example/app-proxy.conf\n\
                      /etc/apache2/conf.d/userdata/ssl/2_4/bob/bob.example/wp-toolkit.conf\n\
                      /etc/apache2/conf.d/userdata/std/2_4/alice/bob/x.conf\n\
-                     /etc/apache2/conf.d/userdata/std/2_4/bob/limits.conf\n";
+                     /etc/apache2/conf.d/userdata/std/2_4/bob/limits.conf\n\
+                     /etc/nginx/conf.d/users/bob/bob.example/cache.conf\n\
+                     /etc/nginx/conf.d/users/alice/bob/x.conf\n";
         assert_eq!(
             own_web_files(found, "bob"),
-            ["bob.example/app-proxy.conf", "limits.conf"]
+            [
+                "bob.example/app-proxy.conf",
+                "bob.example/cache.conf",
+                "limits.conf"
+            ]
         );
     }
 

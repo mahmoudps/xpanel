@@ -759,6 +759,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(account_file_restoration_action_handler),
         )
         .route(
+            "/accounts/{username}/database-snapshots",
+            get(account_database_snapshots_handler).post(account_database_snapshots_handler),
+        )
+        .route(
             "/accounts/{username}/website-backups",
             get(account_website_backups_handler).post(account_website_backups_handler),
         )
@@ -860,7 +864,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/accounts/{username}/databases/import",
-            post(account_databases_maintenance_handler),
+            post(account_databases_import_handler),
         )
         .route(
             "/accounts/{username}/email/disk-usage",
@@ -1176,7 +1180,7 @@ async fn job_actor(state: &AgentAppState, headers: &HeaderMap, acc: &AccountReco
 /// An account job's spec. `cancellable` marks work that stops at its next safe point when asked
 /// (an archive between its steps, a database restore between databases, a home restore before
 /// its files are extracted); the rest runs to its end.
-fn account_job(
+pub(crate) fn account_job(
     kind: &'static str,
     acc: &AccountRecord,
     actor: &str,
@@ -4194,6 +4198,17 @@ async fn account_phppgadmin_handler(
     .await
 }
 
+/// Keeps a dump, a restore and an import of the account's databases away while one is dropped or
+/// renamed: a load that went on would make the old name again. Refuses while such work runs.
+fn hold_databases(
+    acc: &crate::ports::AccountRecord,
+    databases: &[String],
+) -> xpanel_core::Result<Option<crate::website_backups::Slot>> {
+    (!databases.is_empty())
+        .then(|| crate::website_backups::hold(&acc.account.username))
+        .transpose()
+}
+
 async fn account_databases_drop_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -4272,6 +4287,7 @@ async fn account_databases_drop_handler(
             &uri,
         ));
     }
+    let _slot = hold_databases(&acc, &databases).map_err(|e| RouteError::from_err(e, &uri))?;
     let user_refs: Vec<&str> = users.iter().map(String::as_str).collect();
     state
         .executor
@@ -4284,6 +4300,7 @@ async fn account_databases_drop_handler(
             .run_mariadb(&stmts.join("\n"))
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
+        crate::database_snapshots::forget(&state.backup_root, &acc, &owned_databases, &databases);
     }
     Ok(json_response(
         StatusCode::OK,
@@ -4342,9 +4359,16 @@ async fn account_postgresql_handler(
                 .map(str::to_owned)
                 .collect()
         };
-        crate::postgres::drop(&state.executor, &acc, &list("databases"), &list("users"))
+        let databases = list("databases");
+        let _slot = hold_databases(&acc, &databases).map_err(to_err)?;
+        crate::postgres::drop(&state.executor, &acc, &databases, &list("users"))
             .await
             .map_err(to_err)?;
+        let owned = state
+            .store
+            .list_databases(&acc.account.id)
+            .map_err(to_err)?;
+        crate::database_snapshots::forget(&state.backup_root, &acc, &owned, &databases);
         serde_json::json!({ "dropped": true })
     } else {
         crate::postgres::live(&state.executor, &acc)
@@ -4978,7 +5002,7 @@ async fn account_file_restoration_handler(
 
 /// The account's effective plan disk quota; an account without a readable plan is unlimited
 /// here, as in the file manager.
-fn account_disk_limit(state: &AgentAppState, acc: &AccountRecord) -> Limit {
+pub(crate) fn account_disk_limit(state: &AgentAppState, acc: &AccountRecord) -> Limit {
     state
         .store
         .get_plan(&acc.account.plan_id)
@@ -5071,6 +5095,85 @@ async fn account_website_backups_handler(
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &payload))
+}
+
+async fn account_database_snapshots_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    method: Method,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "database_snapshots",
+    )
+    .await?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    if method == Method::POST {
+        if let Some(fenced) = check_lifecycle_fence(&state) {
+            return Ok(fenced);
+        }
+        let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+        let parsed = parse_json_value(&body, &uri)?;
+        let disk = account_disk_limit(&state, &acc);
+        let (status, out) =
+            crate::database_snapshots::mutate(state.clone(), acc, caller, disk, &parsed)
+                .await
+                .map_err(fail)?;
+        return Ok(json_response(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+            &out,
+        ));
+    }
+    let id = Query::<BTreeMap<String, String>>::try_from_uri(&uri)
+        .ok()
+        .filter(|query| query.len() == 1)
+        .and_then(|query| query.get("databaseId").cloned())
+        .ok_or_else(|| fail(xpanel_err(ErrorCode::Validation, "choose a database")))?;
+    let payload = crate::database_snapshots::view(&state, &acc, &id).map_err(fail)?;
+    Ok(json_response(StatusCode::OK, &payload))
+}
+
+async fn account_databases_import_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "db.import",
+    )
+    .await?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let disk = account_disk_limit(&state, &acc);
+    let (status, out) =
+        crate::database_snapshots::import(state.clone(), acc, caller, disk, &parsed)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+        &out,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -6972,6 +7075,7 @@ async fn panel_backups_upload_handler(
         parsed.done,
         parsed.expected_sha256.as_deref(),
     )
+    .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &res))
 }
@@ -9528,8 +9632,7 @@ async fn account_databases_maintenance_handler(
     }
     .map_err(|e| RouteError::from_err(e, &uri))?;
     let path = uri.path().to_string();
-    // REPAIR TABLE, renames and imports outlast the default route timeout; the 280 s transfer
-    // budget in mariadb_ops ends first, so the caller gets its error rather than a cut-off.
+    // REPAIR TABLE and renames outlast the default route timeout.
     with_route_timeout(state.route_timeout_ms.max(290_000), path, async move {
         let field = |k: &str| {
             payload
@@ -9539,16 +9642,13 @@ async fn account_databases_maintenance_handler(
                 .to_owned()
         };
         let report = if uri.path().ends_with("/rename") {
-            crate::mariadb_ops::rename_database(&acc, &dbs, &field("from"), &field("to")).await
-        } else if uri.path().ends_with("/import") {
-            crate::mariadb_ops::import_dump(
-                &state.executor,
-                &acc,
-                &dbs,
-                &field("database"),
-                &field("path"),
-            )
-            .await
+            let from = field("from");
+            match hold_databases(&acc, std::slice::from_ref(&from)) {
+                Ok(_slot) => {
+                    crate::mariadb_ops::rename_database(&acc, &dbs, &from, &field("to")).await
+                }
+                Err(e) => Err(e),
+            }
         } else if uri.path().ends_with("/charset") {
             crate::mariadb_ops::set_charset(
                 &state.executor,
@@ -11095,11 +11195,16 @@ async fn transfers_cpanel_inspect_handler(
             let server =
                 crate::cpanel_import::ServerNames::read(&state.store, &state.executor).await?;
             let root = state.store.root_dir().to_path_buf();
-            crate::job_progress::blocking(move || {
+            let import = id.clone();
+            let archive = crate::job_progress::blocking(move || {
                 crate::cpanel_import::inspect_job(&root, &id, &parsed, &server)
             })
             .await
-            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"))?
+            .map_err(|_| {
+                xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped")
+            })??;
+            crate::cpanel_import::note_signed_domains(&state.executor, &import).await;
+            Ok(archive)
         }
     };
     start_job(&state, permit, spec, &uri, work).await

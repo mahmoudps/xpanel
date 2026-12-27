@@ -68,6 +68,14 @@ const PLAN: Take = Take::Entry {
     by: &["/name"],
     also: &[],
 };
+const RESELLER: Take = Take::Entry {
+    given: "reseller",
+    sent: "id",
+    from: "/api/resellers",
+    list: "/resellers",
+    by: &["/username"],
+    also: &[],
+};
 const DOMAIN: Take = Take::Entry {
     given: "domain",
     sent: "id",
@@ -90,6 +98,16 @@ const ACCOUNT_DATABASES: &str = "/api/databases?accountId={accountId}";
 const DATABASE: Take = Take::Entry {
     given: "database",
     sent: "id",
+    from: "/api/databases",
+    list: "/databases",
+    by: &["/name"],
+    also: &[],
+};
+/// The database a snapshot belongs to. The list has the MariaDB ones; a PostgreSQL one is given as
+/// `databaseId`.
+const SNAPSHOT_DATABASE: Take = Take::Entry {
+    given: "database",
+    sent: "databaseId",
     from: "/api/databases",
     list: "/databases",
     by: &["/name"],
@@ -583,6 +601,33 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Create a reseller; give password=@-, and maxAccounts:= and totalDiskMb:= to limit it",
     ),
     c(
+        "reseller",
+        "suspend",
+        Post,
+        "/api/resellers/{id}/suspend",
+        Some("reseller"),
+        &[],
+        "Suspend a reseller and the accounts it owns",
+    ).takes(&[RESELLER]),
+    c(
+        "reseller",
+        "unsuspend",
+        Post,
+        "/api/resellers/{id}/unsuspend",
+        Some("reseller"),
+        &[],
+        "Open a suspended reseller and the accounts it owns again",
+    ).takes(&[RESELLER]),
+    c(
+        "reseller",
+        "delete",
+        Delete,
+        "/api/resellers/{id}",
+        Some("reseller"),
+        &[],
+        "End the reseller access of a login that owns no other account; an account of that name stays",
+    ).takes(&[RESELLER]),
+    c(
         "domain",
         "list",
         Get,
@@ -643,7 +688,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/databases",
         Some("name"),
         &[],
-        "Create a database, named <account>_<name>; give account=",
+        "Create a database; its name starts with <account>_; give account=",
     ).takes(&[ACCOUNT]),
     c(
         "database",
@@ -677,7 +722,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/databases/users",
         Some("name"),
         &[("privileges", r#"["ALL PRIVILEGES"]"#)],
-        "Create a database user, named <account>_<name>; give account=, password=@-, and database= for full rights on it",
+        "Create a database user; its name starts with <account>_; give account=, password=@-, and database= for full rights on it",
     ).takes(&[ACCOUNT, Take::Entry {
         given: "database",
         sent: "databaseId",
@@ -1459,7 +1504,7 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "/api/databases",
         Some("name"),
         &[],
-        "Create a database, named <account>_<name>",
+        "Create a database; its name starts with <account>_",
     ),
     c(
         "database",
@@ -1471,6 +1516,66 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "Delete a database; this cannot be undone",
     )
     .takes(&[DATABASE]),
+    c(
+        "database",
+        "import",
+        Post,
+        "/api/databases/{id}/import",
+        Some("database"),
+        &[],
+        "Load a dump of the home directory into a database; give path=; a snapshot of it is taken first unless snapshot:=false",
+    )
+    .takes(&[DATABASE]),
+    c(
+        "database-snapshot",
+        "list",
+        Get,
+        "/api/account/database-snapshots",
+        Some("database"),
+        &[],
+        "List a database's snapshots and their schedule; give databaseId= for a PostgreSQL database, here and below",
+    )
+    .takes(&[SNAPSHOT_DATABASE]),
+    c(
+        "database-snapshot",
+        "create",
+        Post,
+        "/api/account/database-snapshots",
+        Some("database"),
+        &[("op", r#""create""#)],
+        "Take a snapshot of a database; label= names it",
+    )
+    .takes(&[SNAPSHOT_DATABASE]),
+    c(
+        "database-snapshot",
+        "restore",
+        Post,
+        "/api/account/database-snapshots",
+        Some("id"),
+        &[("op", r#""restore""#)],
+        "Make a database what it was in a snapshot; give database=; what it holds now is replaced",
+    )
+    .takes(&[SNAPSHOT_DATABASE]),
+    c(
+        "database-snapshot",
+        "delete",
+        Post,
+        "/api/account/database-snapshots",
+        Some("ids[]"),
+        &[("op", r#""delete""#)],
+        "Delete a snapshot; give database=; this cannot be undone",
+    )
+    .takes(&[SNAPSHOT_DATABASE]),
+    c(
+        "database-snapshot",
+        "schedule",
+        Post,
+        "/api/account/database-snapshots",
+        Some("database"),
+        &[("op", r#""schedule""#)],
+        "Take snapshots of a database by itself; give every=daily or weekly and keep:= 1 to 10, or every=off",
+    )
+    .takes(&[SNAPSHOT_DATABASE]),
     c(
         "database-user",
         "list",
@@ -1487,7 +1592,7 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "/api/databases/users",
         Some("name"),
         &[("privileges", r#"["ALL PRIVILEGES"]"#)],
-        "Create a database user, named <account>_<name>; give password=@-, and database= for full rights on it",
+        "Create a database user; its name starts with <account>_; give password=@-, and database= for full rights on it",
     ).takes(&[Take::Entry {
         given: "database",
         sent: "databaseId",
@@ -1563,6 +1668,33 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         Some("command"),
         &[],
         "Add a scheduled task; give schedule='0 3 * * *'",
+    ),
+    c(
+        "cron-job",
+        "enable",
+        Patch,
+        "/api/account/cron/{id}",
+        Some("id"),
+        &[("enabled", "true")],
+        "Let a scheduled task run; an import leaves each one paused",
+    ),
+    c(
+        "cron-job",
+        "disable",
+        Patch,
+        "/api/account/cron/{id}",
+        Some("id"),
+        &[("enabled", "false")],
+        "Pause a scheduled task",
+    ),
+    c(
+        "cron-job",
+        "run",
+        Post,
+        "/api/account/cron/{id}/run",
+        Some("id"),
+        &[],
+        "Run a scheduled task once now",
     ),
     c(
         "cron-job",

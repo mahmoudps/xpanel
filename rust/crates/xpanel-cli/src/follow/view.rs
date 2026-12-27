@@ -19,6 +19,8 @@ const LABELS: &[(&str, &str)] = &[
     ("fetch", "Fetching from the destination"),
     ("checksum", "Proving the archive"),
     ("databases", "Databases"),
+    ("database-copy", "Copying the database"),
+    ("database-load", "Loading the database"),
     ("archive", "Writing the archive"),
     ("store", "Saving the archive"),
     ("recovery", "Recovery archive of the current files"),

@@ -223,13 +223,7 @@ pub async fn set_charset(
         quote_ident(&db)?
     ))
     .await?;
-    let now = exec
-        .run_mariadb(&format!(
-            "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA \
-             WHERE SCHEMA_NAME = {};",
-            quote_string(&db)?
-        ))
-        .await?;
+    let now = charset_of(exec, &db).await?;
     let (cs, co) = now.trim().split_once('\t').ok_or_else(|| {
         xpanel_err(
             ErrorCode::ServiceUnavailable,
@@ -245,9 +239,48 @@ pub async fn set_charset(
     Ok(json!({ "database": db, "charset": cs, "collation": co }))
 }
 
+/// The default character set and collation of a database, tab-separated; empty when it is gone.
+async fn charset_of(exec: &LinuxHostExecutor, db: &str) -> Result<String> {
+    exec.run_mariadb(&format!(
+        "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA \
+         WHERE SCHEMA_NAME = {};",
+        quote_string(db)?
+    ))
+    .await
+}
+
+/// Leaves a database of the account with nothing in it, so that a dump loaded next is all it
+/// holds. Its character set stays, and so do the grants, which name the database.
+pub async fn empty(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+) -> Result<()> {
+    let db = owned_database(acc, databases, database)?;
+    let now = charset_of(exec, &db).await?;
+    let (charset, collation) = now.trim().split_once('\t').unzip();
+    let mut stmts = xpanel_os::db::drop_database(&db)?;
+    stmts.extend(xpanel_os::db::create_database(&db, charset, collation)?);
+    exec.run_mariadb(&stmts.join("\n")).await.map(drop)
+}
+
+/// Whether a database holds no table, view or routine; `false` when its server does not say.
+pub async fn is_empty(exec: &LinuxHostExecutor, database: &str) -> bool {
+    let Ok(schema) = quote_string(database) else {
+        return false;
+    };
+    exec.run_mariadb(&format!(
+        "SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = {schema}) \
+         + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = {schema});"
+    ))
+    .await
+    .is_ok_and(|n| n.trim() == "0")
+}
+
 pub(crate) const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
-/// Dumps and imports pass through the agent with no size cap, but must finish before the
-/// API (295 s) gives up on the request.
+/// Dumps pass through the agent with no size cap, but must finish before the API (295 s) gives
+/// up on the request.
 const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(280);
 
 /// The bound of one dump or load. A restore that came with a longer bound for its commands (an
@@ -306,7 +339,7 @@ fn held_names(rows: &str) -> (Vec<String>, Vec<String>) {
 }
 
 /// A dump path inside the account's home: relative, `.sql` or `.sql.gz`, no `..`.
-fn dump_path(home: &str, rel: &str) -> Result<(String, bool)> {
+pub(crate) fn dump_path(home: &str, rel: &str) -> Result<(String, bool)> {
     let bad = rel.is_empty()
         || rel.len() > 1024
         || rel.starts_with('/')
@@ -586,6 +619,7 @@ mod tests {
             name: name.to_owned(),
             engine: engine.to_owned(),
             trashed_at: None,
+            snapshot_schedule: None,
         };
         // A kept name of an import has no prefix.
         let saved = [

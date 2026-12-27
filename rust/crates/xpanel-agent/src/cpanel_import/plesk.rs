@@ -16,7 +16,10 @@
 //! A stream from a live server holds a backup made without content (`pleskbackup -c`) and, in
 //! place of the content archives, the folders themselves: `home/` is the subscription's folder,
 //! `mail/<domain>/` a domain's mail folder with `<mailbox>/Maildir`, and
-//! `databases/<database>.sql.gz` a dump.
+//! `databases/<database>.sql.gz` a dump. Beside them lie what the description leaves out: `vhost`
+//! (the subscription's folder as Plesk names it and where it really is), `plan`, `addresses`,
+//! `quotas` (of the FTP accounts), `left` (what of the folder was not sent) and
+//! `directives/<site>/` with the files of [`DIRECTIVES`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,15 +30,27 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Login, Responder, Source, Walk, account_json, add_domain, add_responder,
-    add_wildcard, db_hosts, db_user, forwarders_json, home_rel, join, kept_hash, name_account,
-    note_features, note_limits, parent_of, password_notices, php_of, remote_notice, set_redirect,
-    under, unpacked, zone_from_records,
+    AccountFacts, Entry, HTACCESS_MAX, Login, Responder, Source, Walk, account_json, add_domain,
+    add_responder, add_wildcard, db_hosts, db_user, forwarders_json, home_rel, join, kept_hash,
+    name_account, note_features, note_limits, parent_of, password_notices, php_of, remote_notice,
+    set_redirect, under, unpacked, zone_from_records,
 };
+use super::web_config;
 use super::{
-    Kind, Planned, ReadResult, ReadState, build_databases, build_mailboxes, clip, invalid,
-    is_address,
+    Held, Kind, Limit, Planned, ReadResult, ReadState, Services, build_databases, build_mailboxes,
+    clip, invalid, is_address,
 };
+
+/// Where Plesk keeps the sites unless its settings name another folder.
+const VHOSTS: &str = "/var/www/vhosts";
+
+/// The settings that hold an administrator's own directives, and the file of the site's `conf`
+/// folder the web server reads each from. The file is what runs: it may have been written by hand.
+const DIRECTIVES: [(&str, &str); 3] = [
+    ("additionalSettings", "vhost.conf"),
+    ("additionalSslSettings", "vhost_ssl.conf"),
+    ("additionalNginxSettings", "vhost_nginx.conf"),
+];
 
 #[derive(Debug, Clone)]
 enum Content {
@@ -84,7 +99,32 @@ struct Pdir {
     users: Vec<String>,
 }
 
-type Records = Vec<(String, String, String, Option<String>)>;
+/// One DNS record as Plesk keeps it.
+struct Record {
+    kind: String,
+    name: String,
+    value: String,
+    /// The priority of an MX record and "priority weight port" of an SRV one.
+    opt: Option<String>,
+    ttl: u32,
+}
+
+/// Who answers for a zone at the source.
+#[derive(Default, PartialEq)]
+enum Served {
+    #[default]
+    Here,
+    /// Plesk only copied the zone of another server.
+    Copied,
+    SwitchedOff,
+}
+
+/// The DNS zone Plesk keeps for a name.
+#[derive(Default)]
+struct Zone {
+    records: Vec<Record>,
+    served: Served,
+}
 
 /// A user of a database as the backup describes it.
 struct DbUser {
@@ -96,6 +136,16 @@ struct DbUser {
     privileges: Option<Vec<String>>,
     /// Where it signs in from (`allowed-host`); this server alone when the backup names none.
     hosts: Vec<String>,
+    /// The database server it is a user of.
+    server: Option<String>,
+}
+
+struct Database {
+    name: String,
+    kind: String,
+    users: Vec<DbUser>,
+    /// The database server it lies on, unless that is the source itself.
+    server: Option<String>,
 }
 
 #[derive(Default)]
@@ -103,9 +153,21 @@ struct Site {
     name: String,
     www_root: Option<String>,
     php: Option<String>,
-    records: Records,
+    /// The site's own PHP settings.
+    php_ini: BTreeMap<String, String>,
+    /// The settings of its PHP-FPM pool, for the review.
+    pool: Vec<String>,
+    /// "Apache & nginx Settings" by Plesk's names; None for a value that is not readable.
+    web: BTreeMap<String, Option<String>>,
+    zone: Zone,
     certs: Vec<(String, Option<String>, Option<String>)>,
     mail: Vec<MailUser>,
+    /// Its mail service is switched off: another server takes the mail, if any does.
+    mail_off: bool,
+    /// The spam filter settings of its mailboxes, for the review.
+    spam: Vec<String>,
+    /// Its own limits on outgoing mail.
+    outgoing: Vec<(String, String)>,
     catch_all: Option<String>,
     protected: Vec<Pdir>,
     /// Switched off at the source.
@@ -121,7 +183,9 @@ struct Site {
 /// An additional domain name of the subscription.
 struct Alias {
     name: String,
-    records: Records,
+    zone: Zone,
+    /// Plesk gives its mail to the same addresses of the main domain.
+    mail: bool,
     /// Plesk redirected its visitors to the main domain, with the path they asked for.
     redirects: bool,
 }
@@ -153,7 +217,9 @@ struct Subscription {
     ip: Option<String>,
     aliases: Vec<Alias>,
     sites: Vec<Site>,
-    databases: Vec<(String, String, Vec<DbUser>)>,
+    databases: Vec<Database>,
+    /// The users of every database of the subscription on their server.
+    every_database: Vec<DbUser>,
     ftp: Vec<FtpUser>,
     tasks: Vec<Task>,
     /// The subscription's limits and permissions as the backup names them.
@@ -162,25 +228,32 @@ struct Subscription {
     shell: Option<String>,
     /// The reseller the subscription's customer belongs to.
     reseller: Option<String>,
+    /// The customer the subscription belongs to.
+    customer: Option<String>,
 }
 
 #[derive(Default)]
 struct Plesk {
     sub: Subscription,
     contact: Option<String>,
+    /// The folder the source keeps its sites in.
+    vhosts: Option<String>,
     /// The service plan by its name, which only a stream has.
     plan: RefCell<Option<String>>,
+    /// The public addresses of the server, which a stream names beside those of its network.
+    addresses: RefCell<Vec<String>>,
+    /// The quota in bytes of each FTP account that has one.
+    quotas: RefCell<Vec<(String, u64)>>,
+    /// What of the subscription's folder a stream does not hold.
+    left: RefCell<Vec<String>>,
+    /// The text of each `<site>/<file>` of [`DIRECTIVES`] a stream holds; None is not readable.
+    directives: RefCell<BTreeMap<String, Option<String>>>,
     others: BTreeSet<String>,
     content: BTreeMap<String, Content>,
     /// The password file of each (site, directory), as the walk meets `backup_pd`.
     passwords: RefCell<BTreeMap<(String, String), String>>,
-    /// The protected folders whose `.htaccess` the home held and now carries the block.
-    blocked: RefCell<BTreeSet<String>>,
     /// The site's own error pages that moved to the main site's document root, by status.
     pages: RefCell<Vec<(u16, String)>>,
-    /// The `.htaccess` of the main site's document root, held until the walk has met every
-    /// error page; its text is None when it passed as it was.
-    site_htaccess: RefCell<Option<(Entry, Option<String>)>>,
 }
 
 fn kids<'a>(n: Node<'a, 'a>, name: &str) -> impl Iterator<Item = Node<'a, 'a>> {
@@ -242,14 +315,122 @@ fn login_hash(n: Option<Node<'_, '_>>) -> Option<String> {
     }
 }
 
-/// Text Plesk wrote as base64, when it is UTF-8.
-fn base64_text(raw: &str) -> Option<String> {
+fn base64_bytes(raw: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let packed: String = raw.split_whitespace().collect();
-    let bytes = base64::engine::general_purpose::STANDARD
+    base64::engine::general_purpose::STANDARD
         .decode(packed)
-        .ok()?;
-    String::from_utf8(bytes).ok()
+        .ok()
+}
+
+/// Text Plesk wrote as base64, when it is UTF-8.
+fn base64_text(raw: &str) -> Option<String> {
+    String::from_utf8(base64_bytes(raw)?).ok()
+}
+
+/// The `<value>` of a setting, which Plesk may have packed.
+fn setting_value(v: Node<'_, '_>) -> Option<String> {
+    let raw = v.text().unwrap_or_default();
+    if v.attribute("encoding") != Some("base64") {
+        return Some(raw.trim().to_owned());
+    }
+    let mut bytes = base64_bytes(raw)?;
+    if v.attribute("compression") == Some("gzencode") {
+        let mut text = Vec::new();
+        flate2::read::MultiGzDecoder::new(bytes.as_slice())
+            .take(HTACCESS_MAX + 1)
+            .read_to_end(&mut text)
+            .ok()
+            .filter(|n| *n as u64 <= HTACCESS_MAX)?;
+        bytes = text;
+    }
+    String::from_utf8(bytes).ok().map(|t| t.trim().to_owned())
+}
+
+/// The `<setting>` pairs of `n`, or the pairs of another element of the same form.
+fn settings<'a>(
+    n: Option<Node<'a, 'a>>,
+    each: &'a str,
+) -> impl Iterator<Item = (String, Option<String>)> {
+    n.into_iter()
+        .flat_map(move |n| kids(n, each))
+        .filter_map(|s| {
+            let name = kid(s, &["name"]).and_then(body_text)?;
+            Some((name, kid(s, &["value"]).and_then(setting_value)))
+        })
+}
+
+/// Whether the `<status>` of `n` names somebody who switched it off.
+fn switched_off(n: Option<Node<'_, '_>>) -> bool {
+    n.and_then(|n| kid(n, &["status"])).is_some_and(|st| {
+        st.children()
+            .any(|c| c.is_element() && !c.has_tag_name("enabled"))
+    })
+}
+
+/// The limits on outgoing mail `n` has of its own; `default` is the server's.
+fn outgoing(n: Option<Node<'_, '_>>, of: &str) -> Vec<(String, String)> {
+    let own = n.and_then(|n| kid(n, &["outgoing-messages"]));
+    settings(own, "parameter")
+        .filter_map(|(name, value)| Some((format!("{name} ({of})"), value?)))
+        .filter(|(_, value)| !value.is_empty() && value != "default")
+        .collect()
+}
+
+/// `8.4` of a PHP version as Plesk names it.
+fn php_version(raw: &str) -> Option<String> {
+    let mut parts = raw.split('.').map(|n| n.parse::<u8>().ok());
+    Some(format!("{}.{}", parts.next()??, parts.next()??))
+}
+
+/// The site's own PHP settings, and those of its PHP-FPM pool as the review names them.
+fn read_php(ph: Node<'_, '_>) -> (BTreeMap<String, String>, Vec<String>) {
+    let (mut ini, mut pool) = (BTreeMap::new(), Vec::new());
+    let own = kid(ph, &["php-settings"]);
+    for (name, value) in settings(own, "setting") {
+        let value = value.unwrap_or_default();
+        match name.as_str() {
+            _ if value.is_empty() => {}
+            // Switches of Plesk's own PHP handler, and the folders it gives every site.
+            "enableFastcgi" | "safe_mode" => {}
+            "open_basedir" if value == "{WEBSPACEROOT}{/}{:}{TMP}{/}" => {}
+            n if n == "pm" || n.starts_with("pm.") => pool.push(format!("{n} = {value}")),
+            _ => {
+                ini.insert(name, value);
+            }
+        }
+    }
+    // The lines an administrator added; those below `[php-fpm-pool-settings]` are the pool's.
+    let added = own
+        .and_then(|o| kid(o, &["notice-text"]))
+        .and_then(body_text)
+        .unwrap_or_default();
+    let mut of_pool = false;
+    for line in added.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with([';', '#']) {
+            continue;
+        }
+        if line.starts_with('[') {
+            of_pool = line.eq_ignore_ascii_case("[php-fpm-pool-settings]");
+            continue;
+        }
+        let (name, value) = line.split_once('=').unwrap_or((line, ""));
+        let (name, value) = (name.trim(), value.trim().trim_matches('"'));
+        let inner = name.strip_suffix(']').and_then(|n| n.split_once('['));
+        match inner {
+            Some(("php_value" | "php_admin_value" | "php_flag" | "php_admin_flag", key)) => {
+                ini.insert(key.to_owned(), value.to_owned());
+            }
+            // The value of an `env[...]` may be a secret.
+            Some(_) => pool.push(name.to_owned()),
+            None if of_pool => pool.push(format!("{name} = {value}")),
+            None => {
+                ini.insert(name.to_owned(), value.to_owned());
+            }
+        }
+    }
+    ini.retain(|_, value| !value.is_empty());
+    (ini, pool)
 }
 
 fn read_reply(a: Node<'_, '_>) -> Reply {
@@ -348,18 +529,73 @@ fn cids(dir: &str, n: Node<'_, '_>, kind: &str) -> Vec<String> {
     own_cids(n, kind).flat_map(|c| cid_paths(dir, c)).collect()
 }
 
-fn records_of(zone: Option<Node<'_, '_>>) -> Records {
-    zone.into_iter()
-        .flat_map(|z| kids(z, "dnsrec"))
+fn read_zone(zone: Option<Node<'_, '_>>) -> Zone {
+    let Some(z) = zone else {
+        return Zone::default();
+    };
+    let seconds = |raw: Option<String>| {
+        let ttl = raw?.parse::<u32>().ok().filter(|t| *t > 0)?;
+        Some(ttl.min(xpanel_os::dns::MAX_TTL))
+    };
+    // Plesk writes seconds here, whatever unit it names beside them.
+    let usual = kids(z, "dns-zone-param")
+        .find(|p| p.attribute("name") == Some("ttl"))
+        .and_then(|p| seconds(attr(p, "value")))
+        .unwrap_or(3600);
+    let mut records: Vec<Record> = kids(z, "dnsrec")
         .filter_map(|r| {
-            Some((
-                attr(r, "type")?,
-                attr(r, "src")?,
-                attr(r, "dst")?,
-                attr(r, "opt"),
-            ))
+            Some(Record {
+                kind: attr(r, "type")?.to_ascii_uppercase(),
+                name: attr(r, "src")?.to_ascii_lowercase(),
+                value: attr(r, "dst")?,
+                opt: attr(r, "opt"),
+                ttl: seconds(attr(r, "ttl")).unwrap_or(usual),
+            })
         })
-        .collect()
+        .collect();
+    // The records of one name and type share a TTL here: the shortest of them.
+    let mut shortest: BTreeMap<(String, String), u32> = BTreeMap::new();
+    for r in &records {
+        let ttl = shortest
+            .entry((r.name.clone(), r.kind.clone()))
+            .or_insert(r.ttl);
+        *ttl = r.ttl.min(*ttl);
+    }
+    for r in &mut records {
+        r.ttl = shortest[&(r.name.clone(), r.kind.clone())];
+    }
+    Zone {
+        records,
+        served: if z.attribute("type") == Some("slave") {
+            Served::Copied
+        } else if switched_off(Some(z)) {
+            Served::SwitchedOff
+        } else {
+            Served::Here
+        },
+    }
+}
+
+/// A database server as `host:port`, unless it is the source's own.
+fn database_server(n: Node<'_, '_>) -> Option<String> {
+    let server = kid(n, &["db-server"])?;
+    let host = kid(server, &["host"]).and_then(body_text)?;
+    let port = kid(server, &["port"]).and_then(body_text);
+    let port = port.filter(|p| p != "0").unwrap_or_else(|| "3306".into());
+    (host != "localhost" || port != "3306").then(|| format!("{host}:{port}"))
+}
+
+fn read_db_user(u: Node<'_, '_>) -> Option<DbUser> {
+    let hosts = kid(u, &["acl"])
+        .into_iter()
+        .flat_map(|acl| kids(acl, "allowed-host"));
+    Some(DbUser {
+        name: attr(u, "name")?,
+        hash: database_hash(kid(u, &["password"])),
+        privileges: granted(u),
+        hosts: hosts.filter_map(body_text).collect(),
+        server: database_server(u),
+    })
 }
 
 fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>) -> Site {
@@ -367,12 +603,13 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
     let mut site = Site {
         name: name.clone(),
         www_root: kid(n, &["phosting"]).and_then(|p| attr(p, "www-root")),
-        php: kid(n, &["phosting", "limits-and-permissions", "scripting"])
-            .and_then(|s| attr(s, "php_handler_id")),
-        suspended: kid(n, &["properties", "status"]).is_some_and(|st| {
-            st.children()
-                .any(|c| c.is_element() && !c.has_tag_name("enabled"))
+        // A handler an administrator added may have any id: Plesk names its version beside it.
+        php: kid(n, &["phosting", "limits-and-permissions", "scripting"]).and_then(|s| {
+            attr(s, "php_version")
+                .and_then(|v| php_version(&v))
+                .or_else(|| php_of(&attr(s, "php_handler_id")?))
         }),
+        suspended: switched_off(kid(n, &["properties"])),
         force_https: kid(n, &["phosting"]).is_some_and(|p| {
             p.attribute("https") == Some("true") && p.attribute("sslRedirect") == Some("true")
         }),
@@ -386,7 +623,7 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         framed: kid(n, &["fhosting"]).is_some(),
         ..Site::default()
     };
-    site.records = records_of(kid(n, &["properties", "dns-zone"]));
+    site.zone = read_zone(kid(n, &["properties", "dns-zone"]));
     for (kind, held) in [
         ("conf", Content::WebConfig(name.clone())),
         ("apache-files", Content::WebConfig(name.clone())),
@@ -398,6 +635,8 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         }
     }
     if let Some(ph) = kid(n, &["phosting"]) {
+        (site.php_ini, site.pool) = read_php(ph);
+        site.web = settings(kid(ph, &["web-settings"]), "setting").collect();
         for path in cids(dir, ph, "pd") {
             // A site's own archive keeps its place when a nested site names the same file.
             content
@@ -431,7 +670,12 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         }
     }
     if let Some(ms) = kid(n, &["mailsystem"]) {
-        site.catch_all = kid(ms, &["preferences", "catch-all"]).and_then(body_text);
+        // `reject` is what a domain without one does here.
+        site.catch_all = kid(ms, &["preferences", "catch-all"])
+            .and_then(body_text)
+            .filter(|c| c != "reject");
+        site.mail_off = switched_off(kid(ms, &["properties"]));
+        site.outgoing = outgoing(kid(ms, &["preferences"]), &name);
         // The domain's mail archive is listed here too; each mailbox names its folder in it.
         for path in cids(dir, ms, "domainmail") {
             content
@@ -471,6 +715,27 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
                     if let Content::Mailbox(_, boxes) = held {
                         boxes.insert(folder.trim_matches('/').to_owned(), local.clone());
                     }
+                }
+            }
+            let address = format!("{local}@{name}");
+            site.outgoing.extend(outgoing(prefs, &address));
+            if let Some(filter) = prefs.and_then(|p| kid(p, &["spamassassin"])) {
+                let mut own = Vec::new();
+                if filter.attribute("status") == Some("on") {
+                    let of = |name: &str| filter.attribute(name).unwrap_or("-");
+                    own.push(format!(
+                        "status=on hits={} action={}",
+                        of("hits"),
+                        of("action")
+                    ));
+                }
+                let lists = filter.children().filter(|c| c.is_element());
+                own.extend(
+                    lists
+                        .filter_map(|c| Some(format!("{} {}", c.tag_name().name(), body_text(c)?))),
+                );
+                if !own.is_empty() {
+                    site.spam.push(format!("{address}: {}", own.join(", ")));
                 }
             }
             let on = |n: Option<Node<'_, '_>>, name: &str, off: &str| {
@@ -515,6 +780,13 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
             continue;
         }
         let root = doc.root_element();
+        if p.vhosts.is_none() {
+            p.vhosts = root
+                .descendants()
+                .find(|n| n.has_tag_name("directories"))
+                .and_then(|n| attr(n, "vhosts"))
+                .filter(|folder| is_folder(folder));
+        }
         if p.contact.is_none() {
             p.contact = root
                 .descendants()
@@ -546,7 +818,8 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                     .filter_map(|a| {
                         Some(Alias {
                             name: attr(a, "name")?.to_ascii_lowercase(),
-                            records: records_of(kid(a, &["dns-zone"])),
+                            zone: read_zone(kid(a, &["dns-zone"])),
+                            mail: a.attribute("mail") != Some("false"),
                             redirects: a.attribute("seo-redirect") == Some("true"),
                         })
                     })
@@ -556,8 +829,13 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                     .flat_map(|f| kids(f, "ftpuser"))
                     .filter_map(|f| {
                         let user = kid(f, &["sysuser"]);
+                        let name = attr(f, "name")?;
+                        let quota = user.and_then(|u| attr(u, "quota")?.parse().ok());
+                        if let Some(bytes) = quota.filter(|q| *q > 0) {
+                            p.quotas.borrow_mut().push((name.clone(), bytes));
+                        }
                         Some(FtpUser {
-                            name: attr(f, "name")?,
+                            name,
                             home: user.and_then(|u| attr(u, "home")),
                             hash: login_hash(user.and_then(|u| kid(u, &["password"]))),
                         })
@@ -580,6 +858,7 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                         .position(|s| *s == "resellers")
                         .and_then(|i| seg.get(i + 1))
                         .map(|r| (*r).to_owned())
+                        .or_else(|| attr(d, "vendor-login").filter(|v| v != "admin"))
                 },
                 tasks: sysuser
                     .and_then(|u| kid(u, &["scheduled-tasks"]))
@@ -589,6 +868,8 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                     .collect(),
                 ..Subscription::default()
             };
+            sub.customer = attr(d, "owner-name")
+                .filter(|owner| owner != "admin" && Some(owner) != sub.reseller.as_ref());
             for path in cids(dir, ph, "user-data") {
                 p.content.insert(path, Content::Home);
             }
@@ -602,27 +883,37 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                 .into_iter()
                 .flat_map(|x| kids(x, "database"))
             {
-                let (Some(name), kind) = (attr(db, "name"), attr(db, "type").unwrap_or_default())
-                else {
+                let Some(name) = attr(db, "name") else {
                     continue;
                 };
                 for path in cids(dir, db, "sqldump") {
                     p.content.insert(path, Content::Dump(name.clone()));
                 }
-                let users = kids(db, "dbuser")
-                    .filter_map(|u| {
-                        let hosts = kid(u, &["acl"])
-                            .into_iter()
-                            .flat_map(|acl| kids(acl, "allowed-host"));
-                        Some(DbUser {
-                            name: attr(u, "name")?,
-                            hash: database_hash(kid(u, &["password"])),
-                            privileges: granted(u),
-                            hosts: hosts.filter_map(body_text).collect(),
-                        })
-                    })
-                    .collect();
-                sub.databases.push((name, kind, users));
+                sub.databases.push(Database {
+                    name,
+                    kind: attr(db, "type").unwrap_or_default(),
+                    users: kids(db, "dbuser").filter_map(read_db_user).collect(),
+                    server: database_server(db),
+                });
+            }
+            sub.every_database = kid(d, &["databases", "dbusers"])
+                .into_iter()
+                .flat_map(|x| kids(x, "dbuser"))
+                .filter(|u| {
+                    kid(*u, &["db-server"])
+                        .is_none_or(|v| v.attribute("type") != Some("postgresql"))
+                })
+                .filter_map(read_db_user)
+                .collect();
+            // The subscription's own limits stand among the properties of its service plan.
+            let own = kid(d, &["preferences", "subscription", "properties"]);
+            for (name, value) in settings(own, "property") {
+                if name.starts_with("outgoing_messages_")
+                    && name.ends_with("_limit")
+                    && let Some(value) = value.filter(|v| !v.is_empty() && v != "default")
+                {
+                    site.outgoing.push((name, value));
+                }
             }
             sub.site = site;
             p.sub = sub;
@@ -638,9 +929,6 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
         ))),
     }
 }
-
-/// The most of an `.htaccess`, a password file or the start of an error page that is read.
-const HTACCESS_MAX: u64 = 64 * 1024;
 
 /// Plesk's error pages, `error_docs/<page>.html`, and the status each one answers.
 const PLESK_PAGES: [(&str, u16); 14] = [
@@ -675,49 +963,248 @@ fn maildir_inner(path: &str) -> Option<&str> {
     (matches!(top, "cur" | "new" | "tmp") || top.starts_with('.')).then_some(path)
 }
 
-/// The document root of a site, relative to the home.
-fn doc_root(primary: &str, www_root: Option<&String>, fallback: &str) -> String {
+/// Whether the source's records name a folder below `/` with it.
+fn is_folder(path: &str) -> bool {
+    path.starts_with('/') && home_rel(path, "/").is_some_and(|rel| !rel.is_empty())
+}
+
+/// The document root of a site, relative to the subscription's folder `home`.
+fn doc_root(home: &str, www_root: Option<&String>, fallback: &str) -> String {
     match www_root {
-        Some(r) if r.starts_with('/') => {
-            home_rel(r, &format!("/var/www/vhosts/{primary}")).unwrap_or_else(|| r.clone())
-        }
+        Some(r) if r.starts_with('/') => home_rel(r, home).unwrap_or_else(|| r.clone()),
         Some(r) => r.trim_matches('/').to_owned(),
         None => fallback.to_owned(),
     }
 }
 
 impl Plesk {
-    /// Each protected folder, relative to the home, with its site and directory.
-    fn protected(&self) -> Vec<(String, &Site, &Pdir)> {
-        let primary = &self.sub.site.name;
+    /// The subscription's folder at the source, as Plesk names it.
+    fn home(&self) -> String {
+        let vhosts = self.vhosts.as_deref().unwrap_or(VHOSTS);
+        format!("{}/{}", vhosts.trim_end_matches('/'), self.sub.site.name)
+    }
+
+    /// Each site with its document root, relative to the home.
+    fn sites(&self) -> Vec<(&Site, String)> {
+        let home = self.home();
         let main = (&self.sub.site, "httpdocs");
         std::iter::once(main)
             .chain(self.sub.sites.iter().map(|x| (x, x.name.as_str())))
-            .flat_map(|(site, fallback)| {
-                let root = doc_root(primary, site.www_root.as_ref(), fallback);
+            .map(|(site, fallback)| (site, doc_root(&home, site.www_root.as_ref(), fallback)))
+            .collect()
+    }
+
+    /// Each protected folder, relative to the home, with its site and directory.
+    fn protected(&self) -> Vec<(String, &Site, &Pdir)> {
+        self.sites()
+            .into_iter()
+            .flat_map(|(site, root)| {
                 site.protected
                     .iter()
                     .map(move |d| (join(&root, &d.dir), site, d))
             })
             .collect()
     }
+
+    /// Each site an administrator gave web server settings, with its document root and what the
+    /// settings do.
+    fn web_rules(&self) -> Vec<(String, String, web_config::Site)> {
+        let home = self.home();
+        let files = self.directives.borrow();
+        self.sites()
+            .into_iter()
+            .map(|(site, root)| {
+                let mut web = site.web.clone();
+                for (name, file) in DIRECTIVES {
+                    if let Some(text) = files.get(&format!("{}/{file}", site.name)) {
+                        web.insert(name.to_owned(), text.clone());
+                    }
+                }
+                let mut names = vec![site.name.clone()];
+                if site.name == self.sub.site.name {
+                    names.extend(self.sub.aliases.iter().map(|a| a.name.clone()));
+                }
+                let www: Vec<String> = names.iter().map(|n| format!("www.{n}")).collect();
+                names.extend(www);
+                let rules = web_rules(&web, &join(&home, &root), &names);
+                (site.name.clone(), root, rules)
+            })
+            .filter(|(.., rules)| {
+                rules.force_https
+                    || !rules.rest.is_empty()
+                    || !rules.guarded.is_empty()
+                    || !rules.htaccess().is_empty()
+            })
+            .collect()
+    }
 }
 
-/// The Directory Privacy block of a protected folder, or None when its name cannot be one here.
-fn privacy_block(home: &str, folder: &str, title: &str) -> Option<Vec<String>> {
-    crate::directory_privacy::assert_folder(folder).ok()?;
-    let title: String = title
-        .chars()
-        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
-        .take(128)
-        .collect();
-    let title = match title.trim() {
-        "" => "Protected",
-        t => t,
+/// `type .ext .ext type .ext`, Plesk's list of media types or handlers, a type at a time.
+fn by_type(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match out.last_mut() {
+            Some(line) if word.starts_with('.') => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.to_owned()),
+        }
+    }
+    out
+}
+
+/// What "Apache & nginx Settings" of a site do: the switches as Plesk's own templates word them,
+/// and the directives an administrator added. `root` is the site's folder at the source and
+/// `names` what it answers to. How nginx passes on or serves the same files is this server's own
+/// choice and is left out.
+fn web_rules(
+    set: &BTreeMap<String, Option<String>>,
+    root: &str,
+    names: &[String],
+) -> web_config::Site {
+    let source = web_config::Source {
+        include: &|_| None,
+        own: &|_| false,
     };
-    Some(crate::directory_privacy::render_block(
-        home, folder, true, title,
-    ))
+    let said = |name: &str| {
+        let value = set.get(name)?.as_deref()?.trim();
+        (!value.is_empty()).then_some(value)
+    };
+    let mut site = web_config::Site::default();
+    let unread = set.iter().filter(|(_, value)| value.is_none());
+    site.rest
+        .extend(unread.map(|(name, _)| format!("{name} = ?")));
+
+    // The addresses let in are exceptions to the refused ones, of which `*` is everybody.
+    let mut access = String::new();
+    for rule in ["allow", "deny"] {
+        for who in said(rule).unwrap_or_default().split_whitespace() {
+            let address = |c: char| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/');
+            if who == "*" {
+                access.push_str(&format!("{rule} all;\n"));
+            } else if who.chars().all(address) {
+                access.push_str(&format!("{rule} {who};\n"));
+            } else {
+                site.rest.push(format!("{rule} {who}"));
+            }
+        }
+    }
+    let names = names.join(" ");
+    let nginx = |text: &str| {
+        let whole = format!("server {{\nserver_name {names};\nroot \"{root}\";\n{text}\n}}");
+        web_config::nginx_sites(&whole, &source)
+    };
+    for part in nginx(&access) {
+        site.add(part);
+    }
+    let (index, odd): (Vec<&str>, Vec<&str>) = said("directoryIndex")
+        .unwrap_or_default()
+        .split_whitespace()
+        .partition(|name| !name.contains(['$', '"', '/']));
+    site.index = index.into_iter().map(str::to_owned).collect();
+    if !odd.is_empty() {
+        site.rest.push(format!("DirectoryIndex {}", odd.join(" ")));
+    }
+    for line in by_type(said("mimeTypes").unwrap_or_default()) {
+        let plain = |c: char| c.is_ascii_alphanumeric() || " ./+_-".contains(c);
+        if line.chars().all(plain) && !crate::htaccess_policy::is_executable_type(&line) {
+            site.lines.push(format!("AddType {line}"));
+        } else {
+            site.rest.push(format!("AddType {line}"));
+        }
+    }
+    for line in by_type(said("handlers").unwrap_or_default()) {
+        site.rest.push(format!("AddHandler {line}"));
+    }
+    let headers = said("headers").unwrap_or_default().lines().map(str::trim);
+    for line in headers.filter(|l| !l.is_empty()) {
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
+        let (name, value) = (name.trim(), value.trim());
+        let token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        if !name.is_empty()
+            && name.chars().all(token)
+            && !value.contains(['"', '%', '\\'])
+            && !value.contains(char::is_control)
+        {
+            site.lines.push(format!("Header add {name} \"{value}\""));
+        } else {
+            site.rest.push(format!("Header add {line}"));
+        }
+    }
+    if let Some(seconds) = said("expires") {
+        if seconds.bytes().all(|b| b.is_ascii_digit()) {
+            let rule = format!(
+                "<IfModule mod_expires.c>\nExpiresActive On\nExpiresDefault \"access plus {seconds} seconds\"\n</IfModule>"
+            );
+            // A static file is one that no PHP answers for.
+            site.lines.push(match said("expiresStaticOnly") {
+                Some("true") => {
+                    format!(
+                        "<FilesMatch \"\\.(?!ph(?:p[0-9]*|tml|ar)$)[^.]+$\">\n{rule}\n</FilesMatch>"
+                    )
+                }
+                _ => rule,
+            });
+        } else {
+            site.rest.push(format!("expires {seconds}"));
+        }
+    }
+    let differs = |name: &str, usual: &str| said(name).filter(|value| *value != usual);
+    if let Some(size) = differs("nginxClientMaxBodySize", "134217728") {
+        site.rest.push(format!("client_max_body_size {size}"));
+    }
+    if differs("restrictFollowSymLinks", "true").is_some() {
+        site.rest.push("Options +FollowSymLinks".to_owned());
+    }
+    // Without Apache behind nginx no `.htaccess` of the site was read; here each one is.
+    for (name, usual) in [("nginxProxyMode", "true"), ("nginxCacheEnabled", "false")] {
+        if let Some(value) = differs(name, usual) {
+            site.rest.push(format!("{name} = {value}"));
+        }
+    }
+    for (name, directive) in [
+        ("ruleEngine", "SecRuleEngine"),
+        ("filterById", "SecRuleRemoveById"),
+        ("filterByTag", "SecRuleRemoveByTag"),
+        ("filterByRegexp", "SecRuleRemoveByMsg"),
+    ] {
+        if let Some(value) = said(name) {
+            let value: Vec<&str> = value.split_whitespace().collect();
+            site.rest.push(format!("{directive} {}", value.join(" ")));
+        }
+    }
+
+    // Each part stands in the site's own section, where its folder and its scheme are known.
+    let mut own = Vec::new();
+    let both: &[&str] = &["80", "443"];
+    for (name, ports) in [
+        ("additionalSettings", both),
+        ("additionalSslSettings", &["443"]),
+    ] {
+        let Some(text) = said(name) else { continue };
+        own.extend(web_config::passed_over(&web_config::apache(text, &source)));
+        for port in ports {
+            let whole = format!(
+                "<VirtualHost *:{port}>\nServerAlias {names}\nDocumentRoot \"{root}\"\n{text}\n</VirtualHost>"
+            );
+            for part in web_config::apache_sites(&whole, &source) {
+                site.add(part);
+            }
+        }
+    }
+    if let Some(text) = said("additionalNginxSettings") {
+        own.extend(web_config::passed_over(&web_config::nginx(text, &source)));
+        for part in nginx(text) {
+            site.add(part);
+        }
+    }
+    for line in own {
+        if !site.rest.contains(&line) {
+            site.rest.push(line);
+        }
+    }
+    site
 }
 
 /// The mailbox folder an entry of a domain's mail archive is in, and its path inside it.
@@ -736,13 +1223,10 @@ fn mailbox_of<'a>(boxes: &'a BTreeMap<String, String>, path: &str) -> Option<(&'
 
 /// What the walk needs of the descriptions, worked out once.
 struct Places<'a> {
-    protected: Vec<(String, &'a Site, &'a Pdir)>,
     /// The maildir folder of each mailbox by domain, as a domain's mail folder holds them.
     boxes: BTreeMap<&'a str, BTreeMap<String, String>>,
     /// The main site's document root.
     root: String,
-    /// The `.htaccess` of that root, which [`error_pages`] writes.
-    htaccess: String,
 }
 
 impl<'a> Places<'a> {
@@ -755,13 +1239,8 @@ impl<'a> Places<'a> {
                 (site.name.as_str(), folders.collect())
             })
             .collect();
-        let root = doc_root(&p.sub.site.name, p.sub.site.www_root.as_ref(), "httpdocs");
-        Self {
-            protected: p.protected(),
-            boxes,
-            htaccess: join(&root, ".htaccess"),
-            root,
-        }
+        let root = doc_root(&p.home(), p.sub.site.www_root.as_ref(), "httpdocs");
+        Self { boxes, root }
     }
 }
 
@@ -791,8 +1270,7 @@ fn sieve_owner(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Op
 }
 
 /// Puts one entry of the subscription's folder at `rel` in the new home. The old server's web
-/// logs stay behind, the `.htaccess` of a protected folder gets this server's block, and the
-/// main site's `.htaccess` waits for [`error_pages`].
+/// logs stay behind.
 fn home_entry(
     p: &Plesk,
     places: &Places<'_>,
@@ -812,57 +1290,7 @@ fn home_entry(
     {
         return error_page(p, places, w, rel, e, body, link);
     }
-    let site = e.kind == Kind::File && rel == places.htaccess;
-    let block = rel
-        .strip_suffix("/.htaccess")
-        .filter(|_| e.kind == Kind::File)
-        .and_then(|folder| places.protected.iter().find(|(f, ..)| f == folder))
-        .and_then(|(folder, _, d)| {
-            Some((folder, privacy_block(&w.s.new_home(), folder, &d.title)?))
-        });
-    if block.is_none() && !site {
-        return w.home(rel, e, body, link);
-    }
-    let mut head = Vec::new();
-    (&mut *body)
-        .take(HTACCESS_MAX + 1)
-        .read_to_end(&mut head)
-        .map_err(super::unreadable)?;
-    let text = match String::from_utf8(head) {
-        Ok(t) if t.len() as u64 <= HTACCESS_MAX => t,
-        // Not a file to edit: it passes as it is, and `protect` and `error_pages` say so.
-        other => {
-            let head = other.map_or_else(|e| e.into_bytes(), String::into_bytes);
-            if let Some((folder, _)) = block {
-                p.blocked.borrow_mut().insert(format!("{folder}/"));
-            }
-            if site {
-                p.site_htaccess
-                    .borrow_mut()
-                    .get_or_insert((e.clone(), None));
-            }
-            return w.home(rel, e, &mut Cursor::new(head).chain(body), link);
-        }
-    };
-    let text = match block {
-        Some((folder, block)) => {
-            p.blocked.borrow_mut().insert(folder.clone());
-            crate::htaccess_blocks::Htaccess::parse(&text)
-                .with_block(crate::directory_privacy::BLOCK, &block)
-        }
-        None => text,
-    };
-    if site {
-        p.site_htaccess
-            .borrow_mut()
-            .get_or_insert((e.clone(), Some(text)));
-        return Ok(());
-    }
-    let e = Entry {
-        size: text.len() as u64,
-        ..e.clone()
-    };
-    w.home(rel, &e, &mut text.as_bytes(), link)
+    w.home(rel, e, body, link)
 }
 
 /// A page of `error_docs` that does not link Plesk's stylesheet is the site's own. It moves to
@@ -1054,6 +1482,41 @@ fn on_entry(
         *p.plan.borrow_mut() = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         return Ok(());
     }
+    if e.path == "addresses" {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
+        *p.addresses.borrow_mut() = text.lines().map(str::to_owned).collect();
+        return Ok(());
+    }
+    if e.path == "vhost" {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
+        for home in text.lines().filter(|home| is_folder(home)) {
+            if !w.s.old_homes.iter().any(|known| known == home) {
+                w.s.old_homes.push(home.to_owned());
+            }
+        }
+        return Ok(());
+    }
+    if e.path == "quotas" {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
+        *p.quotas.borrow_mut() = text
+            .lines()
+            .filter_map(|line| {
+                let (login, bytes) = line.split_once('\t')?;
+                Some((login.to_owned(), bytes.trim().parse().ok()?))
+            })
+            .collect();
+        return Ok(());
+    }
+    if e.path == "left" {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
+        *p.left.borrow_mut() = text.lines().map(|l| clip(l, 200)).collect();
+        return Ok(());
+    }
+    if let Some(file) = under(&e.path, "directives") {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?;
+        p.directives.borrow_mut().insert(file.to_owned(), text);
+        return Ok(());
+    }
     // The backup's own lists of what it holds.
     if e.path.starts_with(".discovered/")
         || matches!(
@@ -1091,139 +1554,101 @@ pub(super) fn read(
         .sysuser
         .clone()
         .ok_or_else(|| invalid("the archive has no account name"))?;
-    let vhost = format!("/var/www/vhosts/{}", p.sub.site.name);
-    name_account(&mut w.s, "plesk", &source, target, &vhost)?;
+    name_account(&mut w.s, "plesk", &source, target, &p.home())?;
     let places = Places::of(&p);
-    w.walk(src, &mut |w, e, body| on_entry(&p, &places, w, e, body))?;
-    protect(&p, &places, &mut w)?;
-    error_pages(&p, &places, &mut w)?;
-    finish(p, w, now_iso)
-}
-
-/// A file this reader writes into the new home.
-fn file(path: String, text: &str, mode: u32) -> Entry {
-    Entry {
-        path,
-        kind: Kind::File,
-        mode,
-        mtime: 0,
-        size: text.len() as u64,
-        link: None,
+    // The error pages and the passwords come in any order with the files they concern.
+    w.hold_htaccess(&places.root);
+    for (folder, ..) in p.protected() {
+        w.hold_htaccess(&folder);
     }
+    for (_, folder) in p.sites() {
+        w.hold_htaccess(&folder);
+    }
+    w.walk(src, &mut |w, e, body| on_entry(&p, &places, w, e, body))?;
+    protect(&p, &mut w)?;
+    error_pages(&p, &places, &mut w);
+    let rules = p.web_rules();
+    let served = p.sites().into_iter();
+    let served: Vec<_> = served
+        .map(|(site, root)| (site.name.clone(), root))
+        .collect();
+    for (name, folder, rules) in &rules {
+        // A password file the directives name lies in the home or on the old server only.
+        web_config::carry(&mut w, name, folder, rules, &served, &|_| None)?;
+    }
+    w.release_htaccess()?;
+    let https = rules.into_iter().filter(|(.., rules)| rules.force_https);
+    let https = https.map(|(name, ..)| name).collect();
+    finish(p, w, &https, now_iso)
 }
 
-/// Writes what the walk could not: the block of a protected folder that had no `.htaccess`,
-/// and each folder's users. A folder that cannot be protected here is named in the review.
-fn protect(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
-    use crate::directory_privacy as privacy;
-    let (passwords, blocked) = (p.passwords.borrow(), p.blocked.borrow());
-    // A sync holds only what changed: the import wrote the block of a folder whose `.htaccess`
-    // is not in it, and writing a bare block again would replace that file.
-    let delta = w.sink.as_ref().is_some_and(|s| s.cleanup.delta);
+/// Protects each folder the source protected, for the users its password file holds.
+fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
+    let passwords = p.passwords.borrow();
     for (folder, site, d) in p.protected() {
-        let block = privacy_block(&w.s.new_home(), &folder, &d.title)
-            .filter(|_| !blocked.contains(&format!("{folder}/")));
-        let Some(block) = block else {
-            w.s.warn(
-                "protected-directory-open",
-                format!("{folder} asks for a password at the source and could not be protected here; protect it before the site is served"),
-                None,
-            );
-            continue;
-        };
-        if !blocked.contains(&folder) && !delta {
-            let text =
-                crate::htaccess_blocks::Htaccess::parse("").with_block(privacy::BLOCK, &block);
-            let e = file(format!("{folder}/.htaccess"), &text, 0o644);
-            if e.path == places.htaccess {
-                // `error_pages` writes it, with the site's own error pages.
-                p.site_htaccess.borrow_mut().get_or_insert((e, Some(text)));
-            } else {
-                w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
-            }
-        }
-        let users: Vec<(String, String)> = passwords
-            .get(&(site.name.clone(), d.dir.clone()))
-            .into_iter()
-            .flat_map(|t| t.lines())
-            .filter_map(|line| line.split_once(':'))
-            .filter(|(user, hash)| {
-                d.users.iter().any(|u| u == user)
-                    && privacy::is_htpasswd_username(user)
-                    && privacy::is_htpasswd_hash(hash)
-            })
-            .map(|(user, hash)| (user.to_owned(), hash.to_owned()))
-            .collect();
-        if users.len() < d.users.len() {
-            w.s.warn(
-                "protected-directory-users",
-                format!("{folder} is protected here; {} of its {} users need a new password in Directory Privacy", d.users.len() - users.len(), d.users.len()),
-                None,
-            );
-        }
-        let text = privacy::render_passwd(&users);
-        let e = file(privacy::passwd_path(&folder), &text, 0o640);
-        w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
+        let file = passwords.get(&(site.name.clone(), d.dir.clone()));
+        w.protect(&site.name, &folder, &d.title, &d.users, |user| {
+            let mut lines = file?.lines().filter_map(|line| line.split_once(':'));
+            lines
+                .find(|(name, _)| *name == user)
+                .map(|(_, hash)| hash.to_owned())
+        })?;
     }
     Ok(())
 }
 
-/// Writes the main site's `.htaccess` the walk held, with the Error Pages block that shows each
-/// of the site's own pages for its status. A status the file's own lines answer keeps them.
-fn error_pages(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
+/// Adds the Error Pages block that shows each of the site's own pages for its status to the main
+/// site's `.htaccess`. A status the file's own lines answer keeps them.
+fn error_pages(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) {
     use crate::web_directives::{Model, render};
     let mut pages = p.pages.take();
-    let (e, text) = match p.site_htaccess.take() {
-        Some((e, Some(text))) => (e, text),
-        Some((_, None)) => {
-            if !pages.is_empty() {
-                let folder = join(&places.root, "error_docs");
-                w.s.warn(
-                    "error-page-not-set",
-                    format!(
-                        "the site's own error pages are in {folder}, but {} could not be edited to show them; set them in Error Pages",
-                        places.htaccess
-                    ),
-                    None,
-                );
-            }
-            return Ok(());
-        }
-        // A sync holds only what changed: the site's own `.htaccess` may be one it left out.
-        None if pages.is_empty() || w.sink.as_ref().is_some_and(|s| s.cleanup.delta) => {
-            return Ok(());
-        }
-        None => (file(places.htaccess.clone(), "", 0o644), String::new()),
-    };
-    let own: BTreeSet<u16> = text
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let named = words
-                .next()
-                .is_some_and(|d| d.eq_ignore_ascii_case("ErrorDocument"));
-            words.next().filter(|_| named)?.parse().ok()
-        })
-        .collect();
-    pages.retain(|(code, _)| !own.contains(code));
-    pages.sort();
-    pages.dedup();
-    let text = crate::htaccess_blocks::Htaccess::parse(&text)
-        .with_block("error-pages", &render(&Model::ErrorPages(pages)));
-    let e = Entry {
-        size: text.len() as u64,
-        ..e
-    };
-    w.home(&places.htaccess, &e, &mut text.as_bytes(), &|_| None)
+    if pages.is_empty() {
+        return;
+    }
+    let done = w.edit_htaccess(&places.root, |text| {
+        let own: BTreeSet<u16> = text
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let named = words
+                    .next()
+                    .is_some_and(|d| d.eq_ignore_ascii_case("ErrorDocument"));
+                words.next().filter(|_| named)?.parse().ok()
+            })
+            .collect();
+        pages.retain(|(code, _)| !own.contains(code));
+        pages.sort();
+        pages.dedup();
+        crate::htaccess_blocks::Htaccess::parse(text)
+            .with_block("error-pages", &render(&Model::ErrorPages(pages)))
+    });
+    if !done {
+        let folder = join(&places.root, "error_docs");
+        w.s.warn(
+            "error-page-not-set",
+            format!(
+                "the site's own error pages are in {folder}, but {} could not be edited to show them; set them in Error Pages",
+                join(&places.root, ".htaccess")
+            ),
+            None,
+        );
+    }
 }
 
-fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
+/// Builds the plan. `https` names the sites whose own directives send every visitor to HTTPS.
+fn finish(
+    p: Plesk,
+    mut w: Walk<'_>,
+    https: &BTreeSet<String>,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    let home = p.home();
     let s = &mut w.s;
     let sub = p.sub;
     let primary = sub.site.name.clone();
-    let root_of = |r: Option<&String>, fallback: &str| doc_root(&primary, r, fallback);
+    let root_of = |r: Option<&String>, fallback: &str| doc_root(&home, r, fallback);
     let mut domains = Vec::new();
-    let php = |site: &Site| site.php.as_deref().and_then(php_of);
+    let php = |site: &Site| site.php.clone();
     add_domain(
         s,
         &mut domains,
@@ -1292,7 +1717,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     }
     for site in std::iter::once(&sub.site).chain(&sub.sites) {
         if let Some(planned) = domains.iter_mut().find(|d| d.name == site.name) {
-            planned.force_https = site.force_https;
+            planned.force_https = site.force_https || https.contains(&site.name);
         }
     }
     for alias in &sub.aliases {
@@ -1378,6 +1803,14 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             ("expiration", None),
         ],
     );
+    let all: Vec<&Site> = std::iter::once(&sub.site).chain(sub.sites.iter()).collect();
+    for (name, value) in all.iter().flat_map(|site| &site.outgoing) {
+        s.source_limits.push(Limit {
+            source_name: clip(name, 200),
+            source_value: clip(value, 100),
+            xpanel_name: None,
+        });
+    }
     let keys: Vec<(&str, Option<&str>)> = sub
         .permissions
         .keys()
@@ -1430,7 +1863,12 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         AccountFacts {
             contact: p.contact.clone(),
             plan: p.plan.borrow().clone(),
-            ip: sub.ip.clone(),
+            ips: sub
+                .ip
+                .iter()
+                .chain(p.addresses.borrow().iter())
+                .cloned()
+                .collect(),
             disk_quota_mb: limit("disk_space", super::MB),
             bandwidth_mb: limit("max_traffic", super::MB),
             caps,
@@ -1439,36 +1877,40 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     if let Some(quota) = limit("mbox_quota", super::MB) {
         account["defaultMailboxQuotaMb"] = quota;
     }
+    if let Some(customer) = &sub.customer {
+        account["customer"] = json!(clip(customer, 64));
+    }
 
-    for (name, kind, _) in &sub.databases {
-        if kind != "mysql" {
-            s.warn_once(
-                "psql",
-                "postgresql-unsupported",
-                "PostgreSQL databases are not supported",
-                None,
-            );
-        } else if !s.sql.contains_key(name) {
-            s.warn(
-                "database-skipped",
-                format!("the dump of {} is not in the archive", clip(name, 80)),
-                None,
-            );
+    for db in &sub.databases {
+        if db.kind != "mysql" {
+            s.postgresql.insert(db.name.clone());
+        } else if !s.sql.contains_key(&db.name) {
+            let name = clip(&db.name, 80);
+            let why = match &db.server {
+                Some(server) => format!(
+                    "{name} lies on the database server {}, which the old server only used, and is not imported; move it by hand, or let the site keep using that server",
+                    clip(server, 100)
+                ),
+                None => format!("the dump of {name} is not in the archive"),
+            };
+            s.warn("database-skipped", why, None);
         }
     }
     let (databases, db_map) = build_databases(s);
     let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
         BTreeMap::new();
-    for (name, _, users) in &sub.databases {
-        let Some(mapped) = db_map.get(name) else {
+    for db in &sub.databases {
+        let Some(mapped) = db_map.get(&db.name) else {
             continue;
         };
+        let every = sub.every_database.iter().filter(|u| u.server == db.server);
         for DbUser {
             name: user,
             hash,
             privileges,
             hosts,
-        } in users
+            ..
+        } in db.users.iter().chain(every)
         {
             let entry = grouped.entry(user.clone()).or_default();
             entry.0.extend(hosts.iter().cloned());
@@ -1512,29 +1954,65 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     }
     let remote = remote_notice(s, &remote);
 
-    let all: Vec<&Site> = std::iter::once(&sub.site).chain(sub.sites.iter()).collect();
+    for site in &all {
+        if !site.pool.is_empty() {
+            s.warn(
+                "php-settings-not-carried",
+                format!(
+                    "the PHP-FPM pool of {} had limits of its own, which are not imported: {}; set the PHP workers of the site here",
+                    clip(&site.name, 100),
+                    clip(&site.pool.join(", "), 300)
+                ),
+                None,
+            );
+        }
+        s.spam.left.extend(site.spam.iter().map(|l| clip(l, 200)));
+    }
     let mut zones = Vec::new();
     let mut mail = Vec::new();
-    let named = all.iter().map(|site| (&site.name, &site.records));
-    for (zone, held) in named.chain(sub.aliases.iter().map(|a| (&a.name, &a.records))) {
-        if !own.contains(zone) {
+    let kept: Vec<(&String, &Zone)> = all
+        .iter()
+        .map(|site| (&site.name, &site.zone))
+        .chain(sub.aliases.iter().map(|a| (&a.name, &a.zone)))
+        .filter(|(name, _)| own.contains(*name))
+        .collect();
+    for (zone, held) in &kept {
+        let said = clip(zone, 100);
+        let why = match held.served {
+            Served::Here => None,
+            Served::Copied => Some(format!(
+                "the DNS zone of {said} was a copy of the one another server keeps, and that server goes on answering for it; its records are not imported"
+            )),
+            // The records of a subdomain without a zone lie in the zone above it.
+            Served::SwitchedOff
+                if kept.iter().any(|(name, other)| {
+                    other.served == Served::Here && zone.ends_with(&format!(".{name}"))
+                }) =>
+            {
+                continue;
+            }
+            Served::SwitchedOff => Some(format!(
+                "the DNS zone of {said} was switched off at the source, so another server answers for it; its records are not imported"
+            )),
+        };
+        if let Some(why) = why {
+            s.warn("zone-skipped", why, None);
             continue;
         }
         let mut records = Vec::new();
-        for (kind, src, dst, opt) in held {
-            let kind = kind.to_ascii_uppercase();
-            // `opt` is the priority of an MX record and "priority weight port" of an SRV one.
-            let opt: Vec<&str> = opt.as_deref().unwrap_or("").split_whitespace().collect();
-            let (priority, content) = match (kind.as_str(), opt.as_slice()) {
+        for r in &held.records {
+            let dst = &r.value;
+            let opt: Vec<&str> = r.opt.as_deref().unwrap_or("").split_whitespace().collect();
+            let (priority, content) = match (r.kind.as_str(), opt.as_slice()) {
                 ("MX", [p]) => (p.parse().ok(), dst.clone()),
                 ("SRV", [p, weight, port]) => (p.parse().ok(), format!("{weight} {port} {dst}")),
                 _ => (None, dst.clone()),
             };
             records.push(xpanel_os::types::RecordInput {
-                zone: zone.clone(),
-                name: src.clone(),
-                record_type: kind,
-                ttl: 3600,
+                zone: (*zone).clone(),
+                name: r.name.clone(),
+                record_type: r.kind.clone(),
+                ttl: r.ttl,
                 content,
                 priority,
             });
@@ -1615,12 +2093,35 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             mail.push(forwarders_json(s, &site.name, forwards, default));
         }
     }
+    // A suspended site has its mail switched off with it, and gets it back with the site.
+    let mail_off = sub.site.mail_off && !account_off;
+    let mut elsewhere: Vec<&String> = all
+        .iter()
+        .filter(|site| site.mail_off && !site.suspended && !account_off)
+        .map(|site| &site.name)
+        .collect();
+    for alias in &sub.aliases {
+        if !alias.mail || mail_off {
+            elsewhere.push(&alias.name);
+        } else if own.contains(&alias.name) {
+            let mut row = forwarders_json(s, &alias.name, Vec::new(), json!({ "kind": "reject" }));
+            row["forwardDomain"] = json!(primary);
+            mail.push(row);
+        }
+    }
+    let mail_routes: Vec<Value> = elsewhere
+        .into_iter()
+        .filter(|name| own.contains(*name))
+        .map(|name| json!({ "domain": name, "mode": "remote" }))
+        .collect();
     let mut mailboxes = build_mailboxes(s, &own);
     super::filters::add(s, &own);
     let mut ftp_accounts = Vec::new();
-    let vhost = format!("/var/www/vhosts/{primary}");
     for f in &sub.ftp {
-        let rel = f.home.as_deref().and_then(|h| home_rel(h, &vhost));
+        let rel = f
+            .home
+            .as_deref()
+            .and_then(|h| s.old_homes.iter().find_map(|home| home_rel(h, home)));
         // An FTP account here is an address: it takes the domain whose folder holds its own.
         let domain = domains
             .iter()
@@ -1652,8 +2153,34 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             hash,
         );
     }
-    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
-    password_notices(s, &db_users, &logins);
+    let quotas: Vec<String> = p
+        .quotas
+        .borrow()
+        .iter()
+        .map(|(login, bytes)| format!("{} ({} MB)", clip(login, 64), bytes.div_ceil(super::MB)))
+        .collect();
+    if !quotas.is_empty() {
+        s.warn(
+            "limit-not-carried",
+            format!(
+                "an FTP account has no quota of its own here, only the account has one; at the source these had: {}",
+                clip(&quotas.join(", "), 400)
+            ),
+            None,
+        );
+    }
+    let left = p.left.borrow();
+    if !left.is_empty() {
+        s.warn(
+            "files-not-in-backup",
+            format!(
+                "these belong to another user of the old server or are links out of the site, and were not copied: {}; copy what the site needs of them",
+                clip(&left.join(", "), 600)
+            ),
+            None,
+        );
+    }
+    password_notices(s, &db_users, &mailboxes, &ftp_accounts);
     tasks(s, &sub.tasks);
     s.warn(
         "plesk-items-not-imported",
@@ -1690,8 +2217,29 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         mailboxes,
         ftp_accounts,
         mail,
+        services: Services {
+            web: Held::Read,
+            php: Held::Read,
+            databases: Held::Read,
+            mail: Held::Read,
+            dns: Held::Read,
+            ftp: Held::Read,
+            cron: Held::Read,
+            certificates: Held::Read,
+            limits: Held::Read,
+        },
     };
-    w.finish(planned, now_iso)
+    let mut read = w.finish(planned, now_iso)?;
+    if !mail_routes.is_empty() {
+        read.plan["mailRoutes"] = json!(mail_routes);
+    }
+    for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
+        let site = all.iter().find(|site| d["name"] == site.name.as_str());
+        if let Some(ini) = site.map(|site| &site.php_ini).filter(|i| !i.is_empty()) {
+            d["phpIni"] = json!(ini);
+        }
+    }
+    Ok(read)
 }
 
 /// One autoresponder of `address`. Plesk answers a sender a number of times a day; here a
@@ -2198,7 +2746,7 @@ pub(super) mod tests {
         };
         assert!(warned(
             "protected-directory-users",
-            "httpdocs/team/open is protected here; 1 of its 2 users"
+            "httpdocs/team/open of shop.example is protected here; 1 of its 2 users"
         ));
         assert!(warned("protected-directory-open", "httpdocs/my files"));
         // Switched on without a message: nothing this server could send.
@@ -2828,10 +3376,13 @@ pub(super) mod tests {
                 "endDate": "2027-01-06T00:00:00.000Z", "replyIntervalHours": 12,
             }])
         );
+        let php = xpanel_os::profiles::detect_os()
+            .and_then(|os| os.php_binary("8.3"))
+            .unwrap();
         assert_eq!(
             plan["cronJobs"],
             json!([
-                { "schedule": "*/5 * * * *", "command": "/opt/plesk/php/8.3/bin/php /home/wpuser/httpdocs/cron.php" },
+                { "schedule": "*/5 * * * *", "command": format!("{php} /home/wpuser/httpdocs/cron.php") },
                 { "schedule": "@daily", "command": "/home/wpuser/bin/run.sh" },
             ])
         );
@@ -2867,7 +3418,6 @@ pub(super) mod tests {
                 "ftp-account-renamed",
                 "FTP account Deploy signs in as deploy@blog.wp1.example here",
             ),
-            ("cron-source-program", "/opt/plesk/php/8.3/bin/php"),
             ("cron-off-at-source", "/home/wpuser/bin/run.sh"),
             ("cron-notify-not-imported", "ops@other.example"),
             (
@@ -2935,5 +3485,441 @@ pub(super) mod tests {
             w["message"]
                 == "the account password hash (MD5-crypt) is not one this server checks; a reset is required"
         }));
+    }
+
+    fn base64(text: &str) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    /// The description of one subscription and a stream's own files, read as its stream.
+    fn streamed_with(
+        xml: &str,
+        files: &[Item<'_>],
+    ) -> (
+        super::ReadResult,
+        std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        let mut items = vec![Item::File("./backup_info_1.xml", xml.as_bytes())];
+        items.extend_from_slice(files);
+        staged(&gz(&tar_of(&items)))
+    }
+
+    fn said(plan: &serde_json::Value, code: &str) -> Vec<String> {
+        let warnings = plan["warnings"].as_array().unwrap();
+        let of = warnings.iter().filter(|w| w["code"] == code);
+        of.map(|w| w["message"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_subscription_is_read_from_the_folder_the_source_keeps_it_in() {
+        let xml = dump_xml(
+            r#"<domain name="shop.example"><phosting www-root="/srv/sites/shop.example/web">
+  <preferences><sysuser name="shopuser"><scheduled-tasks>
+    <scheduled-task is-active="true" type="exec" command="/srv/sites/shop.example/bin/run.sh" arguments="/disk2/shop.example/web" minute="@daily"/>
+  </scheduled-tasks></sysuser></preferences>
+  <ftpusers><ftpuser name="up"><sysuser name="up" home="/disk2/shop.example/web/up"/></ftpuser></ftpusers>
+</phosting></domain>"#,
+        )
+        .replacen(
+            "<client",
+            r#"<dump-info><cp-description><directories vhosts="/srv/sites" product_root="/opt/psa"/></cp-description></dump-info><client"#,
+            1,
+        );
+        let (read, home) = streamed_with(
+            &xml,
+            &[
+                Item::File(
+                    "./vhost",
+                    b"/srv/sites/shop.example\n/disk2/shop.example\n/\n../x\n",
+                ),
+                Item::File("./addresses", b"203.0.113.9\n"),
+                Item::File("home/web/index.php", b"<?php echo 1;"),
+                Item::File("home/web/up/a.txt", b"a"),
+                Item::Symlink("home/web/current", "/disk2/shop.example/web/up"),
+            ],
+        );
+        let plan = &read.plan;
+        assert_eq!(plan["domains"][0]["docRoot"], "web");
+        assert_eq!(plan["ftpAccounts"][0]["ftpDir"], "web/up");
+        assert_eq!(
+            plan["cronJobs"][0]["command"],
+            "/home/shopuser/bin/run.sh /home/shopuser/web"
+        );
+        assert_eq!(plan["account"]["sourceIps"], json!(["203.0.113.9"]));
+        assert!(home.contains_key("web/current"), "{:?}", home.keys());
+        assert_eq!(said(plan, "symlink-escape"), [""; 0]);
+    }
+
+    #[test]
+    fn the_php_of_a_site_comes_with_its_settings_and_its_workers_are_named() {
+        let site = |scripting: &str, settings: &str| {
+            format!(
+                r#"<limits-and-permissions><scripting php="true" {scripting}/></limits-and-permissions><php-settings>{settings}</php-settings>"#
+            )
+        };
+        let set = |name: &str, value: &str| {
+            format!("<setting><name>{name}</name><value>{value}</value></setting>")
+        };
+        let own = [
+            set("memory_limit", "256M"),
+            set("open_basedir", "none"),
+            set("disable_functions", "exec"),
+            set("safe_mode", "off"),
+            set("enableFastcgi", "on"),
+            set("display_errors", ""),
+            set("pm", "ondemand"),
+            set("pm.max_children", "15"),
+            "<notice-text>; added by hand\nmax_input_vars = 5000\n[php-fpm-pool-settings]\nrequest_terminate_timeout = 300\nenv[KEY] = secret\nphp_admin_value[post_max_size] = 64M</notice-text>".to_owned(),
+        ]
+        .concat();
+        let xml = dump_xml(&format!(
+            r#"<domain name="shop.example"><phosting www-root="httpdocs"><preferences><sysuser name="shopuser"/></preferences>{}
+<sites><site name="old.example"><phosting www-root="old.example">{}</phosting></site></sites></phosting></domain>"#,
+            site(r#"php_handler_id="module" php_version="8.3""#, &own),
+            site(
+                r#"php_handler_id="plesk-php82-fpm""#,
+                &set("open_basedir", "{WEBSPACEROOT}{/}{:}{TMP}{/}")
+            ),
+        ));
+        let (read, _) = streamed_with(&xml, &[]);
+        let domains = &read.plan["domains"];
+        // The handler's id names no version; Plesk does.
+        assert_eq!(domains[0]["phpVersion"], "8.3");
+        assert_eq!(domains[1]["phpVersion"], "8.2");
+        assert_eq!(
+            domains[0]["phpIni"],
+            json!({
+                "memory_limit": "256M", "open_basedir": "none", "disable_functions": "exec",
+                "max_input_vars": "5000", "post_max_size": "64M",
+            })
+        );
+        assert!(domains[1]["phpIni"].is_null(), "{}", domains[1]);
+        assert_eq!(
+            said(&read.plan, "php-settings-not-carried"),
+            [
+                "the PHP-FPM pool of shop.example had limits of its own, which are not imported: pm = ondemand, pm.max_children = 15, request_terminate_timeout = 300, env[KEY]; set the PHP workers of the site here"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_web_server_settings_of_a_site_reach_its_htaccess_or_the_review() {
+        use ::base64::Engine;
+        let set = |name: &str, value: &str| {
+            format!(
+                r#"<setting><name>{name}</name><value encoding="base64">{}</value></setting>"#,
+                base64(value)
+            )
+        };
+        let packed = |name: &str, value: &str| {
+            let text = ::base64::engine::general_purpose::STANDARD.encode(gz(value.as_bytes()));
+            format!(
+                r#"<setting><name>{name}</name><value encoding="base64" compression="gzencode">{text}</value></setting>"#
+            )
+        };
+        // What Plesk writes for a site nobody changed.
+        let usual = [
+            set("deny", ""),
+            set("expiresStaticOnly", "true"),
+            set("restrictFollowSymLinks", "true"),
+            set("nginxProxyMode", "true"),
+            set("nginxServeStatic", "false"),
+            set("nginxClientMaxBodySize", "134217728"),
+            set("nginxCacheEnabled", "false"),
+            packed("additionalSettings", ""),
+        ]
+        .concat();
+        let own = [
+            set("allow", "198.51.100.7"),
+            set("deny", "192.0.2.66/32 *"),
+            set("directoryIndex", "shop.php index.php /cgi-bin/index.pl"),
+            set("mimeTypes", "text/x-lab .lab .lb image/avif .avif"),
+            set("handlers", "cgi-script .lcgi"),
+            set("headers", "X-Shop: open\nX-Odd: 100%"),
+            set("expires", "3600"),
+            set("expiresStaticOnly", "true"),
+            set("nginxClientMaxBodySize", "536870912"),
+            set("filterById", "920350\n941100"),
+            packed(
+                "additionalSettings",
+                "SetEnv APP_KEY secret\n<Directory /var/www/vhosts/shop.example/httpdocs>\nHeader set X-Own 1\n</Directory>\n",
+            ),
+            packed(
+                "additionalNginxSettings",
+                "location /app/ { proxy_pass http://127.0.0.1:3000; }\nproxy_read_timeout 300;\nif ($scheme = http) { return 301 https://$host$request_uri; }",
+            ),
+        ]
+        .concat();
+        let xml = dump_xml(&format!(
+            r#"<domain name="shop.example"><phosting www-root="httpdocs"><preferences><sysuser name="shopuser"/></preferences>
+<web-settings vhost-name="shop.example">{own}</web-settings>
+<sites><site name="blog.example"><phosting www-root="blog.example"><web-settings vhost-name="blog.example">{usual}</web-settings></phosting></site>
+<site name="own.example"><phosting www-root="own.example"><web-settings vhost-name="own.example">{}</web-settings></phosting></site></sites>
+</phosting></domain>"#,
+            packed("additionalSettings", "Header set X-Recorded 1")
+        ));
+        let (read, home) = streamed_with(
+            &xml,
+            &[
+                Item::File("home/httpdocs/.htaccess", b"Options -Indexes\n"),
+                Item::File("home/blog.example/index.html", b"blog"),
+                Item::File(
+                    "./directives/own.example/vhost.conf",
+                    b"Header set X-File 1\n",
+                ),
+            ],
+        );
+        // The file the web server reads wins over the setting Plesk recorded.
+        assert_eq!(
+            String::from_utf8_lossy(&home["own.example/.htaccess"]),
+            "# From the configuration of the old web server\n<IfModule mod_headers.c>\nHeader set X-File 1\n</IfModule>\n"
+        );
+        let text = String::from_utf8(home["httpdocs/.htaccess"].clone()).unwrap();
+        for line in [
+            "RewriteCond %{REMOTE_ADDR} !^198\\.51\\.100\\.7$\nRewriteRule ^ - [F]\n",
+            "DirectoryIndex shop.php index.php\n",
+            "AddType text/x-lab .lab .lb\nAddType image/avif .avif\n",
+            "Header add X-Shop \"open\"\n",
+            "SetEnv APP_KEY \"secret\"\n",
+            "Header set X-Own 1\n",
+            "<FilesMatch \"\\.(?!ph(?:p[0-9]*|tml|ar)$)[^.]+$\">\n<IfModule mod_expires.c>\nExpiresActive On\nExpiresDefault \"access plus 3600 seconds\"\n</IfModule>\n</FilesMatch>\n",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert!(text.ends_with("Options -Indexes\n"), "{text}");
+        // The editor takes every line but a variable of the site's programs.
+        let edited = text.replace("SetEnv APP_KEY \"secret\"\n", "");
+        assert!(
+            crate::htaccess_policy::inspect(&edited).unwrap().valid,
+            "{text}"
+        );
+        // The directives send every visitor to HTTPS.
+        assert_eq!(read.plan["domains"][0]["forceHttps"], true);
+        let rest = said(&read.plan, "web-config-not-imported");
+        assert_eq!(rest.len(), 1, "{rest:?}");
+        for left in [
+            "DirectoryIndex /cgi-bin/index.pl",
+            "AddHandler cgi-script .lcgi",
+            "Header add X-Odd: 100%",
+            "client_max_body_size 536870912",
+            "SecRuleRemoveById 920350 941100",
+            "proxy_pass http://127.0.0.1:3000",
+            "proxy_read_timeout 300",
+        ] {
+            assert!(rest[0].contains(left), "{left} in {}", rest[0]);
+        }
+        assert!(!rest[0].contains("secret"));
+        assert!(!home.contains_key("blog.example/.htaccess"));
+    }
+
+    #[test]
+    fn a_zone_plesk_does_not_answer_for_is_named_and_the_others_keep_their_ttl() {
+        let zone = |head: &str, name: &str, own: &str| {
+            format!(
+                r#"<dns-zone {head}<dns-zone-param name="ttl" unit="days" value="86400"/><dnsrec type="A" src="{name}." dst="192.0.2.30"/>{own}</dns-zone>"#
+            )
+        };
+        let on = r#"type="master"><status><enabled/></status>"#;
+        let off = r#"type="master"><status><disabled-by name="domadm"/></status>"#;
+        let site = |name: &str, zone: &str| {
+            format!(r#"<site name="{name}"><properties>{zone}</properties></site>"#)
+        };
+        let xml = dump_xml(&format!(
+            r#"<domain name="shop.example"><properties>{}</properties>
+<phosting www-root="httpdocs"><preferences><sysuser name="shopuser"/></preferences><sites>{}{}{}</sites></phosting></domain>"#,
+            zone(
+                on,
+                "shop.example",
+                r#"<dnsrec type="A" src="www.shop.example." dst="192.0.2.30" ttl="600"/><dnsrec type="A" src="www.shop.example." dst="192.0.2.31"/><dnsrec type="TXT" src="shop.example." dst="x" ttl="9999999"/>"#
+            ),
+            site("blog.shop.example", &zone(off, "blog.shop.example", "")),
+            site("away.example", &zone(off, "away.example", "")),
+            site(
+                "copy.example",
+                &zone(
+                    r#"type="slave"><status><enabled/></status>"#,
+                    "copy.example",
+                    ""
+                )
+            ),
+        ));
+        let (read, _) = streamed_with(&xml, &[]);
+        let zones = read.plan["dnsZones"].as_array().unwrap();
+        assert_eq!(zones.len(), 1, "{zones:?}");
+        let ttl: Vec<(&str, u64)> = zones[0]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["name"].as_str().unwrap(), r["ttl"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            ttl,
+            [("@", 86_400), ("www", 600), ("www", 600), ("@", 604_800)]
+        );
+        // The records of the subdomain lie in the zone above it.
+        assert_eq!(
+            said(&read.plan, "zone-skipped"),
+            [
+                "the DNS zone of away.example was switched off at the source, so another server answers for it; its records are not imported",
+                "the DNS zone of copy.example was a copy of the one another server keeps, and that server goes on answering for it; its records are not imported",
+            ]
+        );
+    }
+
+    #[test]
+    fn mail_the_source_did_not_take_goes_on_and_an_alias_has_the_mail_of_its_domain() {
+        let filter = r#"<spamassassin status="on" hits="5" action="move"><blacklist-member>*@bad.example</blacklist-member></spamassassin>"#;
+        let limit = |value: &str| {
+            format!(
+                "<outgoing-messages><parameter><name>outgoing_messages_limit</name><value>{value}</value></parameter></outgoing-messages>"
+            )
+        };
+        let xml = dump_xml(&format!(
+            r#"<domain name="shop.example">
+<preferences><domain-alias name="also.example" mail="true"/><domain-alias name="web.example" mail="false"/>
+  <subscription><properties><property><name>outgoing_messages_subscription_limit</name><value encoding="base64">{}</value></property><property><name>outgoing_messages_mbox_limit</name><value encoding="base64">{}</value></property></properties></subscription>
+</preferences>
+<mailsystem><properties><status><enabled/></status></properties>
+  <mailusers><mailuser name="info"><preferences>{filter}{}</preferences></mailuser></mailusers>
+  <preferences><catch-all>reject</catch-all>{}</preferences></mailsystem>
+<phosting www-root="httpdocs"><preferences><sysuser name="shopuser"/></preferences><sites>
+  <site name="away.example"><mailsystem><properties><status><disabled-by name="domadm"/></status></properties></mailsystem></site>
+  <site name="held.example"><properties><status><disabled-by name="admin"/></status></properties><mailsystem><properties><status><disabled-by name="admin"/></status></properties></mailsystem></site>
+</sites></phosting></domain>"#,
+            base64("500"),
+            base64("default"),
+            limit("20"),
+            limit("default"),
+        ));
+        let (read, _) = streamed_with(&xml, &[]);
+        let plan = &read.plan;
+        assert_eq!(
+            plan["mailRoutes"],
+            json!([
+                { "domain": "away.example", "mode": "remote" },
+                { "domain": "web.example", "mode": "remote" },
+            ])
+        );
+        let mail = plan["mail"].as_array().unwrap();
+        assert_eq!(mail.len(), 1, "{mail:?}");
+        assert_eq!(
+            (&mail[0]["domain"], &mail[0]["forwardDomain"]),
+            (&json!("also.example"), &json!("shop.example"))
+        );
+        let limits = plan["account"]["limits"].as_array().unwrap();
+        let limits: Vec<(&str, &str)> = limits
+            .iter()
+            .map(|l| {
+                let text = |key: &str| l[key].as_str().unwrap();
+                (text("sourceName"), text("sourceValue"))
+            })
+            .collect();
+        assert_eq!(
+            limits,
+            [
+                ("outgoing_messages_limit (info@shop.example)", "20"),
+                ("outgoing_messages_subscription_limit", "500"),
+            ]
+        );
+        let spam = said(plan, "spam-not-carried");
+        assert!(
+            spam[0].contains(
+                "info@shop.example: status=on hits=5 action=move, blacklist-member *@bad.example"
+            ),
+            "{spam:?}"
+        );
+        // Rejecting unknown recipients is what this server does by itself.
+        assert_eq!(said(plan, "default-address-skipped"), [""; 0]);
+    }
+
+    #[test]
+    fn a_user_of_every_database_has_each_and_a_database_elsewhere_is_named() {
+        let server = |host: &str| {
+            format!(r#"<db-server type="mysql"><host>{host}</host><port>3306</port></db-server>"#)
+        };
+        let (here, away) = (server("localhost"), server("db.example"));
+        let database = |name: &str, server: &str| {
+            format!(r#"<database name="{name}" type="mysql">{server}</database>"#)
+        };
+        let user = |name: &str, server: &str| {
+            format!(
+                r#"<dbuser name="{name}"><password type="plain">secret</password>{server}</dbuser>"#
+            )
+        };
+        let xml = dump_xml(&format!(
+            r#"<domain name="shop.example" owner-name="jane" vendor-login="partner">
+<databases>{}{}{}<dbusers>{}{}</dbusers></databases>
+<phosting www-root="httpdocs"><preferences><sysuser name="shopuser"/></preferences></phosting></domain>"#,
+            database("shop", &here),
+            database("shop.old", &here),
+            database("far", &away),
+            user("every", &here),
+            user("elsewhere", &away),
+        ));
+        let sql = gz(b"CREATE TABLE t (id int);\n");
+        let (read, _) = streamed_with(
+            &xml,
+            &[
+                Item::File("./databases/shop.sql.gz", &sql),
+                Item::File("./databases/shop.old.sql.gz", &sql),
+            ],
+        );
+        let plan = &read.plan;
+        let databases: Vec<&str> = plan["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(databases.len(), 2, "{databases:?}");
+        let users = plan["dbUsers"].as_array().unwrap();
+        assert_eq!(users.len(), 1, "{users:?}");
+        assert_eq!(users[0]["sourceName"], "every");
+        let granted: Vec<&str> = users[0]["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["database"].as_str().unwrap())
+            .collect();
+        assert_eq!(granted, databases);
+        assert_eq!(
+            said(plan, "database-skipped"),
+            [
+                "far lies on the database server db.example:3306, which the old server only used, and is not imported; move it by hand, or let the site keep using that server"
+            ]
+        );
+        // The customer, and the reseller above it.
+        assert_eq!(plan["account"]["customer"], "jane");
+        assert_eq!(plan["account"]["owner"], "partner");
+    }
+
+    #[test]
+    fn what_a_stream_leaves_and_the_quotas_of_ftp_accounts_are_named() {
+        let (read, _) = streamed_with(
+            &described(false),
+            &[
+                Item::File(
+                    "./left",
+                    b"/srv/sites/shop.example/conf\n/srv/mail/away.example\n",
+                ),
+                Item::File("./quotas", b"deploy\t104857600\nbroken\n"),
+                Item::File("home/httpdocs/index.php", b"<?php echo 1;"),
+                Item::File("home/blog.shop.example/index.html", b"blog"),
+            ],
+        );
+        assert_eq!(
+            said(&read.plan, "files-not-in-backup"),
+            [
+                "these belong to another user of the old server or are links out of the site, and were not copied: /srv/sites/shop.example/conf, /srv/mail/away.example; copy what the site needs of them"
+            ]
+        );
+        assert_eq!(
+            said(&read.plan, "limit-not-carried"),
+            [
+                "an FTP account has no quota of its own here, only the account has one; at the source these had: deploy (100 MB)"
+            ]
+        );
     }
 }

@@ -65,7 +65,7 @@ fn own_mailboxes(store: &StateStore, aid: &str) -> Result<Vec<String>> {
 /// Saves a server section the owner changed only within its own domains.
 fn save_section(
     store: &StateStore,
-    caller: &CallerContext,
+    by: &str,
     section: &str,
     next: Value,
     opts: &MutationOptions,
@@ -79,7 +79,7 @@ fn save_section(
     }
     store.write_json(
         &format!("server/{}", policy::section_path(section)),
-        &json!({ "section": section, "policy": next, "updatedAt": now_iso_utc(), "updatedBy": caller.username() }),
+        &json!({ "section": section, "policy": next, "updatedAt": now_iso_utc(), "updatedBy": by }),
         0o640,
         opts,
     )?;
@@ -352,7 +352,7 @@ pub fn greylist_put(
     domains.extend(wanted.into_iter().map(Value::from));
     let next =
         policy::parse("greylist", &json!({ "domains": domains })).map_err(|f| invalid(&f))?;
-    let changed = save_section(store, caller, "greylist", next, opts)?;
+    let changed = save_section(store, caller.username(), "greylist", next, opts)?;
     let mut out = greylist_view(store, aid)?;
     out["stateChanged"] = json!(changed);
     Ok(out)
@@ -473,6 +473,28 @@ pub fn routing_view(store: &StateStore, aid: &str) -> Result<Value> {
     }))
 }
 
+/// Saves the mode of the domains whose mail an import found on another server: rows of `domain`
+/// and `mode`, `remote` or `backup`.
+pub(crate) fn route_elsewhere(
+    store: &StateStore,
+    rows: &[Value],
+    opts: &MutationOptions,
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut domains = stored(store, "routing")?
+        .and_then(|s| s["policy"]["domains"].as_array().cloned())
+        .unwrap_or_default();
+    domains.retain(|d| !rows.iter().any(|r| r["domain"] == d["domain"]));
+    domains.extend(
+        rows.iter()
+            .map(|r| json!({ "domain": r["domain"], "mode": r["mode"], "auto": false })),
+    );
+    let next = policy::parse("routing", &json!({ "domains": domains })).map_err(|f| invalid(&f))?;
+    save_section(store, "import", "routing", next, opts).map(drop)
+}
+
 /// `PUT /api/account/mailx/routing`: local, backup or remote MX for one own domain, or `auto`,
 /// detected once here from the saved zone so a later MX change does not move the domain.
 pub fn routing_put(
@@ -523,7 +545,7 @@ pub fn routing_put(
         domains.push(json!({ "domain": domain, "mode": mode, "auto": auto }));
     }
     let next = policy::parse("routing", &json!({ "domains": domains })).map_err(|f| invalid(&f))?;
-    let changed = save_section(store, caller, "routing", next, opts)?;
+    let changed = save_section(store, caller.username(), "routing", next, opts)?;
     let mut out = routing_view(store, aid)?;
     out["stateChanged"] = json!(changed);
     Ok(out)

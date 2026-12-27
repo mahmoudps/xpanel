@@ -1,4 +1,4 @@
-import { Check, CheckCheck } from 'lucide-react'
+import { Check, CheckCheck, Play } from 'lucide-react'
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Bdi, DateCell } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
@@ -7,16 +7,17 @@ import { Drawer } from '../../components/Drawer.tsx'
 import { Select } from '../../components/Select.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
 import { useToast } from '../../components/Toast.tsx'
-import { ApiError, apiPost } from '../../lib/api-client.ts'
+import { ApiError, apiGet, apiPost } from '../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../lib/formatters.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import { ruleTitle, severityTone, stateTone } from './labels.ts'
-import type { AlertItem, AlertsView } from './types.ts'
+import type { AlertingScope, AlertItem, AlertsView } from './types.ts'
 
 type Filter = 'open' | 'resolved' | 'all'
 
-export function InboxTab({ base, view, onChanged }: {
+export function InboxTab({ base, scope, view, onChanged }: {
   readonly base: string
+  readonly scope: AlertingScope
   readonly view: AlertsView
   readonly onChanged: () => void
 }) {
@@ -47,7 +48,37 @@ export function InboxTab({ base, view, onChanged }: {
     }
   }
 
+  // The subject names what stopped as its log is named: `app:shop`, `container:redis`.
+  const start = async (alert: AlertItem) => {
+    const [kind, name] = alert.subject.split(':')
+    setBusy(`${alert.id}:start`)
+    try {
+      const { revision } = await apiGet<{ revision: string }>('/api/account/runtime')
+      await apiPost('/api/account/runtime', { op: `${kind}.start`, expectedRevision: revision, name })
+      pushToast({ tone: 'ok', title: t('alerting.inbox.startedToast'), description: t('alerting.inbox.startedBody') })
+      onChanged()
+    } catch (err) {
+      pushToast({
+        tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
+        title: t('alerting.inbox.startFailed'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const rowActions: readonly RowAction<AlertItem>[] = [
+    {
+      id: 'start',
+      action: a => scope === 'account' && a.rule === 'account-app' && a.state !== 'resolved' && (
+        <Button size="sm" leadingIcon={<Play className="size-4" aria-hidden="true" />}
+          loading={busy === `${a.id}:start`} disabled={busy !== null}
+          onClick={() => void start(a)}>
+          {t('alerting.inbox.start')}
+        </Button>
+      ),
+    },
     {
       id: 'acknowledge',
       action: a => a.state === 'firing' && (

@@ -1,6 +1,8 @@
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import type { JobStarted } from '../../../lib/jobs.ts'
 import type {
   DatabaseInsightsResponse,
+  DatabaseSnapshotsView,
   DbPrivilege,
   DbSignonTicketResponse,
   DbWebClientId,
@@ -10,6 +12,7 @@ import type {
   MariaDbUserRecord,
   PostgresWorkspaceResponse,
   RemoteDbAccessResponse,
+  SnapshotInterval,
 } from './types.ts'
 
 export const ALL_MARIADB_PRIVILEGES: readonly DbPrivilege[] = [
@@ -181,8 +184,9 @@ export async function renameMariaDbDatabase(id: string, name: string): Promise<v
   await apiPost(`/api/databases/${encodeURIComponent(id)}/rename`, { name })
 }
 
-export async function importMariaDbDump(id: string, path: string): Promise<void> {
-  await apiPost(`/api/databases/${encodeURIComponent(id)}/import`, { path })
+/** Starts the import; with `snapshot`, the database is copied first and nothing loads without that copy. */
+export async function importMariaDbDump(id: string, path: string, snapshot: boolean): Promise<JobStarted> {
+  return apiPost<JobStarted>(`/api/databases/${encodeURIComponent(id)}/import`, { path, snapshot })
 }
 
 export async function runMariaDbMaintenance(
@@ -264,6 +268,28 @@ export async function resetPostgresUserPassword(id: string, password: string): P
 
 export async function deletePostgresUser(id: string): Promise<void> {
   await apiDelete(`${PG_BASE}/users/${encodeURIComponent(id)}`)
+}
+
+// ---- Snapshots of a database of either engine -------------------------------
+
+export async function fetchDatabaseSnapshots(databaseId: string, signal?: AbortSignal): Promise<DatabaseSnapshotsView> {
+  return apiGet<DatabaseSnapshotsView>(`/api/account/database-snapshots?databaseId=${encodeURIComponent(databaseId)}`, { signal })
+}
+
+export async function takeDatabaseSnapshot(databaseId: string, label: string): Promise<JobStarted> {
+  return apiPost<JobStarted>('/api/account/database-snapshots', { op: 'create', databaseId, label })
+}
+
+export async function restoreDatabaseSnapshot(databaseId: string, id: string): Promise<JobStarted> {
+  return apiPost<JobStarted>('/api/account/database-snapshots', { op: 'restore', databaseId, id })
+}
+
+export async function deleteDatabaseSnapshot(databaseId: string, id: string): Promise<void> {
+  await apiPost<{ deleted: number }>('/api/account/database-snapshots', { op: 'delete', databaseId, ids: [id] })
+}
+
+export async function scheduleDatabaseSnapshots(databaseId: string, every: SnapshotInterval | 'off', keep: number): Promise<void> {
+  await apiPost<Pick<DatabaseSnapshotsView, 'schedule'>>('/api/account/database-snapshots', { op: 'schedule', databaseId, every, keep })
 }
 
 // ---- Insights API ----------------------------------------------------------

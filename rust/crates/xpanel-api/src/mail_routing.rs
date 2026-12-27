@@ -232,23 +232,36 @@ pub fn domain_forwarders_create(
     reject_unknown(body, &["sourceDomain", "targetDomain"])?;
     let scope = scope(store, caller)?;
     let ctx = context(store)?;
-    let source = normalize_hostname(str_field(body, "sourceDomain"), "source domain")?;
-    let account = owner_of(&ctx, &scope, &source)?;
-    let target = normalize_hostname(str_field(body, "targetDomain"), "target domain")?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let rec = json!({
-        "id": id,
-        "accountId": account,
-        "sourceDomain": source,
-        "targetDomain": target,
-        "createdAt": now_iso_utc(),
-    });
+    let rec = domain_forwarder_record(
+        &ctx,
+        &scope,
+        str_field(body, "sourceDomain"),
+        str_field(body, "targetDomain"),
+    )?;
     store.update_mail_routing(opts, |routing| {
         let before = routing.clone();
         routing.domain_forwarders.push(rec.clone());
         check_change(&ctx, &records(&before), &records(routing))?;
         Ok(json!({ "domainForwarder": rec }))
     })
+}
+
+pub(crate) fn domain_forwarder_record(
+    ctx: &RoutingContext,
+    scope: &Option<BTreeSet<String>>,
+    source: &str,
+    target: &str,
+) -> Result<Value> {
+    let source = normalize_hostname(source, "source domain")?;
+    let account = owner_of(ctx, scope, &source)?;
+    let target = normalize_hostname(target, "target domain")?;
+    Ok(json!({
+        "id": uuid::Uuid::new_v4().to_string(),
+        "accountId": account,
+        "sourceDomain": source,
+        "targetDomain": target,
+        "createdAt": now_iso_utc(),
+    }))
 }
 
 pub(crate) fn default_address_record(

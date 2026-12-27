@@ -4,7 +4,6 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 use crate::cpanel_import::formats::tests::{Item, NOW, gz, plan_of, staged, tar_of};
-use crate::cpanel_import::generic::{apache_sites, nginx_sites};
 use crate::test_dir::TestDir;
 
 /// What the stream script writes for the settings: the records on its output, and each file of
@@ -107,6 +106,12 @@ impl Host for Server {
     }
 
     fn run(&self, argv: &[&str], _input: Option<&[u8]>) -> io::Result<Output> {
+        if argv.get(3) == Some(&"whole") {
+            let answers = self.answers.iter().map(|(key, rows)| (*key, rows.as_str()));
+            let answers: Vec<_> = answers.collect();
+            let said = crate::cpanel_import::generic::tests::facts(&self.dir, argv[3], &answers);
+            return Ok(ok(said));
+        }
         if argv.first() == Some(&"/bin/bash") {
             let (records, files) = self.stream.as_ref().expect("a stream panel");
             let dir = self.path(Path::new(argv[5]));
@@ -489,6 +494,63 @@ fn a_live_cpanel_wildcard_keeps_a_folder_of_its_own() {
 }
 
 #[test]
+fn a_live_cpanel_account_takes_what_only_the_server_says() {
+    let mut server = cpanel_server();
+    let cp = format!("{CP}\nDISK_BLOCK_LIMIT=2097152\n");
+    server
+        .file("/var/cpanel/users/bob", cp.as_bytes())
+        .file(
+            "/var/cpanel/databases/bob.json",
+            br#"{"MYSQL":{"dbs":{"bob_wp":"h"},"dbusers":{"shopkeeper":{}}},"PGSQL":{"dbs":{"bob_stats":"h"}}}"#,
+        )
+        .file("/etc/vdomainaliases/bob.net", b"bob.net: bob.example\n")
+        .file("/etc/remotedomains", b"ann.example\nbob.example\n")
+        .file("/etc/cpanel/ea4/php.conf", b"---\ndefault: ea-php81\n")
+        .file(
+            "/etc/apache2/conf.d/userdata/std/2_4/bob/bob.example/proxy.conf",
+            b"ProxyPass / http://127.0.0.1:3000/\n",
+        )
+        .file("/usr/local/cpanel/3rdparty/mailman/lists/news_bob.example/config.pck", b"x")
+        .file("/usr/local/cpanel/3rdparty/mailman/lists/news_ann.example/config.pck", b"x");
+    server.answers[0] = (
+        "User IN ('bob', 'shopkeeper')",
+        format!(
+            "shopkeeper\tlocalhost\tmysql_native_password\t*{}\n",
+            "A".repeat(40)
+        ),
+    );
+    server.answers[1] = (
+        "SHOW GRANTS FOR 'shopkeeper'@'localhost'",
+        "GRANT ALL PRIVILEGES ON `bob\\\\_wp`.* TO `shopkeeper`@`localhost`\n".into(),
+    );
+    let (_, file) = server.read(Panel::Cpanel, "bob");
+    let plan = &file["plan"];
+    assert_eq!(plan["account"]["diskQuotaMb"], 2048);
+    assert_eq!(plan["dbUsers"][0]["sourceName"], "shopkeeper");
+    assert_eq!(
+        plan["mailRoutes"],
+        serde_json::json!([{ "domain": "bob.example", "mode": "remote" }])
+    );
+    let said = plan["warnings"].to_string();
+    for named in ["bob_stats", "proxy.conf", "news_bob.example"] {
+        assert!(said.contains(named), "{named} in {said}");
+    }
+    assert!(!said.contains("news_ann.example"));
+    assert!(
+        plan["mail"]
+            .to_string()
+            .contains("\"forwardDomain\":\"bob.example\"")
+    );
+    let versions: Vec<&Value> = plan["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| &d["phpVersion"])
+        .collect();
+    assert!(versions.iter().all(|v| v.is_string()), "{versions:?}");
+}
+
+#[test]
 fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     let server = cpanel_server();
     let before = snapshot(server.root());
@@ -839,17 +901,32 @@ fn a_server_with_no_panel_reads_its_sites_and_names_the_databases_it_cannot_assi
     server
         .file("/etc/passwd", b"site:x:1005:1005::/srv/site:/bin/bash\n")
         .file(
+            "/etc/nginx/nginx.conf",
+            b"http {\n  include /etc/nginx/sites-enabled/*;\n}\n",
+        )
+        .file(
+            "/etc/apache2/apache2.conf",
+            b"IncludeOptional sites-enabled/*.conf\n",
+        )
+        .file(
             "/etc/nginx/sites-enabled/site.conf",
-            b"server {\n  listen 80;\n  server_name site.example www.site.example;\n  root /srv/site/public;\n  location ~ \\.php$ { fastcgi_pass unix:/run/php/php8.2-fpm.sock; }\n}\nserver { server_name other.example; root /var/www/other; }\n",
+            b"server {\n  listen 80;\n  server_name site.example www.site.example;\n  root /srv/site/public;\n  include snippets/staff.conf;\n  location ~ \\.php$ { fastcgi_pass unix:/run/php/php8.2-fpm.sock; }\n}\nserver { server_name other.example; root /var/www/other; }\n",
         )
         .file(
             "/etc/apache2/sites-enabled/blog.conf",
             b"<VirtualHost *:80>\n  ServerName blog.example\n  ServerAlias www.blog.example\n  DocumentRoot /srv/site/blog\n  <FilesMatch \\.php$>\n    SetHandler \"proxy:unix:/run/php/php8.1-fpm.sock|fcgi://localhost\"\n  </FilesMatch>\n</VirtualHost>\n",
         )
+        .file(
+            "/etc/nginx/snippets/staff.conf",
+            b"auth_basic Staff; auth_basic_user_file /etc/nginx/staff; location / { try_files $uri /index.php; }",
+        )
         .file("/srv/site/public/index.php", b"<?php require '/srv/site/config.php';")
         .file("/srv/site/config.php", b"<?php $db = 'shop';")
         .file("/srv/site/blog/index.html", b"blog");
-    server.answers = vec![("SCHEMA_NAME NOT IN", "shop\nwp\n".into())];
+    server.answers = vec![(
+        "SCHEMA_NAME NOT IN",
+        "schema\tshop\t10\nschema\twp\t10\n".into(),
+    )];
     let before = snapshot(server.root());
     let (_, file) = server.read(Panel::Generic, "site");
     assert_eq!(snapshot(server.root()), before);
@@ -867,26 +944,46 @@ fn a_server_with_no_panel_reads_its_sites_and_names_the_databases_it_cannot_assi
         warnings.contains("databases-unassigned") && warnings.contains("shop, wp"),
         "{warnings}"
     );
+    // Its files are read where they lie: what its web server adds is named, not written.
+    assert!(
+        warnings.contains("/ of site.example asks for a password")
+            && warnings.contains("RewriteRule ^ /index.php [L]"),
+        "{warnings}"
+    );
     assert_eq!(adopt["home"], "/srv/site");
     assert_eq!(adopt["homeTarget"], "/home/site");
     assert_eq!(adopt["textRewrites"], json!(["/srv/site/public/index.php"]));
 }
 
 #[test]
-fn nginx_and_apache_sites_are_read_from_their_own_syntax() {
-    let sites = nginx_sites(
-        "http {\n server {\n  server_name a.example www.a.example; # main\n  root \"/home/a/public\";\n  ssl_certificate /etc/ssl/a.pem;\n  location / { root /elsewhere; fastcgi_pass 127.0.0.1:9000; }\n  location ~ php { fastcgi_pass unix:/run/php/php83-fpm.sock; }\n }\n}\n",
+fn a_site_outside_the_home_of_its_owner_is_named_and_is_not_the_main_one() {
+    let server = Server::new();
+    server
+        .file("/etc/passwd", b"site:x:1005:1005::/srv/site:/bin/bash\n")
+        .file("/etc/owners", b"/srv/site 1005\n/var/www/extra 1005\n")
+        .file(
+            "/etc/nginx/nginx.conf",
+            b"http {\n  include conf.d/*.conf;\n}\n",
+        )
+        .file(
+            "/etc/nginx/conf.d/all.conf",
+            b"server { server_name site.example; root /srv/site/www; }\nserver { server_name extra.example; root /var/www/extra; }\nserver { server_name lost.example; root /var/www/gone; }\n",
+        )
+        .file("/srv/site/www/index.html", b"site")
+        .file("/var/www/extra/index.html", b"extra");
+    let (_, file) = server.read(Panel::Generic, "site");
+    let plan = &file["plan"];
+    let warnings = plan["warnings"].to_string();
+    assert!(
+        warnings.contains("docroot-outside-home") && warnings.contains("/var/www/extra"),
+        "{warnings}"
     );
-    assert_eq!(sites.len(), 1);
-    assert_eq!(sites[0].names, ["a.example", "www.a.example"]);
-    assert_eq!(sites[0].root.as_deref(), Some("/home/a/public"));
-    assert_eq!(sites[0].cert.as_deref(), Some("/etc/ssl/a.pem"));
-    assert_eq!(sites[0].php.as_deref(), Some("php8.3"));
-    let sites = apache_sites(
-        "<VirtualHost *:443>\nServerAlias www.b.example\nServerName b.example\nDocumentRoot /home/b/www\nSSLCertificateFile /etc/ssl/b.pem\n</VirtualHost>\n",
+    assert!(
+        warnings.contains("lost.example (/var/www/gone)"),
+        "{warnings}"
     );
-    assert_eq!(sites[0].names, ["b.example", "www.b.example"]);
-    assert_eq!(sites[0].cert.as_deref(), Some("/etc/ssl/b.pem"));
+    assert_eq!(plan["domains"][0]["name"], "site.example");
+    assert_eq!(plan["domains"][0]["docRoot"], "www");
 }
 
 #[test]
@@ -1020,6 +1117,66 @@ fn a_plesk_subscription_reads_live_where_its_folders_lie_and_its_home_moves_besi
 }
 
 #[test]
+fn a_plesk_subscription_behind_a_link_reads_live_where_psa_conf_puts_it() {
+    use crate::cpanel_import::plesk::tests::{described, passwords};
+    let xml = described(false).replacen(
+        "<client",
+        r#"<dump-info><cp-description><directories vhosts="/srv/sites"/></cp-description></dump-info><client"#,
+        1,
+    );
+    let (pd, folders) = (
+        passwords(),
+        "/srv/sites/shop.example\n/disk2/shop.example\n",
+    );
+    let mut server = Server::new();
+    server
+        .file(
+            "/etc/psa/psa.conf",
+            b"# paths\nHTTPD_VHOSTS_D /srv/sites\nDUMP_D /srv/dumps\n",
+        )
+        .file(
+            "/etc/passwd",
+            b"shopuser:x:10001:1003::/srv/sites/shop.example:/bin/false\n",
+        )
+        .file("/disk2/shop.example/httpdocs/index.php", b"<?php echo 1;")
+        .file("/srv/dumps/domains/shop.example/x.xml", b"x")
+        .file("/srv/sites/system/shop.example/logs/access_log", b"x")
+        .file(
+            "/srv/mail/shop.example/info/Maildir/cur/1",
+            b"Subject: one\n",
+        );
+    let real = server.path(Path::new("/disk2/shop.example"));
+    server.link("/srv/sites/shop.example", real.to_str().unwrap());
+    server.stream = Some((
+        gz(&tar_of(&[
+            Item::File("./vhost", folders.as_bytes()),
+            Item::File("./backup_pd_1.tzst", &pd),
+            Item::File("./backup_info_1.xml", xml.as_bytes()),
+        ])),
+        vec![
+            ("vhost", folders.into()),
+            (
+                "members",
+                "disk2/shop.example/httpdocs\0srv/mail/shop.example\0".into(),
+            ),
+        ],
+    ));
+    let (_, file) = server.read(Panel::Plesk, "shop.example");
+    let adopt = &file["adopt"];
+    assert_eq!(adopt["home"], "/disk2/shop.example");
+    assert_eq!(adopt["owners"]["uid"], 10001);
+    assert_eq!(
+        adopt["maildirs"][0]["path"],
+        "/srv/mail/shop.example/info/Maildir"
+    );
+    assert_eq!(adopt["backups"], json!(["/srv/dumps/domains/shop.example"]));
+    assert_eq!(
+        adopt["logs"],
+        json!(["/srv/sites/system/shop.example/logs/access_log"])
+    );
+}
+
+#[test]
 fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     use crate::cpanel_import::cyberpanel::tests::META;
     let grants = json!({
@@ -1104,6 +1261,47 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     );
     assert!(actions(adopt, "skip").contains(&("/home/shop.example/logs".into(), "web-log".into())));
     compare_home(&server, adopt, copy, expected);
+}
+
+#[test]
+fn a_cyberpanel_home_and_its_mail_are_read_on_the_disk_they_were_moved_to() {
+    use crate::cpanel_import::cyberpanel::tests::META;
+    let mut server = Server::new();
+    server
+        .file(
+            "/etc/passwd",
+            b"shope1234:x:5001:5001::/home/shop.example:/bin/bash\n",
+        )
+        .file("/data/shop.example/public_html/index.php", b"<?php echo 1;")
+        .file("/data/shop.example/logs/x.log", b"x")
+        .link("/home/shop.example", "/data/shop.example")
+        .file(
+            "/data/mail/shop.example/info/Maildir/cur/1",
+            b"Subject: hi\n",
+        );
+    server.stream = Some((
+        gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::File("./stream.json", b"{}"),
+            Item::File("./meta.xml", META.as_bytes()),
+        ])),
+        vec![
+            ("databases", String::new()),
+            ("excluded", "data/shop.example/logs\n".into()),
+            (
+                "childmail",
+                "shop.example\t/data/mail/shop.example\n".into(),
+            ),
+        ],
+    ));
+    let (_, file) = server.read(Panel::Cyberpanel, "shop.example");
+    let adopt = &file["adopt"];
+    assert_eq!(adopt["home"], "/data/shop.example");
+    assert_eq!(
+        adopt["maildirs"][0]["path"],
+        "/data/mail/shop.example/info/Maildir"
+    );
+    assert!(actions(adopt, "skip").contains(&("/data/shop.example/logs".into(), "web-log".into())));
 }
 
 /// DirectAdmin's records as DirectAdmin 1.718 places them.
@@ -1217,6 +1415,96 @@ fn a_directadmin_account_reads_live_from_its_records() {
     );
     // The sites and the rest of the home stay where DirectAdmin put them.
     assert_eq!(actions(adopt, "rename"), []);
+}
+
+/// Every folder DirectAdmin's settings name is read there, and what its web server serves.
+#[test]
+fn a_directadmin_account_reads_live_from_the_folders_its_settings_name() {
+    let mut server = Server::new();
+    let vhost = "<VirtualHost 192.0.2.20:80 >\nServerName www.fred.example\nServerAlias www.fred.example fred.example\nDocumentRoot \"/srv/fred/domains/fred.example/app\"\n</VirtualHost>\n";
+    server
+        .file("/etc/passwd", b"boss:x:1000:1000::/srv/boss:/bin/bash\nfred:x:1010:1010::/srv/fred:/bin/bash\n")
+        .file(
+            "/usr/local/directadmin/conf/directadmin.conf",
+            b"usersdir=/opt/da/users\nnameddir=/etc/bind\nemailvirtual=/srv/virtual/\ndkim_selector=mine\nadmindir=./data/admin\n",
+        )
+        .file("/usr/local/directadmin/conf/my.cnf", b"[client]\n")
+        .file("/usr/local/directadmin/custombuild/options.conf", b"php1_release=8.3\nphp2_release=8.1\n")
+        .file("/usr/local/directadmin/data/admin/admin.list", b"boss\n")
+        .file(
+            "/usr/local/directadmin/data/admin/backup_crons.list",
+            b"1=action=backup&local%5Fpath=%2Fmnt%2Fnightly%2F&minute=5\n",
+        )
+        .file("/opt/da/users/fred/user.conf", b"username=fred\ndomain=fred.example\n")
+        .file("/opt/da/users/fred/domains.list", b"fred.example\noff.example\n")
+        .file("/opt/da/users/fred/httpd.conf", vhost.as_bytes())
+        .file("/opt/da/users/fred/domains/fred.example.conf", b"domain=fred.example\nphp1_select=2\n")
+        .file("/opt/da/users/fred/domains/off.example.conf", b"domain=off.example\n")
+        .file("/etc/bind/fred.example.db", b"$TTL 300\n@ IN SOA ns1.fred.example. root.fred.example. 1 7200 3600 1209600 3600\n@ IN NS ns1.fred.example.\n@ IN A 192.0.2.20\n")
+        .file("/srv/virtual/domains", b"fred.example\n")
+        .file("/srv/virtual/fred.example_off/passwd", b"info:$6$salt$hash:500:12::/srv/fred/imap/fred.example/info:/bin/false\n")
+        .file("/srv/virtual/fred.example_off/filter.conf", b"1=type=word&value=casino\n")
+        .file("/srv/virtual/fred.example_off/majordomo/lists/news", b"ann@other.example\n")
+        .file("/srv/virtual/fred.example_off/majordomo/lists/news.config", b"moderate = no\n")
+        .file("/srv/fred/domains/fred.example/app/index.php", b"<?php")
+        .file("/srv/fred/domains/off.example/public_html/index.php", b"<?php")
+        .file("/mnt/nightly/user.boss.fred.tar.zst", b"a")
+        .file("/srv/boss/admin_backups/user.boss.fred.tar.gz", b"a")
+        .file("/srv/boss/admin_backups/user.boss.frederic.tar.gz", b"a");
+    server.answers = vec![("SELECT DISTINCT REPLACE(Db", "fred_wp\nshared\n".into())];
+    let (_, file) = server.read(Panel::Directadmin, "fred");
+    let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    assert_eq!(
+        names(&plan["domains"], &["name", "docRoot", "phpVersion"]),
+        vec![
+            json!(["fred.example", "domains/fred.example/app", "8.1"]),
+            json!(["off.example", "domains/off.example/public_html", "8.3"]),
+        ]
+    );
+    assert_eq!(plan["dnsZones"][0]["zone"], "fred.example");
+    assert_eq!(plan["mailboxes"][0]["address"], "info@fred.example");
+    assert_eq!(plan["mailFilters"][0]["name"], "DirectAdmin filters");
+    assert_eq!(plan["mailingLists"][0]["address"], "news@fred.example");
+    assert_eq!(
+        plan["mailRoutes"],
+        json!([{ "domain": "off.example", "mode": "remote" }])
+    );
+    let backups = adopt["backups"].to_string();
+    for path in [
+        "/mnt/nightly/user.boss.fred.tar.zst",
+        "/srv/boss/admin_backups/user.boss.fred.tar.gz",
+    ] {
+        assert!(backups.contains(path), "{path} in {backups}");
+    }
+    assert!(!backups.contains("frederic"), "{backups}");
+    let said = file.to_string();
+    assert!(said.contains("whose names are not the account's; move each one that belongs to its sites by hand: shared"), "{said}");
+    let client = super::directadmin(&server, "fred").unwrap().client;
+    assert_eq!(
+        client[1],
+        "--defaults-extra-file=/usr/local/directadmin/conf/my.cnf"
+    );
+}
+
+#[test]
+fn hestia_and_vesta_are_found_where_their_profile_puts_them() {
+    let server = Server::new();
+    assert_eq!(hestia_base(&server).unwrap(), "/usr/local/hestia");
+    server.file("/usr/local/vesta/data/users/bob/user.conf", b"");
+    assert_eq!(hestia_base(&server).unwrap(), "/usr/local/vesta");
+    server
+        .file("/etc/profile.d/hestia.sh", b"export HESTIA='/opt/hestia'\n")
+        .file("/opt/hestia/data/users/bob/user.conf", b"");
+    assert_eq!(hestia_base(&server).unwrap(), "/opt/hestia");
+    assert_eq!(hestia_backups(&server, "/opt/hestia").unwrap(), "/backup");
+    server.file(
+        "/opt/hestia/conf/hestia.conf",
+        b"WEB_SYSTEM='nginx'\nBACKUP='/mnt/backup/'\n",
+    );
+    assert_eq!(
+        hestia_backups(&server, "/opt/hestia").unwrap(),
+        "/mnt/backup"
+    );
 }
 
 #[test]
