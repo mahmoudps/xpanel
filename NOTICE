@@ -1,0 +1,43 @@
+xPanel
+======
+
+Copyright (c) 2026 Eng. Mahmoud Matar (Founder & Principal Engineer), in collaboration with Atyaf for Technology (أطياف للتكنولوجيا).
+
+Project website:            https://xpanel.atyaf.co
+Atyaf for Technology:       https://atyaf.co
+Source code:                https://github.com/mahmoudps/xpanel
+
+License
+-------
+
+xPanel is free software: you can redistribute it and/or modify it under the terms
+of the GNU Affero General Public License, version 3 only (AGPL-3.0-only), as
+published by the Free Software Foundation. The full license text is in LICENSE.
+
+xPanel is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+A commercial license, for uses that the AGPL-3.0 does not allow, is available
+from Atyaf for Technology. See COMMERCIAL-LICENSE.md.
+
+Attribution notice (AGPL-3.0 section 7)
+--------------------------------------
+
+Under section 7(b) of the GNU Affero General Public License version 3, the
+following attribution is an "Appropriate Legal Notice" of xPanel:
+
+    xPanel · Technology by Atyaf
+
+Anyone who conveys xPanel, or a modified version of it, must preserve this notice
+in the Appropriate Legal Notices displayed by any work that displays such
+notices, as section 7(b) requires. Removing it, or offering xPanel under another
+brand, requires a commercial license (see COMMERCIAL-LICENSE.md).
+
+Third-party components
+----------------------
+
+xPanel includes third-party software and fonts under their own licenses. Their
+copyright notices and license terms are listed in THIRD-PARTY-NOTICES.md. The
+IBM Plex fonts also carry their own LICENSE and NOTICE files in
+apps/ui/public/fonts/plex/.

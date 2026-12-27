@@ -1,0 +1,33 @@
+# License guard for the Rust dependency graph (cargo deny check licenses).
+# Allowed licenses are permissive, or MPL-2.0 (file-level copyleft; see THIRD-PARTY-NOTICES.md).
+# Copyleft licenses that would apply to xPanel as a whole (GPL, AGPL, LGPL-only, SSPL, BUSL, ...)
+# are not listed and fail the check.
+
+[graph]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+]
+all-features = true
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+  "AGPL-3.0-only",      # xPanel's own workspace crates
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "Zlib",
+  "BSL-1.0",
+  "0BSD",
+  "ISC",              # ring, rustls-webpki, untrusted
+  "Unlicense",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "bzip2-1.0.6",
+  "MPL-2.0",
+]
+unused-allowed-license = "warn"
