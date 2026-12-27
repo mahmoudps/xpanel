@@ -864,7 +864,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/transfers/ssh-key",
         None,
         &[],
-        "Show the public key to add on a source server before a fetch",
+        "Show the command that lets this server in on a source server, and the key alone",
     ),
     c(
         "import",

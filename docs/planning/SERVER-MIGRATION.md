@@ -303,6 +303,11 @@ sections of section 7 came on 2026-12-20.
   CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Each server needs a 256 MiB reserve. The destination also needs the estimated total plus 10 percent, because an archive goes when its account is in place, and room for the largest account of known size twice more: the copy its home is unpacked from, and that home beside its archive. Where `/home` is a disk of its own, the homes are checked there (`homeSpace`). This counts one restore at a time; each restore checks its own room again when it starts.
   Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval, and the
   refusal names each check with the space it needs and finds, and what to do.
+- A move, a fetch that also imports, needs free memory here (`memory`): 18 MiB for each chosen account, because its PHP
+  service keeps running while nobody visits its sites, and a reserve of 128 MiB. Swap does not count: an account with a
+  memory limit may not use it. A fetch alone is not checked: it starts no service.
+- A source that refuses the sign-in names the missing transfer key and the file it belongs in. A read of the source that
+  fails for another reason tells what SSH or the command said.
   The review shows the required free space here (`stagingRequiredBytes`), including the reserve. It checks free space again at approval. A queued account can be removed before
   its turn. A panel restart records unfinished fetches as failed.
 - WHM reports rounded usage. A missing, zero or unreadable account size stays unknown (`diskBytes: null`).

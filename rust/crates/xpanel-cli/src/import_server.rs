@@ -205,15 +205,12 @@ impl Row {
 struct Followee {
     id: String,
     user: String,
-    /// The last job that belongs to an earlier try or was shown.
-    seen: Value,
+    /// How many of its jobs belong to an earlier try or were over before this command.
+    seen: usize,
 }
 
-fn last_job(record: &Value) -> Value {
-    let jobs = record["jobIds"].as_array();
-    jobs.and_then(|jobs| jobs.last())
-        .cloned()
-        .unwrap_or_default()
+fn jobs(record: &Value) -> &[Value] {
+    record["jobIds"].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// The settings as the table shows them: more than ten left for one reason share one row, and
@@ -230,6 +227,23 @@ fn by_reason(settings: Vec<[String; 4]>) -> Vec<[String; 4]> {
     });
     let alone = settings.iter().filter(|s| !left.contains_key(&s[3]));
     alone.cloned().chain(shared).collect()
+}
+
+/// The line above the accounts: how many were chosen, and why fewer are counted below it.
+fn plan(chosen: usize, left: &[Row], queued: usize) -> String {
+    let count = |result: &str| left.iter().filter(|row| row.result == result).count();
+    let parts = [
+        (count(HERE), "already here"),
+        (
+            count(SKIPPED),
+            "cannot come (the table at the end says why)",
+        ),
+        (queued, "to move"),
+    ];
+    let told = parts.iter().filter(|(n, _)| *n > 0);
+    let told: Vec<_> = told.map(|(n, what)| format!("{n} {what}")).collect();
+    let accounts = if chosen == 1 { "account" } else { "accounts" };
+    format!("{chosen} {accounts}: {}\n", told.join(", "))
 }
 
 /// Moves what was chosen and answers the exit status; an error is one that stopped it before the
@@ -312,6 +326,9 @@ where
         }
         let created = started["cpanelImports"].as_array().cloned();
         let queue = server.queue(&users, &created.unwrap_or_default()).await?;
+        server
+            .io
+            .write_stderr(&plan(users.len(), &ended, queue.len()));
         if server.call.wait {
             interrupted = server.follow(queue, &mut ended).await?;
         } else {
@@ -492,7 +509,7 @@ where
         users: &[String],
         created: &[Value],
     ) -> Result<Vec<Followee>, Stopped> {
-        let followee = |record: &Value, seen: Value| Followee {
+        let followee = |record: &Value, seen: usize| Followee {
             id: record["id"].as_str().unwrap_or_default().to_owned(),
             user: record["ssh"]["cpanelUser"]
                 .as_str()
@@ -518,8 +535,9 @@ where
         // The list is newest first, and the queue goes from its first to its last.
         earlier = imports.iter().rev().filter(runs).collect();
         new = created.iter().collect();
-        let mut queue: Vec<Followee> = earlier.iter().map(|r| followee(r, Value::Null)).collect();
-        queue.extend(new.iter().map(|r| followee(r, last_job(r))));
+        let at_work = |r: &&Value| followee(r, jobs(r).len().saturating_sub(1));
+        let mut queue: Vec<Followee> = earlier.iter().map(at_work).collect();
+        queue.extend(new.iter().map(|r| followee(r, jobs(r).len())));
         Ok(queue)
     }
 
@@ -564,10 +582,12 @@ where
                 rows.extend(queue.map(|(_, left)| Row::new(&left.user, GOES_ON, None)));
                 return Ok(true);
             };
-            if let Some(reason) = &row.reason {
-                let line = format!("  {}: {}\n", row.result, plain(reason));
-                self.io.write_stderr(&line);
-            }
+            let how = match (&row.reason, row.seconds) {
+                (Some(reason), _) => format!(": {}", plain(reason)),
+                (None, Some(seconds)) => format!(" in {}", duration(seconds)),
+                (None, None) => String::new(),
+            };
+            self.io.write_stderr(&format!("  {}{how}\n", row.result));
             rows.push(row);
         }
         Ok(false)
@@ -575,29 +595,18 @@ where
 
     /// Follows the jobs of one account until its record settles; `None` when Ctrl-C came first.
     async fn one(&mut self, account: &Followee) -> Result<Option<Row>, Stopped> {
-        let mut seen = account.seen.clone();
+        let mut seen = account.seen;
         loop {
             let record = self.record(&account.id).await?;
-            if record["running"] != true {
-                let (result, reason) = match record["state"].as_str() {
-                    Some("imported" | "syncing") => (MOVED, None),
-                    Some("failed") => (FAILED, record["error"].as_str()),
-                    _ => (STOPPED, Some("taken out of the queue before its turn")),
-                };
-                let mut row = Row::new(&account.user, result, reason);
-                row.seconds = record["seconds"].as_u64();
-                return Ok(Some(row));
-            }
-            let job = last_job(&record);
+            // One that is over already is shown as it ended: a short one runs between two reads.
             if record["state"] != "queued"
-                && job != seen
-                && let Some(id) = job.as_str()
+                && let Some(id) = jobs(&record).get(seen).and_then(Value::as_str)
             {
+                seen += 1;
                 let read = CliCall {
                     path: format!("/api/jobs/{}", encode_uri_component(id)),
                     ..self.call.clone()
                 };
-                seen = job.clone();
                 // A job that cannot be read is no fault of the move: its record tells how it ends.
                 if let Ok(started) = send(self.transport, read).await {
                     let interrupt = self.interrupt.as_mut();
@@ -609,6 +618,16 @@ where
                     }
                 }
                 continue;
+            }
+            if record["running"] != true {
+                let (result, reason) = match record["state"].as_str() {
+                    Some("imported" | "syncing") => (MOVED, None),
+                    Some("failed") => (FAILED, record["error"].as_str()),
+                    _ => (STOPPED, Some("taken out of the queue before its turn")),
+                };
+                let mut row = Row::new(&account.user, result, reason);
+                row.seconds = record["seconds"].as_u64();
+                return Ok(Some(row));
             }
             tokio::select! {
                 biased;
@@ -642,6 +661,8 @@ mod tests {
         interrupt: Option<tokio::sync::oneshot::Sender<()>>,
         /// The job at work goes on after that.
         held: bool,
+        /// The import of an account is over before the records are read again.
+        quick: bool,
         /// Whether the job at work was read to its end.
         followed: bool,
         /// The requests that changed something, as their last path part and body.
@@ -680,17 +701,19 @@ mod tests {
                 "fetching" => "importing",
                 _ => "imported",
             };
-            rec["state"] = json!(next);
-            if next == "imported" {
+            if next != "imported" {
+                let job = json!(format!("{next}-{user}"));
+                rec["jobIds"].as_array_mut().unwrap().push(job);
+            }
+            let ends = next == "imported" || (self.quick && next == "importing");
+            rec["state"] = json!(if ends { "imported" } else { next });
+            if ends {
                 rec["running"] = json!(false);
                 rec["seconds"] = json!(75);
                 if let Some((_, why)) = self.failing.iter().find(|(name, _)| *name == user) {
                     rec["state"] = json!("failed");
                     rec["error"] = json!(why);
                 }
-            } else {
-                let job = json!(format!("{next}-{user}"));
-                rec["jobIds"].as_array_mut().unwrap().push(job);
             }
         }
 
@@ -835,9 +858,11 @@ mod tests {
         let with = json!({ "planFromSource": true });
         assert_eq!(panel.started(), (json!(["alice", "bob"]), with));
         let said = [
+            "2 accounts: 2 to move\n",
             "[1/2] alice\n",
             "Job fetching-alice: done\n",
             "Job importing-alice: done\n",
+            "  moved in 1m 15s\n",
             "[2/2] bob\n",
             "Job fetching-bob: done\n",
             "Job importing-bob: done\n",
@@ -855,6 +880,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_import_that_ends_between_two_reads_is_shown_too() {
+        let mut panel = panel(&["alice"]);
+        panel.quick = true;
+        let (exit, io) = panel.run(&["--all"]).await;
+        assert_eq!(exit, EXIT_OK, "{}", io.stderr);
+        let end = "Job importing-alice: done\n  moved in 1m 15s\n";
+        assert!(io.stderr.contains(end), "{}", io.stderr);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn what_is_here_is_told_and_one_deleted_since_comes_back_only_by_name() {
         let mut server = panel(&["done", "other", "gone", "new"]);
         for (at, state) in [(0, "moved"), (1, "taken"), (2, "removed")] {
@@ -864,6 +899,8 @@ mod tests {
         let (exit, io) = server.run(&["--all", "--json"]).await;
         assert_eq!(exit, EXIT_FAILED);
         assert_eq!(server.started().0, json!(["done", "other", "new"]));
+        let told = "3 accounts: 1 already here, 1 cannot come (the table at the end says why), 1 to move\n[1/1] new\n";
+        assert!(io.stderr.contains(told), "{}", io.stderr);
         let out = io.stdout_str();
         let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
         assert_eq!(last["data"]["host"], "old.example");

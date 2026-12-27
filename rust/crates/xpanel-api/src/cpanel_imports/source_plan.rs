@@ -13,6 +13,11 @@ use xpanel_core::{ErrorCode, Result};
 use xpanel_state::validate::panel_config_revision;
 
 const RESERVE: u64 = 256 << 20;
+/// What an account keeps in memory while nobody visits its sites: its own PHP service, and its part
+/// of the web and name servers.
+const ACCOUNT_MEMORY: u64 = 18 << 20;
+/// The memory that stays free for the services here.
+const MEMORY_RESERVE: u64 = 128 << 20;
 /// What an account of unknown size is counted as. Its copy still stops before the disk is full.
 const UNKNOWN_BYTES: u64 = 50 << 30;
 
@@ -431,6 +436,12 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
     {
         blocking.entry("stagingSpace").or_default();
     }
+    // An account that is only fetched runs nothing here yet.
+    let memory = entries.len() as u64 * ACCOUNT_MEMORY + MEMORY_RESERVE;
+    let memory_free = &source["memoryFreeBytes"];
+    if selection.import.is_some() && memory_free.as_u64().is_some_and(|n| n < memory) {
+        blocking.entry("memory").or_default();
+    }
     let checks = blocking
         .iter()
         .map(|(code, about)| {
@@ -454,6 +465,10 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
                 "homeSpace" => {
                     let (needed, free) = space(accounts_once, &source["homeFreeBytes"]);
                     format!("the disk of the home folders here needs {needed} of free space and has {free}: free some or choose fewer accounts")
+                }
+                "memory" => {
+                    let (needed, free) = (memory >> 20, memory_free.as_u64().unwrap_or(0) >> 20);
+                    format!("the PHP services of the chosen accounts need {needed} MiB of free memory here and this server has {free} MiB: add memory or choose fewer accounts")
                 }
                 "limit" => too_large(&about, limit),
                 "panelBackup" => no_backup(&about),
@@ -615,6 +630,22 @@ mod tests {
     }
 
     #[test]
+    fn a_move_needs_the_memory_its_accounts_keep_and_a_fetch_alone_needs_none() {
+        let mut inventory = inventory();
+        let mut request = request();
+        let mut plan = |request: &Value, free: u64| {
+            inventory["source"]["memoryFreeBytes"] = json!(free);
+            let plan = review(Selection::parse(request).unwrap(), &inventory).unwrap();
+            plan.view["blocking"].clone()
+        };
+        let needed = 2 * ACCOUNT_MEMORY + MEMORY_RESERVE;
+        assert_eq!(plan(&request, 0), json!([]));
+        request["importWith"] = json!({ "planFromSource": true });
+        assert_eq!(plan(&request, needed), json!([]));
+        assert_eq!(plan(&request, needed - 1), json!(["memory"]));
+    }
+
+    #[test]
     fn a_refused_fetch_names_each_check_with_its_numbers_in_both_languages() {
         use xpanel_core::i18n::{Locale, translator};
         let told = |request: &Value, inventory: &Value| {
@@ -641,6 +672,14 @@ mod tests {
             "these transfer checks do not allow the fetch yet: this server needs 55.2 GiB of free \
              space for the archives and has 18.6 GiB: free some or choose fewer accounts"
         );
+
+        let mut full = inventory();
+        full["source"]["memoryFreeBytes"] = json!(100u64 << 20);
+        let mut move_one = one.clone();
+        move_one["importWith"] = json!({ "planFromSource": true });
+        assert!(told(&move_one, &full).contains(
+            "need 146 MiB of free memory here and this server has 100 MiB: add memory or choose"
+        ));
 
         let mut many = inventory();
         many["source"]["tools"] = json!(["tar", "gzip", "nice", "ionice", "whmapi1"]);

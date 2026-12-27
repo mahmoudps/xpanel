@@ -516,7 +516,7 @@ pub(super) async fn plain_server(
         )
         .await?;
     if !out.ok {
-        return Err(unreached(&out.stderr).unwrap_or_else(malformed));
+        return Err(fetch_failed("reading the server", &out.stderr));
     }
     generic::Server::parse(&out.stdout)
 }
@@ -608,8 +608,11 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
             Some(PROBE.replace("@AAPANEL@", &export::aapanel()).as_bytes()),
         )
         .await?;
-    if !out.ok || out.stdout.len() > 4 * 1024 * 1024 {
-        return Err(unreached(&out.stderr).unwrap_or_else(malformed));
+    if !out.ok {
+        return Err(fetch_failed("reading the server", &out.stderr));
+    }
+    if out.stdout.len() > 4 * 1024 * 1024 {
+        return Err(malformed());
     }
     let mut inventory = parse_probe(&out.stdout)?;
     if inventory["source"]["panel"] == "cpanel"
@@ -636,7 +639,10 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
                         Some(ACCOUNT_FILES.as_bytes()),
                     )
                     .await?;
-                if !out.ok || out.stdout.len() > 4 * 1024 * 1024 {
+                if !out.ok {
+                    return Err(fetch_failed("listing the accounts", &out.stderr));
+                }
+                if out.stdout.len() > 4 * 1024 * 1024 {
                     return Err(malformed());
                 }
                 file_accounts(&out.stdout)?
@@ -650,10 +656,9 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         let sizes = sizes(&remote, &server.accounts(false).0).await?;
         add_plain(&mut inventory, &server, &sizes)?;
     }
-    let memory = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|s| crate::host_info::parse_meminfo(&s).ok())
-        .map_or(0, |m| m.total_bytes);
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let bytes = |key| crate::host_info::parse_meminfo_kb(&meminfo, key);
+    let memory = bytes("MemTotal").unwrap_or(0);
     let cpus = std::thread::available_parallelism().map_or(1, |c| c.get() as u64);
     let workers = inventory["source"]["workers"]
         .as_u64()
@@ -661,6 +666,8 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         .min(capacity(cpus, memory));
     inventory["source"]["workers"] = json!(workers);
     add_room(&mut inventory["source"], state_root, Path::new("/home"));
+    // An account with a memory limit may not use swap, so the swap here is no room for it.
+    inventory["source"]["memoryFreeBytes"] = json!(bytes("MemAvailable"));
     inventory["source"]["importLimit"] = json!(MAX_TOTAL_BYTES);
     Ok(inventory)
 }

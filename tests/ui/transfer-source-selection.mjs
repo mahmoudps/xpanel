@@ -90,7 +90,7 @@ async function checkMove(browser, language) {
   let blocking = ['stagingSpace']
   const { context, page, unexpected, button } = await offlinePage(browser, language, '/whm/move-server', {
     '/api/transfers/sessions': workspace,
-    '/api/transfers/ssh-key': { publicKey: 'ssh-ed25519 AAAAexample xpanel-transfer', fingerprint: 'SHA256:own' },
+    '/api/transfers/ssh-key': { publicKey: 'ssh-ed25519 AAAAexample xpanel-transfer', fingerprint: 'SHA256:own', addCommand: "mkdir -p -m 700 /root/.ssh && (echo; echo 'ssh-ed25519 AAAAexample xpanel-transfer') >> /root/.ssh/authorized_keys" },
     '/api/jobs/job-1': { job: {
       id: 'job-1', kind: 'restore.cpanel-import.fetch', status: 'failed', progress: 50, summary: '', summaryValues: [], steps: [], error: 'Synthetic failure',
       failureClass: null, cancelRequested: false, cancellable: false, logBytes: 10,
@@ -105,7 +105,7 @@ async function checkMove(browser, language) {
       await pending.promise
       pending = null
       return { json: {
-        source: { panel: 'cpanel', os: 'Linux', freeBytes: 2 ** 32, stagingFreeBytes: 2 ** 32, importLimit: 2 ** 30, tools: ['pkgacct'], databasesRead: false },
+        source: { panel: 'cpanel', os: 'Linux', freeBytes: 2 ** 32, stagingFreeBytes: 2 ** 32, memoryFreeBytes: 2 ** 31, importLimit: 2 ** 30, tools: ['pkgacct'], databasesRead: false },
         accounts: inventory(body.host), stateChanged: false,
       } }
     }
@@ -126,7 +126,7 @@ async function checkMove(browser, language) {
       } }
     }
     imports.push(...users.map((user, index) => record(user, body.host, body.port, body.hostKeyFingerprint, {
-      state: index ? 'queued' : 'fetching', running: true, createdAt: '2026-12-27T10:00:00Z', importWith: body.importWith,
+      state: index ? 'queued' : 'fetching', running: true, createdAt: '2026-12-27T10:00:00Z', importWith: body.importWith, queue: 'now',
     })))
     return { status: 201, json: { cpanelImports: imports.slice(-users.length), skipped: [] } }
   })
@@ -231,12 +231,14 @@ async function checkMove(browser, language) {
 
     // The move goes on without the page: its source opens again by itself, with the key that was trusted. An account that
     // was moved before and deleted here since is on its way as well.
-    imports.push(record('shopacct', sourceB, 2222, pinB, { id: 'earlier' }))
+    imports.push(record('shopacct', sourceB, 2222, pinB, { id: 'earlier' }), record('lastacct', sourceB, 2222, pinB, { queue: 'earlier', createdAccountId: 'here' }))
     standings = { shopacct: { state: 'moving', reason: null, importId: 'id-shopacct' } }
     await page.reload()
     await finishRead(sourceB, 2222, pinB)
     await expect(running).toBeVisible()
     await expect(row('shopacct')).toContainText(ar ? 'ينتظر دوره' : 'Waits for its turn')
+    // What an earlier move brought is no part of the one that runs.
+    await expect(page.getByRole('main').getByRole('status').filter({ hasText: ar ? 'قيد العمل' : 'At work' })).toContainText(ar ? 'نُقل 0 من 2' : '0 of 2 moved')
     await button(ar ? 'إيقاف بعد الحسابات الحالية' : 'Stop after the current accounts').click()
     await expect(button(ar ? 'إيقاف بعد الحسابات الحالية' : 'Stop after the current accounts')).toHaveCount(0)
     assert.deepEqual(stops, [{ host: sourceB, port: 2222 }])

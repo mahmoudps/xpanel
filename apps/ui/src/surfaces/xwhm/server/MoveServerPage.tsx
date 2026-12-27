@@ -12,7 +12,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import {
   DEFAULT_OPTIONS, MOVE_LIMIT, MOVE_STATES, countRows, filterRows, knownSources, matchesRow, movable, moveRequest, moveRows, nameMatches,
-  needsSite, offerOf, startMove, stopMove,
+  needsSite, offerOf, runningRows, startMove, stopMove,
   type Endpoint, type MoveRecord, type MoveReview, type MoveRow, type MoveState, type Sites, type SourceInventory,
 } from './move-server.ts'
 import { MoveOptionsCard, MoveRunningCard, MoveSitesDialog } from './MoveServerOptions.tsx'
@@ -369,7 +369,7 @@ export default function MoveServerPage(props: WorkspacePageProps) {
           )}
           {counts.moving > 0 && (
             <MoveRunningCard
-              counts={counts}
+              counts={countRows(runningRows(rows))}
               atWork={rows.filter(row => row.state === 'moving' && row.record?.state !== 'queued').length}
               jobs={rows.flatMap(row => {
                 const job = row.state === 'moving' && jobs.find(({ id }) => id === row.record?.jobIds?.at(-1))

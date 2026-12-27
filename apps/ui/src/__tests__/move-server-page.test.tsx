@@ -40,7 +40,7 @@ function serve(cpanelImports: readonly MoveRecord[], { cpanelImport = true, fail
   vi.mocked(apiGet).mockImplementation(async (path: string) => {
     if (fails && path.startsWith(fails)) throw new Error('the service does not answer')
     if (path === '/api/transfers/sessions') return { sessions: [], cpanelImports, capabilities: { cpanelImport } }
-    if (path === '/api/transfers/ssh-key') return { publicKey: 'ssh-ed25519 AAAAexample xpanel-transfer', fingerprint: 'SHA256:own' }
+    if (path === '/api/transfers/ssh-key') return { publicKey: 'ssh-ed25519 AAAAexample xpanel-transfer', fingerprint: 'SHA256:own', addCommand: "mkdir -p -m 700 /root/.ssh && (echo; echo 'ssh-ed25519 AAAAexample xpanel-transfer') >> /root/.ssh/authorized_keys" }
     return { plans: [], jobs: [] }
   })
 }
@@ -84,7 +84,7 @@ describe('the page that moves a server', () => {
   })
 })
 
-const facts: SourceFacts = { panel: 'cpanel', os: null, freeBytes: null, stagingFreeBytes: 4096, importLimit: 1024, tools: [], databasesRead: true }
+const facts: SourceFacts = { panel: 'cpanel', os: null, freeBytes: null, stagingFreeBytes: 4096, memoryFreeBytes: 2048, importLimit: 1024, tools: [], databasesRead: true }
 const account = (user: string, diskBytes: number | null): SourceAccount => ({ user, domains: [], diskBytes, standing: null })
 const review = (more: Partial<MoveReview>): MoveReview => ({
   source: { importLimit: 1024 }, accounts: [{ user: 'bob' }], skipped: [], digest: 'd', parallelism: 1, stagingRequiredBytes: 8192, blocking: [], warnings: [], ...more,

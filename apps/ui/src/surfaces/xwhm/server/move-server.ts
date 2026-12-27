@@ -44,6 +44,7 @@ export interface SourceFacts {
   readonly stagingFreeBytes: number | null
   /** Named when the home folders here stand on a disk of their own. */
   readonly homeFreeBytes?: number | null
+  readonly memoryFreeBytes: number | null
   readonly importLimit: number
   readonly tools: readonly string[]
   readonly databasesRead: boolean
@@ -78,6 +79,8 @@ export interface MoveRecord {
   readonly state: 'uploading' | 'queued' | 'fetching' | 'inspecting' | 'review' | 'importing' | 'imported' | 'syncing' | 'failed'
   /** Where the account comes from, with its name there. */
   readonly ssh?: (Endpoint & { readonly cpanelUser: string }) | null
+  /** The move it is a part of. An account that was fetched on its own has none. */
+  readonly queue?: string | null
   /** Its main domain. */
   readonly domain?: string | null
   /** Its name here, once that is known. */
@@ -168,6 +171,12 @@ export interface MoveCounts {
 export function countRows(rows: readonly MoveRow[]): MoveCounts {
   const of = (...states: readonly MoveState[]) => rows.filter(row => states.includes(row.state)).length
   return { all: rows.length, moved: of('moved'), moving: of('moving'), failed: of('failed'), left: of('new', 'fetched'), taken: of('taken'), removed: of('removed') }
+}
+
+/** The accounts of the moves that run now, with those that are through; an earlier move is no part of them. */
+export function runningRows(rows: readonly MoveRow[]): readonly MoveRow[] {
+  const queues = new Set(rows.filter(row => row.state === 'moving').map(row => row.record?.queue))
+  return rows.filter(row => row.state === 'moving' || (row.record?.queue && queues.has(row.record.queue)))
 }
 
 /** Whether a name answers the search. `www.` goes without saying: a source never lists it beside its domain. */

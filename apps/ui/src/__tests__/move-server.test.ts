@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiPost } from '../lib/api-client.ts'
 import {
-  DEFAULT_OPTIONS, completeReview, countRows, filterRows, knownSources, matchesRow, movable, moveRequest, moveRows, needsSite, offerOf, startMove, stopMove,
+  DEFAULT_OPTIONS, completeReview, countRows, filterRows, knownSources, matchesRow, movable, moveRequest, moveRows, needsSite, offerOf, runningRows, startMove, stopMove,
   type MoveRecord, type MoveReview, type SourceAccount, type Standing,
 } from '../surfaces/xwhm/server/move-server.ts'
 
@@ -144,6 +144,14 @@ describe('the list', () => {
 
   it('counts what is left without the names that are in use here', () => {
     expect(countRows(rows)).toEqual({ all: 5, moved: 1, moving: 0, failed: 1, left: 1, taken: 1, removed: 1 })
+  })
+
+  it('counts in a running move only the accounts that were started with it', () => {
+    const started = moveRows(endpoint, null, [
+      record('amy', 'imported', { queue: 'now' }), record('bob', 'failed', { queue: 'now' }), record('cleo', 'fetching', { queue: 'now' }), record('dave', 'queued', { queue: 'now' }),
+      record('erin', 'imported', { queue: 'earlier' }), record('finn', 'imported', { queue: null }), record('gail', 'fetching', { queue: null }),
+    ])
+    expect(countRows(runningRows(started))).toMatchObject({ all: 5, moved: 1, moving: 3, failed: 1 })
   })
 
   it('finds an account by any of its domains and by both of its names', () => {

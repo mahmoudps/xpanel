@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import {
   Bdi, Button, Card, CardBody, CardHeader, CodeBlock, Columns, ErrorState, Field, Form, Input, IsolatedText, Skeleton, useForm,
@@ -131,9 +131,10 @@ export function ConnectSource({ known, enabled, reading, error, focused, onRead 
             {hostKeys?.map(key => (
               <div key={key.fingerprint} className="grid min-w-0 gap-4 rounded-control border border-line bg-subtle p-4">
                 <p className="text-[14px] leading-(--ds-lh-14) wrap-anywhere">
-                  <IsolatedText text={t('xwhmServer.moveServer.compareKey', { host: typed.host, command: keyCommand(key.type) })} tokens={[typed.host, keyCommand(key.type)]} />
+                  <IsolatedText text={t('xwhmServer.moveServer.compareKey', { host: typed.host })} tokens={[typed.host]} />
                 </p>
                 <Bdi className="font-mono font-medium wrap-anywhere">{key.fingerprint}</Bdi>
+                <CodeBlock language="bash" title={t('xwhmServer.moveServer.compareCommand')} code={keyCommand(key.type)} />
                 {confirmed && confirmed.hostKeyFingerprint !== key.fingerprint && <p className="text-bad">{t('xwhmServer.moveServer.keyChanged')}</p>}
                 <div>
                   <Button variant="primary" loading={reading !== null && sourceName(reading) === sourceName(typed)} disabled={busy || !enabled} onClick={() => onRead({ ...typed, hostKeyFingerprint: key.fingerprint })}>
@@ -154,16 +155,15 @@ export function ConnectSource({ known, enabled, reading, error, focused, onRead 
 /** The key this server signs in with, for root to add on the source. */
 export function TransferKey() {
   const { t, locale } = useI18n()
-  const key = useLiveResource(signal => apiGet<{ publicKey: string; fingerprint: string }>('/api/transfers/ssh-key', { signal }), { topics: [] })
+  const key = useLiveResource(signal => apiGet<{ publicKey: string; fingerprint: string; addCommand: string }>('/api/transfers/ssh-key', { signal }), { topics: [] })
   return (
     <Card>
       <CardHeader title={t('xwhmServer.moveServer.transferKey')} />
       <CardBody className="grid gap-4">
-        <p className="text-[14px] leading-(--ds-lh-14) text-text-2">
-          <IsolatedText text={t('xwhmServer.moveServer.transferKeyHelp')} tokens={['/root/.ssh/authorized_keys']} />
-        </p>
+        <p className="text-[14px] leading-(--ds-lh-14) text-text-2">{t('xwhmServer.moveServer.transferKeyHelp')}</p>
         {key.data ? (
           <>
+            <CodeBlock language="bash" title={t('xwhmServer.moveServer.addKeyCommand')} code={key.data.addCommand} />
             <CodeBlock language="authorized_keys" title={t('xwhmServer.moveServer.publicKey')} code={key.data.publicKey} />
             <p className="text-[13px] leading-(--ds-lh-13) text-muted wrap-anywhere">{t('xwhmServer.moveServer.fingerprint')} <Bdi className="font-mono">{key.data.fingerprint}</Bdi></p>
           </>
@@ -199,8 +199,9 @@ export function SourceFactsCard({ endpoint, source, reading, error, focused, onR
     [t('xwhmServer.moveServer.freeThere'), size(source.freeBytes)],
     [t('xwhmServer.moveServer.freeHere'), size(source.stagingFreeBytes)],
     ...(source.homeFreeBytes === undefined ? [] : [[t('xwhmServer.moveServer.freeHomes'), size(source.homeFreeBytes)] as const]),
+    [t('xwhmServer.moveServer.freeMemory'), size(source.memoryFreeBytes)],
     [t('xwhmServer.moveServer.importLimit'), size(source.importLimit)],
-    [t('xwhmServer.moveServer.tools'), <Bdi className="font-mono text-[13px]">{source.tools.join(', ') || '—'}</Bdi>],
+    [t('xwhmServer.moveServer.tools'), <Bdi className="font-mono text-[13px]">{source.tools.length ? source.tools.map((tool, at) => <Fragment key={tool}>{at > 0 && ', '}<span className="whitespace-nowrap">{tool}</span></Fragment>) : '—'}</Bdi>],
   ] : []
   return (
     <Card aria-busy={reading}>

@@ -327,7 +327,18 @@ pub async fn transfer_key(executor: &LinuxHostExecutor) -> Result<Value> {
             )
         })?;
     let key = crate::root_ssh_keys::parse_public_key(public.trim())?;
-    Ok(json!({ "publicKey": key.canonical_line, "fingerprint": key.fingerprint }))
+    let add = add_key_command(&key.canonical_line);
+    Ok(
+        json!({ "publicKey": key.canonical_line, "fingerprint": key.fingerprint, "addCommand": add }),
+    )
+}
+
+/// What root runs on a source to let this server in. The empty line ends a last key that has no
+/// line end. No character here is escaped in JSON, so it can be copied from a command's answer too.
+fn add_key_command(public_key: &str) -> String {
+    format!(
+        "mkdir -p -m 700 /root/.ssh && (echo; echo '{public_key}') >> /root/.ssh/authorized_keys"
+    )
 }
 
 /// A 0600 known-hosts file holding only the host key root confirmed, removed when the guard
@@ -799,7 +810,7 @@ pub async fn store_stream<R: tokio::io::AsyncRead + Unpin>(
 }
 
 /// What ssh says in `stderr` when it did not come to the command: the source shows another host
-/// key, or it takes no connection from this server.
+/// key, does not know the transfer key, or takes no connection from this server.
 fn unreached(stderr: &str) -> Option<xpanel_core::XpanelError> {
     let said = |starts: &[&str]| {
         stderr
@@ -811,6 +822,18 @@ fn unreached(stderr: &str) -> Option<xpanel_core::XpanelError> {
             ErrorCode::Forbidden,
             "the source now shows another SSH host key than the confirmed one; read its fingerprint \
              on the source itself, then show the host key here again and confirm it if they agree",
+        ));
+    }
+    // `root@old.example: Permission denied (publickey).`; a file that a command may not read has no such name.
+    let key_refused = stderr
+        .lines()
+        .any(|l| l.starts_with("root@") && l.contains(": Permission denied ("));
+    if key_refused {
+        return Some(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the source does not let this server sign in as root: run the command that adds the \
+             transfer key on the source, and check that its SSH server lets root sign in with a \
+             key; `xwhmapi import key` prints that command",
         ));
     }
     said(&[
@@ -1789,10 +1812,29 @@ mod tests {
         );
     }
 
-    /// The last lines of ssh 10.2 against a server with another key, one that shut this address
-    /// out, and one whose command failed.
     #[test]
-    fn a_changed_host_key_and_a_shut_door_are_told_apart_from_a_failed_step() {
+    fn the_command_for_the_source_keeps_the_keys_that_are_there() {
+        let home = crate::test_dir::TestDir::new("add-key");
+        let key = "ssh-ed25519 AAAAexample xpanel-transfer";
+        let command = add_key_command(key);
+        assert_eq!(json!(command).to_string(), format!("\"{command}\""));
+        let run = || {
+            let here = command.replace("/root", home.to_str().unwrap());
+            let ran = std::process::Command::new("bash")
+                .args(["-c", &here])
+                .status();
+            assert!(ran.unwrap().success());
+            std::fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap()
+        };
+        assert_eq!(run(), format!("\n{key}\n"));
+        std::fs::write(home.join(".ssh/authorized_keys"), "ssh-rsa AAAAold admin").unwrap();
+        assert_eq!(run(), format!("ssh-rsa AAAAold admin\n{key}\n"));
+    }
+
+    /// The last lines of ssh 10.2 against a server with another key, one that shut this address
+    /// out, one without the transfer key (ssh 9.6), and one whose command failed.
+    #[test]
+    fn a_changed_host_key_a_missing_key_and_a_shut_door_are_told_apart_from_a_failed_step() {
         let said = |stderr: &str| fetch_failed("listing the accounts", stderr).message;
         assert!(
             said(
@@ -1807,6 +1849,16 @@ mod tests {
         ] {
             assert!(said(shut).contains("wait ten minutes"), "{shut}");
         }
+        for refused in [
+            "root@old.example.com: Permission denied (publickey).\n",
+            "Warning: Permanently added.\nroot@203.0.113.7: Permission denied (publickey,password).\n",
+        ] {
+            assert!(said(refused).contains("adds the transfer key"), "{refused}");
+        }
+        assert_eq!(
+            said("tar: bob/a: Permission denied\n"),
+            "listing the accounts failed on the source: tar: bob/a: Permission denied"
+        );
         assert_eq!(
             said("whmapi1: Connection closed by peer\n"),
             "listing the accounts failed on the source: whmapi1: Connection closed by peer"

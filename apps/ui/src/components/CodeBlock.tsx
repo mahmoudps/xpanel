@@ -41,18 +41,17 @@ export function CodeBlock({ title, language, code, copyable = true }: CodeBlockP
 
   return (
     <section data-code-block="" dir="ltr" className="min-w-0 max-w-full overflow-hidden rounded-control border border-line bg-code text-code-text">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-subtle px-3 py-2 text-text">
+      <div dir={dir} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-subtle px-3 py-2 text-text">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-          <span lang="en" className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent">
+          <span className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent">
             <FileCode2 aria-hidden="true" className="size-4 shrink-0" />
-            {language}
+            <bdi lang="en" dir="ltr">{language}</bdi>
           </span>
-          <span id={heading} dir={dir} className="min-w-0 wrap-anywhere text-[13px] font-medium text-text-2">{title}</span>
+          <span id={heading} className="min-w-0 wrap-anywhere text-[13px] font-medium text-text-2">{title}</span>
         </div>
         {copyable && (
           <Button
             size="sm"
-            dir={dir}
             aria-describedby={heading}
             disabled={!code}
             loading={state === 'copying'}

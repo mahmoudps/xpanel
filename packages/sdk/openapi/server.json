@@ -89565,6 +89565,12 @@
                         "importLimit": {
                           "type": "number"
                         },
+                        "memoryFreeBytes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
                         "os": {
                           "type": [
                             "string",
@@ -89616,6 +89622,7 @@
                         "databasesRead",
                         "freeBytes",
                         "importLimit",
+                        "memoryFreeBytes",
                         "os",
                         "panel",
                         "stagingFreeBytes",
@@ -91321,6 +91328,12 @@
                               "null"
                             ]
                           },
+                          "queue": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "result": {
                             "properties": {
                               "cleanupTrashId": {
@@ -92380,6 +92393,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "addCommand": {
+                      "type": "string"
+                    },
                     "fingerprint": {
                       "type": "string"
                     },
@@ -92388,6 +92404,7 @@
                     }
                   },
                   "required": [
+                    "addCommand",
                     "fingerprint",
                     "publicKey"
                   ],
@@ -92408,7 +92425,7 @@
             ]
           }
         ],
-        "summary": "Show the public key to add on a source server before a fetch",
+        "summary": "Show the command that lets this server in on a source server, and the key alone",
         "tags": [
           "transfers"
         ],

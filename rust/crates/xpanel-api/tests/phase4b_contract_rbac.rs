@@ -1179,7 +1179,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         // A test's own source server.
                         Box::leak(listed.into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":8589934592,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","domains":["bob.example.test"],"plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","domains":["dave.example.test"],"plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","domains":["erin.example.test"],"plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","domains":["frank.example.test"],"plan":"basic","diskBytes":null,"suspended":false}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"memoryFreeBytes":2147483648,"stagingFreeBytes":8589934592,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","domains":["bob.example.test"],"plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","domains":["dave.example.test"],"plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","domains":["erin.example.test"],"plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","domains":["frank.example.test"],"plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("GET /transfers/inbox ") {
                         r#"{"folder":"/var/lib/xpanel/state/server/transfers/inbox","files":[{"name":"cpmove-bob.tar.gz","bytes":2048,"modifiedAt":1766140000}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-account/certificate ") {
@@ -29609,7 +29609,7 @@ async fn a_server_is_moved_in_one_request_that_goes_on_by_itself_and_ends_with_i
             .map(|u| json!({ "user": u, "domain": format!("{u}.example.test"), "domains": [], "diskBytes": 4096, "suspended": false }))
             .collect();
         let listed = json!({
-            "source": { "panel": "cpanel", "os": "Linux 9", "workers": 1, "freeBytes": 1u64 << 40, "stagingFreeBytes": 1u64 << 40,
+            "source": { "panel": "cpanel", "os": "Linux 9", "workers": 1, "freeBytes": 1u64 << 40, "stagingFreeBytes": 1u64 << 40, "memoryFreeBytes": 1u64 << 40,
                 "importLimit": 1u64 << 35, "databasesRead": true, "tools": ["tar", "gzip", "sha256sum", "nice", "ionice", "pkgacct", "whmapi1"] },
             "accounts": rows });
         fs::write(&sources, listed.to_string()).unwrap();

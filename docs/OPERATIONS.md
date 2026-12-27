@@ -123,11 +123,11 @@ command sends the digest of the review it reads, and a change in between is refu
 
 ### Moving a server of another panel
 
-On the server that receives the accounts. `import key` prints a public key: add it to `/root/.ssh/authorized_keys` of
-the source first.
+On the server that receives the accounts. `import key` prints `addCommand`: run that command as root on the source
+first. It adds the key of this server to `/root/.ssh/authorized_keys` there. Remove the key after the move.
 
 ```bash
-xwhmapi import key                                        # the public key to add on the source
+xwhmapi import key                                        # the command to run on the source
 xwhmapi import accounts old.example                       # what the source holds; port=2222 for another SSH port
 xwhmapi import server old.example --all                   # every account
 xwhmapi import server old.example --account shop.example  # one account, by its name or one of its domains
@@ -184,7 +184,8 @@ command. The same command shows it again and starts what is left.
 - A restart of the panel ends the move. The same command goes on. An account whose import was cut in the middle stays
   here unfinished: delete it first.
 
-The command ends with a table of the accounts: the result, the time and the reason. The settings come in a table of
+The command first says how many accounts it chose, how many of them are already here and how many it moves; `[1/218]`
+counts those it moves. It ends with a table of the accounts: the result, the time and the reason. The settings come in a table of
 their own: the value before, the value now and the reason one was left; more than ten left for one reason share a row.
 With `--json` the last line is one JSON document with every one of them, `{"data":{"host":"old.example","settings":[],"accounts":[{"account":"alice","result":"moved","seconds":724,"reason":null}]}}`.
 A result is `moved`, `already here`, `skipped`, `failed`, `stopped`, `started` or `goes on`. The exit status is `0` when
