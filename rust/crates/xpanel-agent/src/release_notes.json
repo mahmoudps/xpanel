@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.276",
+    "notes": [
+      "xWHM has a page that moves a whole server of another panel here: Transfers, then Move a server. It lists every account with its domains, with a search and filters. Choose all or some, choose the plan and what comes along, and start. The accounts come one after the other and need no further click, also when the page is closed.",
+      "A log of every moved account stays on that page: when it started, how long it took, how it ended, each step with its time, and what needs work by hand. It can be searched, filtered and downloaded.",
+      "The command xwhmapi import server followed by the address of the source does the same: --all moves every account, --account one account by its name or a domain, --webserver the PHP settings of a cPanel server, --settings every server setting this server can take. xwhmapi import stop ends a move after the account it works on.",
+      "One account that cannot come, such as one larger than the limit, is left out with its reason and no longer stops the others. A move ends by itself after three failures in a row.",
+      "The commands that import over SSH no longer need the long host key fingerprint. The first one shows the key and asks you to compare it on the source; later ones use the key you confirmed. A source that shows another key is refused.",
+      "xwhmapi import fetch needs no review digest any more: it reviews the fetch and makes it.",
+      "A fetch is no longer refused because the site wrote a file since its review. A change of the domain, the databases or the way the account is moved, or a check that finds something, still asks for another review."
+    ]
+  },
+  {
     "version": "0.1.275",
     "notes": [
       "Accounts can be imported from aaPanel over SSH: sites with their folders, PHP versions and rules, databases, mailboxes with their mail and settings, FTP accounts, DNS zones, certificates and scheduled tasks. aaPanel's Node, Python, Go and Java projects are named and not moved.",
