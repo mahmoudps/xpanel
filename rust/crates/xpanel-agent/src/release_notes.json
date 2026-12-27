@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.1.275",
+    "notes": [
+      "Accounts can be imported from aaPanel over SSH: sites with their folders, PHP versions and rules, databases, mailboxes with their mail and settings, FTP accounts, DNS zones, certificates and scheduled tasks. aaPanel's Node, Python, Go and Java projects are named and not moved.",
+      "An import reads what the source server is really set to, for every panel and for a server without one: the folder of each site, its PHP version and limits, also those set for every site of the server, protected folders, redirects, rewrite rules, mail routing and mail filters come from the panel's own records and from the configuration of its web server. Accounts that lie in other folders or on other disks are found, and what cannot be moved is named. After the import each site is opened here and at the source, and the report tells what differs.",
+      "Before a transfer starts, the review lists every service of the account: what it holds at the source, what moves and what does not.",
+      "A server without a panel offers the sites its web server serves, each with its databases, certificate, PHP limits and scheduled tasks. A database moves with a site only when the site's own settings sign in to it, or when its name begins with the account's login.",
+      "Database snapshots: a customer takes a named copy of one database, on a schedule if they want, and goes back to it in one step. The import of a dump runs as a job and takes a snapshot first.",
+      "The page Metrics has a list of the slowest pages of each site.",
+      "xwhmapi suspends, opens and deletes a reseller by name. A reseller that owns its own account can be deleted; the account stays and belongs to root.",
+      "An alert tells when an application or a container of an account stopped or stops again and again, with a button that starts it.",
+      "Mail Routing set to Remote or Backup now also counts for a domain that has mailboxes or forwarders here. Check the setting of such a domain before the update: its mail then goes where the setting says.",
+      "Visitors are refused files and folders whose name begins with a dot, such as .env and .git, on every site whose files the web server serves. The folder .well-known stays open. A program that hands out files from another folder of this kind needs a folder without the dot.",
+      "The first Arabic page after a start of the panel no longer waits for the panel to prepare its Arabic messages.",
+      "Ubuntu 22.04: the image of a removed container is deleted from the disk of its account."
+    ]
+  },
+  {
     "version": "0.1.274",
     "notes": [
       "A site on a server without a control panel can be imported. Until now its files were packed in a way the import refused, with the error \"the archive is damaged\".",
