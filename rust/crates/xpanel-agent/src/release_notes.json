@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.1.277",
+    "notes": [
+      "When the source does not let this server sign in, the page and the commands now say that the transfer key is missing there. Before, they said that the inventory was incomplete.",
+      "The page that moves a server, and xwhmapi import key, give the whole command that adds the transfer key on the source, ready to copy, beside the key alone.",
+      "A move of many accounts first checks the free memory of this server. Each account keeps about 18 MiB in use for its own PHP service, also when nobody visits its sites. A move that needs more than there is does not start, and says how much is needed.",
+      "The card of a running move counts only the accounts of that move, not the ones an earlier move brought.",
+      "The command xwhmapi import server first says how many of the chosen accounts are already here and how many it moves. It ends each account with its result and time."
+    ]
+  },
+  {
     "version": "0.1.276",
     "notes": [
       "xWHM has a page that moves a whole server of another panel here: Transfers, then Move a server. It lists every account with its domains, with a search and filters. Choose all or some, choose the plan and what comes along, and start. The accounts come one after the other and need no further click, also when the page is closed.",
