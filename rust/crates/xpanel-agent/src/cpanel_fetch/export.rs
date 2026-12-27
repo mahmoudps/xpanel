@@ -652,7 +652,13 @@ pub(crate) fn home_command(
     user: &str,
     part: &Part<'_>,
 ) -> Vec<String> {
-    let mut remote = vec![NICE, "-n", "19", IONICE, "-c", "3"];
+    let mut remote = Vec::new();
+    // tar pads what it packs with zeros where its user may not look into the folder it starts in,
+    // and the owner of a site may not look into the home of root.
+    if matches!(method, Method::Site { .. }) {
+        remote.extend(["cd", "/", "&&"]);
+    }
+    remote.extend([NICE, "-n", "19", IONICE, "-c", "3"]);
     let (parent, base) = home_folder(method, home);
     let mapped = if matches!(method, Method::Site { .. }) {
         remote.extend(["/usr/sbin/runuser", "-u", user, "--"]);

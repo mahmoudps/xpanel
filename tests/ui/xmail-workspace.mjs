@@ -61,13 +61,20 @@ async function exercise(browser, language, theme) {
   let blocked = true
   let rows = sampleRows
   let movable = null
+  let listDue = null
   const opened = []
   const unexpected = []
   try {
+    await context.addInitScript(() => {
+      window.layoutShift = 0
+      new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) if (!entry.hadRecentInput) window.layoutShift += entry.value
+      }).observe({ type: 'layout-shift', buffered: true })
+    })
     await context.routeWebSocket('**/*', socket => {
       if (!socket.url().startsWith('wss://mail.invalid:2096/api/ws')) unexpected.push('socket')
     })
-    await context.route('**/*', route => {
+    await context.route('**/*', async route => {
       const request = route.request()
       const url = new URL(request.url())
       const path = url.pathname
@@ -80,6 +87,7 @@ async function exercise(browser, language, theme) {
         const folder = url.searchParams.get('folder')
         if (folder === 'INBOX' && !url.searchParams.has('remoteImages')) {
           if (path === '/api/webmail/inbox') {
+            await listDue
             if (blocked) return route.fulfill({ status: 503, json: { code: 'ENGINE_UNAVAILABLE', message: 'Mailbox reader unavailable' } })
             const offset = Number(url.searchParams.get('offset'))
             const end = offset + Number(url.searchParams.get('limit'))
@@ -203,6 +211,24 @@ async function exercise(browser, language, theme) {
     await expect(list).toContainText(range(23, 23))
     await expect(list.locator('[data-row-select]:checked')).toHaveCount(2)
     movable = null
+    // The list comes after the page is on screen, as it does from a real mailbox: nothing may move for it.
+    for (const held of [rows, []]) {
+      for (const width of [390, 1280]) {
+        let send
+        listDue = new Promise(done => { send = done })
+        rows = held
+        await page.setViewportSize({ width, height: width < 960 ? 844 : 900 })
+        await page.goto(origin + '/mail/inbox')
+        await expect(main.locator('[aria-busy=true]:visible')).toHaveCount(1)
+        await page.waitForTimeout(300)
+        send()
+        await expect(list).toContainText(range(held.length, held.length))
+        await page.waitForTimeout(300)
+        const moved = await page.evaluate(() => window.layoutShift)
+        assert.ok(moved < 0.05, language + ' ' + theme + ' ' + width + ' with ' + held.length + ' messages moves by ' + moved)
+      }
+    }
+    listDue = null
     await page.goto(origin + '/mail/compose')
     await main.locator('button[type=submit]').click()
     await expect(main.locator('#compose-to')).toBeFocused()

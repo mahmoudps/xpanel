@@ -132,6 +132,20 @@ function senderInitials(fromName?: string, fromAddr?: string): string {
   return source.slice(0, 2).toUpperCase() || '?'
 }
 
+function ListSkeleton() {
+  return (
+    <div className="p-4 space-y-3" aria-busy="true">
+      {Array.from({ length: 3 }, (_, i) => (
+        <div key={i} className="space-y-2 border-b border-line pb-3">
+          <Skeleton heightClass="h-4" widthClass="w-3/5" />
+          <Skeleton heightClass="h-3.5" widthClass="w-4/5" />
+          <Skeleton heightClass="h-3" widthClass="w-2/3" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function InboxPage({ surface, page }: WorkspacePageProps) {
   const { locale, t, tPage } = useI18n()
   const { mailbox: authMailbox, me } = useAuth()
@@ -899,7 +913,12 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const activeFolderUnread =
     folderEntries.allTargetFolders.find(item => item.folder === activeFolder)?.unread ?? null
   const showReader = listReady && activeUid !== null
-  const showFolders = listReady && messages.length > 0
+  // Whether the folder on the page holds mail: what stands around the list depends on it. While a
+  // list loads it keeps the answer of the one before, so nothing around it moves.
+  const [withMail, setWithMail] = useState<boolean | null>(null)
+  if (listReady && withMail !== messages.length > 0) setWithMail(messages.length > 0)
+  const firstLoad = listLoading && withMail === null
+  const showFolders = withMail === true && !listError
   const partialAttachments = filterMode === 'attachments' && messages.some(row => row.attachments == null)
   const filtered = Boolean(searchInput.trim() || serverSearchState?.active || filterMode !== 'all')
   const clearSearch = () => {
@@ -954,7 +973,13 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         />
       )}
 
-      <div className="@container/mail rounded-card border border-line bg-surface shadow-[var(--shadow)] overflow-clip">
+      {firstLoad && (
+        <div className="rounded-card border border-line bg-surface shadow-[var(--shadow)]">
+          <ListSkeleton />
+        </div>
+      )}
+
+      <div hidden={firstLoad} className="@container/mail rounded-card border border-line bg-surface shadow-[var(--shadow)] overflow-clip">
         {/* Mobile folder switcher */}
         <div className={`${showFolders ? '@min-[64rem]/mail:hidden' : ''} border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2`}>
           <label htmlFor="xmail-mobile-folder" className="text-[13px] leading-[20px] font-medium text-text-2">
@@ -1093,10 +1118,11 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             className="@container/list min-w-0 @min-[46rem]/mail:sticky @min-[46rem]/mail:top-16"
           >
             <div className="flex flex-wrap items-center gap-2 p-3 border-b border-line">
-              {listReady && visibleMessages.length > 0 && (
+              {showFolders && (listLoading || visibleMessages.length > 0) && (
                 <label className="inline-flex items-center justify-center size-11 sm:size-8 cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={listLoading}
                     checked={allVisibleSelected}
                     onChange={event => toggleSelectAll(event.target.checked)}
                     aria-label={translate(locale, 'xmailMail.selectAllMessages')}
@@ -1151,7 +1177,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 <RotateCw className={`size-4 ${listLoading ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
               </Button>
 
-              {listReady && (messages.length > 0 || filtered) && (
+              {!listError && (withMail || filtered) && (
                 <div className="grid basis-full min-w-0 grid-cols-6 @min-[27rem]/list:grid-cols-[auto_auto_auto_auto_auto] gap-1 rounded-control bg-subtle p-1" role="group" aria-label={t('common.filter')}>
                   {([
                     ['all', translate(locale, 'xmailMail.filterAll')],
@@ -1253,15 +1279,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             {/* List Body */}
             <div className="@min-[46rem]/mail:max-h-[clamp(14rem,100dvh-19rem,65dvh)] @min-[46rem]/mail:overflow-y-auto">
               {listLoading ? (
-                <div className="p-4 space-y-3" aria-busy="true">
-                  {Array.from({ length: 3 }, (_, i) => (
-                    <div key={i} className="space-y-2 border-b border-line pb-3">
-                      <Skeleton heightClass="h-4" widthClass="w-3/5" />
-                      <Skeleton heightClass="h-3.5" widthClass="w-4/5" />
-                      <Skeleton heightClass="h-3" widthClass="w-2/3" />
-                    </div>
-                  ))}
-                </div>
+                <ListSkeleton />
               ) : listError ? (
                 <div className="p-4">
                   <ErrorState

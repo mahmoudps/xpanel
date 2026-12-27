@@ -141,13 +141,20 @@ impl UnitStates {
         }
     }
 
-    /// Takes a start that went well. One that ran before has not read its files again.
+    /// Takes a start that went well, under every name the unit was asked by. One that ran before
+    /// has not read its files again.
     pub fn started(&mut self, unit: &str) {
-        if let Some(state) = self.0.as_mut().and_then(|units| units.get_mut(unit))
-            && matches!(state.active.as_str(), "inactive" | "failed" | "")
-        {
-            state.active = "active".to_owned();
-            state.fresh = true;
+        let Some(units) = self.0.as_mut() else {
+            return;
+        };
+        let Some(id) = units.get(unit).map(|state| state.id.clone()) else {
+            return;
+        };
+        for state in units.values_mut().filter(|state| state.id == id) {
+            if matches!(state.active.as_str(), "inactive" | "failed" | "") {
+                state.active = "active".to_owned();
+                state.fresh = true;
+            }
         }
     }
 
@@ -181,8 +188,9 @@ impl UnitStates {
             "disable" => state.file == "disabled",
             "start" => state.active == "active",
             "stop" => state.active == "inactive",
-            // The signal of a reload in the second of the start ends OpenLiteSpeed.
-            "reload" => state.active == "active" && state.fresh,
+            // The signal of a reload in the second of the start ends OpenLiteSpeed, and Apache 2.4.37
+            // loses the one of a stop: systemd then waits 90 seconds for it.
+            "reload" | "restart" => state.active == "active" && state.fresh,
             _ => false,
         }
     }
@@ -275,7 +283,8 @@ mod tests {
         assert!(!states.already("disable", "mysql") && !states.already("stop", "mysql"));
         assert!(states.already("disable", "b.service") && states.already("stop", "b.service"));
         assert!(!states.already("enable", "b.service") && !states.already("start", "b.service"));
-        // A restart always runs, and so does anything about a unit in another state.
+        // A restart of a unit that ran before always runs, and so does anything about a unit in
+        // another state.
         assert!(!states.already("restart", "mysql") && !states.already("reload", "mysql"));
         for verb in ["enable", "disable", "start", "stop"] {
             assert!(!states.already(verb, "c.service"), "{verb}");
@@ -356,7 +365,18 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_that_has_just_started_needs_no_reload() {
+    fn a_unit_that_has_just_started_needs_no_reload_and_no_restart() {
+        let off =
+            "Id=httpd.service\nActiveState=inactive\nUnitFileState=disabled\nNeedDaemonReload=no";
+        let mut web = UnitStates::read(
+            &units(&["httpd", "httpd.service"]),
+            Some(&format!("{off}\n\n{off}\n")),
+        );
+        web.started("httpd");
+        assert!(web.already("restart", "httpd.service") && web.already("reload", "httpd"));
+        web.files_changed();
+        assert!(!web.already("restart", "httpd.service"));
+
         let asked = units(&["mysql", "b.service", "c.service"]);
         let mut states = UnitStates::read(&asked, Some(ANSWER));
         // Not loaded any more, as an engine that is off.
@@ -365,7 +385,9 @@ mod tests {
             states.started(unit);
         }
         assert!(states.already("reload", "b.service") && states.already("start", "b.service"));
-        assert!(!states.already("reload", "mysql"), "it ran before");
+        for verb in ["reload", "restart"] {
+            assert!(!states.already(verb, "mysql"), "it ran before");
+        }
         assert!(!states.already("reload", "c.service"));
         states.files_changed();
         assert!(!states.already("reload", "b.service"));

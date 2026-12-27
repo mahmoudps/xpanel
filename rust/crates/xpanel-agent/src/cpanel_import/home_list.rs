@@ -775,12 +775,15 @@ mod tests {
         ran.stdout
     }
 
-    /// Runs what `argv` has the source's shell run, without the change of user a test cannot do.
+    /// What `argv` has the source's shell run, without the change of user a test cannot do.
+    fn words(argv: &[String]) -> String {
+        let at = argv.iter().position(|w| w.starts_with("root@"));
+        let words = argv[at.expect("source") + 1..].join(" ");
+        words.replace("/usr/sbin/runuser -u bob -- ", "")
+    }
+
     fn remote(argv: &[String]) -> Vec<u8> {
-        let at = argv.iter().position(|w| w == "/usr/bin/nice");
-        let words = argv[at.expect("remote words")..].join(" ");
-        let words = words.replace("/usr/sbin/runuser -u bob -- ", "");
-        output(std::process::Command::new("sh").args(["-c", &words]))
+        output(std::process::Command::new("sh").args(["-c", &words(argv)]))
     }
 
     fn lines(listed: &[u8]) -> Vec<Listed> {
@@ -919,6 +922,30 @@ mod tests {
                 );
             };
             restore(&run(Part::Whole));
+            // The owner of a site may not look into the folder the source's shell starts in, and
+            // tar would pad what it packs there.
+            if !whole {
+                let shut = dir.join("shut");
+                std::fs::create_dir(&shut).expect("folder");
+                let argv = home_command(
+                    &method,
+                    &server,
+                    Path::new("/x"),
+                    there.to_str().expect("path"),
+                    "bob",
+                    &Part::Whole,
+                );
+                let packed = output(
+                    std::process::Command::new("sh")
+                        .current_dir(&shut)
+                        .args(["-c", &format!("chmod 600 . && {}", words(&argv))]),
+                );
+                std::io::copy(
+                    &mut flate2::read::MultiGzDecoder::new(packed.as_slice()),
+                    &mut std::io::sink(),
+                )
+                .expect("nothing after what was packed");
+            }
             let target = std::fs::read_link(here.join(aside)).expect("link");
             assert_eq!(target.to_str(), Some("bobby/public_html"));
 

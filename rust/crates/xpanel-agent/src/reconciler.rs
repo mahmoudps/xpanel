@@ -2155,7 +2155,10 @@ impl HostReconciler {
                         if !active && unit_failures.leave(action) {
                             return Ok(());
                         }
-                        if !active || inputs.iter().any(|p| changed.contains(p.as_str())) {
+                        if !active
+                            || (inputs.iter().any(|p| changed.contains(p.as_str()))
+                                && !states.already("restart", unit))
+                        {
                             executor.run_action(action).await?;
                         }
                     }
