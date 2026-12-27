@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.1.274",
+    "notes": [
+      "A site on a server without a control panel can be imported. Until now its files were packed in a way the import refused, with the error \"the archive is damaged\".",
+      "On AlmaLinux 8 and Rocky 8 the first change on a new server no longer waits 90 seconds for the web server. It was restarted in the moment it had just started, and Apache on these systems misses a stop that early.",
+      "The list of messages in webmail stays in its place while it loads. Until now the search field, the filters and the list moved when the messages came in."
+    ]
+  },
+  {
     "version": "0.1.273",
     "notes": [
       "On Ubuntu and Debian a saved change is applied while no SSH service runs. On Ubuntu 24.04 SSH starts at the first sign-in after a restart of the server, and until then every change was saved and not applied, with the error \"Missing privilege separation directory\". The same happened where SSH was stopped. Your first change after the update also applies what was saved before.",
