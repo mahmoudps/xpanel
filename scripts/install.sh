@@ -1013,6 +1013,8 @@ install_local_mail() {
   apply_managed_block /etc/postfix/main.cf render_main_block
   postconf -c /etc/postfix -e 'inet_interfaces=all'
   apply_managed_block /etc/postfix/master.cf render_master_block
+  # Enterprise Linux names a signing key that no package makes, and OpenDKIM does not start without it. The panel names the keys of the domains.
+  if [[ "$OS_FAMILY" == "rhel" && ! -e /etc/opendkim/keys/default.private ]]; then sed -i 's/^KeyFile/# &/' /etc/opendkim.conf; fi
   if systemctl is-active --quiet postfix; then systemctl reload postfix; fi
   if systemctl is-active --quiet dovecot; then systemctl reload dovecot; fi
 }

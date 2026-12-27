@@ -3113,6 +3113,7 @@ pub(crate) fn compile_mail_stack(
     os_prof: &XpanelOsProfile,
     boxtrapper_execute: bool,
     list_gate_ready: bool,
+    can_sign: bool,
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
@@ -3220,7 +3221,10 @@ pub(crate) fn compile_mail_stack(
         Path::new(xpanel_os::geoip::GEOIP_SOURCE_FILE),
     )?;
     crate::mail_policy::admit_archives(&mut policy, snapshot);
-    if hosted.is_empty() && snapshot.mail_ip_config.is_none() && policy.is_empty() {
+    // A site sends mail without a mailbox on the server, and the DNS zone of its domain says that
+    // the mail is signed.
+    let signs = can_sign && !ctx.domain_owner.is_empty();
+    if hosted.is_empty() && snapshot.mail_ip_config.is_none() && policy.is_empty() && !signs {
         let unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Postfix);
         if push_postfix_managed_blocks(os_prof, None, files)? && !unit.is_empty() {
             post_actions.push(HostAction::Systemd {
@@ -6059,6 +6063,7 @@ server {{\n\
         &os_prof,
         boxtrapper_execute,
         crate::mail_ops::sieve_execute_host_ready(),
+        crate::opendkim::can_sign(),
         &mut files,
         &mut pre_actions,
         &mut post_actions,

@@ -89,6 +89,12 @@ fn slice_usage(memory: &str, pids: &str) -> Option<(u64, u64)> {
     Some((memory.trim().parse().ok()?, pids.trim().parse().ok()?))
 }
 
+const SSHD: &str = "/usr/sbin/sshd";
+/// Without this empty folder the sshd of Debian and Ubuntu refuses every check of its
+/// configuration, and systemd keeps it only while the service runs: a server that starts SSH at
+/// the first connection has none until someone signs in, and one with SSH stopped has none at all.
+const SSHD_FOLDER: &str = "/run/sshd";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigTestSpec {
@@ -787,6 +793,13 @@ impl LinuxHostExecutor {
         lines: Option<&mut (dyn FnMut(&str) + Send)>,
     ) -> Result<CommandResult> {
         Self::validate_argv(argv)?;
+        if argv[0] == SSHD && Path::new("/etc/debian_version").exists() {
+            // One that cannot be made is named by the command itself.
+            let _ = tokio::task::spawn_blocking(|| {
+                safe_path::ensure_dir(Path::new(SSHD_FOLDER), 0o755, 0, 0)
+            })
+            .await;
+        }
         let actual_argv: Vec<String> = if let Some(user) = run_as_user {
             if !is_valid_username(user) {
                 return Err(xpanel_err(

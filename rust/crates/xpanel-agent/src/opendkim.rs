@@ -217,10 +217,15 @@ async fn write_if_changed(
     Ok(true)
 }
 
+/// Whether this host has what signs a message.
+pub fn can_sign() -> bool {
+    Path::new(OPENDKIM).exists() && Path::new(OPENSSL).exists()
+}
+
 /// Gives every mail domain a signing key and the tables and configuration OpenDKIM reads.
 /// A host without OpenDKIM or openssl has nothing to sign with and is left alone.
 pub async fn ensure_signing(executor: &LinuxHostExecutor, domains: &[String]) -> Result<()> {
-    if !Path::new(OPENDKIM).exists() || !Path::new(OPENSSL).exists() {
+    if !can_sign() {
         return Ok(());
     }
     let previous = parse_signing(executor.read_file(SIGNING_PATH).await?.as_deref());

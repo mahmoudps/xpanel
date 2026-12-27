@@ -65,7 +65,6 @@ install_programs() {
     dnf -q -y install openssl iproute procps-ng util-linux systemd findutils tar gzip openssh-server openssh-clients > /dev/null
   fi
   ssh-keygen -A > /dev/null
-  install -d -m 0755 /run/sshd
   install -d "$steps" /opt/xpanel/bin
   install -m 0755 /programs/xpanel-ctl /opt/xpanel/bin/xpanel-ctl
   cp /src/el-source-builds.sh "$steps/"

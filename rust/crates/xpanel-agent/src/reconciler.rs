@@ -4366,6 +4366,7 @@ mod tests {
                     &os_prof,
                     false,
                     false,
+                    false,
                     &mut files,
                     &mut pre,
                     &mut post,
@@ -4404,6 +4405,7 @@ mod tests {
             &os_prof,
             false,
             true,
+            false,
             &mut files,
             &mut pre,
             &mut post,
@@ -5465,7 +5467,41 @@ mod tests {
             "xpanel-smtp-192-0-2-10 unix - - y - - smtp\n  -o smtp_bind_address=192.0.2.10\n  -o smtp_helo_name=out.shop.example.test\n"
         ));
         assert!(master.contains("  -o smtp_helo_name=mail.alice.example.test\n"));
+
+        // Without a mailbox the sites still send mail, which is signed where the host can sign.
+        let sites_only = StateSnapshot {
+            service_users: Vec::new(),
+            mail_ip_config: None,
+            ..snap
+        };
+        let os_prof = xpanel_os::profiles::profile_for_supported_os(&test_os()).unwrap();
+        let main_cf = |snap: &StateSnapshot, can_sign: bool| {
+            let mut files = Vec::new();
+            crate::compiler::compile_mail_stack(
+                snap,
+                None,
+                None,
+                &os_prof,
+                false,
+                false,
+                can_sign,
+                &mut files,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &[],
+            )
+            .unwrap();
+            let main = files.into_iter().find(|f| f.path == "/etc/postfix/main.cf");
+            main.map(|f| f.content).unwrap_or_default()
+        };
+        let signed = main_cf(&sites_only, true);
+        assert!(signed.contains("\nsmtpd_milters = local:opendkim/opendkim.sock\n"));
+        assert!(signed.contains("\nnon_smtpd_milters = local:opendkim/opendkim.sock\n"));
+        assert!(!main_cf(&sites_only, false).contains("milters"));
+        assert!(!main_cf(&StateSnapshot::default(), true).contains("milters"));
     }
+
     fn firewall_snapshot(firewall: serde_json::Value) -> StateSnapshot {
         use crate::ports::{ServerRecord, ServerSettingsRecord};
         use xpanel_core::{ApacheMpm, Engine};

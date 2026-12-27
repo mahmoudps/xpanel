@@ -630,6 +630,8 @@ impl IpState {
             }
             if records != zone.records {
                 zone.records = records;
+                // A secondary name server takes the new records only with a newer serial.
+                zone.serial = zone.serial.saturating_add(1);
                 *zone = validate_dns_zone_file(zone)?;
                 files.insert(zone_rel(&self.accounts, zone)?, (to_json(&*zone)?, 0o600));
             }

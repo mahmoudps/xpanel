@@ -26,9 +26,34 @@ use crate::routes::AgentAppState;
 
 pub const JOB_KIND: &str = "system.configuration";
 const ACTOR: &str = "system:release";
-/// The upgrade that started this agent holds its barrier for some seconds more.
+/// The upgrade that started this agent holds its barrier for some seconds more, and so does a server
+/// that still starts its services.
 const WHILE_FENCED: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(3600);
+/// A server that takes longer than this to start has a unit that hangs, and the configuration no
+/// longer waits for it.
+const STARTS_WITHIN: Duration = Duration::from_secs(600);
+
+/// True while the server starts: a service that the configuration reloads may not be up yet. The
+/// target is active once every service has started or failed. The state of the whole system would
+/// also wait for the missed tasks of the accounts, which systemd makes up for at the start.
+fn still_starting(services_target: &str, waited: Duration) -> bool {
+    waited < STARTS_WITHIN && matches!(services_target.trim(), "inactive" | "activating")
+}
+
+async fn services_target() -> String {
+    tokio::task::spawn_blocking(|| {
+        let show = ["show", "--property=ActiveState", "--value"];
+        run_systemctl(
+            &LifecyclePaths::default(),
+            &[&show[..], &["multi-user.target"]].concat(),
+        )
+    })
+    .await
+    .ok()
+    .and_then(|state| state.ok())
+    .unwrap_or_default()
+}
 
 /// Runs `apply`, as a job unless the newest such job applied `release`. A server without an applied
 /// configuration has nothing to renew: its setup applies the first one.
@@ -98,8 +123,11 @@ pub async fn run(state: Arc<AgentAppState>, mut shutdown: watch::Receiver<bool>)
     let Some(release) = xpanel_os::panel_release::installed() else {
         return;
     };
+    let began = tokio::time::Instant::now();
     loop {
-        let fenced = state.fenced.load(Ordering::SeqCst) || state.lifecycle.is_fenced();
+        let fenced = state.fenced.load(Ordering::SeqCst)
+            || state.lifecycle.is_fenced()
+            || still_starting(&services_target().await, began.elapsed());
         let wait = match crate::try_enter_writer_async(&state.admission).await {
             Ok(_writer_guard) if !fenced => {
                 match own_units().await {
@@ -153,6 +181,17 @@ mod tests {
     use crate::state_store::LocalAgentDb;
     use std::sync::atomic::AtomicUsize;
     use xpanel_core::ErrorCode;
+
+    #[test]
+    fn the_configuration_waits_for_the_services_of_a_server_that_starts() {
+        let soon = Duration::from_secs(3);
+        assert!(still_starting("inactive\n", soon));
+        assert!(still_starting("activating", soon));
+        for state in ["active\n", "deactivating", ""] {
+            assert!(!still_starting(state, soon), "{state}");
+        }
+        assert!(!still_starting("inactive", STARTS_WITHIN), "a unit hangs");
+    }
 
     #[tokio::test]
     async fn every_start_applies_the_configuration_and_only_a_release_or_a_refusal_is_a_job() {

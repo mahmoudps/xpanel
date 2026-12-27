@@ -20014,6 +20014,11 @@ async fn site_ip_changes_follow_the_assignment_rules_and_move_every_reference() 
     assert_eq!(res["details"]["username"], "alice", "{res}");
 
     // Migration: every reference to the old address moves and the new one takes its role.
+    let zone_serial = || {
+        let zone = store.get_zone("alice.example.test").unwrap();
+        zone.unwrap().serial
+    };
+    let serial = zone_serial();
     let (st, res) = root(
         "/api/ips/migrate",
         json!({ "mappings": [{ "from": "203.0.113.10", "to": "203.0.113.40" }] }),
@@ -20039,6 +20044,11 @@ async fn site_ip_changes_follow_the_assignment_rules_and_move_every_reference() 
     );
     let zone = store.get_zone("alice.example.test").unwrap().unwrap();
     assert_eq!(zone.records[1].content, "v=spf1 a mx ip4:203.0.113.40 -all");
+    assert_eq!(
+        zone.serial,
+        serial + 1,
+        "secondary name servers see a change"
+    );
     let pool = store.get_ip_pool().unwrap();
     let entry = |a: &str| pool.iter().find(|e| e.address == a).unwrap().clone();
     assert!(entry("203.0.113.40").is_primary && !entry("203.0.113.10").is_primary);
@@ -20056,6 +20066,7 @@ async fn site_ip_changes_follow_the_assignment_rules_and_move_every_reference() 
     // A zone put back from an old archive names the old address again: the same pair moves its
     // records, and the addresses keep their roles.
     let mut old = store.get_zone("alice.example.test").unwrap().unwrap();
+    let serial = old.serial;
     old.records[0].content = "203.0.113.10".into();
     old.records[1].content = "v=spf1 a mx ip4:203.0.113.10 -all".into();
     store
@@ -20071,7 +20082,16 @@ async fn site_ip_changes_follow_the_assignment_rules_and_move_every_reference() 
     let zone = store.get_zone("alice.example.test").unwrap().unwrap();
     assert_eq!(zone.records[0].content, "203.0.113.40");
     assert_eq!(zone.records[1].content, "v=spf1 a mx ip4:203.0.113.40 -all");
+    assert_eq!(zone.serial, serial + 1);
     assert_eq!(store.get_ip_pool().unwrap(), pool);
+    // With nothing left to move, no zone is offered as changed.
+    let (st, res) = root(
+        "/api/ips/migrate",
+        json!({ "mappings": [{ "from": "203.0.113.10", "to": "203.0.113.40" }] }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(zone_serial(), serial + 1);
 
     // IPv6 comes from a saved range, never from the request, and needs a plan that allows it.
     let range_id = Uuid::new_v4().to_string();
