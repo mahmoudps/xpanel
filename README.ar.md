@@ -27,7 +27,7 @@
 
 **xPanel** لوحة تحكم مفتوحة المصدر لاستضافة المواقع على خوادم Linux. تجمع في خادم واحد لوحة صاحب الحساب، ولوحة مدير الخادم والموزّعين، والبريد عبر الويب، وهي من نفس فئة برامج مثل cPanel وWHM. نظام التحكم مكتوب بلغة Rust ويُترجم إلى ملفات تنفيذية أصلية، والواجهة تطبيق ثابت مبني بـ React وTypeScript ويقدّمه خادم الويب nginx مباشرة.
 
-مؤسس xPanel ومهندسه هو **م. محمود مطر** (مهندس ومؤسس المشروع) في مستودع [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel)، بالتعاون مع **[أطياف للتكنولوجيا](https://atyaf.co)**. وموقع المشروع هو <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
+مؤسس xPanel ومهندسه هو **[م. محمود مطر](https://www.linkedin.com/in/mahmoudps)** (مهندس ومؤسس المشروع) في مستودع [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel)، بالتعاون مع **[أطياف للتكنولوجيا](https://atyaf.co)**. وموقع المشروع هو <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
 
 > [!NOTE]
 > **ما قبل الإطلاق.** المشروع قيد التطوير النشط، ولم تُعلن جاهزيته للإنتاج بعد. تُنشر إصدارات موقّعة في [صفحة الإصدارات](https://github.com/mahmoudps/xpanel/releases) وتُجرَّب على خوادم حقيقية. انظر [حالة المشروع](#حالة-المشروع).
@@ -245,11 +245,11 @@ xPanel في مرحلة **ما قبل الإطلاق**. تُنشر إصدارات
 
 ## تقنية من أطياف
 
-مؤسس xPanel ومهندسه هو **م. محمود مطر**، مهندس ومؤسس المشروع، وقد صُمّم وبُني بالتعاون مع **[أطياف للتكنولوجيا](https://atyaf.co)** ‏(Atyaf for Technology).
+مؤسس xPanel ومهندسه هو **[م. محمود مطر](https://www.linkedin.com/in/mahmoudps)**، مهندس ومؤسس المشروع، وقد صُمّم وبُني بالتعاون مع **[أطياف للتكنولوجيا](https://atyaf.co)** ‏(Atyaf for Technology).
 
 - موقع المشروع: <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
 - أطياف للتكنولوجيا: <span dir="ltr">[atyaf.co](https://atyaf.co)</span>
-- LinkedIn: [أطياف](https://www.linkedin.com/company/atyaf)
+- LinkedIn: [م. محمود مطر](https://www.linkedin.com/in/mahmoudps) · [أطياف](https://www.linkedin.com/company/atyaf)
 
 ## المساهمة
 
@@ -286,7 +286,7 @@ xPanel مرخّص بموجب [رخصة GNU Affero العامة الإصدار 3.
 
 مؤسس xPanel ومهندسه م. محمود مطر، مهندس ومؤسس المشروع، بالتعاون مع أطياف للتكنولوجيا.
 
-<span dir="ltr"><a href="https://xpanel.atyaf.co">xpanel.atyaf.co</a> · <a href="https://atyaf.co">atyaf.co</a> · <a href="https://www.linkedin.com/company/atyaf">LinkedIn</a> · <a href="README.md">English</a></span>
+<span dir="ltr"><a href="https://xpanel.atyaf.co">xpanel.atyaf.co</a> · <a href="https://atyaf.co">atyaf.co</a> · <a href="https://www.linkedin.com/in/mahmoudps">LinkedIn · Mahmoud Matar</a> · <a href="https://www.linkedin.com/company/atyaf">LinkedIn · Atyaf</a> · <a href="README.md">English</a></span>
 
 </div>
 
