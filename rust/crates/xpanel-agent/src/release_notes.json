@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.1.278",
+    "notes": [
+      "Sites that come from another panel keep their own settings: PHP values and versions, folders behind a password, error pages, headers and the lines an administrator wrote for one site. The report names what could not come along.",
+      "If you moved accounts to this server before, read the part about them on the release page: some settings of those accounts must be saved once.",
+      "PHP sites, scheduled tasks and applications can send mail with mail() and sendmail. Every account has its own limit, 300 messages an hour and 2000 a day at first, and mail over it is held on the outbound limits page of xWHM.",
+      "Mail programs such as Outlook can send as soon as the panel's own certificate covers the server's host name. Until then the Service certificates page names the step.",
+      "Mailboxes keep passwords that the old panel stored as MD5-crypt. The new commands xwhmapi mailbox set-password and xwhmapi ftp-login set-password set a new one.",
+      "After an update of PHP the running sites take the new files within about a minute, without a lost page. Ubuntu 26.04 installs every PHP version from 5.6 to 8.6.",
+      "ClamAV installs on Enterprise Linux 8, 9 and 10, and a scan also looks for known harmful website files. Press Update signatures once after this update.",
+      "OpenLiteSpeed asks for no folder password. A switch to it now asks first when a site has such a folder.",
+      "The panel's own certificate renews on a new server without waiting for a restart.",
+      "A server with aaPanel 8 on Ubuntu 24.04, Apache and one PHP site can be converted where it stands. For every other panel this release only plans a conversion."
+    ]
+  },
+  {
     "version": "0.1.277",
     "notes": [
       "When the source does not let this server sign in, the page and the commands now say that the transfer key is missing there. Before, they said that the inventory was incomplete.",

@@ -1,6 +1,6 @@
 # Project status
 
-Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.274` (2026-12-27); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
+Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.278` (2026-12-28); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
